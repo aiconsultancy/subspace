@@ -9,8 +9,8 @@ from pathlib import Path
 import shutil
 import stat
 
-# Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
-LOCKED = False
+# A run inside another (rename-officers' switch) can re-enter locks it already holds.
+HELD = set()
 
 
 class Refused(Exception):
@@ -32,10 +32,10 @@ def area(live):
 
 
 @contextlib.contextmanager
-def lock(path, waiting, *, reentrant=True):
-    """Hold path's lock, calling waiting() on contention. A different nested lock must set reentrant=False."""
-    global LOCKED
-    if LOCKED and reentrant:
+def lock(path, waiting):
+    """Hold path's lock, calling waiting() on contention."""
+    path = Path(path)
+    if path in HELD:
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
@@ -53,11 +53,11 @@ def lock(path, waiting, *, reentrant=True):
         except BlockingIOError:
             waiting()
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-        previous, LOCKED = LOCKED, True
+        HELD.add(path)
         try:
             yield
         finally:
-            LOCKED = previous
+            HELD.remove(path)
     finally:
         os.close(descriptor)
 

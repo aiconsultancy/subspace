@@ -14,14 +14,15 @@ import time
 
 from engineer_journal import Journal
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
-                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
-                            RepairStatus, ScanResult)
+                            INSTALLER_CHECK, INSTALL_LOCK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
+                            REPORT_NEXT_STEP, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState,
+                            Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
-from engineer_source import repair_source_problem, run as run_command
+from engineer_source import repair_source_problem
 from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
+from installer_io import run as run_command
 
 
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -29,9 +30,6 @@ SYSTEMCTL = "/usr/bin/systemctl"
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_BUSY = 75
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
-# install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
-# it can stay held across several passes.
-INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
 # A unit repair under the installer locks: $1 is the unit whose failed state to reset first, or empty for none, and
 # the rest is the systemctl command. Use positional arguments throughout and leave 75 exclusively to flock, even if

@@ -12,6 +12,8 @@ import re
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
+STATE = Path("/var/lib/subspace-fleet")
+INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"

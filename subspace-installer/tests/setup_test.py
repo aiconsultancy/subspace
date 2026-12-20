@@ -407,7 +407,7 @@ class StagingTests(unittest.TestCase):
 
             def editor(*command, **_):
                 # The editor runs while setup's lock, made 0600 from nothing, is held.
-                edited.append((command, stat.S_IMODE(lock.stat().st_mode), setup_inputs.LOCKED))
+                edited.append((command, stat.S_IMODE(lock.stat().st_mode), lock in setup_inputs.HELD))
             with patch.object(fleet_setup, "INPUTS", inputs), patch.object(fleet_setup, "SETUP_LOCK", lock), \
                     patch.object(fleet_setup.os, "geteuid", return_value=0), \
                     patch.dict(fleet_setup.os.environ, {"EDITOR": "fixture-editor --wait"}), \
@@ -419,7 +419,7 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(edited, [
                 (("fixture-editor", "--wait", inputs / "fleet.json"), 0o600, True),
                 (("fixture-editor", "--wait", inputs / "fleet.secrets/token"), 0o600, True)])
-            self.assertFalse(setup_inputs.LOCKED)
+            self.assertFalse(setup_inputs.HELD)
 
     def test_one_setup_runs_at_a_time_under_a_lock_only_its_account_holds(self):
         said, held = [], threading.Event()
@@ -438,7 +438,7 @@ class StagingTests(unittest.TestCase):
         thread.join(5)
         self.assertTrue(held.is_set())
         self.assertEqual(said, ["waiting"])
-        self.assertFalse(setup_inputs.LOCKED)
+        self.assertFalse(setup_inputs.HELD)
         # Created 0600 whatever the umask; one another account made is refused, naming it.
         os.chmod(path, 0o644)
         with setup_inputs.lock(path, None):
@@ -475,7 +475,9 @@ class GuidedEngineerPreflightTest(unittest.TestCase):
         def preflight():
             try:
                 with setup_inputs.lock(root / "setup.lock", lambda: None):
-                    fleet_setup.preflight({"engineer": {"enabled": True}}, {}, real=True)
+                    config = {"engineer": {"enabled": True}}
+                    fleet_setup.guard_engineer_grant(config)
+                    fleet_setup.preflight(config, {})
             except BaseException as error:
                 errors.append(error)
 
@@ -3083,7 +3085,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                 side_effect=fleet_setup.runtime.Invalid("unsupported Stargate")), patch.object(
                 fleet_setup, "planned_run_inputs") as plan:
             with self.assertRaisesRegex(fleet_setup.SetupError, "unsupported Stargate"):
-                fleet_setup.check_switch(answers, real=False)
+                fleet_setup.check_switch(answers)
             plan.assert_not_called()
 
     def test_decision_dms_render_without_issue_dispatch_or_a_bearer(self):
@@ -4496,7 +4498,7 @@ class HostedApiSetupTests(unittest.TestCase):
             self.assertIn("outside this fleet", error)
             self.assertFalse(rule.exists())
             self.assertEqual(calls, [True])
-            self.assertEqual(order, [], "the real run stops before the read-only preflight")
+            self.assertEqual(order, [], "no fleet operations run after the guard refuses the account")
 
     def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the

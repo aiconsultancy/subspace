@@ -16,7 +16,6 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -794,13 +793,8 @@ class InstalledFleet(unittest.TestCase):
             self.start(patch.object(runtime.engineer_install, name, value))
         self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
         self.start(patch.object(runtime, "require_bootstrap", return_value=None))
-        lstat = Path.lstat
-
-        def root_drop_ins(path):
-            info = lstat(path)
-            return SimpleNamespace(st_mode=info.st_mode, st_uid=0) if path == drop_ins else info
-
-        self.start(patch.object(Path, "lstat", root_drop_ins))
+        self.start(patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()))
+        self.start(patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()))
         self.start(patch.object(runtime.engineer_install, "verify_sudo"))
         self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
         cfg = runtime.validate(config, secrets)

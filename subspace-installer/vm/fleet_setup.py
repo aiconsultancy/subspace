@@ -58,6 +58,7 @@ PAYLOAD = HERE.parents[1]
 INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
+from engineer_model import INSTALL_LOCK as INSTALLER_LOCK  # noqa: E402
 import fleet_records  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
@@ -71,7 +72,6 @@ import toolchains  # noqa: E402
 INPUTS = Path("/root/fleet")
 # One guided setup at a time (setup_lock).
 SETUP_LOCK = Path("/run/subspace-setup.lock")
-INSTALLER_LOCK = Path("/run/lock/subspace-fleet.lock")
 # The published inputs' guard, while a real run that has published goes on.
 GUARD = None
 API_DIR = Path("/opt/subspace/api")
@@ -2260,17 +2260,20 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, boot
     run(*args, capture=quiet)
 
 
-def preflight(config, private, before="the API changes", quiet=False, *, real):
-    """Check the fleet's inputs as the installer will (configuration, credentials, the secrets directory and
-    pinned sessions), before setup changes the API or its database. A run the installer would refuse then
-    migrates nothing and restarts nothing."""
-    if real and (config.get("engineer") or {}).get("enabled"):
+def guard_engineer_grant(config):
+    """Under the installer lock, keep a grant only for this fleet's verified Engineer."""
+    settings = config.get("engineer") if isinstance(config, dict) else None
+    if isinstance(settings, dict) and settings.get("enabled") is True:
         try:
             # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
-            with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer"), reentrant=False):
+            with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
                 runtime.keep_engineer_sudo()
         except runtime.Invalid as error:
             raise SetupError(str(error)) from None
+
+
+def preflight(config, private, before="the API changes", quiet=False):
+    """Check the fleet's inputs as the installer will, without changing the fleet."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
         config_path = Path(scratch) / "fleet.json"
         write_json(config_path, config)
@@ -4441,7 +4444,8 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    preflight(planned_config, planned_private, real=True)
+    guard_engineer_grant(planned_config)
+    preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4832,7 +4836,7 @@ def copy_gateway_key(old, new):
         say(f"copied Stargate's {source.name} to {target.name}")
 
 
-def check_switch(answers, *, real):
+def check_switch(answers):
     """Check the rename's last step, the switch (setup's run with the new names), before the rename changes
     anything, with the code and checks the switch itself runs. answers are the switch's: plain names, and any new
     crew names with the crew's kept IDs. They are read and checked as setup reads and checks them, and the
@@ -4861,7 +4865,7 @@ def check_switch(answers, *, real):
                                  "rename stops here. Nothing was changed.") from None
             # Quietly: before the switch, the installer's plan would show the officers' current certificates
             # against their new accounts, which the rename binds to new certificates of its own.
-            preflight(config, private, "the rename changes anything", quiet=True, real=real)
+            preflight(config, private, "the rename changes anything", quiet=True)
         finally:
             INPUTS = original
     crews = [person for person in cfg["members"][1:] if person["crew"]]
@@ -4931,7 +4935,10 @@ def rename(args):
         say(f"fleet {answers['slug']}'s officers have their plain names on IRC and in the API, but setup has not yet "
             "finished a run with them: this run does that, then checks the installed certificates")
     # Check what the switch hands the installer before renaming any account or writing any input.
-    for line in check_switch(plain, real=not args.dry_run):
+    if not args.dry_run:
+        # The switch carries forward the existing installer inputs' Engineer settings.
+        guard_engineer_grant(read_json(INPUTS / FLEET_CONFIG, {}))
+    for line in check_switch(plain):
         say(line)
     if officers:
         admin = bearer_token_file(args.api_admin_token_file, "--api-admin-token-file", "API administrator token") \

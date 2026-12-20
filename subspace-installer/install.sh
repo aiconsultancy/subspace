@@ -114,7 +114,10 @@ arch=$(dpkg --print-architecture)
 runtime=$here/lib/runtime.py
 payload_rows() { python3 "$here/lib/payload.py"; }
 new_scratch() { scratch=$(mktemp -d); manifest=$scratch/installer-payload.sha256; }
-payload_manifest() { python3 "$here/lib/payload.py" --manifest > "$manifest"; }
+payload_manifest() {
+    cp -- "$here/lib/releases.tsv" "$scratch/releases.tsv"
+    python3 "$here/lib/payload.py" --manifest "$scratch/releases.tsv" > "$manifest"
+}
 
 if "$dry_run"; then
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
@@ -364,7 +367,7 @@ install_releases() {
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
-    done < "$here/lib/releases.tsv"
+    done < "$scratch/releases.tsv"
 }
 
 install_impeccable() {

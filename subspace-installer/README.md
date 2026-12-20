@@ -3118,7 +3118,7 @@ running fleet, add the section and run the installer or `subspace-setup`.
 
 Local Ergo seeds the account and channel, with a password the installer
 generates. On remote IRC, register the account, grant it the channel and put
-its password in `<secrets-dir>/engineer/irc-password` (mode `0600`); a
+its password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`); a
 generated password is never used there. The `engineer` member ID is reserved.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
@@ -3600,7 +3600,7 @@ row is on.
 | `<member-id>/slack-app-token`, `<member-id>/slack-bot-token` | An officer's own [Slack bot](#slack-for-officers), or the rear admiral's `stakeholders.slack` | Root-only `/etc/subspace-fleet/extra-secrets.json`; the gateway gets them as `SLACK_APP_TOKEN_<ID>` and `SLACK_BOT_TOKEN_<ID>` (`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for `stakeholders.slack`) |
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
-| `engineer/irc-password` | The [Chief Engineer](#chief-engineer) on remote IRC | Root-only `/etc/subspace-fleet/extra-secrets.json`, and `/etc/subspace-fleet/engineer.json` for its account |
+| `fleet-engineer/irc-password` | The [Chief Engineer](#chief-engineer) on remote IRC | Root-only `/etc/subspace-fleet/extra-secrets.json`, and `/etc/subspace-fleet/engineer.json` for its account |
 | `proxy-management-key` | [Crew quota](#crew-quota) notices and direct polling for the [usage guard](#usage-guard) | The supplied key is cached in root-only `/etc/subspace-fleet/extra-secrets.json`. Direct pollers read it from `quota-management-key` in the gateway's home. Snapshot mode uses a separate installer-generated `/etc/subspace-fleet/quota-management-key`, owned by the proxy user with mode `0600`. |
 | `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |

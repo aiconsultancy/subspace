@@ -3,18 +3,20 @@
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import stat
 import subprocess
 import sys
 
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, SUDO
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, STATE, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
+from installer_io import account_matches, installed_exactly
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
-IRC_PASSWORD = ("engineer", "irc-password")
+IRC_PASSWORD = ("fleet-engineer", "irc-password")
 # The model the Engineer will use unless engineer.model names another.
 DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
@@ -39,12 +41,12 @@ def credentials(cfg, supplied, previous, prune):
     engineer = {} if prune and not previous.get("generated") else dict(previous)
     local = cfg["irc"]["mode"] == "local"
     if supplied is not None:
-        engineer = {key: secret_text(supplied, f"engineer/{key}"), "generated": False}
+        engineer = {key: secret_text(supplied, "/".join(IRC_PASSWORD)), "generated": False}
     elif engineer.get("generated") and not local:
         engineer = {}
     if local and key not in engineer:
         engineer = {key: secrets.token_urlsafe(32), "generated": True}
-    require(key in engineer, f"Supply {key} in the engineer secrets directory.")
+    require(key in engineer, f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory.")
     return engineer
 
 
@@ -61,8 +63,12 @@ def includes_drop_ins(sudoers):
 
 
 def check_drop_ins():
-    info = SUDOERS_D.lstat() if SUDOERS_D.exists() else None
-    require(info is not None and stat.S_ISDIR(info.st_mode), f"The Chief Engineer needs the directory {SUDOERS_D}.")
+    message = f"The Chief Engineer needs the directory {SUDOERS_D}."
+    try:
+        info = SUDOERS_D.lstat()
+    except FileNotFoundError:
+        raise Invalid(message) from None
+    require(stat.S_ISDIR(info.st_mode), message)
     require(info.st_uid == ROOT_UID and not info.st_mode & 0o022,
             f"The Chief Engineer needs {SUDOERS_D} to be root-owned and not group- or world-writable.")
 
@@ -77,6 +83,20 @@ def check_sudoers():
 
 class Deferred(Invalid):
     """A plan cannot read an input that the real run must check."""
+
+
+def check_identity(state):
+    """Return False for an absent account; refuse a foreign account or an unreadable registration."""
+    try:
+        current = pwd.getpwnam(USER)
+    except KeyError:
+        return False
+    try:
+        ours = account_matches(state, USER, state / "engineer", current)
+    except (OSError, UnicodeError):
+        raise Deferred(f"Cannot read the registration of Linux user {USER}.") from None
+    require(ours, f"Linux user {USER} is outside this fleet. Resolve the account collision.")
+    return True
 
 
 def preflight():
@@ -108,16 +128,7 @@ def revoke_sudo():
         os.close(descriptor)
 
 
-def installed_exactly(path, content, mode, gid):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return False
-    return (stat.S_ISREG(info.st_mode) and info.st_uid == ROOT_UID and info.st_gid == gid
-            and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode())
-
-
-def keep_sudo(installed_exactly):
+def keep_sudo():
     """Only a controlled, byte-exact drop-in survives another mutating operation."""
     path = rule()
     if not (path.exists() or path.is_symlink()):
@@ -125,7 +136,7 @@ def keep_sudo(installed_exactly):
     exact = False
     try:
         check_drop_ins()
-        exact = installed_exactly(path, SUDO_RULE, 0o440, ROOT_GID)
+        exact = installed_exactly(path, SUDO_RULE, 0o440, ROOT_UID, ROOT_GID)
     finally:
         if not exact:
             revoke_sudo()
@@ -140,7 +151,9 @@ def grant_sudo(write):
         require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
 
     check_drop_ins()
-    write(rule(), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
+    path = rule()
+    if not installed_exactly(path, SUDO_RULE, 0o440, ROOT_UID, ROOT_GID):
+        write(path, SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
 
 
 def inspect_sudo():
@@ -148,7 +161,7 @@ def inspect_sudo():
     check_sudoers()
     path = rule()
     require(path.exists() or path.is_symlink(), f"The Chief Engineer sudo rule is missing: {path}.")
-    require(installed_exactly(path, SUDO_RULE, 0o440, ROOT_GID),
+    require(installed_exactly(path, SUDO_RULE, 0o440, ROOT_UID, ROOT_GID),
             f"{path} differs from the installer's rule. Re-run the installer to restore it.")
     return f"{path} is the installer's rule, in a directory {SUDOERS} includes."
 
@@ -240,9 +253,12 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
 
 if __name__ == "__main__":
     try:
-        sudoers, drop_ins, uid, gid = sys.argv[1:]
-        SUDOERS, SUDOERS_D = Path(sudoers), Path(drop_ins)
-        ROOT_UID, ROOT_GID = int(uid), int(gid)
-        print(inspect_sudo())
+        if sys.argv[1:] == ["identity"]:
+            require(check_identity(STATE), f"Linux user {USER} is missing.")
+            print(f"Linux user {USER} matches its fleet registration.")
+        else:
+            sudoers, drop_ins = sys.argv[1:]
+            SUDOERS, SUDOERS_D = Path(sudoers), Path(drop_ins)
+            print(inspect_sudo())
     except (OSError, ValueError) as error:
         sys.exit(str(error))

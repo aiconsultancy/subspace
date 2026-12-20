@@ -2,13 +2,12 @@
 
 The installer checks the bootstrap against the payload it is about to install before it changes anything; the Chief
 Engineer checks it against the installed payload before a reapply. Both pass run, which runs a command as root and
-takes the keywords of run() below: the installer runs as root itself, the Engineer through sudo. Standard library only.
+takes the keywords of installer_io.run: the installer runs as root itself, the Engineer through sudo.
 """
 
 from pathlib import Path
 import re
 import stat
-import subprocess
 
 UNPROTECTED = "installer checkout is not a protected root-owned tree"
 NOT_EXECUTABLE = "installer checkout's install.sh is not executable"
@@ -29,17 +28,6 @@ def parse_manifest(text):
             digest, source = line.split("  ", 1)
             hashes[source] = digest
     return hashes, absent
-
-
-def run(*args, timeout=8, capture=False, input=None):
-    """Run a command directly; launch failures and timeouts are exit status 125."""
-    try:
-        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
-                              stdin=subprocess.DEVNULL if input is None else None,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
-    except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
 
 
 def modes(paths, run):

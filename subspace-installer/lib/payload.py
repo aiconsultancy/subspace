@@ -36,7 +36,10 @@ def parse(text):
 def payload_entries(text=None, *, optional=True, base=PACKAGE):
     """(source, installed path, mode) rows to install: every required entry, refused if it is not a file under base,
     and with optional, each optional one present."""
-    entries = parse(payload_text(text, base))
+    return present_entries(parse(payload_text(text, base)), optional, base)
+
+
+def present_entries(entries, optional, base):
     missing = [source for source, _, _, maybe in entries if not maybe and not (base / source).is_file()]
     if missing:
         raise ValueError(f"The installer payload is incomplete: {', '.join(missing)} missing from {base}.")
@@ -44,12 +47,17 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
             if not maybe or optional and (base / source).is_file()]
 
 
-def candidate_manifest(base=PACKAGE):
-    text = payload_text(None, base)
-    present = {source for source, _, _ in payload_entries(text, base=base)}
+def candidate_manifest(base=PACKAGE, releases=None):
+    entries = parse(payload_text(None, base))
+    present = {source for source, _, _ in present_entries(entries, True, base)}
+
+    def digest(source):
+        path = releases if releases is not None and source == "lib/releases.tsv" else base / source
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
     return MANIFEST_HEADER + "\n" + "".join(
-        f"{hashlib.sha256((base / source).read_bytes()).hexdigest()}  {source}\n" if source in present
-        else f"{ABSENT_PREFIX}{source}\n" for source, *_ in parse(text))
+        f"{digest(source)}  {source}\n" if source in present
+        else f"{ABSENT_PREFIX}{source}\n" for source, *_ in entries)
 
 
 def verify_installed(manifest, destination, copied, base=PACKAGE):
@@ -59,7 +67,7 @@ def verify_installed(manifest, destination, copied, base=PACKAGE):
         raise ValueError("The installer payload list changed during installation.")
     copied_sources = {line.split()[0] for line in copied.splitlines() if line.strip()}
     for source, path, _, optional in parse(listing.decode()):
-        if path == "-" or optional and source not in copied_sources and source in absent:
+        if path == "-" or (optional and source not in copied_sources and source in absent):
             continue  # This payload did not install the optional file or source-only input.
         installed = destination / path
         if not installed.is_file() or hashlib.sha256(installed.read_bytes()).hexdigest() != hashes.get(source):
@@ -68,8 +76,8 @@ def verify_installed(manifest, destination, copied, base=PACKAGE):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["--manifest"]:
-            print(candidate_manifest(), end="")
+        if len(sys.argv) == 3 and sys.argv[1] == "--manifest":
+            print(candidate_manifest(releases=Path(sys.argv[2])), end="")
         elif len(sys.argv) == 4 and sys.argv[1] == "--verify-installed":
             verify_installed(Path(sys.argv[2]), Path(sys.argv[3]), sys.stdin.read())
         else:

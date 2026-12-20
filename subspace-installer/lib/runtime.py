@@ -31,9 +31,9 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
-from engineer_install import installed_exactly
 import engineer_model
 import engineer_source
+import installer_io
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -57,7 +57,7 @@ from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 APP = Path("/opt/subspace-fleet")
 ETC = Path("/etc/subspace-fleet")
-STATE = Path("/var/lib/subspace-fleet")
+STATE = engineer_model.STATE
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
@@ -371,8 +371,7 @@ def member(value):
     value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
     fleet_member_id(value["id"], "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
-    require(value["id"] not in {SENTRY_TOKEN[0], engineer_install.IRC_PASSWORD[0]},
-            f"The {value['id']} member ID is reserved for integration credentials.")
+    require(value["id"] != SENTRY_TOKEN[0], "The medical member ID is reserved for integration credentials.")
     require(value["id"] not in {"all", "captain"}, "The member IDs all and captain are reserved for crew messaging.")
     string(value["name"], "member name")
     # An officer's IRC account: its ID in a fleet with plain names, where it may be left out (validate()).
@@ -2190,7 +2189,7 @@ def mark_install_pending():
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
     """Atomically install a root-owned file. A dotted temporary name is ignored by sudoers.d until publication."""
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
-    if installed_exactly(path, content, mode, gid):
+    if installer_io.installed_exactly(path, content, mode, 0, gid):
         return
     if pending:
         mark_install_pending()
@@ -2293,7 +2292,8 @@ def extra_sources(cfg, directory, partial=False):
             files.update(service_secrets(root, "medical", (SENTRY_TOKEN, MEDICAL_IRC_PASSWORD), optional=partial))
         if cfg["engineer"]:
             # The Engineer's IRC password can be generated (engineer_install.credentials), so it is optional.
-            files.update(service_secrets(root, "engineer", (engineer_install.IRC_PASSWORD,), optional=True))
+            path = engineer_install.IRC_PASSWORD
+            files.update(service_secrets(root, path[0], (path,), optional=True))
     return files
 
 
@@ -2412,11 +2412,7 @@ def account_collision(user):
 def account_matches(user, home, current):
     """Whether this Linux account still matches its fleet registration. A registration that cannot be read raises
     OSError."""
-    try:
-        uid = (STATE / "identity" / user).read_text().strip()
-    except FileNotFoundError:
-        return False
-    return uid == str(current.pw_uid) and current.pw_dir == str(home)
+    return installer_io.account_matches(STATE, user, home, current)
 
 
 def officer_account(person):
@@ -4794,7 +4790,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
 
 def maintain(action):
-    with open("/run/lock/subspace-fleet.lock", "a") as lock:
+    with open(engineer_model.INSTALL_LOCK, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = read_json(ETC / "fleet.json", private=True)
         secret_config = read_json(ETC / "secrets.json", private=True)
@@ -5243,18 +5239,7 @@ IPAddressAllow=localhost
 def check_engineer_identity():
     """Whether the Engineer's account exists and is this fleet's; another account under its name raises the
     collision, and a registration that cannot be read raises Deferred, which only a plan may leave to the real run."""
-    user, home = engineer_account()
-    try:
-        current = pwd.getpwnam(user)
-    except KeyError:
-        return False
-    try:
-        ours = account_matches(user, home, current)
-    except OSError:
-        raise engineer_install.Deferred(f"Cannot read the registration of Linux user {user}.") from None
-    if not ours:
-        raise account_collision(user)
-    return True
+    return engineer_install.check_identity(STATE)
 
 
 def check_engineer_or_revoke():
@@ -5286,7 +5271,7 @@ def bootstrap_readable(bootstrap):
 
 def require_bootstrap(bootstrap, manifest):
     require(manifest is not None, "Run install.sh to check the candidate installer payload.")
-    problem = engineer_source.repair_source_problem(bootstrap, manifest, engineer_source.run, detail=True)
+    problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True)
     if problem:
         raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
                       f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload. "
@@ -5295,7 +5280,7 @@ def require_bootstrap(bootstrap, manifest):
 
 def keep_engineer_sudo():
     check_engineer_or_revoke()
-    engineer_install.keep_sudo(installed_exactly)
+    engineer_install.keep_sudo()
 
 
 def before_engineer_render(cfg, install):
@@ -5877,9 +5862,12 @@ def main(args):
         if verb == "plan" and cfg["engineer"]:
             try:
                 check_engineer_identity()
+            except engineer_install.Deferred as deferred:
+                print(f"The real run checks {engineer_install.USER}'s registration: {deferred}")
+            try:
                 engineer_install.preflight()
-            except engineer_install.Deferred:
-                print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+            except engineer_install.Deferred as deferred:
+                print(f"The real run checks sudo configuration: {deferred}")
             try:
                 bootstrap_readable(bootstrap)
             except engineer_install.Deferred as deferred:

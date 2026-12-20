@@ -77,10 +77,20 @@ class ConfigTests(unittest.TestCase):
         config["engineer"] = {"enabled": True}
         with self.assertRaisesRegex(Invalid, "engineer.account is required"):
             validate(config, officer_secrets(), check_files=False)
-        config = example_config()
-        config["captains"][0]["id"] = "engineer"
-        with self.assertRaisesRegex(Invalid, "engineer member ID is reserved"):
-            validate(config, officer_secrets(), check_files=False)
+
+    def test_existing_officer_id_engineer_does_not_collide_with_service_credentials(self):
+        for member in ("rearAdmiral", "captains"):
+            config = example_config()
+            person = config[member] if member == "rearAdmiral" else config[member][0]
+            person["id"] = "engineer"
+            installed = config.copy()
+            for on in (False, True):
+                with self.subTest(member=member, enabled=on):
+                    if on:
+                        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+                    cfg = validate(config, officer_secrets(), check_files=False, installed=installed)
+                    self.assertIn("engineer", [officer["id"] for officer in cfg["members"]])
+                    self.assertEqual(bool(cfg["engineer"]), on)
 
 
 class CredentialTests(unittest.TestCase):
@@ -92,8 +102,8 @@ class CredentialTests(unittest.TestCase):
         self.local = enabled(LOCAL_IRC)
 
     def supply(self, password):
-        (self.secrets / "engineer").mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = self.secrets / "engineer" / "irc-password"
+        (self.secrets / "fleet-engineer").mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self.secrets / "fleet-engineer" / "irc-password"
         path.write_text(password + "\n")
         path.chmod(0o600)
 
@@ -103,19 +113,19 @@ class CredentialTests(unittest.TestCase):
 
     def test_a_password_that_is_not_text_is_refused_by_its_file_name(self):
         self.supply("x")
-        (self.secrets / "engineer/irc-password").write_bytes(b"\xff\n")
-        with self.assertRaisesRegex(Invalid, r"^engineer/irc-password is not UTF-8 text\.$"):
+        (self.secrets / "fleet-engineer/irc-password").write_bytes(b"\xff\n")
+        with self.assertRaisesRegex(Invalid, r"^fleet-engineer/irc-password is not UTF-8 text\.$"):
             self.snapshot(self.remote, None, directory=self.secrets)
 
     def test_a_local_password_is_generated_and_kept_and_a_remote_one_is_supplied(self):
-        with self.assertRaisesRegex(Invalid, "Supply irc-password in the engineer secrets directory"):
+        with self.assertRaisesRegex(Invalid, "Supply irc-password in the fleet-engineer secrets directory"):
             self.snapshot(self.remote, None)
         first = self.snapshot(self.local, None)
         self.assertTrue(first["generated"])
         self.assertEqual(self.snapshot(self.local, first, prune=True), first)
         self.assertEqual(self.snapshot({**self.local, "engineer": None}, first, prune=True), {})
         # A move to a remote server drops the generated password, which that server never registered.
-        with self.assertRaisesRegex(Invalid, "Supply irc-password in the engineer secrets directory"):
+        with self.assertRaisesRegex(Invalid, "Supply irc-password in the fleet-engineer secrets directory"):
             self.snapshot(self.remote, first)
 
     def test_a_supplied_password_is_read_here_kept_and_dropped_by_a_prune(self):
@@ -373,7 +383,7 @@ class SudoTests(unittest.TestCase):
         (app / "lib").mkdir(parents=True)
         (app / "lib/installer-payload.sha256").write_text(candidate_manifest())
         with patch.object(runtime, "APP", app), patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
-             patch.object(runtime.engineer_source, "run", as_root(self.root)), \
+             patch.object(runtime.installer_io, "run", as_root(self.root)), \
              patch.object(runtime, "check_engineer_identity", return_value=True), \
              patch.object(runtime, "render_fleet"), patch.object(engineer_install, "grant_sudo") as grant, \
              patch.object(engineer_install, "verify_sudo"):
@@ -394,7 +404,7 @@ class SudoTests(unittest.TestCase):
                     with self.assertRaisesRegex(Invalid, "root-owned and not group- or world-writable"):
                         step()
                 with self.assertRaisesRegex(Invalid, "root-owned and not group- or world-writable"):
-                    engineer_install.keep_sudo(runtime.installed_exactly)
+                    engineer_install.keep_sudo()
                 self.assertFalse(self.rule.exists())
                 self.rule.write_text(RULE)
                 engineer_install.revoke_sudo()
@@ -509,9 +519,9 @@ class PrepareTests(unittest.TestCase):
             (work / "fleet.secrets.json").chmod(0o600)
             (work / "stage").mkdir()
             bootstrap = copy_payload(work / "bootstrap")
-            (work / "secrets/engineer").mkdir(mode=0o700, parents=True)
-            (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
-            (work / "secrets/engineer/irc-password").chmod(0o600)
+            (work / "secrets/fleet-engineer").mkdir(mode=0o700, parents=True)
+            (work / "secrets/fleet-engineer/irc-password").write_text("fixture-engineer-password\n")
+            (work / "secrets/fleet-engineer/irc-password").chmod(0o600)
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             manifest = work / "stage/installer-payload.sha256"
             manifest.write_text(candidate_manifest())
@@ -529,7 +539,7 @@ class PrepareTests(unittest.TestCase):
                     patch.object(engineer_install, "preflight"), \
                     patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                     patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
-                    patch.object(runtime.engineer_source, "run", as_root(work)), \
+                    patch.object(runtime.installer_io, "run", as_root(work)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 for change, message in ((lambda: (bootstrap / "subspace-installer/lib/web.py").write_text("# old\n"),
                                          "does not match the installed payload: lib/web.py differs"),
@@ -557,9 +567,9 @@ class PrepareTests(unittest.TestCase):
                 config = example_config()
                 if on:
                     config["engineer"] = {"enabled": True, "account": "example-engineer"}
-                    (work / "secrets/engineer").mkdir(mode=0o700, parents=True)
-                    (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
-                    (work / "secrets/engineer/irc-password").chmod(0o600)
+                    (work / "secrets/fleet-engineer").mkdir(mode=0o700, parents=True)
+                    (work / "secrets/fleet-engineer/irc-password").write_text("fixture-engineer-password\n")
+                    (work / "secrets/fleet-engineer/irc-password").chmod(0o600)
                 (work / "fleet.json").write_text(json.dumps(config))
                 (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
                 (work / "fleet.secrets.json").chmod(0o600)
@@ -640,9 +650,9 @@ class PrepareTests(unittest.TestCase):
             (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
             (work / "fleet.secrets.json").chmod(0o600)
             (work / "stage").mkdir()
-            (work / "secrets/engineer").mkdir(mode=0o700, parents=True)
-            (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
-            (work / "secrets/engineer/irc-password").chmod(0o600)
+            (work / "secrets/fleet-engineer").mkdir(mode=0o700, parents=True)
+            (work / "secrets/fleet-engineer/irc-password").write_text("fixture-engineer-password\n")
+            (work / "secrets/fleet-engineer/irc-password").chmod(0o600)
             identity = work / "state/identity"
             identity.mkdir(parents=True)
             (identity / "ss-fleet-engineer").write_text("990\n")
@@ -669,6 +679,7 @@ class PrepareTests(unittest.TestCase):
                 try:
                     runtime.main(plan)
                     self.assertIn("The real run checks ss-fleet-engineer", output.getvalue())
+                    self.assertIn("The real run checks sudo configuration", output.getvalue())
                     self.assertIn("The real run checks the bootstrap", output.getvalue())
                     with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
                         runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])

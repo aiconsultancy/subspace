@@ -439,8 +439,12 @@ if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2
 fi
 if "$engineer_installed"; then
     pass 'The Chief Engineer has an installed systemd service file.'
-    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" "$sudoers" "$sudoers_d" \
-            "${AUDIT_SUDOERS_UID:-0}" "${AUDIT_SUDOERS_GID:-0}" 2>&1); then
+    if identity_result=$(python3 -B "$here/../lib/engineer_install.py" identity 2>&1); then
+        pass "$identity_result"
+    else
+        fail "$identity_result"
+    fi
+    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" "$sudoers" "$sudoers_d" 2>&1); then
         pass "$rule_result"
     else
         fail "$rule_result"

@@ -4292,7 +4292,7 @@ class PayloadInstallTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
-        self.assertIn("\nacquire_install_lock /run/lock/subspace-fleet.lock\n", script)
+        self.assertIn(f"\nacquire_install_lock {runtime.engineer_model.INSTALL_LOCK}\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
@@ -4307,7 +4307,7 @@ class PayloadInstallTests(unittest.TestCase):
         package = Path(__file__).resolve().parents[1]
         script = (package / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("replace_file", "install_file", "install_payload_files",
+                            for name in ("payload_manifest", "replace_file", "install_file", "install_payload_files",
                                          "install_payload_manifest"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -4319,7 +4319,7 @@ class PayloadInstallTests(unittest.TestCase):
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
                        f'{functions}rows=$(python3 "$here/lib/payload.py")\n'
                        'manifest=$scratch/installer-payload.sha256\n'
-                       'python3 "$here/lib/payload.py" --manifest > "$manifest"\n'
+                       'payload_manifest\n'
                        'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
             manifest = app / "lib/installer-payload.sha256"
 
@@ -4367,6 +4367,37 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Installed payload differs from the candidate manifest: lib/web.py", result.stderr)
             self.assertEqual(manifest.read_bytes(), before, "a failed comparison never publishes the candidate")
+
+    def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
+                            for name in ("payload_manifest", "install_releases"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            here, app, scratch = (root / name for name in ("here", "app", "scratch"))
+            copy_installer_payload(here)
+            (app / "bin").mkdir(parents=True)
+            scratch.mkdir()
+            release = here / "lib/releases.tsv"
+            checksum = hashlib.sha256(b"fixture binary\n").hexdigest()
+            table = f"fixture arm64 1.0.0 example/tool binary {checksum} -\n"
+            release.write_text(table)
+            manifest = scratch / "candidate"
+            program = functions + '''
+here=$1 app=$2 scratch=$3 manifest=$4 arch=arm64
+curl() { printf '%s\\n' "$4"; printf 'fixture binary\\n' > "${@: -1}"; }
+install_file() { install -m "$3" -- "$1" "$2"; }
+payload_manifest
+sed -i s/1.0.0/2.0.0/ "$here/lib/releases.tsv"
+install_releases
+'''
+            result = subprocess.run(["bash", "-euc", program, "release-test", here, app, scratch, manifest],
+                                    capture_output=True, text=True, check=True)
+            self.assertIn("/releases/download/v1.0.0/binary", result.stdout)
+            self.assertIn("Installed fixture 1.0.0", result.stdout)
+            self.assertEqual((app / "bin/fixture").read_bytes(), b"fixture binary\n")
+            self.assertIn(f"{hashlib.sha256(table.encode()).hexdigest()}  lib/releases.tsv\n", manifest.read_text())
+            self.assertIn("2.0.0", release.read_text())
 
     def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

@@ -8,6 +8,7 @@ lib/payload.list - -
 lib/payload.py - -
 lib/releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
+lib/installer_io.py lib/installer_io.py 0644
 lib/agentsview.py lib/agentsview.py 0755
 lib/dashboard.py lib/dashboard.py 0755
 lib/fleetctl.py lib/fleetctl.py 0755

@@ -11,10 +11,11 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_source  # noqa: E402
+import installer_io  # noqa: E402
 from payload import PACKAGE, candidate_manifest, payload_entries  # noqa: E402
 
 
-def as_root(base, run=engineer_source.run):
+def as_root(base, run=installer_io.run):
     """engineer_source's runner with this user counted as root: stat reports base's files as root's and the
     directories above base as root's 0755, and find looks for files that are not this user's."""
     def runner(*args, **options):
