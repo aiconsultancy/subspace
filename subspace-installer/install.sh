@@ -113,16 +113,17 @@ arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
 payload_rows() { python3 "$here/lib/payload.py"; }
-payload_manifest() { python3 "$here/lib/payload.py" --manifest > "$scratch/installer-payload.sha256"; }
+new_scratch() { scratch=$(mktemp -d); manifest=$scratch/installer-payload.sha256; }
+payload_manifest() { python3 "$here/lib/payload.py" --manifest > "$manifest"; }
 
 if "$dry_run"; then
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        scratch=$(mktemp -d)
+        new_scratch
         payload_manifest
-        plan=(plan --payload-manifest "$scratch/installer-payload.sha256")
+        plan=(plan --payload-manifest "$manifest")
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
@@ -159,7 +160,7 @@ if ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
 
-scratch=$(mktemp -d)
+new_scratch
 
 replace_file() {
     install -m "$3" -- "$1" "$2.tmp"
@@ -188,8 +189,9 @@ install_payload_files() {
 # bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
-    if ! cmp -s -- "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256"; then
-        replace_file "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256" 0644
+    python3 "$here/lib/payload.py" --verify-installed "$manifest" "$app" <<< "$1" || return
+    if ! cmp -s -- "$manifest" "$app/lib/installer-payload.sha256"; then
+        replace_file "$manifest" "$app/lib/installer-payload.sha256" 0644
     fi
 }
 
@@ -489,7 +491,7 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+python3 "$runtime" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 [[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
@@ -566,7 +568,7 @@ if [[ ${source[2]} == local ]]; then
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
 install_payload_files "$rows"
-install_payload_manifest
+install_payload_manifest "$rows"
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
     ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
 fi

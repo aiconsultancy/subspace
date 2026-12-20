@@ -60,8 +60,15 @@ def includes_drop_ins(sudoers):
     return re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers) is not None
 
 
+def check_drop_ins():
+    info = SUDOERS_D.lstat() if SUDOERS_D.exists() else None
+    require(info is not None and stat.S_ISDIR(info.st_mode), f"The Chief Engineer needs the directory {SUDOERS_D}.")
+    require(info.st_uid == 0 and not info.st_mode & 0o022,
+            f"The Chief Engineer needs {SUDOERS_D} to be root-owned and not group- or world-writable.")
+
+
 def check_sudoers():
-    require(SUDOERS_D.is_dir() and not SUDOERS_D.is_symlink(), f"The Chief Engineer needs the directory {SUDOERS_D}.")
+    check_drop_ins()
     sudoers = SUDOERS.read_text() if SUDOERS.is_file() else ""
     require(includes_drop_ins(sudoers),
             f"The Chief Engineer needs {SUDOERS} to include {SUDOERS_D} (@includedir {SUDOERS_D}).")
@@ -92,16 +99,18 @@ def revoke_sudo():
     rule().unlink(missing_ok=True)
 
 
-def keep_sudo():
+def keep_sudo(installed_exactly):
     """Keep an unchanged drop-in without granting or repairing sudo during a re-render."""
     path = rule()
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
+    if not (path.exists() or path.is_symlink()):
         return
-    if not (stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0
-            and stat.S_IMODE(info.st_mode) == 0o440 and path.read_bytes() == SUDO_RULE.encode()):
-        revoke_sudo()
+    exact = False
+    try:
+        check_drop_ins()
+        exact = installed_exactly(path, SUDO_RULE, 0o440, 0)
+    finally:
+        if not exact:
+            revoke_sudo()
 
 
 def grant_sudo(write):
@@ -112,6 +121,7 @@ def grant_sudo(write):
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
 
+    check_drop_ins()
     write(rule(), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
 
 

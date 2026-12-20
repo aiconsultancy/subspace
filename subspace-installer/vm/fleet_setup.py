@@ -4433,6 +4433,11 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
+    if fleet["engineer"]:
+        try:
+            runtime.check_engineer_or_revoke()
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"

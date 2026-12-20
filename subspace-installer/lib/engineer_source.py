@@ -2,7 +2,7 @@
 
 The installer checks the bootstrap against the payload it is about to install before it changes anything; the Chief
 Engineer checks it against the installed payload before a reapply. Both pass run, which runs a command as root and
-takes engineer.command's keywords: the installer runs as root itself, the Engineer through sudo. Standard library only.
+takes the keywords of run() below: the installer runs as root itself, the Engineer through sudo. Standard library only.
 """
 
 from pathlib import Path
@@ -16,7 +16,7 @@ MISMATCH = "installer checkout does not match the installed payload"
 
 
 def run(*args, timeout=8, capture=False, input=None):
-    """Run a command directly, as engineer.command does through sudo; launch failures are exit status 125."""
+    """Run a command directly; launch failures and timeouts are exit status 125."""
     try:
         return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
                               stdin=subprocess.DEVNULL if input is None else None,

@@ -4364,7 +4364,7 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
 
-    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None):
+    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None, pwnam=None):
         """Rerun an installed hosted fleet (saved answers, a toolchain record and its enrolment token) up to the
         installer, with this run's options."""
         ref = "a" * 40
@@ -4383,7 +4383,8 @@ class HostedApiSetupTests(unittest.TestCase):
             if run is not None:
                 return run(*command, **kwargs)
 
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
+        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=pwnam), \
+                patch.object(fleet_setup.os, "geteuid", return_value=0), \
                 patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "configure_decision_outcome_dms"), \
                 patch.object(fleet_setup, "stargate_files", return_value={runtime.SUBSPACE_AGENTS_FILE}), \
@@ -4405,6 +4406,44 @@ class HostedApiSetupTests(unittest.TestCase):
                 self.assertRaises((fleet_setup.SetupError, setup_inputs.Refused)) as stopped:
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
+
+    def test_real_guided_setup_revokes_before_preflight_but_an_explicit_plan_does_not(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        state = self.root / "state"
+        (state / "identity").mkdir(parents=True)
+        (state / "identity/ss-fleet-engineer").write_text("990\n")
+        drop_ins = self.root / "sudoers.d"
+        drop_ins.mkdir()
+        rule = drop_ins / "ss-fleet-engineer"
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        calls = []
+
+        def installer(path, *, dry_run, bootstrap_preview, **_):
+            calls.append(dry_run)
+            self.assertTrue(json.loads(path.read_text())["engineer"]["enabled"])
+            self.assertEqual(bootstrap_preview, fleet_setup.PAYLOAD)
+            try:
+                runtime.check_engineer_identity()  # The real installer's plan calls the same read-only guard.
+            except runtime.Invalid as error:
+                raise fleet_setup.SetupError(str(error)) from None
+
+        def user(_name):
+            return SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
+
+        with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", drop_ins):
+            error, _ = self.hosted_rerun("--dry-run", installer=installer, pwnam=user)
+            self.assertIn("outside this fleet", error)
+            self.assertEqual(calls, [True])
+            self.assertEqual(rule.read_text(), runtime.engineer_install.SUDO_RULE)
+            error, order = self.hosted_rerun(installer=installer, pwnam=user)
+            self.assertIn("outside this fleet", error)
+            self.assertFalse(rule.exists())
+            self.assertEqual(calls, [True])
+            self.assertEqual(order, [], "the real run stops before the read-only preflight")
 
     def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the

@@ -1107,6 +1107,9 @@ esac
         # Without the drop-in there is nothing to report.
         result = self.audit("", choice="", sudoers={"90-cloud-init-users": "ubuntu ALL=(ALL) NOPASSWD: ALL\n"})
         self.assertNotIn("passwordless sudo", result.stdout)
+        result = self.audit("", choice="", engineer=True, sudo_applies=False)
+        self.assertRegex(result.stdout, r"FAIL  The Chief Engineer sudo rule is missing: \S+/ss-fleet-engineer\.")
+        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password.", result.stdout)
         # A changed rule, even by a trailing byte, fails, as does one sudo does not apply.
         for text in ("ss-ouzel ALL=(ALL) NOPASSWD: ALL\n", rule + "\n", rule.rstrip("\n")):
             with self.subTest(text=text):
@@ -1123,12 +1126,12 @@ esac
         self.assertIn("FAIL  The Chief Engineer systemd service file is missing.", result.stdout)
         # A rule left behind after the Engineer is turned off or uninstalled fails; an interrupted write warns.
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule, ".ss-fleet-engineer.x1y2": rule})
-        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off\.")
+        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off or uninstalled\.")
         self.assertRegex(result.stdout, r"WARN  \S+/\.ss-fleet-engineer\.x1y2 is left over")
         self.assertEqual(result.returncode, 1)
         # A stale unit list must not mask a disabled Engineer in the fleet definition.
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_enabled=False)
-        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off\.")
+        self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off or uninstalled\.")
 
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -1166,7 +1169,7 @@ esac
                                  'python3() { [[ $2 == prepare ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
-                                 f'scratch="{folder}" app=fixture state=fixture', fragment))
+                                 f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))
             result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
             self.assertEqual(result.returncode, 71, result.stderr)
             self.assertIn("fixture install failure", result.stderr)

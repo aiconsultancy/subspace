@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import time
 
@@ -20,7 +19,7 @@ from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDEN
                             RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
-from engineer_source import repair_source_problem
+from engineer_source import repair_source_problem, run as run_command
 from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
@@ -47,16 +46,6 @@ SETTLE_SECONDS = 10
 HELD_LIMIT = 30 * 60
 
 
-def command(*args, timeout=8, capture=False, input=None):
-    try:
-        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
-                              stdin=subprocess.DEVNULL if input is None else None,
-                              stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
-    except (OSError, subprocess.TimeoutExpired):
-        return subprocess.CompletedProcess(args, 125, "")
-
-
 def flags(output):
     return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
@@ -76,7 +65,7 @@ class EngineerConfig:
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
 
-    def __init__(self, config, run=command, irc_probe=irc_reachable, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, config, run=run_command, irc_probe=irc_reachable, clock=time.monotonic, sleep=time.sleep):
         self.config = config
         self.run = run
         self.irc_probe = irc_probe

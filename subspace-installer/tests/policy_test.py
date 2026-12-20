@@ -4318,8 +4318,9 @@ class PayloadInstallTests(unittest.TestCase):
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
                        f'{functions}rows=$(python3 "$here/lib/payload.py")\n'
-                       'python3 "$here/lib/payload.py" --manifest > "$scratch/installer-payload.sha256"\n'
-                       'install_payload_files "$rows"\ninstall_payload_manifest\n')
+                       'manifest=$scratch/installer-payload.sha256\n'
+                       'python3 "$here/lib/payload.py" --manifest > "$manifest"\n'
+                       'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
             manifest = app / "lib/installer-payload.sha256"
 
             def install():
@@ -4356,6 +4357,16 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertNotIn(f"# absent ../{skill}", manifest.read_text())
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
+            before = manifest.read_bytes()
+            with (here / "lib/releases.tsv").open("a") as stream:
+                stream.write("# distinguish the candidate from the published manifest\n")
+            raced = program.replace('install_payload_files "$rows"',
+                                    'printf "# changed after manifest generation\\n" >> "$here/lib/web.py"\n'
+                                    'install_payload_files "$rows"')
+            result = subprocess.run(["bash", "-c", raced], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Installed payload differs from the candidate manifest: lib/web.py", result.stderr)
+            self.assertEqual(manifest.read_bytes(), before, "a failed comparison never publishes the candidate")
 
     def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

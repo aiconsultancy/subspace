@@ -254,6 +254,14 @@ class SudoTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.drop_ins = self.root / "sudoers.d"
         self.drop_ins.mkdir()
+        self.drop_ins_uid = 0
+        lstat = Path.lstat
+
+        def drop_ins_owner(path):
+            info = lstat(path)
+            return (SimpleNamespace(st_mode=info.st_mode, st_uid=self.drop_ins_uid) if path == self.drop_ins else info)
+
+        self.enterContext(patch.object(Path, "lstat", drop_ins_owner))
         (self.root / "sudoers").write_text(f"Defaults env_reset\n@includedir {self.drop_ins}\n")
         for name, value in (("SUDOERS", self.root / "sudoers"), ("SUDOERS_D", self.drop_ins),
                             ("SUDO", (sys.executable,)), ("VISUDO", engineer_install.VISUDO if HAS_VISUDO else sys.executable)):
@@ -339,7 +347,7 @@ class SudoTests(unittest.TestCase):
         order = []
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda: order.append("identity") or True), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
-             patch.object(runtime, "bootstrap_problem", side_effect=lambda *_: order.append("bootstrap")), \
+             patch.object(runtime, "require_bootstrap", side_effect=lambda *_: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
              patch.object(engineer_install, "verify_sudo", side_effect=lambda: order.append("verify")):
@@ -379,6 +387,22 @@ class SudoTests(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "does not match"):
                 runtime.render(enabled(), {})
             grant.assert_not_called()
+
+    def test_uncontrolled_drop_in_directory_cannot_publish_or_keep_a_rule(self):
+        for owner, mode in ((1000, 0o755), (0, 0o775), (0, 0o757)):
+            with self.subTest(owner=owner, mode=oct(mode)):
+                self.drop_ins_uid = owner
+                self.drop_ins.chmod(mode)
+                self.rule.write_text(RULE)
+                for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write)):
+                    with self.assertRaisesRegex(Invalid, "root-owned and not group- or world-writable"):
+                        step()
+                with self.assertRaisesRegex(Invalid, "root-owned and not group- or world-writable"):
+                    engineer_install.keep_sudo(runtime.installed_exactly)
+                self.assertFalse(self.rule.exists())
+                self.rule.write_text(RULE)
+                engineer_install.revoke_sudo()
+                self.assertFalse(self.rule.exists())
 
     def test_grant_replaces_non_exact_rule_bytes_but_leaves_the_exact_rule_alone(self):
         info = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFREG | 0o440)
@@ -465,7 +489,7 @@ class SudoTests(unittest.TestCase):
 class PrepareTests(unittest.TestCase):
     def setUp(self):
         # A matching bootstrap; test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes checks one.
-        bootstrap = patch.object(runtime, "bootstrap_problem", return_value=None)
+        bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
 
@@ -487,9 +511,11 @@ class PrepareTests(unittest.TestCase):
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             manifest = work / "stage/installer-payload.sha256"
             manifest.write_text(candidate_manifest())
-            prepare = ["prepare", *inputs, str(work / "stage"), str(work / "secrets"), "false"]
+            prepare = ["prepare", "--payload-manifest", str(manifest), *inputs, str(work / "stage"), str(work / "secrets"), "false"]
             plan = ["plan", "--payload-manifest", str(manifest), *inputs, str(work / "secrets"), "false", "no-systemd"]
-            preview = [*plan[:3], "--bootstrap-preview", str(copy_payload(work / "preview")), *plan[3:]]
+            preview_tree = copy_payload(work / "root/subspace-setup-dry-run/bootstrap")
+            preview = ["plan", "--bootstrap-preview", str(preview_tree), *inputs, "--payload-manifest", str(manifest),
+                       str(work / "secrets"), "false", "no-systemd"]
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \

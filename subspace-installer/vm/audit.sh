@@ -432,16 +432,19 @@ sudoers_owner=${AUDIT_SUDOERS_OWNER:-root:root}
 engineer_sudoers=$sudoers_d/ss-fleet-engineer
 engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
 engineer_includedir="^[@#]includedir[[:blank:]]+$(printf '%s' "$sudoers_d" | sed 's/[][\.^$*+?(){}|]/\\&/g')/?[[:blank:]]*\$"
-if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
-    if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
-        fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Remove it or re-run the installer."
-    elif unit_file=$(systemctl show --property=FragmentPath --value subspace-fleet-engineer.service) &&
-            [[ -f $unit_file ]]; then
-        pass 'The Chief Engineer has an installed systemd service file.'
+engineer_installed=false
+if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
+    if unit_file=$(systemctl show --property=FragmentPath --value subspace-fleet-engineer.service) && [[ -f $unit_file ]]; then
+        engineer_installed=true
     else
         fail 'The Chief Engineer systemd service file is missing.'
     fi
-    if [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != "$sudoers_owner 440" ]] ||
+fi
+if "$engineer_installed"; then
+    pass 'The Chief Engineer has an installed systemd service file.'
+    if [[ ! -e $engineer_sudoers && ! -L $engineer_sudoers ]]; then
+        fail "The Chief Engineer sudo rule is missing: $engineer_sudoers."
+    elif [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != "$sudoers_owner 440" ]] ||
             ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then
         fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
     elif ! grep -Eq "$engineer_includedir" "$sudoers"; then
@@ -454,6 +457,8 @@ if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     else
         fail 'ss-fleet-engineer cannot run sudo -n /bin/true without a password. A later sudoers rule may override its drop-in.'
     fi
+elif [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
+    fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off or uninstalled. Remove it or re-run the installer."
 fi
 for leftover in "$sudoers_d"/.ss-fleet-engineer.*; do
     [[ -e $leftover ]] && warn "$leftover is left over from an interrupted install. Remove it."

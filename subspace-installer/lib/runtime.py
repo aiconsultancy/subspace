@@ -2,7 +2,7 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
-from contextlib import contextmanager
+import argparse
 from contextvars import ContextVar
 import difflib
 import fcntl
@@ -2186,16 +2186,19 @@ def mark_install_pending():
         (STATE / "pending").touch()
 
 
-def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
-    """Atomically install a root-owned file, unchanged if it already matches. The temporary file has a dotted name,
-    which include directories such as sudoers.d skip; check, if given, vets it before it replaces path."""
-    gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
+def installed_exactly(path, content, mode, gid):
     try:
         info = path.lstat()
     except FileNotFoundError:
-        info = None
-    if (info and stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == gid
-            and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode()):
+        return False
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == gid
+            and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode())
+
+
+def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
+    """Atomically install a root-owned file. A dotted temporary name is ignored by sudoers.d until publication."""
+    gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
+    if installed_exactly(path, content, mode, gid):
         return
     if pending:
         mark_install_pending()
@@ -5284,39 +5287,40 @@ def bootstrap_readable(bootstrap):
             raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
 
 
-def bootstrap_problem(bootstrap, manifest):
+def require_bootstrap(bootstrap, manifest):
+    require(manifest is not None, "Run install.sh to check the candidate installer payload.")
     problem = engineer_source.repair_source_problem(bootstrap, manifest, engineer_source.run, detail=True)
-    return problem and (f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching "
-                        f"root-owned bootstrap copy at {bootstrap}.")
+    if problem:
+        raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
+                      f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload. "
+                      "Dispatch omits the optional agent skill.")
 
 
-@contextmanager
-def engineer_sudo(cfg, install):
-    """The Chief Engineer's sudo across one render. Off, its rule is removed first. On, its account is checked
-    first, a re-render keeps only an unchanged rule, and an install checks sudo before anything is written and
-    grants the rule only after the render, once the account exists. A grant survives a later install failure, as
-    the Engineer needs it to repair that install, and so does a failed check of the published policy."""
+def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
-        yield
+    else:
+        check_engineer_or_revoke()
+        if install:
+            engineer_install.check_sudo()
+        else:
+            engineer_install.keep_sudo(installed_exactly)
+
+
+def after_engineer_render(cfg, install):
+    if not (cfg["engineer"] and install):
         return
-    check_engineer_or_revoke()
-    if not install:
-        engineer_install.keep_sudo()
-        yield
-        return
-    engineer_install.check_sudo()
-    yield
     require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
-    problem = bootstrap_problem(engineer_model.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256")
-    require(not problem, problem)
+    require_bootstrap(engineer_model.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256")
+    # Keep a published grant even if a later step fails, so the Engineer can repair that install.
     engineer_install.grant_sudo(write)
     engineer_install.verify_sudo()
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    with engineer_sudo(cfg, install):
-        render_fleet(cfg, extra, prune, install=install)
+    before_engineer_render(cfg, install)
+    render_fleet(cfg, extra, prune, install=install)
+    after_engineer_render(cfg, install)
 
 
 def render_fleet(cfg, extra, prune, *, install):
@@ -5848,10 +5852,13 @@ def compose(args):
 def main(args):
     verb, *tail = args
     manifest, bootstrap = None, engineer_model.BOOTSTRAP_CHECKOUT
-    if verb == "plan" and tail[:1] == ["--payload-manifest"]:
-        manifest, tail = Path(tail[1]), tail[2:]
-    if verb == "plan" and tail[:1] == ["--bootstrap-preview"]:
-        bootstrap, tail = Path(tail[1]), tail[2:]
+    if verb in {"plan", "prepare"}:
+        parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", add_help=False, allow_abbrev=False)
+        parser.add_argument("--payload-manifest", type=Path)
+        if verb == "plan":
+            parser.add_argument("--bootstrap-preview", type=Path, default=bootstrap)
+        options, tail = parser.parse_known_args(tail)
+        manifest, bootstrap = options.payload_manifest, getattr(options, "bootstrap_preview", bootstrap)
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
@@ -5878,14 +5885,11 @@ def main(args):
             except engineer_install.Deferred as deferred:
                 print(f"The real run checks the bootstrap: {deferred}")
             else:
-                require(manifest is not None, "Run install.sh to check the candidate installer payload.")
-                problem = bootstrap_problem(bootstrap, manifest)
-                require(not problem, problem)
+                require_bootstrap(bootstrap, manifest)
         if verb == "prepare" and cfg["engineer"]:
             check_engineer_or_revoke()
             engineer_install.preflight()
-            problem = bootstrap_problem(bootstrap, Path(tail[2]) / "installer-payload.sha256")
-            require(not problem, problem)
+            require_bootstrap(bootstrap, manifest)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

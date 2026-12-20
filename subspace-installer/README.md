@@ -3783,6 +3783,11 @@ sudo ./install.sh uninstall
 Dispatch streams the installer and private config to a temporary remote
 directory over SSH, cleans it up on exit and returns failure if any host
 fails. Each run has a new private log directory, with one log per host.
+It ships only required files from `subspace-installer/`, not the optional
+API skill from the sibling `agent-skills/` tree. On Engineer-enabled fleets,
+the bootstrap must have the same optional files as the incoming payload.
+If the bootstrap includes the skill, use guided setup to upgrade with the
+full payload rather than dispatching a required-files-only install.
 Re-running with identical inputs leaves binaries, units, workspaces and
 pinned captain sessions in place. An external config without a companion
 secrets JSON can reuse the installed JSON on upgrade. Pass an updated secrets
