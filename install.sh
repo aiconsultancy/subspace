@@ -528,28 +528,58 @@ remote_connect() {
 
 # Payload --------------------------------------------------------------------
 
+payload_source() {
+    local LC_ALL=C
+    local commit=$1 commit_json=null origin repo=null dirty=null changes
+    shift
+    if [ -n "$commit" ]; then
+        commit_json=$(json_string "$commit")
+        # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
+        IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
+        # Only visible ASCII after the host: a non-ASCII origin is recorded as unknown, as install.ps1 does.
+        local https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
+        if [[ $origin != *[[:cntrl:]]* && ${origin%%[?#]*} =~ $https ]]; then
+            repo=$(json_string "https://${BASH_REMATCH[2]}")
+        fi
+        if changes=$(git --no-optional-locks status --porcelain --untracked-files=normal -- "$@" 2>/dev/null); then
+            if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
+        fi
+    fi
+    printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit_json" "$dirty"
+}
+
 send_payload() {
     # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
-    local payload_dir=${1:-$payload_dir}
-    say "Copying the installer to $payload_dir on the VM."
+    local destination=${1:-$payload_dir}
+    local -a paths=(subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills)
+    say "Copying the installer to $destination on the VM."
     local -a tar_opts=()
     if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
     if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
     (
+        local checkout=false commit='' source_b64
         cd "$root"
-        if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            git ls-files -z --cached --others --exclude-standard -- \
-                subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills |
-                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
-        else
-            COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
-                --exclude subspace-web/dist \
-                -czf - subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills
+        # A release archive can sit inside somebody else's checkout.
+        if [ -e .git ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
+            checkout=true
+            commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || commit=
         fi
-    ) | vm sudo -n sh -c "'rm -rf $payload_dir.new && mkdir -p $payload_dir.new && \
-tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $payload_dir.new && \
-chown -R root:root $payload_dir.new && chmod -R go-w $payload_dir.new && \
-rm -rf $payload_dir && mv $payload_dir.new $payload_dir'"
+        # Base64 keeps the JSON a single shell-safe word across SSH and sh -c: its alphabet needs no quoting.
+        source_b64=$(payload_source "$commit" "${paths[@]}" | base64 | tr -d '\n')
+        {
+            if "$checkout"; then
+                git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
+                    COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
+            else
+                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
+                    --exclude subspace-web/dist -czf - "${paths[@]}"
+            fi
+        } | vm sudo -n sh -c "'rm -rf $destination.new && mkdir -p $destination.new && \
+tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $destination.new && \
+printf %s $source_b64 | base64 -d > $destination.new/source.json && chmod 644 $destination.new/source.json && \
+chown -R root:root $destination.new && chmod -R go-w $destination.new && \
+rm -rf $destination && mv $destination.new $destination'"
+    )
 }
 
 on_target() {
