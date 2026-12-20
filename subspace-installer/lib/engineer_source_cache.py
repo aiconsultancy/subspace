@@ -12,7 +12,6 @@ Git's thresholds call for it, in the foreground under the lock, after its fetche
 from collections.abc import Callable
 from contextlib import contextmanager
 from enum import Enum
-from functools import cached_property
 import fcntl
 import hashlib
 import os
@@ -45,7 +44,7 @@ class Store(Enum):
     has the one store of its own."""
     ANCESTRY = ""
     RELEASE = "release-"
-    INTEGRATION = "integration"
+    INTEGRATION = "integration-"
     DEPLOYMENT = "deployment"
 
 
@@ -206,10 +205,7 @@ class SourceCache:
         """Where repo's store of that kind lives."""
         if store is Store.DEPLOYMENT:
             return self.root.parent / "deployment.git"
-        key = hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]
-        if store is Store.INTEGRATION:
-            return self.integration_root / f"{key}.git"
-        return self.root / f"{store.value}{key}.git"
+        return self.root / f"{store.value}{hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]}.git"
 
     @contextmanager
     def work_store(self, repo, *, pins=()):
@@ -239,15 +235,6 @@ class SourceCache:
                 raise FetchError("the work store history is shallow or its completeness is unknown")
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
-
-    @cached_property
-    def integration_root(self):
-        """The integration mirrors' directory beside this cache, made and checked private once."""
-        root = self.root.parent / "integration"
-        root.mkdir(mode=0o700, exist_ok=True)
-        if untrusted_path(root, trusted_uids()) or stat.S_IMODE(root.stat().st_mode) != 0o700:
-            raise FetchError("the integration cache directory is not private")
-        return root
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):

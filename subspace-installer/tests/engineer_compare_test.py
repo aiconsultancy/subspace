@@ -53,7 +53,7 @@ class CompareTests(unittest.TestCase):
         backport = self.commit(self.upstream, "Upstream change", {"backport.txt": "Same change"})
         candidate = self.commit(self.upstream, "Next release", {"src/area/api/v1/server.ts": "Contract"})
         with self.cache.work_store(self.upstream.as_uri(), pins=[(fork.as_uri(), equivalent)]) as store:
-            self.assertEqual(store.path.parent, self.root / "integration")
+            self.assertEqual(store.path.name[:len("integration-")], "integration-")
             self.assertEqual(store.objects("rev-parse", "--is-shallow-repository").stdout.strip(), "false")
             self.assertEqual(store.objects("show", f"{mid}:new config").stdout, "A\nB\n")
             result = compare(store.objects, base, candidate, fork=equivalent,
