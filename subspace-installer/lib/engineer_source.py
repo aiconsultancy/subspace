@@ -23,6 +23,8 @@ class SourceProblem(str):
         problem = super().__new__(cls, message)
         problem.source = source
         return problem
+
+
 INSTALLED_PAYLOAD = "installed payload"
 
 

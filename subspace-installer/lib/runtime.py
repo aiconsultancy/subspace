@@ -5343,8 +5343,7 @@ def require_bootstrap(bootstrap, manifest, *, installed=False):
     label = engineer_source.INSTALLED_PAYLOAD if installed else "incoming installer payload"
     problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True, label=label)
     if problem:
-        skill = (problem.source or "").startswith("../agent-skills/")
-        hint = " Dispatch omits the optional agent skill." if skill else ""
+        hint = " Dispatch omits the optional agent skill." if problem.source == roles.API_SKILL_SOURCE else ""
         raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
                       f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload.{hint}")
 

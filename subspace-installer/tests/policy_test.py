@@ -4339,7 +4339,7 @@ class PayloadInstallTests(unittest.TestCase):
         service, daily, timer = units = list(files)
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
-here=$3 python=$4
+here=$3 python=$4 installer_lib=$3/lib
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
     case $2 in
@@ -4699,7 +4699,7 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
         start = script.index("\n# Refuse an incomplete payload before prepare or any fleet write.\n")
         stop = script.index('install_file "$scratch/fleet.json" "$etc/fleet.json" 0600\n', start)
         fragment = script[start:script.index("\n", stop) + 1]
-        self.assertIn('python3 "$staged/lib/runtime.py" "${plan[@]}"', script, "the dry run's plan too")
+        self.assertIn('python3 "$installer_lib/runtime.py" "${plan[@]}"', script, "the dry run's plan too")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             here, app, etc, state, scratch = (root / name for name in ("here", "app", "etc", "state", "scratch"))
@@ -4718,6 +4718,7 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
             # the snapshot, as a racing update would add it.
             program = functions + r'''
 here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false
+installer_lib=$here/lib
 die() { printf '%s\n' "$*" >&2; exit 1; }
 ensure_packages() { :; }
 prepare_engineer_sudo() { :; }
@@ -4725,7 +4726,7 @@ revoke_engineer_sudo() { :; }
 load_engineer_units() { :; }
 validate_unit_names() { :; }
 python3() {
-    if [[ $1 == "$staged/lib/runtime.py" && $2 == prepare ]]; then
+    if [[ $1 == "$installer_lib/runtime.py" && $2 == prepare ]]; then
         printf 'prepare from %s\n' "$1"
         command python3 -B -c 'import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -4750,6 +4751,73 @@ except runtime.Invalid as error:
             self.assertTrue(skill.is_file(), "though the checkout gained one after the snapshot")
             self.assertEqual((etc / "fleet.json").read_text(), '{"installed": true}\n', "the installed config stays")
             self.assertEqual(installed_skill.read_text(), "Installed API skill\n", "and so does the installed skill")
+
+    def test_the_payload_plan_refuses_one_installed_path_twice_and_stages_each_source_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base, tree = Path(folder) / "subspace-installer", Path(folder) / "stage/subspace-installer"
+            copy_installer_payload(base)
+            listing = base / "lib/payload.list"
+            original = listing.read_text()
+            listing.write_text(original + "lib/web.py lib/./runtime.py 0644\n")
+            with self.assertRaisesRegex(ValueError, "installs more than one entry at lib/runtime.py"):
+                payload.snapshot(base, tree=tree)
+            self.assertFalse(tree.parent.exists(), "refused before anything is staged")
+            listing.write_text(original + "lib/web.py lib/web-copy.py 0644\n")
+            with patch.object(Path, "write_bytes", autospec=True, side_effect=Path.write_bytes) as write:
+                rows, manifest = payload.snapshot(base, tree=tree)
+            staged = [call.args[0] for call in write.call_args_list]
+            self.assertEqual(staged.count(tree / "lib/web.py"), 1)
+            self.assertEqual(len(staged), len(set(staged)), "each distinct source once")
+            self.assertEqual(manifest.count("  lib/web.py\n"), 1)
+            self.assertEqual([row[1] for row in rows if row[0] == "lib/web.py"], ["lib/web.py", "lib/web-copy.py"])
+
+    def test_after_the_snapshot_every_helper_runs_from_the_staged_payload(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
+                            for name in ("payload_snapshot", "replace_file", "file_metadata", "load_engineer_units",
+                                         "prepare_engineer_sudo", "install_payload_manifest"))
+        self.assertIn('\n    prepare_engineer_sudo "$installer_lib"\n', script)
+        self.assertIn('\n    prepare_engineer_sudo "$here/lib"  #', script, "guided setup's action takes no snapshot")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            here, app, scratch = (root / name for name in ("here", "app", "scratch"))
+            for directory in (app / "lib", scratch):
+                directory.mkdir(parents=True)
+            copy_installer_payload(here)
+            # The checkout changes after the snapshot: another Engineer unit inventory, and helpers that must not run.
+            program = functions + r'''
+here=$1 app=$2 scratch=$3 calls=$3/../calls
+installer_lib=$here/lib
+die() { printf '%s\n' "$*" >&2; exit 1; }
+apt_get() { :; }
+python3() {
+    printf '%s %s\n' "$1" "$2" >> "$calls"
+    case $2 in
+        --snapshot|units) command python3 -B "$@" ;;
+    esac
+}
+payload_snapshot
+printf 'UNITS = (*UNITS, "subspace-fleet-raced.service")\n' >> "$here/lib/engineer_model.py"
+for helper in engineer_install payload; do
+    printf 'raise SystemExit("the checkout helper ran")\n' | cat - "$here/lib/$helper.py" > "$here/lib/$helper.new"
+    mv -- "$here/lib/$helper.new" "$here/lib/$helper.py"
+done
+load_engineer_units
+printf 'unit %s\n' "${engineer_unit_names[@]}"
+prepare_engineer_sudo "$installer_lib"
+install_payload_manifest
+'''
+            result = subprocess.run(["bash", "-euc", program, "staged-helpers", here, app, scratch],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            units = [line.split()[1] for line in result.stdout.splitlines() if line.startswith("unit ")]
+            self.assertEqual(units, list(runtime.engineer_install.UNITS), "activation uses the staged inventory")
+            staged = scratch / "payload/subspace-installer/lib"
+            calls = [line.split() for line in (root / "calls").read_text().splitlines()]
+            self.assertEqual(calls, [[f"{here}/lib/payload.py", "--snapshot"],
+                                     [f"{staged}/engineer_install.py", "units"],
+                                     [f"{staged}/engineer_install.py", "check-sudo"],
+                                     [f"{staged}/payload.py", "--verify-installed"]])
 
     def test_the_reload_obligation_is_written_before_enable_and_survives_an_interruption(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4908,14 +4976,14 @@ install_releases
         dry = script.index("\n        payload_snapshot\n")
         real = script.index("\npayload_snapshot\n")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
-        self.assertLess(dry, script.index('python3 "$staged/lib/runtime.py" "${plan[@]}"'))
+        self.assertLess(dry, script.index('python3 "$installer_lib/runtime.py" "${plan[@]}"'))
         # Both runs check the destination in one place, right after the snapshot.
-        check = 'python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
+        check = 'python3 "$installer_lib/payload.py" --check-destination "$scratch" "$app"\n'
         self.assertEqual(script.count(check), 2)
         self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check}", dry))
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
-        for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$staged/lib/runtime.py" prepare',
+        for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$installer_lib/runtime.py" prepare',
                       '\n    revoke_engineer_sudo\nfi\nload_engineer_units\n', '\ninstall_payload_files\n'):
             self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
@@ -5006,15 +5074,16 @@ python3() { "$installed" && [[ $2 == allow-no-systemd && $3 == "$config" ]] && e
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         block = re.search(r"(?ms)^prepare_engineer_sudo\(\) \{\n.*?^}\n", script).group(0)
         lock = script.index(f'\nif ! "$dry_run"; then acquire_install_lock {installer_io.INSTALL_LOCK}; fi\n')
-        self.assertLess(lock, script.index("\n    prepare_engineer_sudo\n    exit\n"))
-        self.assertLess(script.index("\n    prepare_engineer_sudo\nelse\n"), script.index('install_file "$scratch/fleet.json"'))
+        self.assertLess(lock, script.index('\n    prepare_engineer_sudo "$here/lib"'))
+        self.assertLess(script.index('\n    prepare_engineer_sudo "$installer_lib"\nelse\n'),
+                        script.index('install_file "$scratch/fleet.json"'))
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             sudo, visudo = (scratch / name for name in ("sudo", "visudo"))
             program = ('here=$scratch\napt_get() { printf "%s|" "$@"; echo; }\n'
                        'python3() { printf "%s\\n" "${@: -1}"; return "$check_rc"; }\n'
                        + block.replace('/usr/bin/sudo', '"$scratch/sudo"').replace('/usr/sbin/visudo', '"$scratch/visudo"')
-                       + 'prepare_engineer_sudo\nprintf "publish fleet inputs\\n"\n')
+                       + 'prepare_engineer_sudo "$scratch"\nprintf "publish fleet inputs\\n"\n')
             apt = "update|-qq|\n-o|Dpkg::Options::=--force-confold|install|--reinstall|-y|--no-install-recommends|sudo|\n"
             for sudo_present, visudo_present in ((True, True), (False, True), (True, False), (False, False)):
                 with self.subTest(sudo=sudo_present, visudo=visudo_present):

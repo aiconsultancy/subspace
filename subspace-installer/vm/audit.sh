@@ -450,11 +450,10 @@ if "$engineer_installed"; then
     else
         fail "${rule_result#subspace-fleet: }"
     fi
-    # Match engineer_install.py's effective-access probe timeout, separate from identity and rule inspection.
-    if setsid -w timeout --signal=KILL 30s runuser -u ss-fleet-engineer -- sudo -n /bin/true </dev/null >/dev/null 2>&1; then
-        pass 'ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).'
+    if probe_result=$(python3 -B "$here/../lib/engineer_install.py" probe 2>&1); then
+        pass "$probe_result"
     else
-        fail 'ss-fleet-engineer cannot run sudo -n /bin/true without a password. A later sudoers rule may override its drop-in.'
+        fail "${probe_result#subspace-fleet: }"
     fi
 elif [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off or uninstalled. Remove it or re-run the installer."

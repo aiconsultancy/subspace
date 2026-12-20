@@ -1073,6 +1073,13 @@ engineer.pwd.getpwall = lambda: [account]
 engineer.grp.getgrnam = lambda name: group
 engineer.grp.getgrall = lambda: [group]
 engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[3]) / engineer.USER)}} if {sudo_includes!r} else set()
+if sys.argv[1:] == ["probe"]:
+    def probe(*command, timeout):
+        assert command == ("/usr/bin/setsid", "-w", "/usr/bin/timeout", "--signal=KILL",
+                           f"{{engineer.PROBE_TIMEOUT}}s", engineer.RUNUSER, "-u", engineer.USER, "--",
+                           *engineer.SUDO, engineer.PROBE), command
+        return SimpleNamespace(returncode=0 if os.environ["AUDIT_SUDO"] == "yes" else 1)
+    engineer.run = probe
 engineer.main(sys.argv[1:], state=state)
 """)
             for name, text in (sudoers or {}).items():
@@ -1118,7 +1125,9 @@ engineer.main(sys.argv[1:], state=state)
         audit = (VM / "audit.sh").read_text()
         directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
         self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
-        self.assertIn(f"setsid -w timeout --signal=KILL {runtime.engineer_install.PROBE_TIMEOUT}s runuser", audit)
+        # The audit runs the installer's own effective-access probe, as it runs identity and inspect.
+        self.assertIn('python3 -B "$here/../lib/engineer_install.py" probe', audit)
+        self.assertNotIn("setsid", audit)
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
         self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in the policy \S+ "
                                         r"includes\.")
@@ -1202,6 +1211,7 @@ engineer.main(sys.argv[1:], state=state)
                     path.write_text("fixture\n")
                 # With systemd, its jobs cannot be listed: retirement stops before any unit changes.
                 program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={VM.parent}",
+                                      f"installer_lib={VM.parent / 'lib'}",
                                       f"no_systemd={no_systemd}", "systemctl() { return 1; }",
                                       f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke,
                                       retire.replace("/etc/systemd/system", str(root / "systemd")),
@@ -1238,7 +1248,8 @@ engineer.main(sys.argv[1:], state=state)
                     rule.write_text(runtime.engineer_install.SUDO_RULE)
                     if content is not None:
                         guard.write_text(content)
-                    result = subprocess.run(["bash", "-euc", 'die() { echo "$*" >&2; exit 1; }; here=$1; action=install\n'
+                    result = subprocess.run(["bash", "-euc", 'die() { echo "$*" >&2; exit 1; }; here=$1; '
+                                             'installer_lib=$1/lib; action=install\n'
                                              + program + '\necho later >&2; exit 1', "guard-fixture", root],
                                             capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode, 1)
@@ -1254,7 +1265,7 @@ engineer.main(sys.argv[1:], state=state)
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        prepare = script.index('python3 "$staged/lib/runtime.py" prepare ')
+        prepare = script.index('python3 "$installer_lib/runtime.py" prepare ')
         later = script.index('install -d -m 0755 "$app"', prepare)
         fragment = script[prepare:script.index("\n", later)]
         with tempfile.TemporaryDirectory() as folder:
@@ -1265,7 +1276,8 @@ engineer.main(sys.argv[1:], state=state)
                                  'python3() { [[ $2 == prepare ]]; }',
                                  'load_engineer_units() { [[ ! -e $engineer_rule ]]; engineer_unit_names=(subspace-fleet-engineer.service); }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
-                                 'staged=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
+                                 'installer_lib=fixture config=fixture secrets=fixture app_secrets=',
+                                 'prune_secrets=false',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))
             result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
             self.assertEqual(result.returncode, 71, result.stderr)

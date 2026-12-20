@@ -55,15 +55,19 @@ def present_entries(entries, optional, base):
 
 
 def snapshot(base=PACKAGE, *, tree):
-    """(the payload plan, its manifest), staging into tree each present file's bytes exactly as they are hashed: read
-    once, staged, hashed. The installer runs, checks and publishes the staged tree alone."""
+    """(the payload plan, its manifest), staging into tree each distinct present source's bytes exactly as they are
+    hashed: read once, staged, hashed. The installer runs, checks and publishes the staged tree alone. Two entries
+    installed at the same normalised path are refused before anything is staged."""
     listing = (base / "lib/payload.list").read_bytes()
     entries = parse(listing.decode())
+    installed = [os.path.normpath(path) for _, path, _, _ in entries if path != "-"]
+    if repeated := sorted({path for path in installed if installed.count(path) > 1}):
+        raise ValueError(f"The installer payload installs more than one entry at {', '.join(repeated)}.")
     present = {source for source, _, _ in present_entries(entries, True, base)}
     if "lib/payload.list" not in present:
         raise ValueError("The installer payload list must list itself.")
     lines = [MANIFEST_HEADER + "\n"]
-    for source, *_ in entries:
+    for source in dict.fromkeys(source for source, *_ in entries):
         if source not in present:
             lines.append(f"{ABSENT_PREFIX}{source}\n")
             continue

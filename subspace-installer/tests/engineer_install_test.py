@@ -644,7 +644,7 @@ printf 'mutation\n' > "$3/mutated"
                                          "retire_unit_files", "load_engineer_units", "contains", "uninstall"))
         start = r'''
 etc=$1 state=$1 app=$1/app engineer_rule=$1/sudo-rule no_systemd=$2 action=uninstall dry_run=false sort_fails=$3
-here=$4 python=$5
+here=$4 python=$5 installer_lib=$4/lib
 die() { printf '%s\n' "$*" >&2; exit 1; }
 python3() {
     [[ ! -e $engineer_rule && -f $etc/engineer.json ]]
@@ -672,7 +672,8 @@ systemctl() {
 }
 '''
         active, retired = "subspace-fleet-example.service", "subspace-fleet-old.service"
-        for live, failure in ((False, None), (True, None), (False, "unreadable"), (False, "invalid"), (True, "reload")):
+        for live, failure in ((False, None), (True, None), (False, "unreadable"), (False, "invalid"), (True, "reload"),
+                              (True, "main")):
             with self.subTest(live=live, failure=failure), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 systemd = root / "unit-files"
@@ -684,8 +685,9 @@ systemctl() {
                                       ("sudo-rule", "fixture")):
                     (root / name).write_text(content)  # Deliberately omit the final newline in each list.
                 for unit in (active, retired):
-                    (systemd / unit).touch()
-                    (links / unit).symlink_to(systemd / unit)
+                    if failure != "main":  # main's uninstall removed them, then stopped before its daemon-reload.
+                        (systemd / unit).touch()
+                        (links / unit).symlink_to(systemd / unit)
                 body = (functions.replace("/etc/systemd/system", str(systemd))
                         .replace("/proc/1/comm", str(root / "pid1"))
                         .replace("/usr/local/bin/subspace-fleetctl", str(root / "fleetctl"))
@@ -706,7 +708,9 @@ systemctl() {
                     (root / "inventory-reads").unlink()
                     (root / "systemctl-calls").unlink()
                 final = subprocess.run(arguments, capture_output=True, text=True, timeout=5)
-                if failure == "reload":
+                if failure in ("reload", "main"):
+                    # A live uninstall reloads once, always, so a retry finishes the reload an interrupted one owed
+                    # with or without its marker (main's left none).
                     self.assertEqual(final.returncode, 0, final.stderr)
                     self.assertIn("daemon-reload", (root / "systemctl-calls").read_text().splitlines())
                     self.assertFalse((root / "pending-unit-reload").exists())

@@ -226,10 +226,15 @@ def verify_sudo():
         require_included(SUDOERS, rule())
     except Invalid as error:
         raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
-    require(run("/usr/bin/setsid", "-w", "/usr/bin/timeout", "--signal=KILL", f"{PROBE_TIMEOUT}s",
-                RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0,
-            f"{USER} cannot run sudo -n {PROBE} without a terminal: a later sudoers rule may require a password "
-            "or a terminal. Its rule stays. Fix the policy, then re-run the installer.")
+    require(probe_sudo(), f"{USER} cannot run sudo -n {PROBE} without a terminal: a later sudoers rule may require a "
+            "password or a terminal. Its rule stays. Fix the policy, then re-run the installer.")
+
+
+def probe_sudo():
+    """Whether the Engineer runs one harmless command through sudo without a password or a terminal, within
+    PROBE_TIMEOUT: the effective-access probe install.sh (verify_sudo) and vm/audit.sh (probe) share."""
+    return run("/usr/bin/setsid", "-w", "/usr/bin/timeout", "--signal=KILL", f"{PROBE_TIMEOUT}s",
+               RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0
 
 
 def unit_files(home, config, app):
@@ -251,7 +256,6 @@ def unit_files(home, config, app):
     }
 
 
-# Where the installer writes unit files.
 NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it, and a running Engineer would act on "
                       "the files --no-systemd stages: run without --no-systemd, or turn the Engineer off with a normal "
                       "run first.")
@@ -339,12 +343,16 @@ def main(argv, *, state=STATE):
                 print(deferred)
         elif argv == ["check-sudo"]:
             check_sudo()
+        elif argv == ["probe"]:
+            require(probe_sudo(), f"{USER} cannot run sudo -n {PROBE} without a password. A later sudoers rule may "
+                    "override its drop-in.")
+            print(f"{USER} runs a command through sudo without a password (sudo -n {PROBE}).")
         elif argv[:1] == ["inspect"] and len(argv) == 3:
             sudoers, drop_ins = map(Path, argv[1:])
             print(inspect_sudo(sudoers, drop_ins))
         else:
             raise Invalid("Use engineer_install.py guard, identity, units, allow-no-systemd [CONFIG], check-sudo, "
-                          "or inspect SUDOERS DROP_INS.")
+                          "probe, or inspect SUDOERS DROP_INS.")
     except (OSError, ValueError) as error:
         sys.exit(f"subspace-fleet: {error}")
 

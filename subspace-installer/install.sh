@@ -19,6 +19,9 @@ finish_install() {
 trap finish_install EXIT
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# The installer's Python helpers: the checkout's until payload_snapshot stages the payload, then the staged copy's, so
+# everything after the snapshot runs exactly what is validated and published.
+installer_lib=$here/lib
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
 state=/var/lib/subspace-fleet
@@ -204,6 +207,7 @@ payload_snapshot() {
     manifest=$scratch/installer-payload.sha256
     staged=$scratch/payload/subspace-installer
     python3 "$here/lib/payload.py" --snapshot "$scratch"
+    installer_lib=$staged/lib
 }
 
 if "$dry_run"; then
@@ -211,13 +215,13 @@ if "$dry_run"; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
         payload_snapshot
-        python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
+        python3 "$installer_lib/payload.py" --check-destination "$scratch" "$app"
         plan=(plan --payload-manifest "$manifest")
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
-        python3 "$staged/lib/runtime.py" "${plan[@]}"
+        python3 "$installer_lib/runtime.py" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
             printf 'Would skip systemd and container startup.\n'
@@ -272,7 +276,7 @@ install_payload_files() {
 # bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
-    python3 "$here/lib/payload.py" --verify-installed "$scratch" "$app" || return
+    python3 "$installer_lib/payload.py" --verify-installed "$scratch" "$app" || return
     if ! file_metadata "$app/lib/installer-payload.sha256" 0644 ||
         ! cmp -s -- "$manifest" "$app/lib/installer-payload.sha256"; then
         replace_file "$manifest" "$app/lib/installer-payload.sha256" 0644
@@ -290,7 +294,7 @@ revoke_engineer_sudo() {
 }
 
 if [[ $action != uninstall && ( -e $engineer_rule || -L $engineer_rule ) ]]; then
-    if ! python3 "$here/lib/engineer_install.py" guard; then
+    if ! python3 "$installer_lib/engineer_install.py" guard; then
         revoke_engineer_sudo
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
     fi
@@ -428,7 +432,7 @@ retire_unit_files() {
 # The same inventory the incoming payload renders, including when the candidate turns the Engineer off.
 load_engineer_units() {
     local listing
-    listing=$(python3 "$here/lib/engineer_install.py" units) || return
+    listing=$(python3 "$installer_lib/engineer_install.py" units) || return
     [[ -n $listing ]] || die 'The Chief Engineer unit inventory is empty.'
     mapfile -t engineer_unit_names <<< "$listing"
 }
@@ -462,9 +466,10 @@ uninstall() {
             if [[ -f /etc/systemd/system/$unit ]]; then rm -f -- "/etc/systemd/system/$unit"; fi
         done
     else
-        retire_unit_files "${units[@]}"
-        # Finish a reload an earlier, interrupted uninstall owes before the state that records it goes.
-        if [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
+        # One reload, always, before the settings and inventories go: it also finishes one an earlier, interrupted
+        # uninstall owed, marked or not (main's left no marker).
+        retire_unit_files --defer-reload "${units[@]}"
+        reload_unit_files
     fi
     rm -f -- "$etc/engineer.json"  # The Engineer's settings go only once its units have.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
@@ -481,17 +486,17 @@ if [[ $action == uninstall ]]; then
 fi
 
 # Keep a retained conffile; if dpkg thinks a damaged sudo package is installed, restore its tools as well.
-# Called only with the installer lock held, before copying any fleet inputs.
+# Called only with the installer lock held, before copying any fleet inputs, with the helpers' directory to use.
 prepare_engineer_sudo() {
     if [[ ! -x /usr/bin/sudo || ! -x /usr/sbin/visudo ]]; then
         apt_get update -qq
         apt_get -o Dpkg::Options::=--force-confold install --reinstall -y --no-install-recommends sudo
     fi
-    python3 "$here/lib/engineer_install.py" check-sudo
+    python3 "$1/engineer_install.py" check-sudo
 }
 
 if [[ $action == prepare-engineer-sudo ]]; then
-    prepare_engineer_sudo
+    prepare_engineer_sudo "$here/lib"  # Guided setup's own action, which takes no snapshot.
     exit
 fi
 
@@ -577,7 +582,7 @@ install_releases() {
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
-    done < "$staged/lib/releases.tsv"
+    done < "$installer_lib/releases.tsv"
 }
 
 install_impeccable() {
@@ -709,7 +714,7 @@ start_services() {
 
 # Refuse an incomplete payload before prepare or any fleet write.
 payload_snapshot
-python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
+python3 "$installer_lib/payload.py" --check-destination "$scratch" "$app"
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -717,9 +722,10 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$staged/lib/runtime.py" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+python3 "$installer_lib/runtime.py" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" \
+    "$app_secrets" "$prune_secrets"
 if [[ -e $scratch/engineer-enabled ]]; then
-    prepare_engineer_sudo
+    prepare_engineer_sudo "$installer_lib"
 else
     revoke_engineer_sudo
 fi
