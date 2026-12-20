@@ -34,8 +34,7 @@ import setup_stubs  # noqa: E402
 
 def setUpModule():
     # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stargate_files", "latest_stargate", "check_usage_guard_source")
-    setup_stubs.stub_runtime(runtime)
+    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1597,7 +1596,7 @@ class SetupRecordTests(unittest.TestCase):
         with patch.object(fleet_setup.os, "geteuid", return_value=1000), self.assertRaises(fleet_setup.SetupError):
             fleet_setup.toolchains_command(["detect"])
 
-    @patch.object(fleet_setup, "check_officer_tool_source")
+    @patch.object(runtime, "require_stargate_capabilities")
     def test_setups_dry_run_shows_the_proposal_and_records_nothing(self, _source_check):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
@@ -1627,7 +1626,7 @@ class SetupRecordTests(unittest.TestCase):
         # Nothing the dry run did is kept.
         self.assertEqual(sorted(path.name for path in self.inputs.iterdir()), [])
 
-    @patch.object(fleet_setup, "check_officer_tool_source")
+    @patch.object(runtime, "require_stargate_capabilities")
     def test_a_detection_failure_never_stops_setup_before_its_lockdown(self, _source_check):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()

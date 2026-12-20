@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import stat
 import subprocess
 import sys
@@ -25,16 +26,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
 import runtime  # noqa: E402
 import setup_stubs  # noqa: E402
-
-
-def setUpModule():
-    setup_stubs.stub_runtime(runtime)
 import sessions  # noqa: E402
 
 MANAGEMENT_KEY = {"proxy-management-key": "fixture-proxy-management-key"}
 FLEET_UUID = "00000000-0000-4000-8000-000000000001"
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "default-render.json"
+
+
+def render_fixture(cfg, extra):
+    runtime.render(cfg, extra, setup_stubs.installed_source(cfg))
 
 # Tests never reach the network (policy_test.py checks the anonymous repository check itself).
 runtime.readable_without_credentials = lambda url: True
@@ -371,7 +372,7 @@ def crew_fleet(*captains):
     return config, secrets
 
 
-class InstalledFleet(unittest.TestCase):
+class InstalledFleet(setup_stubs.OfflineStargateTest):
     """Render and commission against temporary /etc and /var/lib trees, without root or systemd."""
 
     @classmethod
@@ -447,7 +448,7 @@ class InstalledFleet(unittest.TestCase):
 
     def render(self, config, secrets):
         self.events.clear()
-        runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
+        render_fixture(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
 
     def test_local_render_cleans_up_only_inside_the_fixture(self):
         stale = (runtime.AGENT_TMPFILES, runtime.SUBSPACE_REQUEST,
@@ -726,7 +727,7 @@ class InstalledFleet(unittest.TestCase):
                                    {"id": "library", "url": "https://github.com/example/library"}]
         config["stargate"] = {"api": {"port": 8484}}
         # Only a Stargate whose Fleet API takes the key gets it: v0.40 and v0.41 refuse it in their config check.
-        checkout = runtime.APP / "src" / f"stargate-{runtime.STARGATE_REF}"
+        checkout = runtime.stargate_checkout(runtime.STARGATE_REF)
         schema = checkout / "src/api/v1/config.ts"
         schema.parent.mkdir(parents=True)
         schema.write_text("const ApiConfig = Schema.Struct({ listen: Schema.String })\n")
@@ -792,7 +793,7 @@ class InstalledFleet(unittest.TestCase):
             with self.subTest(change=change):
                 self.events.clear()
                 with self.assertRaisesRegex(runtime.Invalid, "Captain ouzel: .*crew are fixed .*configured: none"):
-                    runtime.render(runtime.validate({**config, **change}, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
+                    render_fixture(runtime.validate({**config, **change}, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
                 self.assertEqual(self.events, [])
         self.assertTrue((self.etc / "sessions/ouzel.ready").exists())
 
@@ -1065,7 +1066,7 @@ class InstalledFleet(unittest.TestCase):
             return ({entry["id"]: entry["backend"] for entry in stargate["irc"]},
                     {bot["id"]: bot for bot in stargate.get("bots", [])})
 
-        runtime.render(runtime.validate(config, secrets), extra)
+        render_fixture(runtime.validate(config, secrets), extra)
         irc, slack = bots()
         # Before commissioning, the captain with crew is served on neither transport.
         self.assertEqual((list(irc), list(slack)), (["atlas"], ["fleet-slack-atlas"]))
@@ -1091,14 +1092,14 @@ class InstalledFleet(unittest.TestCase):
 
         # Removing the captain's Slack settings removes its bot and its tokens from the gateway; IRC keeps its root.
         del config["captains"][0]["slack"]
-        runtime.render(runtime.validate(config, secrets), extra)
+        render_fixture(runtime.validate(config, secrets), extra)
         irc, slack = bots()
         self.assertEqual(list(slack), ["fleet-slack-atlas"])
         self.assertEqual(irc["ouzel"]["sessionID"], captain_session)
         environment = json.loads((self.etc / "gateway.json").read_text())["environment"]
         self.assertFalse({"SLACK_APP_TOKEN_OUZEL", "SLACK_BOT_TOKEN_OUZEL"} & environment.keys())
         del config["rearAdmiral"]["slack"]
-        runtime.render(runtime.validate(config, secrets), extra)
+        render_fixture(runtime.validate(config, secrets), extra)
         irc, slack = bots()
         self.assertEqual(slack, {})
         # Like turning agent dispatch off, the rear admiral's IRC goes back to a session per conversation.
@@ -1120,7 +1121,7 @@ class InstalledFleet(unittest.TestCase):
         server = FakeOpenCode()
         self.start(patch.object(runtime.sessions, "OpenCode", return_value=server))
         workspace = self.state / "agents/atlas/workspace"
-        runtime.render(runtime.validate(config, secrets), extra)
+        render_fixture(runtime.validate(config, secrets), extra)
         runtime.commission(False)
         record = json.loads((self.etc / "sessions/atlas.json").read_text())
         self.assertEqual(record["directory"], str(workspace))
@@ -1134,7 +1135,7 @@ class InstalledFleet(unittest.TestCase):
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
         cfg = runtime.validate(config, secrets)
         self.assertEqual(runtime.rear_pin(cfg), record["sessionID"])
-        runtime.render(cfg, extra)
+        render_fixture(cfg, extra)
         irc, bot = served()
         self.assertEqual((irc["directory"], irc["sessionID"]), (str(workspace), record["sessionID"]))
         self.assertEqual(bot, irc)
@@ -1188,12 +1189,13 @@ class InstalledFleet(unittest.TestCase):
                                 ("extra-secrets.json", {"tokens": MANAGEMENT_KEY, "cloud": {}})):
                 (self.etc / name).write_text(json.dumps(value))
                 (self.etc / name).chmod(0o600)
-            runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
+            render_fixture(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
             runtime.commission(False)
         calls = [[call.args[0], call.kwargs.get("input")] for call in runtime.subprocess.run.call_args_list]
         files = {**self.snapshot(), "subprocess calls": json.dumps(calls, indent=1).replace(self.root.name, "<root>")}
         # Compare the same installed command paths as the original golden files.
-        return {name: text.replace("<root>/app/", f"{self.installed_app}/") for name, text in files.items()}
+        return {name: re.sub(r"(stargate-[a-f0-9]{40})-[a-f0-9]{64}(?![a-f0-9])", r"\1",
+                             text.replace("<root>/app/", f"{self.installed_app}/")) for name, text in files.items()}
 
     def hosted(self):
         """A fleet on a hosted API (api.enrolment) with an OpenCode captain with crew and a Claude Agent SDK captain,
@@ -1236,7 +1238,7 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime, "account", side_effect=account), \
                 patch.object(runtime, "directory", side_effect=directory), \
                 patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            runtime.render(runtime.validate(config, secrets), extra)
+            render_fixture(runtime.validate(config, secrets), extra)
 
         stargate = json.loads((self.etc / "stargate.json").read_text())
         dispatch = stargate["agentDispatch"]
@@ -1247,12 +1249,12 @@ class InstalledFleet(unittest.TestCase):
     def test_a_hosted_api_gives_every_officer_stargates_bridge_and_no_agent_header(self):
         config, secrets, extra, token, sockets, tmpfiles = self.hosted()
         cfg = runtime.validate(config, secrets)
-        runtime.render(cfg, extra)
+        render_fixture(cfg, extra)
         runtime.commission(False)
         gateway_home = self.state / "gateway"
         stargate = json.loads((self.etc / "stargate.json").read_text())
         bridge = [f"{runtime.APP}/bin/bun",
-                  f"{runtime.APP}/src/stargate-{runtime.SUBSPACE_AGENTS_COMMIT}/src/main.ts", "subspace", "mcp"]
+                  str(runtime.stargate_checkout(runtime.SUBSPACE_AGENTS_COMMIT) / "src/main.ts"), "subspace", "mcp"]
         self.assertEqual(stargate["subspaceAgents"], {
             "enabled": True, "api": {"baseUrl": "https://subspace.example.com"},
             "enrolment": {"tokenFile": str(gateway_home / runtime.ENROLMENT_TOKEN)},
@@ -1339,7 +1341,7 @@ class InstalledFleet(unittest.TestCase):
             fleetctl.register(cfg)
         api.assert_not_called()
         # Back to an API on this VM, the tmpfiles entry and the REST command go.
-        runtime.render(runtime.validate(*self.fleets()["local-api"]), {"tokens": MANAGEMENT_KEY, "cloud": {}})
+        render_fixture(runtime.validate(*self.fleets()["local-api"]), {"tokens": MANAGEMENT_KEY, "cloud": {}})
         self.assertFalse(tmpfiles.exists())
         self.assertFalse(self.request.exists())
 
@@ -1360,8 +1362,10 @@ class InstalledFleet(unittest.TestCase):
             runtime.extra_snapshot(cfg, None, {}, False)
         self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["tokens"], extra["tokens"])
         with patch.object(runtime, "stargate_has_subspace_agents", return_value=False), \
+                patch.object(runtime, "require_stargate_capabilities",
+                             side_effect=lambda cfg, source: runtime.require_subspace_agents(cfg, source.path)), \
                 self.assertRaisesRegex(runtime.Invalid, "has not got it"):
-            runtime.render(cfg, extra)
+            render_fixture(cfg, extra)
         self.assertFalse((self.etc / "stargate.json").exists())
 
     def test_usage_guard_rejects_an_unchecked_incompatible_stargate_pin(self):
@@ -1539,7 +1543,7 @@ class InstalledFleet(unittest.TestCase):
                 "appId": "AFIXTURE1", "slack-app-token": "xapp-1-fixture", "slack-bot-token": "xoxb-1-fixture",
             }}}
             runtime.subprocess.run.reset_mock()
-            runtime.render(cfg, extra)
+            render_fixture(cfg, extra)
 
             settings = runtime.read_json(self.etc / "stargate.json")
             proxy = {"baseURL": "http://127.0.0.1:8317",
@@ -1572,7 +1576,7 @@ class InstalledFleet(unittest.TestCase):
         workspace = self.state / "agents/ouzel/workspace"
         self.store.save({"sessionID": "ses_fixture", "directory": str(workspace), "project": str(workspace / "project"),
                          "crew": list(fixture.CREW), "confirmed": True})
-        runtime.render(runtime.validate(config, private, checkout_rows=staged), extra)
+        render_fixture(runtime.validate(config, private, checkout_rows=staged), extra)
         with patch.object(runtime, "stop_units", return_value=True):
             runtime.activate_proxy()
         (self.state / "pending").unlink()
@@ -1610,7 +1614,7 @@ class InstalledFleet(unittest.TestCase):
         config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
         config["stargate"]["api"] = {"port": 8484}
         runtime.render_proxy.side_effect = self.render_proxy
-        runtime.render(runtime.validate(config, private), extra)
+        render_fixture(runtime.validate(config, private), extra)
         gateway = self.etc / "stargate.json"
         proxy = self.etc / "proxy.json"
         self.assertIn("proxy", runtime.read_json(gateway)["usageGuard"])
@@ -1623,7 +1627,7 @@ class InstalledFleet(unittest.TestCase):
         }))
         self.use_snapshot_checkout(config)
         cfg = runtime.validate(config, private)
-        runtime.render(cfg, extra)
+        render_fixture(cfg, extra)
         self.assertIn("snapshotFile", runtime.read_json(gateway)["usageGuard"])
         self.assertEqual(proxy.read_bytes(), direct_proxy)
         self.assertFalse((self.etc / "usage-collector.json").exists())
@@ -1819,7 +1823,7 @@ class InstalledFleet(unittest.TestCase):
         secrets, extra, servers = self.combined(config)
         cfg = runtime.validate(config, secrets)
         self.assertEqual((cfg["irc"]["auth"], cfg["passwords"]), ("certificate", {}))
-        runtime.render(cfg, extra)
+        render_fixture(cfg, extra)
         runtime.commission(False)
 
         workspace = self.state / "agents/ouzel/workspace"
@@ -1859,7 +1863,7 @@ class InstalledFleet(unittest.TestCase):
         # A clean re-run changes nothing, the certificates included.
         bundles = {path.name: path.read_text() for path in (self.etc / "irc-certs").iterdir()}
         self.events.clear()
-        runtime.render(runtime.validate(config, secrets), extra)
+        render_fixture(runtime.validate(config, secrets), extra)
         self.assertEqual(self.events, [])
         self.assertEqual({path.name: path.read_text() for path in (self.etc / "irc-certs").iterdir()}, bundles)
 
@@ -1881,7 +1885,7 @@ class InstalledFleet(unittest.TestCase):
         (self.state / "slug").write_text("example-fleet\n")
         self.events.clear()
         with self.assertRaisesRegex(runtime.Invalid, "pinned in .*but its sessionRoot is workspace"):
-            runtime.render(runtime.validate(config, secrets), extra)
+            render_fixture(runtime.validate(config, secrets), extra)
         self.assertEqual(self.events, [])
         self.assertEqual(list((self.etc / "irc-certs").iterdir()), [])
         self.assertFalse((self.etc / "session-roots.json").exists())
@@ -1890,7 +1894,7 @@ class InstalledFleet(unittest.TestCase):
         del config["captains"][0]["sessionRoot"]
         cfg = runtime.validate(config, secrets)
         self.assertIn("stays there", runtime.captain_roots(cfg)["ouzel"]["notice"])
-        runtime.render(cfg, extra)
+        render_fixture(cfg, extra)
         runtime.commission(False)
         irc, bots, _ = self.stargate()
         self.assertEqual((irc["ouzel"]["backend"]["directory"], irc["ouzel"]["backend"]["sessionID"]),

@@ -21,8 +21,6 @@ import runtime  # noqa: E402
 import setup_stubs  # noqa: E402
 
 
-def setUpModule():
-    setup_stubs.stub_runtime(runtime)
 
 runtime.readable_without_credentials = lambda url: True
 
@@ -252,7 +250,7 @@ class OverrideTests(unittest.TestCase):
                       "effect.", result["warnings"])
 
 
-class ReportTests(unittest.TestCase):
+class ReportTests(setup_stubs.OfflineStargateTest):
     def test_the_dry_run_says_what_each_engine_gets_and_why(self):
         lines = memory.plan_lines(sized(VMS[64], 4))
         self.assertEqual(lines[0], "Memory: this VM has 62.7 GiB. Each officer's engine gets these limits, sized from "

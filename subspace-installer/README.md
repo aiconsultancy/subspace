@@ -3908,6 +3908,8 @@ For an existing repository-only fork configuration, add `stargate.ref` with
 the full commit SHA before running `install.sh`, or rerun guided setup with
 `--stargate-ref <full commit SHA>` to pin the existing repository. The
 installer verifies a changed repository even when the commit is already cached.
+It publishes each repository and commit in its own checkout. A same-commit
+switch leaves the previous checkout, release tag and source receipt untouched.
 Guided setup passes its verified source to `install.sh --stargate-checkout DIR`.
 Direct installs without `stargate.ref` keep following the installer's default
 pin on upgrades; the checkout's source receipt records what was installed.

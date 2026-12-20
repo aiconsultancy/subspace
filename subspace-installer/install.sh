@@ -114,8 +114,6 @@ if "$dry_run"; then
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        command -v git >/dev/null || die 'Install git before checking the Stargate source.'
-        [[ -r /etc/ssl/certs/ca-certificates.crt ]] || die 'Install ca-certificates before checking the Stargate source.'
         plan=(plan "${stargate_checkout[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
@@ -404,30 +402,6 @@ checkout_source() {
     touch "$state/pending"
 }
 
-install_stargate_checkout() {
-    local verified=$1 revision=$2 destination=$app/src/stargate-$2 staging=$app/src/.stargate-$2 tag
-    if [[ ! -d $destination ]]; then
-        rm -rf -- "$staging"
-        cp -a -- "$verified" "$staging"
-        chmod -R a+rX "$staging"
-        mv -T -- "$staging" "$destination"
-        touch "$state/pending"
-        return
-    fi
-    [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
-    if ! git -C "$destination" diff --quiet HEAD --; then
-        (umask 022; git -C "$destination" restore --source=HEAD --staged --worktree -- .)
-        touch "$state/pending"
-    fi
-    if ! cmp -s "$verified/.git/subspace-source" "$destination/.git/subspace-source"; then
-        git -C "$destination" for-each-ref --format='delete %(refname)' refs/tags | git -C "$destination" update-ref --stdin
-        while IFS= read -r tag; do
-            (umask 022; git -C "$destination" fetch -q --no-tags --depth=1 "$verified" "$tag:$tag")
-        done < <(git -C "$verified" for-each-ref --format='%(refname)' refs/tags)
-        replace_file "$verified/.git/subspace-source" "$destination/.git/subspace-source" 0644
-    fi
-}
-
 start_services() {
     local unit
     local -a units=() retired=() removing=()
@@ -492,13 +466,13 @@ fi
 python3 "$runtime" prepare "${stargate_checkout[@]}" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 mapfile -t source < "$scratch/sources"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-install_stargate_checkout "$(<"$scratch/stargate-checkout")" "${source[1]}"
+stargate=$(python3 "$here/lib/stargate_source.py" "$app" "$(<"$scratch/stargate-checkout")")
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
 install_file "$scratch/fleet.json" "$etc/fleet.json" 0600
 install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
 install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
-ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
+ensure_packages curl openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
 mapfile -t system_packages < "$scratch/system-packages"
 if (( ${#system_packages[@]} )); then
@@ -510,7 +484,7 @@ mapfile -t screenshot_packages < "$scratch/screenshot-packages"
 if (( ${#screenshot_packages[@]} )); then
     ensure_listed_packages optional "${screenshot_packages[@]}"
 fi
-if [[ ${source[2]} == local ]]; then
+if [[ ${source[0]} == local ]]; then
     install_docker
 fi
 if [[ -d $scratch/github-apps ]]; then
@@ -549,16 +523,15 @@ if [[ -d $scratch/sites ]]; then
 fi
 install_releases
 install_impeccable
-stargate=$app/src/stargate-${source[1]}
 if [[ ! -f $stargate/.subspace-deps ]]; then
     install -d -m 0700 "$scratch/bun-cache"
     BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" "$app/bin/bun" install --cwd "$stargate" --frozen-lockfile --production --ignore-scripts
     chmod -R a+rX "$stargate/node_modules"
     touch "$stargate/.subspace-deps" "$state/pending"
 fi
-if [[ ${source[2]} == local ]]; then
-    checkout_source irc "${source[3]}" "${source[4]}"
-    [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
+if [[ ${source[0]} == local ]]; then
+    checkout_source irc "${source[1]}" "${source[2]}"
+    [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
 rows=$(python3 "$here/lib/payload.py")
 install_payload_files "$rows"
@@ -576,7 +549,7 @@ if ! "$no_systemd"; then
     # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
     python3 "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
 fi
-if [[ ${source[2]} == local ]]; then
+if [[ ${source[0]} == local ]]; then
     "$app/lib/runtime.py" irc config --quiet
 fi
 if ! "$no_systemd"; then

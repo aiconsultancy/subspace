@@ -3,7 +3,6 @@
 
 import base64
 from contextvars import ContextVar
-from dataclasses import dataclass
 import difflib
 import fcntl
 import grp
@@ -17,7 +16,6 @@ import pwd
 import re
 import secrets
 import shlex
-import shutil
 import socket
 import ssl
 import stat
@@ -45,6 +43,8 @@ from roles import provision_workspace, workspace_documents
 import screenshots
 import sessions
 import standard_channels
+import stargate_source as stargate_source_tools
+from stargate_source import check_stargate_source
 import toolchains
 from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
                             irc_account_name, port, require)
@@ -330,8 +330,8 @@ def stargate_source(value, default_ref, label, *, pin="stargate.ref"):
     repo = stargate_repo(value.get("repo", STARGATE_REPO), label)
     ref = value.get("ref")
     if ref is None:
-        require(is_public_stargate(repo), f"Stargate repository {repo} requires {pin}; latest is public-only.")
-        ref = default_ref() if callable(default_ref) else default_ref
+        require(is_public_stargate(repo), f"Stargate repository {repo} requires {pin}.")
+        ref = default_ref
     return {"repo": repo, "ref": pattern(ref, r"[0-9a-f]{40}", f"{pin} (Stargate source full commit SHA)")}
 
 
@@ -901,8 +901,6 @@ def incident_monitoring_settings(cfg):
     watches = cfg.get("incidentMonitoring", [])
     if not watches:
         return []
-    source = cfg["stargate"]
-    require_incident_monitoring_source(stargate_checkout(source["ref"]))
     rear = cfg["members"][0]["id"]
     fleet = registered_fleet(cfg)
     return [
@@ -1112,22 +1110,22 @@ def names_plan(cfg):
     return lines
 
 
-def stargate_crew_names_free(cfg, source=None):
+def stargate_crew_names_free(source):
     """Whether the installed Stargate's crew plugin takes a crew member's name that differs from its ID. Stargate
     releases to date refuse it ('Agent IDs must match assigned names'); a checkout that is not installed yet is
     taken as refusing."""
-    team = (source or stargate_checkout(cfg["stargate"]["ref"])) / "src/coordination/crew/team.ts"
+    team = source / "src/coordination/crew/team.ts"
     try:
         return "Agent IDs must match assigned names" not in team.read_text()
     except OSError:
         return False
 
 
-def check_crew_ids(cfg, source=None):
+def check_crew_ids(cfg, source):
     """Refuse a crew member whose name and ID differ (crewIds) unless the installed Stargate allows it."""
     split = [f"{person['id']}'s {worker['name']} ({worker['id']})" for person in cfg["members"]
              for worker in person["crew"] if crew_id(worker["name"]) != worker["id"]]
-    require(not split or stargate_crew_names_free(cfg, source),
+    require(not split or stargate_crew_names_free(source),
             f"Crew {', '.join(split)} keep installed IDs under new names, but Stargate {cfg['stargate']['ref'][:12]}'s "
             "crew plugin requires a crew member's name to match its ID. Remove crewIds and crewNames for them, or "
             "install a Stargate that drops that rule (installer README, 'Crew names').")
@@ -1529,9 +1527,6 @@ def require_officer_tool_sources(cfg, source):
 
     present = {path for path in paths if (source / path).is_file()}
     raw = (source / manifest).read_text() if manifest in present else None
-    if len(present) == len(paths) and compatible(raw):
-        return
-
     def missing(available):
         first = next((path for path in paths if path not in available), None)
         hint = (" Use --no-mockup-previews to keep a pin without preview support."
@@ -1540,10 +1535,6 @@ def require_officer_tool_sources(cfg, source):
 
     missing(present)
     contracts(raw)
-
-
-class StargateSourceUnavailable(Invalid):
-    """The selected Stargate revision could not be inspected."""
 
 
 def require_decision_dm_source(source):
@@ -1559,89 +1550,22 @@ def require_decision_dm_source(source):
     )
 
 
-STARGATE_SOURCE_RECEIPT = ".git/subspace-source"
-CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
+def stargate_checkout(ref, repo=STARGATE_REPO):
+    return stargate_source_tools.checkout_path(APP, repo, ref)
 
 
-@dataclass(frozen=True)
-class StagedStargate:
-    repo: str
-    ref: str
-    path: Path
-
-    def pin(self):
-        return {"repo": self.repo, "ref": self.ref}
-
-    def describe(self):
-        return f"Stargate {self.ref[:12]}"
+def fleet_stargate(cfg):
+    source = cfg["stargate"]
+    return stargate_checkout(source["ref"], source.get("repo", STARGATE_REPO))
 
 
-def stargate_checkout(ref):
-    """Where the installer keeps Stargate's checkout of commit ref."""
-    return APP / "src" / f"stargate-{ref}"
-
-
-def stargate_git(directory, *args, timeout=30):
-    return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True).stdout.strip()
-
-
-def verified_stargate(directory, repo, ref):
-    try:
-        return ((directory / STARGATE_SOURCE_RECEIPT).read_text() == f"{repo}\n{ref}\n"
-                and stargate_git(directory, "rev-parse", "HEAD") == ref)
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def require_stargate_prerequisites():
-    require(shutil.which("git"), "Install git before checking the Stargate source.")
-    require(os.access(CA_BUNDLE, os.R_OK), "Install ca-certificates before checking the Stargate source.")
-
-
-def staged_checkout(repo, ref, directory):
-    require(verified_stargate(directory, repo, ref), "The staged Stargate checkout does not match the selected source.")
-    require(not stargate_git(directory, "status", "--porcelain", "--untracked-files=all", "--ignored"),
-            "The staged Stargate checkout has changed since preflight.")
-    return StagedStargate(repo, ref, directory)
+def installed_stargate(cfg):
+    source = cfg["stargate"]
+    return stargate_source_tools.verified_checkout(source["repo"], source["ref"], fleet_stargate(cfg))
 
 
 def stage_stargate(repo, ref, directory):
-    """Prove this repository serves this commit, keeping unverified downloads out of the installed cache."""
-    require_stargate_prerequisites()
-    cached = stargate_checkout(ref)
-    if directory.exists():
-        require(verified_stargate(directory, repo, ref), "A different Stargate source is already staged.")
-        return staged_checkout(repo, ref, directory)
-    verified = verified_stargate(cached, repo, ref)
-    try:
-        directory.mkdir(mode=0o700)
-        stargate_git(directory, "init", "--quiet")
-        origin = cached.as_uri() if verified else repo
-        stargate_git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", origin, ref, timeout=120)
-        require(stargate_git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref,
-                f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
-        stargate_git(directory, "checkout", "--quiet", "--detach", ref)
-        tags = stargate_git(directory, "ls-remote", "--tags", origin, "refs/tags/v*")
-        names = sorted({line.split()[1].removesuffix("^{}") for line in tags.splitlines()
-                        if line.split()[0] == ref and re.fullmatch(r"refs/tags/v\d+\.\d+\.\d+(?:\^\{\})?", line.split()[1])})
-        for name in names:
-            stargate_git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", origin, f"{name}:{name}")
-            require(stargate_git(directory, "rev-parse", f"{name}^{{commit}}") == ref, "Stargate release tag moved during preflight.")
-        (directory / STARGATE_SOURCE_RECEIPT).write_text(f"{repo}\n{ref}\n")
-        return StagedStargate(repo, ref, directory)
-    except FileNotFoundError:
-        raise StargateSourceUnavailable("Install git before checking the Stargate source.") from None
-    except (OSError, subprocess.SubprocessError):
-        raise StargateSourceUnavailable(f"Could not fetch Stargate {ref[:12]} from {repo}. " + stargate_fetch_hint(repo)) from None
-
-
-def check_stargate_source(source, path, message, marker=None, also=(), alternate_paths=()):
-    def matches_file(path, marker):
-        file = source / path
-        return file.is_file() and (not marker or marker in file.read_text())
-
-    require(any(matches_file(candidate, marker) for candidate in (path, *alternate_paths))
-            and all(matches_file(candidate, expected) for candidate, expected in also), message)
+    return stargate_source_tools.stage_stargate(repo, ref, directory, stargate_checkout(ref, repo), stargate_fetch_hint(repo))
 
 
 def usage_guard_config(value):
@@ -2625,7 +2549,7 @@ def agent_socket(agent_id):
 
 
 def stargate_entry(cfg):
-    return stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN
+    return fleet_stargate(cfg) / STARGATE_MAIN
 
 
 def stargate_tool(cfg, script):
@@ -2712,9 +2636,9 @@ def subspace_request_script(cfg):
     ])
 
 
-def stargate_has_subspace_agents(cfg, source=None):
+def stargate_has_subspace_agents(source):
     """Whether the installed Stargate checkout has the subspaceAgents section (SUBSPACE_AGENTS_FILE)."""
-    return ((source or stargate_checkout(cfg["stargate"]["ref"])) / SUBSPACE_AGENTS_FILE).is_file()
+    return (source / SUBSPACE_AGENTS_FILE).is_file()
 
 
 def collects_usage(cfg):
@@ -2725,7 +2649,7 @@ def collects_usage(cfg):
 
 def stargate_has_officer_model(cfg):
     """Whether the installed gateway accepts display-only officer model metadata."""
-    schema = stargate_checkout(cfg["stargate"]["ref"]) / "src/transports/irc/config.ts"
+    schema = fleet_stargate(cfg) / "src/transports/irc/config.ts"
     try:
         return "officerModel: Schema.optional" in schema.read_text()
     except (OSError, UnicodeDecodeError):
@@ -2734,8 +2658,8 @@ def stargate_has_officer_model(cfg):
 
 def stargate_has_pr_close(cfg):
     """Whether the installed officer CLI and MCP share a pr-close operation."""
-    if source := cfg.get("stargate"):
-        cli = stargate_checkout(source["ref"]) / "scripts/github-officer.ts"
+    if cfg.get("stargate"):
+        cli = fleet_stargate(cfg) / "scripts/github-officer.ts"
         try:
             return '"pr-close": [' in cli.read_text()
         except (OSError, UnicodeDecodeError):
@@ -2747,7 +2671,7 @@ def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
     configuration sits beside its server, which moved between releases (FLEET_API_SERVERS in subspace-setup)."""
-    for schema in stargate_checkout(cfg["stargate"]["ref"]).glob("src/**/api/v1/config.ts"):
+    for schema in fleet_stargate(cfg).glob("src/**/api/v1/config.ts"):
         try:
             if "pullRequestRepositories" in schema.read_text():
                 return True
@@ -2761,7 +2685,7 @@ ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 
 
 def stargate_has_assignment_requests(cfg):
-    schema = stargate_checkout(cfg["stargate"]["ref"]) / ASSIGNMENT_REQUESTS_SOURCE
+    schema = fleet_stargate(cfg) / ASSIGNMENT_REQUESTS_SOURCE
     return schema.is_file() and ASSIGNMENT_REQUESTS_MARKER in schema.read_text()
 
 
@@ -2772,7 +2696,7 @@ MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
 def stargate_has_morning_summary(cfg):
     """Whether the installed gateway takes agentDispatch.morningSummary. From v0.55.0 Stargate posts a Starbase
     briefing when the setting is absent, so the installer writes false to keep its documented default, off."""
-    schema = stargate_checkout(cfg["stargate"]["ref"]) / MORNING_SUMMARY_SOURCE
+    schema = fleet_stargate(cfg) / MORNING_SUMMARY_SOURCE
     return schema.is_file() and MORNING_SUMMARY_MARKER in schema.read_text()
 
 
@@ -2792,7 +2716,7 @@ def require_ready_offer_parent_source(cfg, source):
 
 
 def require_subspace_agents(cfg, source):
-    require(stargate_has_subspace_agents(cfg, source),
+    require(stargate_has_subspace_agents(source),
             f"api.enrolment needs a Stargate with its subspaceAgents section ({SUBSPACE_AGENTS_FILE}), from commit "
             f"{SUBSPACE_AGENTS_COMMIT[:12]} on, and Stargate {cfg['stargate']['ref'][:12]} has not got it. Set "
             "stargate.ref (subspace-setup --stargate-ref) to that commit or a later one.")
@@ -2808,6 +2732,11 @@ def require_fleet_chat_source(cfg, source):
                           marker="permissionSource: Schema.optional", also=also)
 
 
+def needs_assignment_requests(dispatch):
+    return (dispatch["token"] is None or dispatch["commentReplyWake"] or not dispatch["readyOffers"]
+            or not dispatch["assignmentRequests"] or bool(dispatch.get("readyOfferParentId")))
+
+
 def require_stargate_capabilities(cfg, staged):
     """Use one resolved source for all install and rename capability checks."""
     require(all(cfg["stargate"][key] == value for key, value in staged.pin().items()),
@@ -2816,8 +2745,7 @@ def require_stargate_capabilities(cfg, staged):
     check_crew_ids(cfg, source)
     if enrolled(cfg):
         require_subspace_agents(cfg, source)
-    if issue_dispatch_enabled(cfg) and (enrolled(cfg) or not cfg["agentDispatch"]["readyOffers"]
-                                        or not cfg["agentDispatch"].get("assignmentRequests", True)):
+    if (dispatch := cfg["agentDispatch"]) and needs_assignment_requests(dispatch):
         require_assignment_requests_source(source)
     for check in (require_usage_guard_source, require_fleet_chat_source, require_peer_message_source,
                   require_slack_participant_source, require_officer_tool_sources, require_ready_offer_parent_source):
@@ -2939,7 +2867,7 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
 def irc_checkins(cfg):
     """Use the installed gateway capability. An older pin keeps its existing tool set."""
     return issue_dispatch_enabled(cfg) and (
-        stargate_checkout(cfg["stargate"]["ref"]) / "src/gateway/irc-timers.ts").is_file()
+        fleet_stargate(cfg) / "src/gateway/irc-timers.ts").is_file()
 
 
 def captain_permissions(cfg, person, *, flint=False):
@@ -3327,7 +3255,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 "system": documents["crew"][worker["id"]],
             }
         if session_id:
-            crew_package = stargate_checkout(cfg["stargate"]["ref"])
+            crew_package = fleet_stargate(cfg)
             if person.get("signedPublicationRepos"):
                 crew_package /= SIGNED_CREW_PLUGIN
                 environment["STARGATE_GITHUB_APP_CONFIG"] = str(ETC / "officer-github.json")
@@ -3342,7 +3270,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 if cfg.get("captainPeerMessages"):
                     options["peerMessages"] = True
                 engine["plugins"].append({
-                    "package": str(stargate_checkout(cfg["stargate"]["ref"]) / "src/fleet"),
+                    "package": str(fleet_stargate(cfg) / "src/fleet"),
                     "options": options,
                 })
             backend["sessionID"] = session_id
@@ -4555,7 +4483,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except (HTTPError, URLError) as error:
             raise Invalid("GitHub repository visibility is unavailable.") from error
 
-    stargate = stargate_checkout(cfg["stargate"]["ref"])
+    stargate = fleet_stargate(cfg)
     drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
     # The installer uses the same maintenance lock. Capture the applied registration
@@ -4608,7 +4536,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         # The checkout receipt tracks these writes and allows checkout recovery to retry them.
         tracking = TRACK_INSTALL_CHANGES.set(False)
         try:
-            render(candidate, read_json(ETC / "extra-secrets.json", private=True), install=False)
+            render(candidate, read_json(ETC / "extra-secrets.json", private=True), installed_stargate(candidate), install=False)
         finally:
             TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
@@ -4987,12 +4915,8 @@ def agent_dispatch_settings(cfg):
         for name in (person["id"], person["name"]):
             if re.fullmatch(r"[A-Za-z0-9-]{1,64}", name) and name != person["account"]:
                 accounts[name] = person["account"]
-    supports_assignment_requests = stargate_has_assignment_requests(cfg)
+    supports_assignment_requests = needs_assignment_requests(dispatch) or stargate_has_assignment_requests(cfg)
     signed = dispatch["token"] is None
-    if (signed or dispatch["commentReplyWake"] or not dispatch["readyOffers"]
-            or not dispatch["assignmentRequests"] or dispatch.get("readyOfferParentId")):
-        require(supports_assignment_requests, "This agent dispatch configuration needs a Stargate that supports "
-                "assignment requests. Set stargate.ref to a compatible merged revision.")
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
     }
@@ -5018,7 +4942,6 @@ def agent_dispatch_settings(cfg):
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         if parent := dispatch.get("readyOfferParentId"):
-            require_ready_offer_parent_source(cfg, stargate_checkout(cfg["stargate"]["ref"]))
             block["readyOfferParentId"] = parent
         block["assignmentRequests"] = {
             "reminderSeconds": dispatch["assignmentReminderSeconds"],
@@ -5157,8 +5080,8 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, prune=False, *, install=True):
-    check_crew_ids(cfg)
+def render(cfg, extra, stargate, prune=False, *, install=True):
+    require_stargate_capabilities(cfg, stargate)
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5215,7 +5138,6 @@ def render(cfg, extra, prune=False, *, install=True):
     if enrolled(cfg):
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
         # key and signing-proxy socket.
-        require_subspace_agents(cfg, stargate_checkout(cfg["stargate"]["ref"]))
         own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", GATEWAY)
         write(SUBSPACE_REQUEST, subspace_request_script(cfg), 0o755)
     elif AGENT_TMPFILES.exists():
@@ -5409,7 +5331,7 @@ def render(cfg, extra, prune=False, *, install=True):
         config_path = save_settings(name, settings, user)
         runtime_path = save_settings(group, {
             "environment": environment, "config": str(config_path),
-            "entrypoint": str(stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN),
+            "entrypoint": str(stargate.path / STARGATE_MAIN),
         }, user)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
@@ -5510,7 +5432,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
+        render(cfg, read_json(ETC / "extra-secrets.json", private=True), installed_stargate(cfg), prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5684,7 +5606,7 @@ def main(args):
     return run_command(args)
 
 
-def run_command(args, plan_stage=None):
+def run_command(args, plan_stage=None, *, validated_plan=None):
     verb, *tail = args
     checkout = None
     if verb in {"plan", "prepare"} and tail[:1] == ["--stargate-checkout"]:
@@ -5704,7 +5626,7 @@ def run_command(args, plan_stage=None):
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
-        cfg = validate(config, private, installed=prior)
+        cfg = validated_plan or validate(config, private, installed=prior)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5719,21 +5641,17 @@ def run_command(args, plan_stage=None):
         prune = tail[-1] == "true"
         repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
         if verb == "render":
-            source = StagedStargate(repo, ref, stargate_checkout(ref))
-        elif checkout is not None:
-            require_stargate_prerequisites()
-            source = staged_checkout(repo, ref, checkout)
-        else:
-            scratch = plan_stage if verb == "plan" else Path(tail[2])
-            source = stage_stargate(repo, ref, scratch / "stargate")
-        require_stargate_capabilities(cfg, source)
-        if verb == "render":
             # Say once per install which captains keep a root other than the workspace, and why.
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune)
+            render(cfg, read_json(cache, private=True), installed_stargate(cfg), prune)
             return
+        if validated_plan is None:
+            scratch = plan_stage if verb == "plan" else Path(tail[2])
+            source = (stargate_source_tools.verified_checkout(repo, ref, checkout, staged=True) if checkout is not None
+                      else stage_stargate(repo, ref, scratch / "stargate"))
+            require_stargate_capabilities(cfg, source)
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
         if saved_config and directory is None:
@@ -5795,7 +5713,7 @@ def run_command(args, plan_stage=None):
                 (stage / web.SECRETS / name).write_bytes(contents)
             if not cfg["impeccable"] or len(cfg["members"]) == 1:
                 (stage / "skip-impeccable").touch()
-            sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
+            sources = [cfg["irc"]["mode"]]
             if cfg["irc"]["mode"] == "local":
                 sources.extend(cfg["irc"]["compose"][key] for key in ("repo", "ref"))
             (stage / "sources").write_text("\n".join(sources) + "\n")

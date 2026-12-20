@@ -27,7 +27,7 @@ import setup_stubs  # noqa: E402
 def setUpModule():
     # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
     # setup_test covers.
-    setup_stubs.install(fleet_setup, "stargate_files", "latest_stargate", "check_usage_guard_source", "check_officer_tool_source")
+    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
@@ -35,7 +35,7 @@ V6 = "fleet.example.com,example0,fd00:20::4,fd00:21::/64"
 SSO = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "workos", "AGENT_PORT": ""}
 
 
-class SetupTests(unittest.TestCase):
+class SetupTests(setup_stubs.OfflineStargateTest):
     def test_network_is_opt_in_and_kept_until_replaced_or_disabled(self):
         args = fleet_setup.parse_args(["--non-interactive", "--name", "Example Fleet",
                                        "--rear-admiral", "Atlas", "--captains", "Ouzel", "--access", "cloudflare"])

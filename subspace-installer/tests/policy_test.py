@@ -33,18 +33,15 @@ import roles
 from roles import default_permissions
 import runtime
 import setup_stubs
-
-
-def setUpModule():
-    setup_stubs.stub_runtime(runtime)
-
-
-def officer_tools(cfg):
-    runtime.require_officer_tool_sources(cfg, runtime.stargate_checkout(cfg.get("stargate", {}).get("ref", "fixture")))
 from fleet_validate import Invalid
 from runtime import repository_config, toolchain_config, validate
 import standard_channels
+from stargate_source import StagedStargate
 import workspaces
+
+
+def officer_tools(cfg):
+    runtime.require_officer_tool_sources(cfg, runtime.fleet_stargate(cfg) if "stargate" in cfg else Path("/nonexistent"))
 
 
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
@@ -1079,7 +1076,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn(f"{home}/worktrees/codex-2/project", crew_agent["system"])
         self.assertNotIn("ship channel", crew_agent["system"])
         [plugin] = engine["plugins"]
-        self.assertEqual(plugin["package"], f"/opt/subspace-fleet/src/stargate-{runtime.STARGATE_REF}")
+        self.assertEqual(plugin["package"], str(runtime.fleet_stargate(cfg)))
         self.assertEqual(plugin["options"]["captainSessionID"], "ses_fixture")
         self.assertIs(plugin["options"]["completionWake"], True)
         self.assertEqual(backend["sessionID"], "ses_fixture")
@@ -2460,7 +2457,7 @@ class AgentDispatchTests(unittest.TestCase):
             schema.parent.mkdir(parents=True)
             schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER)
             with self.assertRaisesRegex(Invalid, "Tracker-scoped"):
-                runtime.agent_dispatch_settings(cfg)
+                runtime.require_ready_offer_parent_source(cfg, Path(directory))
             schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER + "\nreadyOfferParentId: Schema.optional")
             block, _ = runtime.agent_dispatch_settings(cfg)
         self.assertEqual(block["fleet"], "registered-fleet")
@@ -2747,7 +2744,7 @@ class AgentDispatchTests(unittest.TestCase):
                                                      documents, "ses_captain", fleet_tools=True)
             crew_plugin, fleet_plugin = saved["opencode-ouzel"]["plugins"]
             self.assertEqual(fleet_plugin, {
-                "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
+                "package": str(runtime.fleet_stargate(cfg) / "src/fleet"),
                 "options": {"socketPath": control["socketPath"]},
             })
             self.assertIn(runtime.DISPATCH_GRANT, backend["permissions"])
@@ -3359,7 +3356,7 @@ class FleetRecordsTests(unittest.TestCase):
             validate(config, secrets)
 
 
-class PlainNamesTests(unittest.TestCase):
+class PlainNamesTests(setup_stubs.OfflineStargateTest):
     """An officer has one name, its ID: IRC account and nick, API agent name and Stargate ID; ship channels are
     #<captain-id>. A fleet installed with fleet-prefixed names keeps them until it is renamed."""
 
@@ -3472,9 +3469,9 @@ class PlainNamesTests(unittest.TestCase):
         self.assertEqual((worker["id"], worker["name"], worker["agent"]), ("claude-1", "Rigel", "ouzel-crew-claude-1"))
         cfg["stargate"]["ref"] = "c" * 40
         with self.assertRaisesRegex(Invalid, "requires a crew member's name to match its ID"):
-            runtime.check_crew_ids(cfg)
+            runtime.check_crew_ids(cfg, Path("/nonexistent"))
         with patch.object(runtime, "stargate_crew_names_free", return_value=True):
-            runtime.check_crew_ids(cfg)
+            runtime.check_crew_ids(cfg, Path("/nonexistent"))
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             paths = [work / "fleet.json", work / "fleet.secrets.json"]
@@ -3487,7 +3484,7 @@ class PlainNamesTests(unittest.TestCase):
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                         patch.object(runtime, "SESSIONS", work / "none"), patch.object(runtime, "APP", work / "app"), \
                         patch.object(runtime, "check_new_crew_named"), \
-                        patch.object(runtime, "stage_stargate", return_value=runtime.StagedStargate(
+                        patch.object(runtime, "stage_stargate", return_value=StagedStargate(
                             runtime.STARGATE_REPO, ref, work / "staged")), \
                         patch.object(runtime, "require_stargate_capabilities", side_effect=lambda cfg, source:
                                      runtime.check_crew_ids(cfg, source.path)), contextlib.redirect_stdout(io.StringIO()):
@@ -3594,7 +3591,7 @@ def fixture_legacy():
     return config, officer_secrets()
 
 
-class RepositoryAccessTests(unittest.TestCase):
+class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
     """A repository the installer would clone as public must be readable without credentials."""
 
     def setUp(self):
@@ -3762,7 +3759,7 @@ class RepositoryAccessTests(unittest.TestCase):
             "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40},
         }
         with patch.object(runtime, "APP", self.work / "app"):
-            source = runtime.stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"
+            source = runtime.fleet_stargate(cfg) / "plugins/opencode/github"
             source.mkdir(parents=True)
             (source / "plugin.ts").write_text("createSignedCrewPlugin")
             (source / "local-app.ts").write_text("createCrewAdapter")
@@ -3849,7 +3846,7 @@ class RepositoryAccessTests(unittest.TestCase):
             self.assertFalse(readable_without_credentials("https://github.com/example/slow.git"))
 
 
-class OfficerModelTests(unittest.TestCase):
+class OfficerModelTests(setup_stubs.OfflineStargateTest):
     """Captains default to Claude Opus 5.5 at xhigh effort and the rear admiral to Claude Fable 5.2 at high."""
 
     def config(self, harness=None):
@@ -4032,7 +4029,7 @@ class OfficerModelTests(unittest.TestCase):
         self.assertIn("The model proxy needs a codex account for them.", main("plan"))
 
 
-class IrcCertificateTests(unittest.TestCase):
+class IrcCertificateTests(setup_stubs.OfflineStargateTest):
     """Officers sign in to a remote IRC server with a certificate each (SASL EXTERNAL) unless told otherwise."""
 
     SECRETS = {"proxyKey": "fixture-model-proxy-key"}

@@ -8,6 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import runtime
+from stargate_source import StagedStargate
+
 
 def staged_files(runtime, files=()):
     def stage(repo, ref, directory):
@@ -16,16 +19,23 @@ def staged_files(runtime, files=()):
             path = directory / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        return runtime.StagedStargate(repo, ref, directory)
+        return StagedStargate(repo, ref, directory)
     return stage
 
 
-def stub_runtime(runtime):
-    """Isolate plan/render tests whose assertions do not concern Stargate capabilities."""
-    for name, value in (("stage_stargate", staged_files(runtime)), ("require_stargate_capabilities", lambda *_: None)):
-        patcher = patch.object(runtime, name, value)
-        patcher.start()
-        unittest.addModuleCleanup(patcher.stop)
+def installed_source(cfg):
+    source = cfg["stargate"]
+    return StagedStargate(source["repo"], source["ref"], runtime.fleet_stargate(cfg))
+
+
+class OfflineStargateTest(unittest.TestCase):
+    """Isolate unrelated plan/render tests; each test can opt back into real source checks."""
+
+    def run(self, result=None):
+        with patch.object(runtime, "stage_stargate", staged_files(runtime)), \
+             patch.object(runtime, "installed_stargate", installed_source), \
+             patch.object(runtime, "require_stargate_capabilities", lambda *_: None):
+            return super().run(result)
 
 STUBS = {
     # Setup's outbound check; OutboundTests checks the real one.
@@ -34,11 +44,8 @@ STUBS = {
     "agent_reader": lambda answers, members, config: (None, "the tests reach no Subspace API"),
     # Stargate's newest release: a run without --stargate-ref installs this one.
     "latest_stargate": lambda: ("v0.0.0", "d" * 40),
-    # The explicit Stargate source checks; their own tests use the real ones.
-    "check_usage_guard_source": lambda *_args: None,
-    "check_officer_tool_source": lambda *_args: None,
     # A pinned commit's files: none has a Fleet API unless a test says so.
-    "stargate_files": None,  # install() supplies the fixture runtime's staged value.
+    "stage_source": staged_files(runtime),
 }
 
 
@@ -47,8 +54,7 @@ def install(fleet_setup, *names):
     module's tests end."""
     folder = tempfile.TemporaryDirectory(prefix="subspace-setup-test-")
     unittest.addModuleCleanup(folder.cleanup)
-    for attribute, value in (*((name, staged_files(fleet_setup.runtime) if name == "stargate_files" else STUBS[name])
-                               for name in names),
+    for attribute, value in (*((name, STUBS[name]) for name in names),
                              ("SETUP_LOCK", Path(folder.name) / "setup.lock"),
                              ("FLEET_ETC", Path(folder.name) / "installed")):
         patcher = patch.object(fleet_setup, attribute, value)
