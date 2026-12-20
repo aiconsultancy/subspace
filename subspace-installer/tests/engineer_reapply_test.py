@@ -932,7 +932,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.unit_properties[GATEWAY] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
                                            "StateChangeTimestampMonotonic=1000000\n")
         self.vm.restarts_after[GATEWAY] = (1, crashed)
-        scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+        scan = self.job.fleet.verify(engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
         self.assertEqual(self.sleeps, [2, engineer.SETTLE_SECONDS])
         self.assertEqual(scan.stability_failures[GATEWAY].observed, "restarted again")
@@ -945,7 +945,7 @@ class ReapplyLaunchTest(unittest.TestCase):
             settled.append(len(self.vm.commands))
             self.vm.show_stalls = seconds == engineer.SETTLE_SECONDS
         self.job.fleet.sleep = sleep
-        scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+        scan = self.job.fleet.verify(engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
         after = self.vm.commands[settled[-1]:]
         self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES, "--", GATEWAY,
@@ -962,7 +962,7 @@ class ReapplyLaunchTest(unittest.TestCase):
                     self.vm.show_omits = {engineer.PROXY} if seconds == missing_at else set()
                 self.job.fleet.sleep = sleep
                 self.vm.commands.clear()
-                scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+                scan = self.job.fleet.verify(engineer.Repair(engineer.RepairStatus.APPLIED),
                                              [GATEWAY, engineer.PROXY])
                 self.assertEqual(scan.stability_failures[engineer.PROXY].observed, "stability unverified")
                 self.assertTrue(scan.restored(GATEWAY), "a valid sample counts, whatever systemctl's exit status")

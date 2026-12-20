@@ -8,18 +8,22 @@ from collections import namedtuple
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
+import re
 
-from fleet_validate import UNIT
+from fleet_validate import UNIT, absolute, mapping, require
 
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
+ENGINEER_CONFIG = ETC / "engineer.json"
+BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SYSTEMCTL = "/usr/bin/systemctl"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 # Each reapply runs in its own transient unit, named for its run (engineer_reapplier.py), so a leftover never blocks
 # the next.
 REAPPLY = "subspace-fleet-engineer-reapply"
+REAPPLY_UNIT = re.compile(rf"{REAPPLY}-[1-9][0-9]*-[0-9]+\.service")
 # The Engineer's own service, which it never repairs. Its reapply units are transient and never listed.
 SELF = {"subspace-fleet-engineer.service"}
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
@@ -48,10 +52,29 @@ IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
-DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
+DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,), PROXY: (PROXY_CHECK,)}
 # The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
 RUNS = " runs"  # A timer job's runs are their own target, apart from its definition (runs()).
+
+
+def reapply_paths(data):
+    """The installed state, fleet config and checkout used by both the Engineer and the locked helper."""
+    state = Path(absolute(data.get("stateDir"), "stateDir"))
+    config = absolute(data.get("fleetConfig"), "fleetConfig")
+    components = mapping(data.get("components"), "components")
+    require("subspace" in components, "components must include subspace")
+    subspace = mapping(components["subspace"], "components.subspace")
+    checkout = subspace.get("checkout")
+    if checkout is not None:
+        checkout = Path(absolute(checkout, "components.subspace.checkout"))
+        require(checkout != checkout.parent and ".." not in checkout.parts,
+                "components.subspace.checkout must name a non-root directory without '..'")
+    return state, config, checkout
+
+
+def receipt_path(state_dir, name):
+    return state_dir / "reapply" / f"{name}.json"
 
 
 def runs(unit):
@@ -170,6 +193,8 @@ class ScanResult:
     properties: dict = field(default_factory=dict)
     stability_failures: dict = field(default_factory=dict)
     verified_units: frozenset = frozenset()  # Successful stability samples, or a valid timer-job definition.
+    repair_units: frozenset = frozenset()
+    starting: frozenset = frozenset()
 
     def checks(self):
         return {**self.units, **dict.fromkeys(self.stability_failures, False), **self.endpoints,
@@ -179,6 +204,18 @@ class ScanResult:
         """Keep failed settle checks without changing the later scan's diagnoses or raw observations."""
         remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
         return replace(self, stability_failures=remaining)
+
+    def after_repair(self, units, verified, sampled_failures):
+        """Record evidence for this repair's participants. None means it did not run, so no stability was tested."""
+        failures = dict(sampled_failures)
+        if verified is not None:
+            for unit in units:
+                if (unit not in verified and unit not in failures
+                        and (unit not in self.faults or not self.properties.get(unit, {}).get("LoadState"))):
+                    failures[unit] = "starting" if unit in self.starting else "stability unverified"
+        faults = {unit: Fault(unit, seen, "unit did not stay up after the repair") for unit, seen in failures.items()}
+        return replace(self.with_stability_failures(faults), repair_units=frozenset(units),
+                       verified_units=frozenset(verified or ()))
 
     def carrying(self, previous):
         """This scan with previous's stability failures carried forward through the pass, the one carry-forward: an
@@ -211,7 +248,9 @@ class ScanResult:
         """Whether this pass saw key, a unit, its runs or a check, healthy, with every check it depends on passed: the
         one assessment a settlement, an escalation, a report and a ladder's expiry all make. A key it did not observe
         is never restored."""
-        return self.assessment_fault(key) is None and self.covers(key) and not self.failing_dependents(key)
+        healthy = (self.config_ok if key == CONFIG else self.units.get(key, self.endpoints.get(key, key in self.runs_read)))
+        return (healthy is True and self.assessment_fault(key) is None and not self.failing_dependents(key)
+                and (key not in self.repair_units or key in self.verified_units))
 
     def fleet_restored(self):
         """The fleet ladder can end only when its inputs and units were checked and no stability failure remains."""

@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply_unit.py TREE CONFIG
-RECEIPT.
+"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply_unit.py UNIT.
 
-It takes subspace-setup's lock, then the installer's own, giving up at the first one held. With both held, it copies
-each file the payload TREE's list names into a private staging tree under a root-only directory, opening each without
+It takes subspace-setup's lock, then the installer's own, giving up at the first one held. With both held, it reads
+the paths from the installed engineer.json for the source, fleet config and receipt. It copies each file the
+source's payload list names into a private staging tree under a root-only directory, opening each without
 following a link and only if it is a root-owned regular file, checks the copy against the installed payload byte for
 byte, and runs the copy's install.sh with the installed bash as a child, which gets the installer lock on descriptor
 9. What runs is exactly what was checked, and nothing from TREE runs before: the installed payload parser reads its
@@ -25,8 +25,9 @@ import subprocess
 import sys
 import tempfile
 
-from engineer_model import (BUSY, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH, REAPPLY, SETUP_LOCK, UNPROTECTED,
-                            UNRECORDED, UNSTAGED)
+from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH,
+                            REAPPLY_UNIT, SETUP_LOCK, UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
+from fleet_validate import mapping
 from payload import parse, payload_entries, selected  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
@@ -34,7 +35,7 @@ ROOT = 0
 BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
 SHA256SUM = "/usr/bin/sha256sum"  # As install_payload_manifest runs it.
 STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
-RECEIPT = re.compile(rf"{REAPPLY}-[0-9]+-[0-9]+\.service\.json")  # As engineer_reapplier.py names a run's receipt.
+RECEIPT = re.compile(REAPPLY_UNIT.pattern + r"\.json")
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 LIST = "lib/payload.list"
 
@@ -67,7 +68,7 @@ class Untrusted(ValueError):
     """A file the payload list names is not a root-owned regular file."""
 
 
-def read_checked(path):
+def read_checked(path, *, protected=False):
     """The bytes of path, opened without following a link or blocking (a FIFO is never waited on), and read only if
     the open descriptor is a root-owned regular file. Raises Untrusted or OSError."""
     try:
@@ -78,7 +79,7 @@ def read_checked(path):
         raise
     with open(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
-        if info.st_uid != ROOT or not stat.S_ISREG(info.st_mode):
+        if info.st_uid != ROOT or not stat.S_ISREG(info.st_mode) or protected and info.st_mode & 0o022:
             raise Untrusted(path)
         return stream.read()
 
@@ -150,12 +151,21 @@ def write_receipt(path, record, *, prune=False):
         os.close(receipts)
 
 
-def main(tree, config, receipt):
+def main(name):
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
         with locked(INSTALL_LOCK) as install:
-            return BUSY if install is None else reapply(Path(tree), install, config, Path(receipt))
+            if install is None:
+                return BUSY
+            if not REAPPLY_UNIT.fullmatch(name):
+                return UNRECORDED
+            try:
+                data = mapping(json.loads(read_checked(ENGINEER_CONFIG, protected=True)), "Engineer configuration")
+                state, config, tree = reapply_paths(data)
+            except (OSError, ValueError, RecursionError):
+                return UNRECORDED
+            return reapply(tree or BOOTSTRAP_CHECKOUT, install, config, receipt_path(state, name))
 
 
 def reapply(tree, install, config, receipt):

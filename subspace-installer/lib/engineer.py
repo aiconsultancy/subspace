@@ -19,11 +19,11 @@ import traceback
 
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
-from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, FLEET, GATEWAY, INSTALL_LOCK, INSTALLER,
-                            IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PASS_CHECK, PROXY, REPORT_NEXT_STEP,
+from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY, INSTALL_LOCK, INSTALLER,
+                            IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PASS_CHECK, PROXY, PROXY_CHECK, REPORT_NEXT_STEP,
                             REPORTED_CHECKS, SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault,
-                            LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, runs)
-from engineer_probes import (SKIP, Probes, classify, completed_run, fleet_input, irc_reachable,
+                            LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
+from engineer_probes import (SKIP, STARTING, Probes, classify, completed_run, fleet_input, irc_reachable,
                              is_timer_job, number, officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line, restored_count
@@ -32,9 +32,6 @@ from irc_client import IrcError, IrcRejected, IrcSettings, connection
 from systemd_show import show_blocks
 
 
-# Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
-# checkout. Either tree must match the installed payload's manifest before it runs.
-BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
@@ -229,7 +226,7 @@ class Fleet:
         units, listed = probes.inventory(self.config.units)
         properties = self.show_all(units, PROPERTIES)
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
-        faults, health, endpoints, jobs, runs_read = {}, {}, {}, set(), set()
+        faults, health, endpoints, jobs, runs_read, starting = {}, {}, {}, set(), set(), set()
         now, installed_jobs = self.clock(), timer_jobs(units)
         for unit in units:
             props = properties.get(unit, {})
@@ -241,17 +238,23 @@ class Fleet:
                     runs_read.add(runs(unit))
             if fault is SKIP:
                 continue
+            if fault is STARTING:
+                starting.add(unit)
+                fault = None
             if unit in unit_probes:
                 probe = unit_probes[unit]()
-                endpoints[probe.check] = probe.ok
-                if props.get("ActiveState") != "activating":
+                if probe.ok is not None:
+                    endpoints[probe.check] = probe.ok
+                if unit not in starting:
                     fault = fault or probe.fault
-            health[unit] = fault is None or fault.key != unit
+            health[unit] = ((job or props.get("ActiveState") == "active") and (fault is None or fault.key != unit)
+                            and (unit != PROXY or endpoints.get(PROXY_CHECK) is True))
             if fault:
                 faults[fault.key] = fault
         # The officer check applies wherever officers request through the gateway, and while fleet.json cannot be
         # read, as it may: then a gateway is restored only once it is made and passes.
         required = {OFFICER_CHECK} if installed is None or officer_applies(installed) else set()
+        required.add(PROXY_CHECK)
         if installed and installed.api:
             endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
@@ -265,7 +268,8 @@ class Fleet:
         if probes.invalid:
             faults[CONFIG] = Fault(CONFIG, "invalid or unreadable", ", ".join(sorted(probes.invalid)))
         return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, frozenset(jobs),
-                          listed, frozenset(runs_read), frozenset(required), properties=properties)
+                          listed, frozenset(runs_read), frozenset(required), properties=properties,
+                          starting=frozenset(starting))
 
     def repair(self, fault):
         if fault.action not in SYSTEMCTL_VERBS:
@@ -292,26 +296,17 @@ class Fleet:
         """A Lease on both installer locks, for a with block."""
         return Lease(self.spawn)
 
-    def verify(self, action, repair, units):
+    def verify(self, repair, units):
         """The scan after a repair, with the units that passed verification. A repair that may have changed the
         fleet gets a short grace period for sockets to open. Running units must stay up over the settle interval."""
-        verify_stability = repair.needs_stability_check
-        if verify_stability:
-            self.sleep(STARTUP_GRACE)
+        if not repair.needs_stability_check:
+            return self.scan().after_repair(units, None, {})
+        self.sleep(STARTUP_GRACE)
         scan = self.scan()
         # A timer job, restored once its definition loads and is valid, is not expected to stay active.
         healthy = {unit for unit in units if scan.units.get(unit) and not scan.gone(unit)}
-        up = sorted(healthy - scan.jobs) if verify_stability else []
-        verified, sampled_failures = self.sample_stability(scan, up)
-        if verify_stability:
-            verified.update(healthy & scan.jobs)
-        failed = {unit: "stability unverified" for unit in units
-                  if unit not in verified and not scan.gone(unit)
-                  and (unit not in scan.faults or not scan.properties.get(unit, {}).get("LoadState"))}
-        failed.update(sampled_failures)
-        failures = {unit: Fault(unit, observed, "unit did not stay up after the repair", action)
-                    for unit, observed in failed.items()}
-        return replace(scan.with_stability_failures(failures), verified_units=frozenset(verified))
+        verified, failures = self.sample_stability(scan, sorted(healthy - scan.jobs))
+        return scan.after_repair(units, verified | (healthy & scan.jobs), failures)
 
     def sample_stability(self, scan, units):
         """(units that stayed up, failures by unit) over one shared settle interval. Reuse the scan's first sample
@@ -400,30 +395,30 @@ class Engineer:
     def __init__(self, db, fleet, config, connect=connection, clock=time.time):
         self.fleet, self.config, self.connect = fleet, config, connect
         self.journal = Journal(db, clock)  # The one clock: journal.now().
-        self.reapplies = reapplier.Reapplier(fleet, self.journal, config.checkout or BOOTSTRAP_CHECKOUT,
-                                             config.fleet_config, config.state_dir)
+        self.reapplies = reapplier.Reapplier(fleet, self.journal, config.state_dir)
 
     @staticmethod
     def verdict(run, scan, repair=None):
         """(outcome, {unit: Outcome}, what was seen after, verification) for run, from the pass after it alone. A unit
         the live inventory no longer lists (ScanResult.gone) is REMOVED: neither restored nor a failure."""
         fault = run.fault
-        results = {unit: Outcome.REMOVED if scan.gone(unit) else Outcome.RESTORED
-                   if scan.restored(unit) and (repair is None or unit in scan.verified_units)
-                   else Outcome.UNRESOLVED for unit in run.units}
-        unrestored = [unit for unit, result in results.items() if result is Outcome.UNRESOLVED]
         deferred = repair is not None and repair.status is RepairStatus.BUSY
+        results = {unit: Outcome.REMOVED if scan.gone(unit) else Outcome.RESTORED
+                   if not deferred and scan.restored(unit) else Outcome.UNRESOLVED for unit in run.units}
+        unrestored = [unit for unit, result in results.items() if result is Outcome.UNRESOLVED]
         removed = bool(results) and all(result is Outcome.REMOVED for result in results.values())
         outcome = (Outcome.DEFERRED if deferred else Outcome.REMOVED if removed else
                    Outcome.OBSERVED if fault.action in OBSERVED else
                    Outcome.UNRESOLVED if unrestored else Outcome.RESTORED)
-        if outcome is Outcome.REMOVED:
+        if deferred or repair is not None and not repair.needs_stability_check:
+            after = "repair not run"
+        elif outcome is Outcome.REMOVED:
             after = "removed"
         elif run.fleet_wide:
             after = f"{restored_count(results)} restored"
         else:
             found = scan.assessment_fault(fault.key)
-            after = (found.observed if found else
+            after = ("starting" if fault.key in scan.starting else found.observed if found else
                      "not checked" if not scan.covers(fault.key) else "responding")
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied,
@@ -505,8 +500,18 @@ class Engineer:
                             status={UNCONFIRMED_COUNT: count})
 
     def reconcile(self, scan):
-        """Settle interrupted synchronous runs without replay, in this scan's transaction."""
-        return [fault for run in self.journal.started_runs() for fault in self.write_result(run, scan, recovered=True)[1]]
+        """Verify interrupted repairs with no replay or exit-status claim, then accept the scan and settle together."""
+        recovered = []
+        for run in self.journal.started_runs():
+            verified = self.fleet.verify(Repair(RepairStatus.FAILED, may_have_changed=True), run.units)
+            scan = verified if scan is None else verified.carrying(scan)
+            recovered.append((run, verified))
+        if scan is None:
+            scan = self.fleet.scan()
+        with self.accepting(scan) as novel:
+            for run, verified in recovered:
+                novel.extend(self.write_result(run, verified, recovered=True)[1])
+        return scan
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -569,7 +574,7 @@ class Engineer:
             self.journal.settle(run.id, self.settlement(run, scan, repair))
             return scan, True
         # The run settles from its own verification; the pass goes on with earlier stability failures carried.
-        verified = self.fleet.verify(fault.action, repair, units)
+        verified = self.fleet.verify(repair, units)
         scan = verified.carrying(scan)
         return scan, self.accept_settlement(run, verified, scan, repair) is Outcome.DEFERRED
 
@@ -600,7 +605,7 @@ class Engineer:
         with self.fleet.lease() as lease:
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
-            scan = self.fleet.verify(run.fault.action, repair, run.units)
+            scan = self.fleet.scan() if repair.status is RepairStatus.BUSY else self.fleet.verify(repair, run.units)
             try:
                 self.accept_settlement(run, scan, scan, repair, status={UNCONFIRMED_COUNT: None}, lease=lease)
             except LeaseLost:
@@ -722,10 +727,7 @@ class Engineer:
         self.journal.recover_reports()
         if scan is None or self.journal.started_runs():
             # Reapply already committed its scan. Recover from a fresh scan off the lease.
-            fresh = self.fleet.scan()
-            scan = fresh if scan is None else fresh.carrying(scan)
-            with self.accepting(scan) as novel:
-                novel.extend(self.reconcile(scan))
+            scan = self.reconcile(scan)
         self.reapplies.sweep()
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit
@@ -783,28 +785,22 @@ def load_config(path):
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
-    state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
-    components = mapping(data.get("components"), "components")
-    require("subspace" in components, "components must include subspace")
-    checkout = None
+    state_dir, fleet_config, checkout = reapply_paths(data)
+    components = data["components"]
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
         require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
-        if component.get("checkout") is not None:
-            path = Path(absolute(component["checkout"], f"components.{name}.checkout"))
-            if name == "subspace":
-                require(path != path.parent and ".." not in path.parts,
-                        "components.subspace.checkout must name a non-root directory without '..'")
-                checkout = path
+        if name != "subspace" and component.get("checkout") is not None:
+            absolute(component["checkout"], f"components.{name}.checkout")
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
     fleet_slug(irc_settings.account, "irc.account")
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout, targets(supported),
+    return EngineerConfig(state_dir, fleet_config, interval, irc_settings, checkout, targets(supported),
                           skipped)
 
 
@@ -829,7 +825,7 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=("run", "check", "status"))
-    parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
+    parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
     args = parser.parse_args()
     os.umask(0o077)
     config = load_config(args.config)

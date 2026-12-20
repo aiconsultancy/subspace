@@ -57,9 +57,14 @@ class ReapplyUnitTest(unittest.TestCase):
         manifest = installer_manifest(self.installer, self.path / "app")
         self.receipt = self.path / "state/reapply" / f"{model.REAPPLY}-1-1000.service.json"
         self.receipt.parent.parent.mkdir()
+        self.settings = self.path / "engineer.json"
+        self.config = {"components": {"subspace": {"checkout": str(self.tree)}}, "fleetConfig": "/etc/example/fleet.json",
+                       "stateDir": str(self.receipt.parent.parent)}
+        self.settings.write_text(json.dumps(self.config))
         for name, value in (("MANIFEST", manifest), ("SETUP_LOCK", str(self.path / "setup.lock")),
                             ("STAGING", self.path / "staging"),
-                            ("INSTALL_LOCK", str(self.path / "install.lock")), ("ROOT", os.getuid())):
+                            ("INSTALL_LOCK", str(self.path / "install.lock")), ("ROOT", os.getuid()),
+                            ("ENGINEER_CONFIG", self.settings)):
             patcher = patch.object(reapply, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -134,7 +139,19 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertTrue(reapply.matches(reapply.stage(self.installer, self.path / "again")))
 
     def main(self):
-        return reapply.main(str(self.tree), "/etc/example/fleet.json", str(self.receipt))
+        return reapply.main(self.receipt.stem)
+
+    def test_invalid_installed_settings_refuse_before_a_payload_or_receipt_is_touched(self):
+        with patch.object(reapply, "stage") as stage:
+            self.settings.chmod(0o666)
+            self.assertEqual(self.main(), model.UNRECORDED)
+            self.settings.chmod(0o600)
+            self.settings.write_text("not JSON")
+            self.assertEqual(self.main(), model.UNRECORDED)
+            self.settings.unlink()
+            self.assertEqual(self.main(), model.UNRECORDED)
+            stage.assert_not_called()
+        self.assertIsNone(self.receipt_record())
 
     def receipt_record(self):
         return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
@@ -213,12 +230,13 @@ class ReapplyUnitTest(unittest.TestCase):
             f"wait_for_install_lock=false\nacquire_install_lock {reapply.INSTALL_LOCK}\n"
             'flock -n 9 && [[ $1 == upgrade ]] && echo handed > "$4"\n')  # Not executable: bash runs it.
         installer_manifest(self.installer, self.path / "app")
-        marker = self.path / "child-saw"
+        marker = self.path / "child-${HOME}-%n"
+        self.settings.write_text(json.dumps({**self.config, "fleetConfig": str(marker)}))
         child = (f"import sys; sys.path.insert(0, {str(INSTALLER / 'lib')!r}); from pathlib import Path; "
                  f"import engineer_reapply_unit as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
                  f"r.SETUP_LOCK, r.INSTALL_LOCK = {reapply.SETUP_LOCK!r}, {reapply.INSTALL_LOCK!r}; "
                  f"r.STAGING = Path({str(reapply.STAGING)!r}); r.ROOT = {os.getuid()}; "
-                 f"sys.exit(r.main({str(self.tree)!r}, {str(marker)!r}, {str(self.receipt)!r}))")
+                 f"r.ENGINEER_CONFIG = Path({str(self.settings)!r}); sys.exit(r.main({self.receipt.stem!r}))")
         self.assertEqual(subprocess.run([sys.executable, "-B", "-c", child]).returncode, 0)
         self.assertEqual(marker.read_text(), "handed\n")
         self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o700)

@@ -1,17 +1,17 @@
 """Verification evidence, fresh diagnoses and ladder expiry in the same repair pass."""
 
+import json
 import sqlite3
 import subprocess
 import unittest
 from unittest.mock import patch
 
-from engineer_fakes import Fixture, FleetVM, GATEWAY, OTHER, TIMER, fault, unit_of
+from engineer_fakes import Fixture, FleetVM, GATEWAY, OTHER, TIMER, fault, reapply_props, reapply_unit, unit_of
 import engineer
 import engineer_journal as keys
 import engineer_model as model
 from engineer_model import Action
 import engineer_probes
-import engineer_reapplier as reapplier
 
 
 class VerificationTests(Fixture):
@@ -42,7 +42,7 @@ class VerificationTests(Fixture):
         self.passes(1000)
         self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
                          [("reload", "unresolved"), ("start", "restored"), ("restart", "unresolved")])
-        self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS] * 3)
+        self.assertEqual(sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS] * 2 + [engineer.STARTUP_GRACE])
         self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action", (GATEWAY,)),
                          [("reload", "unresolved"), ("restart", "unresolved")])
         self.assertFalse(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
@@ -53,6 +53,45 @@ class VerificationTests(Fixture):
             repair = fleet.repair(fault())
         self.assertIs(repair.status, model.RepairStatus.FAILED)
         self.assertFalse(repair.needs_stability_check)
+        with patch.object(fleet, "scan", return_value=model.ScanResult({GATEWAY: True}, {}, True, {})):
+            scan = fleet.verify(repair, [GATEWAY])
+        self.assertFalse(scan.restored(GATEWAY))
+        self.assertEqual(scan.stability_failures, {})
+
+    def test_a_busy_reapply_settles_under_the_lease_without_sampling_or_false_failures(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, spawn=vm.spawn,
+                               sleep=lambda _: self.fail("a busy reapply must not sample stability"))
+        self.job.fleet = self.job.reapplies.fleet = fleet
+        run = self.job.journal.begin(engineer.Fault(model.FLEET, "1 unit", "fixture", Action.REAPPLY), [GATEWAY])
+        vm.reapplies[unit_of(self.db, run.id)] = reapply_props(model.BUSY)
+        scan = fleet.scan
+
+        def while_leased():
+            self.assertTrue(vm.leased)
+            return scan()
+
+        with patch.object(fleet, "scan", side_effect=while_leased) as scanned:
+            self.passes(1000)
+        scanned.assert_called_once()
+        outcome, report = self.rows("SELECT outcome, verification FROM runs")[0]
+        self.assertEqual((outcome, json.loads(report)["after"], json.loads(report)["units"]),
+                         ("deferred", "repair not run", {GATEWAY: "unresolved"}))
+        self.assertTrue(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
+        self.assertEqual(self.rows("SELECT * FROM retry"), [])
+
+    def test_sweep_requires_a_generated_name_and_a_confirmed_finished_transient(self):
+        vm = FleetVM(self.path)
+        finished, persistent, running, ambiguous = (reapply_unit(i, 1000) for i in range(1, 5))
+        foreign = model.REAPPLY + "-custom.service"
+        vm.reapplies = {finished: reapply_props(0), persistent: reapply_props(1).replace("Transient=yes", "Transient=no"),
+                        running: reapply_props(0).replace("SubState=exited", "SubState=running"),
+                        ambiguous: reapply_props(1).replace("Transient=yes\n", ""), foreign: reapply_props(1)}
+        self.job.reapplies.fleet = engineer.Fleet(self.job.config, run=vm.run)
+        self.job.reapplies.sweep()
+        self.assertCountEqual(vm.reapplies, [persistent, running, ambiguous, foreign])
+        self.assertFalse(any(foreign in command for command in vm.commands))
 
     def test_a_skipped_unit_with_carried_stability_failure_blocks_fleet_expiry(self):
         before = self.fleet.scan().with_stability_failures({GATEWAY: fault()})
@@ -63,16 +102,27 @@ class VerificationTests(Fixture):
         self.assertNotIn(GATEWAY, scan.units)
         self.assertEqual(self.rows("SELECT target FROM retry"), [(model.FLEET,)])
 
-    def test_systemd_run_escapes_only_the_service_argv_and_keeps_the_receipt_path_literal(self):
-        root = self.path / "${HOME}-%n"
-        name = f"{model.REAPPLY}-1-1000.service"
-        tree, config = root / "$USER", str(root / "%i.json")
-        argv = reapplier.launch_argv(name, tree, config, root)
-        self.assertIn("--unit=" + name, argv)
-        self.assertEqual(argv[-3:], (f"{self.path}/$${{HOME}}-%%n/$$USER",
-                                     f"{self.path}/$${{HOME}}-%%n/%%i.json",
-                                     f"{self.path}/$${{HOME}}-%%n/reapply/{name}.json"))
-        self.assertEqual(reapplier.receipt_path(root, name), root / "reapply" / f"{name}.json")
+    def test_an_interrupted_restart_while_activating_does_not_clear_or_expire_ladders(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        vm.gateway_properties = ("LoadState=loaded\nActiveState=activating\nNRestarts=0\n"
+                                 "StateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=30s\n")
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
+        sleeps = []
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, clock=lambda: 2, sleep=sleeps.append)
+        self.job.fleet = self.job.reapplies.fleet = fleet
+        run = self.job.journal.begin(fault(), [GATEWAY])  # The old process died after PID 1 took the restart.
+        self.db.executemany("INSERT INTO retry VALUES (?, ?, 1, 900, 'unresolved')",
+                            [(GATEWAY, "reload"), (model.FLEET, "reapply")])
+        self.db.commit()
+        self.passes(1000)
+        outcome, report = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))[0]
+        self.assertEqual((outcome, json.loads(report)["after"], json.loads(report)["actionSucceeded"]),
+                         ("unresolved", "starting", None))
+        self.assertCountEqual(self.rows("SELECT target, action FROM retry"),
+                              [(GATEWAY, "reload"), (GATEWAY, "restart"), (model.FLEET, "reapply")])
+        self.assertEqual(sleeps, [engineer.STARTUP_GRACE])
+        self.assertEqual(vm.repairs(), [])
 
     def test_reload_evidence_does_not_hide_the_stop_a_later_repair_observes(self):
         self.fleet.faults.update({GATEWAY: fault(action=engineer.Action.RELOAD), OTHER: fault(OTHER)})
@@ -254,9 +304,9 @@ class VerificationTests(Fixture):
         self.fleet.crashes.add(GATEWAY)
         verify = self.fleet.verify
 
-        def verify_then_restart(action, repair, units):
-            scan = verify(action, repair, units)
-            if action is Action.RELOAD:  # The crash shows the unit failed again, and it is then stable.
+        def verify_then_restart(repair, units):
+            scan = verify(repair, units)
+            if self.fleet.repairs[-1][0] is Action.RELOAD:  # The crash shows the unit failed again, then it stabilises.
                 self.fleet.crashes.discard(GATEWAY)
                 self.fleet.faults[GATEWAY] = fault()
             return scan
@@ -273,9 +323,7 @@ class VerificationTests(Fixture):
                                          [GATEWAY])
         crashed = self.job.journal.begin(fault(TIMER, Action.START), [TIMER])
         self.assertEqual([run.id for run in self.job.journal.started_runs()], [crashed.id])
-        scan = self.fleet.scan()
-        with self.job.accepting(scan) as novel:
-            novel.extend(self.job.reconcile(scan))
+        self.job.reconcile(None)
         self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
 
 

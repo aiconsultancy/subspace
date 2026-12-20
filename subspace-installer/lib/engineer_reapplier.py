@@ -6,7 +6,8 @@ from collections import namedtuple
 import json
 
 from engineer_journal import REAPPLY_SHOWN
-from engineer_model import APP, BUSY, BUSY_REASON, ERRORS, REAPPLY, SYSTEMCTL, Action, Repair, RepairStatus
+from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, REAPPLY, REAPPLY_UNIT, SYSTEMCTL, Action, Repair,
+                            RepairStatus, receipt_path)
 from systemd_show import main_exit
 
 # A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
@@ -31,6 +32,7 @@ Settle = namedtuple("Settle", "run repair")
 WAITING, UNREADABLE, ENDED = "waiting", "unreadable", "ended"
 MISSING, STARTED = "missing", "started"
 RECEIPT_UNREADABLE = "installer reapply receipt unreadable"
+PROPERTIES = "LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus,Transient"
 
 
 def unit(run):
@@ -38,22 +40,16 @@ def unit(run):
     return f"{REAPPLY}-{run.id}-{run.started}.service"
 
 
-def receipt_path(state_dir, name):
-    """Where engineer_reapply_unit.py keeps the receipt of the reapply unit name: root's directory beside the state."""
-    return state_dir / "reapply" / f"{name}.json"
-
-
-def launch_argv(name, tree, fleet_config, state_dir):
+def launch_argv(name):
     """systemd-run's command for the reapply unit name: a oneshot with no start deadline, so a slow installer is
     never stopped mid-write, which RemainAfterExit keeps loaded with its result, logging to the fleet's root-only
-    journal namespace, never a report. It runs engineer_reapply_unit.py on tree with the installed inputs."""
-    service = ("/usr/bin/python3", "-B", APP / "lib/engineer_reapply_unit.py", tree, fleet_config,
-               receipt_path(state_dir, name))
-    # systemd expands ExecStart arguments even on versions without --expand-environment.
-    literal = tuple(str(arg).replace("$", "$$").replace("%", "%%") for arg in service)
+    journal namespace, never a report. The helper loads installed paths itself under the locks."""
+    if not REAPPLY_UNIT.fullmatch(name):
+        raise ValueError("Invalid reapply unit name.")
     return ("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + name, "--service-type=oneshot",
             "--property=RemainAfterExit=yes", "--property=LogNamespace=subspace-fleet",
-            "--property=StandardOutput=journal", "--property=StandardError=journal", *literal)
+            "--property=StandardOutput=journal", "--property=StandardError=journal", "/usr/bin/python3", "-B",
+            APP / "lib/engineer_reapply_unit.py", name)
 
 
 def exited(code):
@@ -116,20 +112,19 @@ def refused(repair):
 
 
 class Reapplier:
-    def __init__(self, fleet, journal, tree, fleet_config, state_dir):
+    def __init__(self, fleet, journal, state_dir):
         self.fleet, self.journal = fleet, journal
-        self.tree, self.fleet_config, self.state_dir = tree, fleet_config, state_dir
+        self.state_dir = state_dir
 
     def state(self, name):
-        return unit_state(*self.fleet.show(name, "LoadState,ActiveState,SubState,Job,Result,ExecMainCode,"
-                                                 "ExecMainStatus"))
+        return unit_state(*self.fleet.show(name, PROPERTIES))
 
     def launch(self, fault, units):
         """Record the run and its units, then queue its unit, named from the run as stored, and return the run: the
         pass is held while it runs. Whether systemd took it is read from the unit, not this call, which can time out
         after the job was queued."""
         run = self.journal.begin(fault, units)
-        self.fleet.root(*launch_argv(unit(run), self.tree, self.fleet_config, self.state_dir), timeout=30)
+        self.fleet.root(*launch_argv(unit(run)), timeout=30)
         return run
 
     def receipt(self, name):
@@ -175,7 +170,16 @@ class Reapplier:
         return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
 
     def release(self, name):
-        """Unload the finished reapply unit name, whose result was kept only until its run was settled."""
+        """Unload only a positively identified finished transient reapply, including an exited oneshot."""
+        if not REAPPLY_UNIT.fullmatch(name):
+            return
+        props, ok = self.fleet.show(name, PROPERTIES)
+        state = unit_state(props, ok)
+        finished = props.get("ActiveState") in {"inactive", "failed"} or (
+            isinstance(state, Repair) and state.status is RepairStatus.APPLIED)
+        if (props.get("LoadState"), props.get("Transient")) != ("loaded", "yes") or not (
+                finished and (state is ENDED or isinstance(state, Repair))):
+            return
         for verb in ("stop", "reset-failed"):
             self.fleet.root(SYSTEMCTL, verb, "--", name)
 
@@ -185,6 +189,5 @@ class Reapplier:
         pending = self.journal.pending(Action.REAPPLY)
         keep = pending and unit(pending)
         for name in self.fleet.list_units(REAPPLY + "-*.service"):
-            state = None if name == keep else self.state(name)
-            if state is ENDED or isinstance(state, Repair):
+            if name != keep:
                 self.release(name)

@@ -2,7 +2,6 @@
 state, with Inbox for IRC."""
 
 from contextlib import contextmanager
-from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -144,7 +143,7 @@ class FleetVM:
                 return CompletedProcess(args, rc, "\n\n".join(blocks) + "\n", "")
             if args[1] == "show":
                 if args[-1].startswith(engineer_model.REAPPLY):
-                    properties = "--property=LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus"
+                    properties = "--property=" + reapplier.PROPERTIES
                     assert args[2:4] == (properties, "--")
                     output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\n")
                     # systemctl can exit non-zero for a unit it says is not found, or say nothing at all.
@@ -196,9 +195,9 @@ class FleetVM:
             assert re.fullmatch(engineer_model.REAPPLY + r"-\d+-\d+\.service", unit)
             assert args[4:8] == ("--service-type=oneshot", "--property=RemainAfterExit=yes",
                                  "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal")
-            receipt = self.path / "reapply" / f"{unit}.json"
+            receipt = engineer_model.receipt_path(Path(self.config["stateDir"]), unit)
             assert args[9:] == ("/usr/bin/python3", "-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py"),
-                                str(self.tree()), self.config["fleetConfig"], str(receipt)), args
+                                unit), args
             # Queued without waiting: the unit finishes on its own and a later pass reads its result.
             assert kwargs["timeout"] == 30 and unit not in self.reapplies
             rc = self.launch_rc
@@ -241,9 +240,6 @@ class FleetVM:
             raise AssertionError(args)
         return CompletedProcess(args, rc, output, error)
 
-    def tree(self):
-        return Path(self.config["components"]["subspace"]["checkout"] or engineer.BOOTSTRAP_CHECKOUT)
-
     @staticmethod
     def assert_root(root):
         assert root, "expected sudo -n"
@@ -256,10 +252,10 @@ class FleetVM:
 def reapply_props(state):
     """systemctl show's properties of a reapply unit: "queued", "running", or finished with an exit status."""
     if state == "queued":
-        return "LoadState=loaded\nActiveState=inactive\nJob=42\nExecMainCode=0\n"
+        return "LoadState=loaded\nTransient=yes\nActiveState=inactive\nJob=42\nExecMainCode=0\n"
     if state == "running":
-        return "LoadState=loaded\nActiveState=activating\nJob=42\nExecMainCode=0\n"
-    return (f"LoadState=loaded\nActiveState={'active' if state == 0 else 'failed'}\n"
+        return "LoadState=loaded\nTransient=yes\nActiveState=activating\nJob=42\nExecMainCode=0\n"
+    return (f"LoadState=loaded\nTransient=yes\nActiveState={'active' if state == 0 else 'failed'}\n"
             f"SubState={'exited' if state == 0 else 'failed'}\nJob=\n"
             f"Result={'success' if state == 0 else 'exit-code'}\nExecMainCode=1\nExecMainStatus={state}\n")
 
@@ -363,11 +359,11 @@ class FakeFleet:
         if repair is reapplier.UNREADABLE:
             return {}, False
         if repair is reapplier.ENDED:  # Its helper killed: no normal exit.
-            return {"LoadState": "loaded", "ActiveState": "failed", "Result": "signal", "ExecMainCode": "2",
+            return {"LoadState": "loaded", "Transient": "yes", "ActiveState": "failed", "Result": "signal", "ExecMainCode": "2",
                     "ExecMainStatus": "9"}, True
         code = {RepairStatus.APPLIED: 0, RepairStatus.BUSY: 75}.get(repair.status, next(
             (code for code, reason in engineer_model.ERRORS.items() if reason == repair.reason), 1))
-        return {"LoadState": "loaded", "ActiveState": "active" if code == 0 else "failed",
+        return {"LoadState": "loaded", "Transient": "yes", "ActiveState": "active" if code == 0 else "failed",
                 "SubState": "exited" if code == 0 else "failed", "Job": "",
                 "Result": "success" if code == 0 else "exit-code", "ExecMainCode": "1",
                 "ExecMainStatus": str(code)}, True
@@ -391,15 +387,14 @@ class FakeFleet:
         finally:
             self.leased, lease.released = False, not self.abandoned
 
-    def verify(self, action, repair, units):
+    def verify(self, repair, units):
         self.verified_leased.append(self.leased)
         scan = self.scan()
-        failures = {
-            unit: engineer.Fault(unit, "restarted again", "fixture crash", action)
-            for unit in units if repair.needs_stability_check and unit in self.crashes and scan.units.get(unit)}
-        verified = frozenset(unit for unit in units if repair.needs_stability_check and scan.units.get(unit)
-                             and unit not in failures)
-        return replace(scan.with_stability_failures(failures), verified_units=verified)
+        if not repair.needs_stability_check:
+            return scan.after_repair(units, None, {})
+        healthy = {unit for unit in units if scan.units.get(unit)}
+        failures = dict.fromkeys(healthy & self.crashes, "restarted again")
+        return scan.after_repair(units, healthy - failures.keys(), failures)
 
     def installer_lock(self):
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE

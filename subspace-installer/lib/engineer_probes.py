@@ -3,6 +3,7 @@ Probes. The types and names they share with the rest of the Engineer are in engi
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -24,6 +25,7 @@ class Skip:
 
 
 SKIP = Skip()
+STARTING = object()  # A loaded unit still within its activation or reload deadline.
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -70,7 +72,7 @@ def completed_run(props):
 
 
 def classify(name, props, now, job):
-    """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock in
+    """What a unit's systemd properties mean: SKIP, STARTING, a Fault, or None. now is the monotonic clock in
     seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
     job says it is a timer's job (is_timer_job)."""
     load, state = props.get("LoadState"), props.get("ActiveState")
@@ -88,29 +90,31 @@ def classify(name, props, now, job):
                                 or loaded and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
+    changed = number(props.get("StateChangeTimestampMonotonic"))
+    timeout = start_timeout(props.get("TimeoutStartUSec"))
+    transitioning = state in {"activating", "reloading"}
+    stuck = transitioning and not oneshot and changed and timeout and now - changed / 1e6 >= timeout
+    looping = props.get("SubState") == "auto-restart" and number(props.get("NRestarts")) >= 2
+    if loaded and transitioning and not (stuck or looping):
+        return STARTING
     if props.get("NeedDaemonReload") == "yes":
         return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
     if load in INVALID_LOAD:
         return Fault(name, load, "installed unit missing or invalid", Action.REAPPLY)
     if not loaded or not state:
         return Fault(name, "unit unavailable", "systemd state unreadable or unit masked")
-    if name.endswith(".timer"):
-        return Fault(name, state, "timer stopped", Action.START) if state in {"failed", "inactive"} else None
-    changed = number(props.get("StateChangeTimestampMonotonic"))
-    timeout = start_timeout(props.get("TimeoutStartUSec"))
-    stuck = not oneshot and changed and timeout and now - changed / 1e6 >= timeout
-    if (props.get("SubState") == "auto-restart" and number(props.get("NRestarts")) >= 2
-            or state == "activating" and stuck):
-        return Fault(name, "activation loop", "unit did not settle", Action.RESTART)
+    if looping or stuck:
+        return Fault(name, "activation loop", "unit did not settle", Action.START if name.endswith(".timer") else Action.RESTART)
     if state in {"failed", "inactive"}:
-        return Fault(name, state, "service stopped", Action.RESTART)
+        return (Fault(name, state, "timer stopped", Action.START) if name.endswith(".timer")
+                else Fault(name, state, "service stopped", Action.RESTART))
     return None
 
 
 @dataclass(frozen=True)
 class Probe:
     check: str
-    ok: bool
+    ok: bool | None  # None when the inputs do not identify an endpoint to probe.
     fault: Fault | None = None
 
 
@@ -155,8 +159,14 @@ def json_object(text):
     def reject_constant(_):
         raise ValueError
 
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError
+        return number
+
     try:
-        return health_input(json.loads(text, parse_constant=reject_constant))
+        return health_input(json.loads(text, parse_constant=reject_constant, parse_float=finite_float))
     except (ValueError, RecursionError):
         raise Invalid("Invalid installed health input.") from None
 
@@ -272,12 +282,14 @@ class Probes:
         return Probe(GATEWAY_CHECK, ok, fault)
 
     def proxy(self, installed):
+        if installed is None:
+            return Probe(PROXY_CHECK, None)
         key = self.read(ETC / "proxy.json", proxy_credential, "proxy.json")
         # The firewall allows the proxy port to officers and the gateway, not the Engineer (pre-D2b).
-        ok = bool(installed and key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
+        ok = bool(key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
                                                   header=f"Authorization: Bearer {key}\n", privileged=True))
         fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
-        return Probe(PROXY_CHECK, ok, fault if installed else None)
+        return Probe(PROXY_CHECK, ok, fault)
 
     def officer(self, installed) -> Probe:
         """The officer request probe, where officer_applies."""

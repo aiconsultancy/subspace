@@ -200,7 +200,8 @@ class FleetIntegrationTest(unittest.TestCase):
         path = self.vm.config["fleetConfig"]
         for count, document in enumerate((b'{"oversized":' + b"1" * 5000 + b"}",
                                           b'{"nested":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}",
-                                          b'{"ignored":NaN}', b'{"ignored":Infinity}', b'{"ignored":-Infinity}'), 1):
+                                          b'{"ignored":NaN}', b'{"ignored":Infinity}', b'{"ignored":-Infinity}',
+                                          b'{"ignored":1e999}'), 1):
             with self.subTest(count=count):
                 self.now += 3600
                 self.vm.files[path] = document
@@ -251,6 +252,20 @@ class FleetIntegrationTest(unittest.TestCase):
         self.job.check()
         self.assertTrue(self.vm.proxy_up)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(engineer.PROXY, "restart", "restored")])
+
+    def test_unreadable_fleet_json_neither_restarts_the_proxy_nor_expires_its_ladder(self):
+        self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
+        self.vm.files[self.vm.config["fleetConfig"]] = "not JSON"
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'unresolved')", (engineer.PROXY,))
+        self.db.commit()
+        self.job.check()
+        self.assertEqual(self.vm.repairs(), [])
+        self.assertFalse(self.last_pass()["checks"][engineer.PROXY])
+        self.assertNotIn(engineer_model.PROXY_CHECK, self.last_pass()["checks"])
+        self.assertEqual(self.rows("SELECT target FROM retry WHERE action='restart'"), [(engineer.PROXY,)])
+        del self.vm.files[self.vm.config["fleetConfig"]]
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target FROM retry WHERE action='restart'"), [])
 
     def test_agent_url_officer_probe_is_unprivileged(self):
         self.vm.gateway_up = True
@@ -857,9 +872,10 @@ class ClassifyTest(unittest.TestCase):
             ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "1min 30s",
                            "StateChangeTimestampMonotonic": "1000000"}, ("activation loop", Action.RESTART)),
             ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "20min",
-                           "StateChangeTimestampMonotonic": "1000000"}, ok),
+                           "StateChangeTimestampMonotonic": "1000000"}, engineer.STARTING),
+            ("a.service", {**loaded, "ActiveState": "reloading", "NeedDaemonReload": "yes"}, engineer.STARTING),
             ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30s",
-                           "StateChangeTimestampMonotonic": "1000000"}, ok),
+                           "StateChangeTimestampMonotonic": "1000000"}, engineer.STARTING),
             ("a.timer", {**loaded, "ActiveState": "inactive", "UnitFileState": "enabled"}, ("inactive", Action.START)),
             ("a.timer", {**loaded, "ActiveState": "failed", "UnitFileState": "enabled"}, ("failed", Action.START)),
             ("a.timer", {**loaded, "ActiveState": "active", "UnitFileState": "enabled"}, ok),
