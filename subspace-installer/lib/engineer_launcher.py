@@ -12,7 +12,8 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
-from engineer_model import ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus
+from engineer_model import (ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus,
+                            clip)
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
 from fleet_proxy import PROXY_KEY_ENV
 from fleet_validate import absolute, mapping, require
@@ -69,7 +70,7 @@ def sanitise(text, key):
     text = re.sub(r'''(?i)\b((?:secret|token|password|credential|api.?key|authorization|private.?key|bearer)\b\s*[:=]\s*)'''
                   r'''(?:"[^"]*"|'[^']*'|[^\s,;]+)''', r"\1[redacted]", text)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    return text.encode()[:ANSWER_BYTES].decode("utf-8", errors="ignore") or None
+    return clip(text, ANSWER_BYTES) or None
 
 
 def harness_env(home, profile):

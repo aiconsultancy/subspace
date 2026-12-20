@@ -46,29 +46,31 @@ def decode(text):
     return grant
 
 
-def load(path=None):
-    """The checked grant at path (PATH by default), or None if there is none. An invalid or unreadable file raises
-    ValueError."""
-    path = PATH if path is None else path
+def load(path):
+    """The checked grant at path, or None if there is none. An invalid or unreadable file, a directory included,
+    raises ValueError. The descriptor's metadata is checked before anything is read, and it is closed on every
+    path."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return None
     except OSError as error:
         raise ValueError("Cannot open the local request grant") from error
-    with os.fdopen(fd, "rb") as stream:
-        try:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o022:
-                raise ValueError("The local request grant must be a protected regular file owned by root")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o022:
+            raise ValueError("The local request grant must be a protected regular file owned by root")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(LIMIT + 1)
-        except OSError as error:
-            raise ValueError("Cannot read the local request grant") from error
+    except OSError as error:
+        raise ValueError("Cannot read the local request grant") from error
+    finally:
+        os.close(fd)
     if len(raw) > LIMIT:
         raise ValueError("The local request grant is too large")
     return decode(raw.decode("utf-8"))
 
 
-def narrowed(grant, keep, *, keep_root=False):
-    """Keep only grants to names in keep. No account lookup, and no new UID or name."""
-    return {uid: name for uid, name in grant.items() if name in keep or keep_root and uid == 0}
+def narrowed(grant, keep):
+    """Keep root's grant (UID 0) and those to names in keep. No account lookup, and no new UID or name."""
+    return {uid: name for uid, name in grant.items() if uid == 0 or name in keep}

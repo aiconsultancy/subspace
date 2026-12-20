@@ -448,24 +448,24 @@ def opened(path):
 
 
 def status(args):
-    """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
-    local = {"localIntake": intake.describe()}
+    """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
+    intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
+    result = {"localIntake": intake.describe()}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
-        summary = {"configError": f"Engineer configuration unavailable ({type(error).__name__})",
-                   "summaryError": "Engineer journal summary unavailable without a valid configuration",
-                   "skippedUnits": []}
+        result.update(configError=f"Engineer configuration unavailable ({type(error).__name__})",
+                      summaryError="Engineer journal summary unavailable without a valid configuration")
     else:
-        local["skippedUnits"] = list(config.skipped_units)
+        result["skippedUnits"] = list(config.skipped_units)
         try:
-            encoded = json.dumps({**jobs.summary_at(config.journal_path), **local})
+            summary = jobs.summary_at(config.journal_path)
+            json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
-            summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
+            result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
         else:
-            print(encoded)
-            return
-    print(json.dumps({**summary, **local}))
+            result.update(summary)
+    print(json.dumps(result))
 
 
 def passes(args, once):

@@ -18,20 +18,20 @@ def request_users(engineer):
     return engineer["requestUsers"] if engineer else []
 
 
-def granted_names(engineer):
-    """The local Engineer request policy, by name: root's passwd name and the configured requesters, if enabled."""
-    if not engineer:
-        return set()
+def root_name():
+    """Root's passwd name, which the grant admits while the Engineer is on."""
     try:
-        root = pwd.getpwuid(0).pw_name
+        name = pwd.getpwuid(0).pw_name
+        require(pwd.getpwnam(name).pw_uid == 0, "Root's passwd name must name UID 0 for the Engineer request grant.")
+        return name
     except (KeyError, OSError):
         raise Invalid("Cannot resolve root's passwd name for the Engineer request grant.") from None
-    return {root, *request_users(engineer)}
 
 
-def slack_model_proxy_uids(cfg, requesters=None):
-    """The dedicated proxy accounts may not be shared with a dashboard operator or a local requester."""
-    names = {*cfg["operators"], *(request_users(cfg["engineer"]) if requesters is None else requesters)}
+def slack_model_proxy_uids(cfg, requesters):
+    """The dedicated proxy accounts may not be shared with a dashboard operator or a local requester (requesters, the
+    names checked; none where only the firewall's UIDs are wanted)."""
+    names = {*cfg["operators"], *requesters}
     settings = [person.get("slack", {}).get("participants", {}) for person in cfg["members"]]
     users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
     uids = set()
@@ -71,9 +71,12 @@ def retained_request_uids(grant):
 
 
 def request_uids(engineer):
-    """Resolve a fresh request policy to canonical passwd identities, refusing missing accounts and aliases."""
-    granted = {}
-    for user in sorted(granted_names(engineer)):
+    """Resolve a fresh request policy to canonical passwd identities: root, and each engineer.requestUsers entry,
+    refusing missing accounts and aliases; none while the Engineer is off."""
+    if not engineer:
+        return {}
+    granted = {0: root_name()}
+    for user in sorted(set(request_users(engineer)) - {granted[0]}):
         uid = linux_uid(user, "engineer.requestUsers")
         try:
             require(pwd.getpwuid(uid).pw_name == user,
@@ -84,12 +87,19 @@ def request_uids(engineer):
     return granted
 
 
-def human_uids(cfg, requests=None):
-    """Resolve operators and model proxies, using the supplied retain-only grant on reapply."""
-    if requests is None:
-        requests = request_uids(cfg["engineer"])
-    return HumanUids({linux_uid(user, "operatorUsers") for user in cfg["operators"]}, requests,
-                     slack_model_proxy_uids(cfg, requests.values()))
+def operator_uids(cfg):
+    return {linux_uid(user, "operatorUsers") for user in cfg["operators"]}
+
+
+def human_uids(cfg, requests):
+    """The fleet's people with requests, the checked local requesters (fresh, or retained on reapply)."""
+    return HumanUids(operator_uids(cfg), requests, slack_model_proxy_uids(cfg, requests.values()))
+
+
+def firewall_uids(cfg):
+    """The people the firewall uses: the dashboard operators and the model proxies. No requester is resolved: their
+    exclusions are check_hosts's, at prepare and grant-requests."""
+    return HumanUids(operator_uids(cfg), {}, slack_model_proxy_uids(cfg, ()))
 
 
 def check_people(humans, services, overlays=None):

@@ -2242,10 +2242,36 @@ def read_grant():
         return {}
 
 
-def configured_grant(engineer):
-    """The existing grant filtered by policy alone, including its existing UID 0 pair while enabled."""
-    return (engineer_grant.narrowed(read_grant(), set(people.request_users(engineer)), keep_root=True)
-            if engineer else {})
+def configured_grant(users):
+    """The existing grant filtered by the request policy alone: root's pair and those of users while the Engineer is
+    on (users, the requestUsers names), nothing while it is off (None)."""
+    return {} if users is None else engineer_grant.narrowed(read_grant(), users)
+
+
+def request_policy(config):
+    """The request policy of a fleet.json, read from its engineer section alone: None while the Engineer is off, else
+    the requestUsers names, each checked against LINUX_USER and nothing else, so no other typo can stop a
+    revocation; full validation refuses the rest later."""
+    require(isinstance(config, dict), "fleet must be an object.")
+    engineer = config.get("engineer", {})
+    require(isinstance(engineer, dict), "engineer must be an object.")
+    if not boolean(engineer.get("enabled", False)):
+        return None
+    users = engineer.get("requestUsers", [])
+    require(isinstance(users, list), "engineer.requestUsers must be an array.")
+    return {checked_name(user, LINUX_USER, "engineer.requestUsers Linux username") for user in users}
+
+
+def narrow_requests(tail):
+    """narrow-requests CONFIG: install.sh's first step under the installer lock. Narrow the grant to the request policy
+    before anything else can fail; a policy that cannot be read keeps root alone, and stops the install."""
+    require(len(tail) == 1, "narrow-requests takes CONFIG")
+    try:
+        users = request_policy(read_json(tail[0]))
+    except Invalid:
+        publish_grant(configured_grant(set()))
+        raise
+    publish_grant(configured_grant(users))
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
@@ -4122,9 +4148,9 @@ def agent_egress(values):
 
 
 def render_firewall(cfg, engines, humans, collector_uid=None):
-    """The fleet's firewall; humans are its people's resolved HumanUids (human_uids), model proxies included. It reads
-    the service registry again, after provisioning, and checks only what a first install's new service accounts can
-    change: that none of them is a person's UID."""
+    """The fleet's firewall; humans are the people it uses, resolved once by render (firewall_uids), model proxies
+    included. It reads the service registry again, after provisioning, and checks only what a first install's new
+    service accounts can change: that none of them is a person's UID."""
     admins, services, proxies = humans.operators, people.fleet_service_uids(STATE, strict=True), humans.proxies
     people.check_people(humans, services)
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
@@ -5330,24 +5356,28 @@ def engineer_preflight(*, real):
     return engineer_install.preflight(real=real) or deferred
 
 
-def render(cfg, extra, prune=False, *, install=True, reapply=False):
-    """Converge the system from cfg. Without the Engineer its sudo goes first; then an install render checks the
-    host's identities (check_hosts), for its firewall too, before anything is written; a maintenance render (install
-    False) neither resolves nor checks them."""
+def render(cfg, extra, prune=False, *, install=True):
+    """Converge the system from cfg. The Engineer's sudo goes first, before anything can fail: revoked without the
+    Engineer, and revoked by name if its account is not this fleet's. An install render then resolves the people its
+    firewall uses (firewall_uids), checked against the registered services, before anything is written; a
+    maintenance render (install False) resolves none. Requesters are prepare's and grant-requests's (check_hosts)."""
     if not (engineer := cfg["engineer"]):
-        engineer_install.revoke_sudo()  # Before anything can fail.
-    humans = check_hosts(cfg, strict=True, reapply=reapply) if install else None
-    if engineer:
+        engineer_install.revoke_sudo()
+    else:
         check_engineer_identity(real=True)
+    humans = None
+    if install:
+        humans = people.firewall_uids(cfg)
+        people.check_people(humans, people.fleet_service_uids(STATE, strict=True))
+    if engineer:
         engineer_install.check_sudo()
-    render_fleet(cfg, extra, prune, humans=humans)
+    render_fleet(cfg, extra, prune, install=install, humans=humans)
     if engineer:
         engineer_install.grant_sudo(write)
 
 
-def render_fleet(cfg, extra, prune, *, humans):
-    # Only an install passes preflight-resolved humans; maintenance never resolves or publishes admissions.
-    install = humans is not None
+def render_fleet(cfg, extra, prune, *, install, humans):
+    """humans: the firewall's people (firewall_uids) on an install, None for maintenance, which resolves none."""
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5872,12 +5902,12 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-def check_hosts(cfg, *, strict, reapply=False):
-    """The host identity preflight a plan and an install make before anything changes: every person and model proxy
-    resolved, none a registered fleet service's UID (strict: the registry must be readable) or a proxy's, and the
-    loopback gateway's account none of them. Returns the fleet's HumanUids."""
-    retained = people.retained_request_uids(configured_grant(cfg["engineer"])) if reapply else None
-    humans = people.human_uids(cfg, retained)
+def check_hosts(cfg, requests, *, strict):
+    """The host identity preflight prepare, plan and grant-requests make: every person and model proxy resolved, with
+    requests the local requesters (fresh, or retained on reapply), none a registered fleet service's UID (strict: the
+    registry must be readable) or a proxy's, and the loopback gateway's account none of them. Returns the fleet's
+    HumanUids."""
+    humans = people.human_uids(cfg, requests)
     services = people.fleet_service_uids(STATE, strict=strict)
     people.check_people(humans, services, web.overlay_uids(cfg["sites"]))
     if local_gateway := cfg["loopbackGateway"]:
@@ -5904,7 +5934,17 @@ def grant_requests(tail):
     if tail == ["--revoke"]:
         publish_grant({})
         return
-    publish_grant(check_hosts(checked_config(ETC), strict=True, reapply=tail == ["--reapply"]).requests)
+    cfg = checked_config(ETC)
+    publish_grant(check_hosts(cfg, configured_requests(cfg, reapply=tail == ["--reapply"]), strict=True).requests)
+
+
+def configured_requests(cfg, *, reapply):
+    """The local requesters an install checks and publishes: on reapply, only the still-current pairs of the grant in
+    effect, narrowed by policy (a repair never adds one); else the policy resolved afresh."""
+    if reapply:
+        users = set(people.request_users(cfg["engineer"])) if cfg["engineer"] else None
+        return people.retained_request_uids(configured_grant(users))
+    return people.request_uids(cfg["engineer"])
 
 
 def usage_guard_summary(tail):
@@ -5913,8 +5953,7 @@ def usage_guard_summary(tail):
 
 
 def render_command(tail):
-    """render CONFIG SECRETS [PRUNE] [--reapply]: converge the installed fleet."""
-    tail, reapply = reapply_args(tail)
+    """render CONFIG SECRETS [PRUNE]: converge the installed fleet."""
     require(len(tail) in (2, 3), "render takes CONFIG SECRETS [PRUNE]")
     config_path, secrets_path, prune = (*tail, "false")[:3]
     require(prune in ("true", "false"), "render's PRUNE must be true or false.")
@@ -5925,7 +5964,7 @@ def render_command(tail):
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
-    render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true", reapply=reapply)
+    render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true")
 
 
 def reapply_args(tail):
@@ -5973,7 +6012,8 @@ def check_inputs(config, private, saved_config, prior, *, mode):
     return cfg
 
 
-COMMANDS = {"grant-requests": grant_requests, "usage-guard-summary": usage_guard_summary, "render": render_command}
+COMMANDS = {"narrow-requests": narrow_requests, "grant-requests": grant_requests,
+            "usage-guard-summary": usage_guard_summary, "render": render_command}
 
 
 def main(args):
@@ -5986,16 +6026,12 @@ def main(args):
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan"}:
-        reapply = False
-        config = read_json(tail[0])
-        if verb == "prepare":
-            tail, reapply = reapply_args(tail)
-            # Narrow under the install lock using only the requested policy, before reading secrets or passwd.
-            require(isinstance(config, dict), "fleet must be an object.")
-            publish_grant(configured_grant(engineer_options(config.get("engineer", {}))))
-        private = read_json(tail[1], private=True)
-        saved_config, prior = installed_fleet_config(ETC / "fleet.json")
+        # install.sh has already narrowed the grant (narrow-requests), its first step under the lock.
         mode = InputMode.PREPARE if verb == "prepare" else InputMode.PLAN
+        strict = mode is InputMode.PREPARE  # A real run: unreadable host state stops it, never defers.
+        tail, reapply = reapply_args(tail) if strict else (tail, False)
+        config, private = read_json(tail[0]), read_json(tail[1], private=True)
+        saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = check_inputs(config, private, saved_config, prior, mode=mode)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
@@ -6018,8 +6054,8 @@ def main(args):
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
-        # Host identities, after the prepare path has narrowed its grant.
-        check_hosts(cfg, strict=verb == "prepare", reapply=reapply)
+        # Host identities: people, requesters and model proxies against the services and the loopback gateway.
+        check_hosts(cfg, configured_requests(cfg, reapply=reapply), strict=strict)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

@@ -216,9 +216,6 @@ class RequestsTest(Fixture):
         with self.assertRaisesRegex(ValueError, "Illegal Engineer reply"):
             intake.reply(Mock(), intake.HELLO, intake.Reply.RECEIPT)
         conn = Mock()
-        with self.assertRaises(intake.Oversized):
-            intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE, {"note": "x" * intake.MAX_FRAME})
-        conn.sendall.assert_not_called()
         intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE)
         conn.sendall.assert_called_once_with(intake.encode_frame(intake.tagged(intake.Reply.UNAVAILABLE)) + b"\n")
 
@@ -246,7 +243,8 @@ class RequestsTest(Fixture):
     def test_dashboard_only_operator_never_reaches_request_admission(self):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
-            humans = people.human_uids({**enabled(), "operators": ["viewer"]})
+            cfg = {**enabled(), "operators": ["viewer"]}
+            humans = people.human_uids(cfg, people.request_uids(cfg["engineer"]))
             self.assertEqual(humans, people.HumanUids({OPERATOR}, {0: "root"}, set()))
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
                                            credentials=lambda _: OPERATOR))
@@ -513,10 +511,13 @@ class RequestsTest(Fixture):
     def test_fifo_writable_and_link_grants_are_refused_before_any_body(self):
         data = self.grant_file.read_bytes()
         target = self.granted("symlink-target.json", GRANT)
-        for kind in ("fifo", "writable", "symlink"):
+        for kind in ("fifo", "writable", "symlink", "directory"):
             with self.subTest(kind=kind):
                 self.grant_file.unlink()
-                if kind == "fifo":
+                if kind == "directory":  # Opened, then refused by its descriptor's metadata: never an exit.
+                    self.grant_file.mkdir()
+                    self.addCleanup(lambda: self.grant_file.is_dir() and self.grant_file.rmdir())
+                elif kind == "fifo":
                     os.mkfifo(self.grant_file)
                 elif kind == "writable":
                     self.grant_file.write_bytes(data)
@@ -527,6 +528,8 @@ class RequestsTest(Fixture):
                 self.assertEqual(sent, [intake.tagged("not-authorised")])
                 conn.recv.assert_not_called()
                 self.assertIn("unreadable or malformed", intake.describe()["grantError"])
+                if kind == "directory":
+                    self.grant_file.rmdir()
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()

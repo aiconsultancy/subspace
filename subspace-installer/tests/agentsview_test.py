@@ -57,7 +57,7 @@ class AgentsViewTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
-                runtime.render_firewall(cfg, {}, people.human_uids(cfg))
+                runtime.render_firewall(cfg, {}, people.firewall_uids(cfg))
         rules = write.call_args_list[0].args[1]
         self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
         self.assertIn("dport 8086 meta skuid != { 0, 702, 703, 1000 }", rules)

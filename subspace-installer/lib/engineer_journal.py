@@ -42,8 +42,8 @@ import json
 import sqlite3
 import time
 
-from engineer_model import (ANSWER_BYTES, MAX_FRAME, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault, Job,
-                            JobKind, JobState, Outcome, Receipt, Request, valid_request_number)
+from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
+                            Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
 from fleet_validate import UNIT_NAME_LIMIT
 
 RECENT_RUN_LIMIT = 6
@@ -110,23 +110,31 @@ def prepare(db, *, create=True):
 JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
 
 
+def text(column, limit, nullable=False):
+    """(the check, the projection) of a text column of at most limit UTF-8 bytes, read as bytes."""
+    types = "'text', 'null'" if nullable else "'text'"
+    return (f"typeof({column}) IN ({types}) AND coalesce(length(CAST({column} AS BLOB)), 0) <= {limit}",
+            f"CAST({column} AS BLOB)")
+
+
+def integer(column):
+    """(the check, the projection) of an integer column."""
+    return f"typeof({column}) = 'integer'", column
+
+
 def _bounded(columns):
-    """Guard SQL projections from trusted (column, byte limit or None for integer, nullable) triples."""
-    checks, projections = [], []
-    for column, limit, nullable in columns:
-        value = column if limit is None else f"CAST({column} AS BLOB)"
-        text_types = "'text', 'null'" if nullable else "'text'"
-        checks.append(f"typeof({column}) = 'integer'" if limit is None else
-                      f"typeof({column}) IN ({text_types}) "
-                      f"AND coalesce(length({value}), 0) <= {limit}")
-        projections.append(f"CASE WHEN valid THEN {value} END AS {column}")
-    return ", ".join(projections), " AND ".join(checks)
+    """Guard SQL projections from trusted {column: (check, projection)}: valid, the conjunction of the checks, and
+    each projection only for a valid row."""
+    projections = ", ".join(f"CASE WHEN valid THEN {value} END AS {column}" for column, (_, value) in columns.items())
+    return projections, " AND ".join(check for check, _ in columns.values())
 
 
-REQUEST_COLUMNS = (("target", UNIT_NAME_LIMIT, True), ("request", REQUEST_TEXT_LIMIT, False))
-RECEIPT_COLUMNS = (("state", max(len(state.value) for state in JobState), False),
-                   ("attempts", None, False), ("due", None, False),
-                   ("answer", ANSWER_BYTES, True), ("cause", MAX_FRAME, True))
+REQUEST_COLUMNS = {"target": text("target", UNIT_NAME_LIMIT, nullable=True),
+                   "request": text("request", REQUEST_TEXT_LIMIT)}
+RECEIPT_COLUMNS = {"state": text("state", max(len(state.value) for state in JobState)),
+                   "attempts": integer("attempts"), "due": integer("due"),
+                   "answer": text("answer", ANSWER_BYTES, nullable=True),
+                   "cause": text("cause", CAUSE_BYTES, nullable=True)}
 
 
 def job_row(cursor, values):
@@ -372,8 +380,9 @@ class Journal:
     def settle_job(self, job, settlement, verification, report_for=None):
         with self.db:
             won = self._transition(job, (JobState.RUNNING,), ("state=?", settlement.state.value),
-                                   ("due=?", self.now() + settlement.delay), ("answer=?", settlement.answer),
-                                   ("cause=?", settlement.cause), ("started=NULL",))
+                                   ("due=?", self.now() + settlement.delay),
+                                   ("answer=?", clip(settlement.answer, ANSWER_BYTES)),
+                                   ("cause=?", clip(settlement.cause, CAUSE_BYTES)), ("started=NULL",))
             if won:
                 run = self._insert_run(job.target, settlement.observed, settlement.cause, Action.MODEL, job.started,
                                        settlement.outcome, verification)

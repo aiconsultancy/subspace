@@ -146,6 +146,11 @@ acquire_install_lock() {
     fi
 }
 acquire_install_lock /run/lock/subspace-fleet.lock
+# First under the lock, before any bootstrap, payload check or prepare can fail: narrow the local Engineer request
+# grant to the requested policy, read from the engineer section alone. Without python3 no Engineer runs to admit anyone.
+if [[ $action != uninstall ]] && command -v python3 >/dev/null; then
+    python3 "$runtime" narrow-requests "$config"
+fi
 if ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
@@ -567,7 +572,7 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets" "${grant_options[@]}"
+python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
 python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then

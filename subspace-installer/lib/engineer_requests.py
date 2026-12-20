@@ -33,10 +33,13 @@ import uuid
 
 import engineer_grant
 from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
-from engineer_model import (ENGINEER_RUNTIME, MAX_FRAME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request,
+from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request,
                             valid_request_number, valid_text)
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
+# bytes: one local request or reply frame, which any valid receipt fits (engineer_model's ANSWER_BYTES and CAUSE_BYTES,
+# even with every byte escaped).
+MAX_FRAME = 16 * 1024
 ORIGIN = "local"
 TIMEOUT = 2
 # How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
@@ -198,10 +201,6 @@ def canonical_request_id(key):
     return str(uuid.UUID(key))
 
 
-class Oversized(ValueError):
-    """A reply larger than one frame, never sent."""
-
-
 def failure(error):
     """A log-safe name for error: its class, and SQLite's result code if it has one, never its message, which can
     quote stored request text."""
@@ -210,15 +209,12 @@ def failure(error):
 
 
 def reply(conn, allowed, kind, body=None):
-    """Send a reply of kind, which must be one allowed here, encoded once: the bytes checked against MAX_FRAME are
-    the bytes sent. Raises Oversized, sending nothing, for a reply larger than a frame."""
+    """Send a reply of kind, which must be one allowed here. Every reply fits a frame: the journal stores and reads
+    back only bounded receipt fields."""
     if kind not in allowed:
         raise ValueError(f"Illegal Engineer reply in this phase: {kind}")
-    data = encode_frame(tagged(kind, body))
-    if len(data) > MAX_FRAME:
-        raise Oversized(kind)
     conn.settimeout(TIMEOUT)
-    conn.sendall(data + b"\n")
+    conn.sendall(encode_frame(tagged(kind, body)) + b"\n")
 
 
 def log(op, reason):
@@ -228,8 +224,8 @@ def log(op, reason):
 
 def handle(conn, journal, grant_path, credentials=peer_uid):
     """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
-    journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data, or a
-    reply larger than a frame, makes just that request unavailable."""
+    journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data makes just
+    that request unavailable."""
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
@@ -260,7 +256,7 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
                 reply(conn, COMMON, Reply.RETRY)
             if not contention(error):
                 raise
-        except (JournalDataError, Oversized) as error:
+        except JournalDataError as error:
             log(operation.name, f"failed: {type(error).__name__}")
             reply(conn, COMMON, Reply.UNAVAILABLE)
         return False

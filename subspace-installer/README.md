@@ -3143,12 +3143,14 @@ are not secret; checkout and session updates leave it as it is). The kernel
 reports only a UID, so accounts that share one cannot be told apart: the
 installer refuses a requester whose name is not its UID's own account name.
 To revoke an account, drop it from `engineer.requestUsers` and apply the
-installer configuration. As soon as prepare has validated the configuration,
-before any other check, it removes revoked names from the grant, by name
-alone, then checks the host's accounts before packages, checkouts or services
-change. The next connection is refused without a restart, even if a later step
-fails. New identities are admitted only after the configuration checks,
-service activation and commissioning succeed, when the installer resolves the
+installer configuration. The installer's first step under its lock, before
+it installs anything or checks the rest of the configuration, reads only
+`engineer.enabled` and `engineer.requestUsers` and removes revoked names from
+the grant, by name alone; prepare then checks the host's accounts before
+packages, checkouts or services change. The next connection is refused without
+a restart, even if a later step fails or the configuration has another error.
+New identities are admitted only after the configuration checks, service
+activation and commissioning succeed, when the installer resolves the
 installed configuration's requesters again and publishes the grant, before it
 marks the install complete. `--no-systemd` leaves only the narrowed grant.
 Revoke before removing an account so a later account with the
