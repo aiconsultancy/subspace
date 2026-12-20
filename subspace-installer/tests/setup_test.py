@@ -3430,9 +3430,9 @@ class ExternalDatabaseTests(unittest.TestCase):
         # URL and the CA files to a scratch directory they remove afterwards, and stop before reading anything back.
         root = Path(fleet_setup.HERE).parents[1]
         cases = (("install.sh", "mktemp -d /root/subspace-setup-run.XXXXXXXX", 'say "Running subspace-setup --dry-run',
-                  ['transient+=("$inputs")', "trap remove_transient EXIT"], 'name=$inputs/$option'),
+                  ['transient+=("$inputs")', "trap cleanup_setup_upload EXIT"], 'name=$inputs/$option'),
                  ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX'", 'Say "Running subspace-setup --dry-run',
-                  ["$transient.Add($inputs)", "} finally {", "'rm', '-rf'"], "$operatorDir/$option"))
+                  ["$transient.Add($inputs)", "} finally {", "'rm', '-rf'"], "$inputs/$option"))
         for name, scratch, branch, cleanup, operator_copy in cases:
             text = (root / name).read_text()
             with self.subTest(name):
@@ -3443,18 +3443,16 @@ class ExternalDatabaseTests(unittest.TestCase):
                 dry = text[text.index(branch):]
                 dry = dry[:dry.index("return") + len("return")]
                 self.assertNotIn("summary.env", dry)
-                self.assertLess(text.index(branch), text.index("summary.env", text.index(branch)))
+                self.assertNotRegex(dry, r"receive_setup_results|Receive-SetupResults")
                 # The dry run's installer copy goes in the scratch directory too, never over
                 # /opt/subspace/bootstrap, which only the real run replaces.
                 self.assertRegex(text, r'(send_payload "\$inputs" dry-run|Send-Payload \$inputs \'dry-run\')')
-                self.assertIn("$inputs/bootstrap.setup", dry)
-                self.assertIn("--payload-id", dry)
+                self.assertIn("publish-and-run", text)
                 # The scratch directory and the operator's password files are removed however the run ends, and
-                # the passwords reach the VM only after the installer.
+                # passwords reach the private upload before publish-and-run acquires the setup lock.
                 for part in cleanup:
                     self.assertIn(part, text)
-                self.assertLess(text.index("publication =" if name.endswith(".ps1") else "publication=$(send_payload"),
-                                text.index(operator_copy))
+                self.assertLess(text.index(operator_copy), text.index(branch))
         # That the dry-run copy gets its own launcher and leaves the installed command alone is run, not read:
         # payload_receiver_test.py's test_a_dry_run_gets_its_own_launcher_and_leaves_the_installed_command.
 
@@ -5198,17 +5196,17 @@ class HostedApiSetupTests(unittest.TestCase):
 
     def test_the_host_installers_copy_the_token_for_the_run_only(self):
         # Without an SSH harness, check the text: the token file goes with the operator's password files, which
-        # reach the VM after the installer and are removed however the run ends, and --api-url excludes
+        # reach the private upload before publish-and-run and are removed however the run ends. --api-url excludes
         # --api-target and --database-url-file before anything is copied.
         root = Path(fleet_setup.HERE).parents[1]
         shell, powershell = (root / "install.sh").read_text(), (root / "install.ps1").read_text()
         self.assertEqual(shell.count("for option in irc-operator-password irc-operator-account-password "
-                                     "api-enrolment-token; do"), 2)
+                                     "api-enrolment-token; do"), 1)
         self.assertIn('api-enrolment-token) printf \'%s\' "$api_enrolment_token_file" ;;', shell)
         self.assertIn("@('api-enrolment-token', $ApiEnrolmentTokenFile)", powershell)
         self.assertIn("agent-skills\n", (root / "subspace-installer/host-payload/roots").read_text())
-        for text, check, first_copy in ((shell, "--api-url|--api-url=*) hosted=true", "database-url.new"),
-                                        (powershell, "if ($hosted) {\n        if ($ApiTarget)", "database-url.new")):
+        for text, check, first_copy in ((shell, "--api-url|--api-url=*) hosted=true", "cat > $inputs/database-url"),
+                                        (powershell, "if ($hosted) {\n        if ($ApiTarget)", "cat > $inputs/database-url")):
             self.assertLess(text.index(check), text.index(first_copy))
 
     def test_a_refused_switch_leaves_the_fleet_as_it_was(self):

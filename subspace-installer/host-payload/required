@@ -2,7 +2,7 @@
 subspace-installer/vm/receive-payload.sh
 subspace-installer/vm/setup_inputs.py
 subspace-installer/vm/private_network.py
-subspace-installer/vm/local_demo_finish.py
+agent-skills/opencode/subspace-tracker/SKILL.md
 subspace-api/
 subspace-api/compose.yaml
 subspace-api/Dockerfile

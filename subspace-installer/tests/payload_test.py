@@ -1,6 +1,5 @@
 """Check the host installers' payload archives and remote source record without contacting a VM."""
 
-import base64
 from inspect import getsource
 import io
 import json
@@ -117,7 +116,13 @@ class PayloadFixture(unittest.TestCase):
         self.installed = self.vm / "opt/subspace/bootstrap"
         self.record = self.installed / "source.json"
         self.sent_record = self.work / "sent-source.json"
-        self.publication = self.work / "sent-publication"
+        self.results = self.work / "fixture-result.tgz"
+        with tarfile.open(self.results, "w:gz") as result:
+            for name, data in (("summary.env", b"SUBSPACE_LOCKDOWN=0\n"), ("ca.pem", b"fixture CA\n"),
+                               ("audit.txt", b"fixture audit\n"), ("audit.exit", b"0\n")):
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                result.addfile(entry, io.BytesIO(data))
         self.lock = self.vm / "run/subspace-setup.lock"
         self.lock.parent.mkdir(parents=True)
         vm_tools = self.work / "vm-bin"
@@ -137,6 +142,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 command = ' '.join(sys.argv[sys.argv.index('subspace-target') + 1:])
 remote = shlex.split(command)
@@ -148,43 +154,41 @@ if remote[:3] == ['sudo', '-n', 'mktemp']:
 elif remote[:4] == ['sudo', '-n', 'rm', '-rf']:
     for path in remote[4:]:
         shutil.rmtree(os.environ['FIXTURE_VM'] + path)
-elif remote[:4] == ['sudo', '-n', 'bash', '-c']:
-    _, _, shell, dash_c, script, name, receiver, destination, encoded, mode, upload = remote
-    assert (name, destination, mode) == ('bash', '/opt/subspace/bootstrap', 'install')
-    assert not any(c in script for c in "\r\n\"'"), 'bootstrap must survive Windows argument quoting'
+elif remote[:4] == ['sudo', '-n', 'bash', '-c'] and 'cat >' in remote[4]:
+    upload, encoded = remote[-2:]
     assert re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', encoded), 'the source record must be one Base64 operand'
     source = base64.b64decode(encoded, validate=True)
     assert source.endswith(b'\n') and set(json.loads(source)) == {'repo', 'commit', 'localChanges'}
-    code = base64.b64decode(receiver, validate=True)
-    Path(os.environ['FIXTURE_RECEIVER']).write_bytes(code)
+    target = Path(os.environ['FIXTURE_VM'] + upload)
+    if marker := os.environ.get('FIXTURE_SPOOL_STARTED'):
+        Path(marker).touch()
+        deadline = time.monotonic() + 8
+        while not Path(os.environ['FIXTURE_SPOOL_RELEASE']).exists() and time.monotonic() < deadline:
+            time.sleep(.025)
+        assert Path(os.environ['FIXTURE_SPOOL_RELEASE']).exists()
     Path(os.environ['FIXTURE_RECORD']).write_bytes(source)
     archive = sys.stdin.buffer.read()
     Path(os.environ['FIXTURE_CAPTURE']).write_bytes(archive)
-    publication = Path(os.environ['FIXTURE_PUBLICATION'])
+    (target / 'payload.tgz').write_bytes(archive)
+    (target / 'source.json').write_bytes(source)
+elif remote[:4] == ['sudo', '-n', 'bash', '-c']:
+    _, _, shell, dash_c, script, name, receiver, verb, destination, upload, separator, *args = remote
+    assert (name, verb, separator) == ('bash', 'publish-and-run', '--')
+    code = base64.b64decode(receiver, validate=True)
+    Path(os.environ['FIXTURE_RECEIVER']).write_bytes(code)
+    vm = os.environ['FIXTURE_VM']
     if os.environ.get('FIXTURE_PUBLISH') != 'yes':
-        publication.write_text('a' * 32)
-        print('SUBSPACE-PAYLOAD-PUBLISHED-2:' + mode + ':' + 'a' * 32)
+        shutil.copyfile(os.environ['FIXTURE_RESULTS'], vm + upload + '/result.tgz')
         sys.exit(0)
     # Redirect the receiver's fixed system paths into the fake VM, then run its real loader.
-    vm = os.environ['FIXTURE_VM']
-    code = patched(code, {path: vm.encode() + path for path in (b'/run/subspace-setup.lock',
-                          b'/usr/local/sbin/subspace-setup', b'/opt/subspace-fleet/lib/providers.sh')})
-    result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), vm + destination, encoded, mode, vm + upload],
-                            input=archive, stdout=subprocess.PIPE,
+    code = patched(code, {path: vm.encode() + path for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup')})
+    result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), verb,
+                             vm + destination, vm + upload, separator, *args],
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
-    if match := re.fullmatch(rb'SUBSPACE-PAYLOAD-PUBLISHED-2:install:([0-9a-f]{32})\n', result.stdout):
-        publication.write_bytes(match[1])
-    sys.stdout.buffer.write(result.stdout)
     sys.exit(result.returncode)
-elif 'bootstrap.setup' in command:
-    index = remote.index('--payload-id')
-    assert remote[index + 1] == Path(os.environ['FIXTURE_PUBLICATION']).read_text()
-elif command.endswith('subspace-setup audit'):
-    pass
-elif command.endswith('/root/irc/summary.env'):
-    print('SUBSPACE_LOCKDOWN=0')
-elif command.endswith('subspace-setup irc-server ca'):
-    print('fixture CA')
+elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith('/result.tgz'):
+    result = Path(os.environ['FIXTURE_VM'] + remote[-1]).read_bytes()
+    sys.stdout.buffer.write(base64.b64encode(result) if remote[2] == 'base64' else result)
 else:
     sys.exit(f'Unexpected SSH command: {command}')
 """
@@ -200,7 +204,7 @@ else:
             (self.root / PATHS[0] / program).parent.mkdir()
             (self.root / PATHS[0] / program).write_text("# fixture\n")
         self.setup = self.root / "subspace-installer/vm/setup.sh"
-        self.setup.write_text("#!/bin/sh\nexit 0\n")
+        self.setup.write_text(f'#!/bin/sh\ncp {shlex.quote(str(self.results))} "$SUBSPACE_SETUP_UPLOAD/result.tgz"\n')
         self.setup.chmod(0o755)
         # The rest of the payload contract (vm/setup-launcher.sh): the real lock handoff, and a launcher that takes
         # the fake VM's lock without root.
@@ -216,7 +220,9 @@ else:
         fleetctl.write_text('#!/bin/sh\nprintf "stable fleetctl %s\\n" "$1"\n')
         fleetctl.chmod(0o755)
         self.providers = self.vm / "opt/subspace-fleet/lib/providers.sh"
-        (vm / "providers.sh").write_text('#!/bin/sh\n[ -z "${SUBSPACE_SETUP_LOCK_FD+x}" ] && printf "stable providers %s\\n" "$1"\n')
+        self.providers.parent.mkdir(parents=True)
+        self.providers.write_text('#!/bin/sh\n[ -z "${SUBSPACE_SETUP_LOCK_FD+x}" ] && printf "stable providers %s\\n" "$1"\n')
+        self.providers.chmod(0o755)
         (vm / "setup-launcher.sh").write_text(patched(LAUNCHER, {
             "/run/subspace-setup.lock": str(self.lock), "/usr/local/sbin/subspace-lockdown": str(self.lockdown),
             "/usr/local/bin/subspace-fleetctl": str(fleetctl), "/opt/subspace-fleet/lib/providers.sh": str(self.providers),
@@ -250,18 +256,8 @@ else:
 
     def archive(self, *, powershell=False, locale=None, fails=False, publish=False):
         self.capture.unlink(missing_ok=True)
-        command = (["pwsh", "-NoProfile", "-File", str(self.work / "posix-pwsh.ps1"), str(self.root / "install.ps1")]
-                   if powershell
-                   else ["bash", str(self.root / "install.sh")])
-        env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
-               "SUBSPACE_HOME": str(self.home), "FIXTURE_CAPTURE": str(self.capture),
-               "FIXTURE_RECEIVER": str(self.receiver), "FIXTURE_RECORD": str(self.sent_record),
-               "FIXTURE_VM": str(self.vm), "FIXTURE_VM_PATH": self.vm_path, "FIXTURE_PUBLICATION": str(self.publication),
-               "FIXTURE_PUBLISH": "yes" if publish else "no"}
-        if locale is not None:
-            env["LC_ALL"] = locale
-        result = subprocess.run([*command, "irc-server", "--target", "example"], cwd=self.work,
-                                env=env, capture_output=True, text=True, timeout=30)
+        command, env = self.archive_command(powershell=powershell, locale=locale, publish=publish)
+        result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=30)
         if fails:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout + result.stderr
@@ -269,6 +265,19 @@ else:
         if publish:
             self.assert_no_staging()
         return self.capture.read_bytes()
+
+    def archive_command(self, *, powershell=False, locale=None, publish=False):
+        command = (["pwsh", "-NoProfile", "-File", str(self.work / "posix-pwsh.ps1"), str(self.root / "install.ps1")]
+                   if powershell
+                   else ["bash", str(self.root / "install.sh")])
+        env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
+               "SUBSPACE_HOME": str(self.home), "FIXTURE_CAPTURE": str(self.capture),
+               "FIXTURE_RECEIVER": str(self.receiver), "FIXTURE_RECORD": str(self.sent_record),
+               "FIXTURE_VM": str(self.vm), "FIXTURE_VM_PATH": self.vm_path, "FIXTURE_RESULTS": str(self.results),
+               "FIXTURE_PUBLISH": "yes" if publish else "no"}
+        if locale is not None:
+            env["LC_ALL"] = locale
+        return [*command, "irc-server", "--target", "example"], env
 
     def assert_no_staging(self):
         self.assertEqual({path.name for path in self.installed.parent.iterdir()}, {"bootstrap", "bootstrap.setup"})
@@ -287,18 +296,22 @@ else:
     def installed_files(self):
         return {path: path.read_bytes() for path in self.installed.rglob("*") if path.is_file()}
 
-    def receiver_command(self, name, mode="install", dest=None):
+    def receiver_command(self, name, archive, mode="install", dest=None, args=None, upload=None):
         record = {"repo": f"https://git.example.com/team/{name}.git", "commit": None, "localChanges": None}
-        encoded = base64.b64encode((json.dumps(record) + "\n").encode()).decode()
-        return self.receiver_argv(encoded, mode, dest)
+        return self.receiver_argv(json.dumps(record).encode() + b"\n", archive, mode, dest, args, upload)
 
-    def receiver_argv(self, encoded, mode="install", dest=None):
-        """The receiver run in the fake VM, its lock and public command there too."""
+    def receiver_argv(self, record, archive, mode="install", dest=None, args=None, upload=None):
+        """Spool the archive outside the lock and return the foreground publish-and-run command."""
         code = patched(RECEIVER, {"/run/subspace-setup.lock": str(self.lock),
-                                  "/usr/local/sbin/subspace-setup": str(self.public),
-                                  "/opt/subspace-fleet/lib/providers.sh": str(self.providers)})
-        upload = dest.parent if mode == "dry-run" else Path(tempfile.mkdtemp(dir=self.work))
-        return ["bash", "-c", code, "bash", str(dest or self.installed), encoded, mode, str(upload)]
+                                  "/usr/local/sbin/subspace-setup": str(self.public)})
+        if upload is None:
+            upload = dest.parent if mode == "dry-run" else Path(tempfile.mkdtemp(dir=self.work))
+        (upload / "payload.tgz").write_bytes(archive)
+        if record is not None:
+            (upload / "source.json").write_bytes(record)
+        if args is None:
+            args = ["setup", "--dry-run"] if mode == "dry-run" else ["setup"]
+        return ["bash", "-c", code, "bash", "publish-and-run", str(dest or self.installed), str(upload), "--", *args]
 
     def vm_mv(self, body):
         """Run body, which sees mv's arguments (-T -- SOURCE DEST), before each of the receiver's renames."""
@@ -307,7 +320,7 @@ else:
         wrapper.chmod(0o755)
 
     def receive(self, name, archive, mode="install", dest=None):
-        return subprocess.run(self.receiver_command(name, mode, dest), input=archive, capture_output=True, timeout=5,
+        return subprocess.run(self.receiver_command(name, archive, mode, dest), capture_output=True, timeout=5,
                               env={**os.environ, "PATH": self.vm_path})
 
 
@@ -657,7 +670,7 @@ exit $LASTEXITCODE
         original = receiver.read_bytes()
         try:
             receiver.write_bytes(b"#!/bin/bash\nexit 0\n" + original)
-            self.assertIn("did not confirm payload publication", archive(publish=True, fails=True))
+            self.assertRegex(archive(publish=True, fails=True), r"Could not read the setup results|Remote command failed")
         finally:
             receiver.write_bytes(original)
 

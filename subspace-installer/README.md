@@ -109,13 +109,17 @@ without activating systemd services or writing to the Subspace API.
 
 ### `subspace-setup` commands
 
-The launcher takes the setup lock before opening bootstrap for every command
-except help, `providers`, `status`, `stargate-token`, and `lockdown confirm`,
-`rollback` and `status`. The last three use `/usr/local/sbin/subspace-lockdown`
-and report if lockdown has never been applied. `providers`, `status` and
-`stargate-token` rely on installed services and files, not the bootstrap tree.
+The launcher takes the setup lock before opening bootstrap. These commands do
+not open bootstrap and do not need that lock:
 
-Even `secret` and `token` can wait behind setup, a reapply or a payload upload.
+- `help`, `providers`, `status` and `stargate-token` use the launcher or
+  installed services and files.
+- `lockdown confirm`, `lockdown rollback` and `lockdown status` use
+  `/usr/local/sbin/subspace-lockdown` and report if lockdown has never been applied.
+
+The host uploads into a private directory before taking the setup lock. Payload
+publication, setup and the private result bundle share one lock. Even `secret`
+and `token` can wait behind that locked work or a reapply, but not a slow upload.
 The Chief Engineer defers reapply while setup holds the lock, including during
 an installer dry run. If a payload upload was killed and left only the old tree
 aside, rerun the upload to restore it before running setup.

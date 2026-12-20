@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
-# receive-payload.sh DEST RECORD MODE UPLOAD: receive the archive in this run's private UPLOAD directory and
-# publish it at DEST with the Base64 RECORD decoded as source.json. Install mode also provisions the stable
-# launcher and providers command; dry-run leaves them alone. Host packagers issue this receiver with the archive.
+# receive-payload.sh publish-and-run DEST UPLOAD -- SETUP_ARGS...
+# The host spools payload.tgz, source.json and operator files to its private UPLOAD before invoking this script
+# over the setup TTY. Publish at DEST, then exec its launcher under the same setup lock.
 #
 # Validate and publish under the setup lock. A first link migration is committed with its new tree; a receiver
 # killed before that commit leaves the old tree and link available to restore on the next upload.
 set -euo pipefail
-dest=$1 record=$2 mode=$3 upload=$4
+[[ ${1:-} == publish-and-run && ${4:-} == -- ]] || { echo 'receive-payload: expected publish-and-run DEST UPLOAD -- SETUP_ARGS' >&2; exit 2; }
+dest=$2 upload=$3
+shift 4
 command_path=/usr/local/sbin/subspace-setup
-providers_path=/opt/subspace-fleet/lib/providers.sh
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
-[[ $mode == install || $mode == dry-run ]] || die "unknown mode $mode."
 [[ -d $upload && ! -L $upload && -O $upload && $(stat -c %a -- "$upload") == 700 ]] || die 'Invalid upload directory.'
-[[ $mode != dry-run || $dest == "$upload/bootstrap" ]] || die 'Dry-run payload must stay in its upload directory.'
+mode=install
+if [[ $dest == "$upload/bootstrap" ]]; then mode='dry-run'; fi
+[[ ${1:-} == setup || ( ${1:-} == irc-server && ${2:-} == setup && $mode == install ) ]] || die 'Expected a setup command.'
+dry=false
+for arg do [[ $arg != --dry-run ]] || dry=true; done
+[[ ( $mode == dry-run && $dry == true ) || ( $mode == install && $dry == false ) ]] || die 'Wrong destination for this setup mode.'
+for file in payload.tgz source.json; do
+    [[ -f $upload/$file && ! -L $upload/$file && -O $upload/$file ]] || die "Invalid uploaded $file."
+done
 
-# Kept identical to setup-launcher.sh: both must lock before opening any code under bootstrap.
+# A receiver is the first owner of the setup lock, after the upload is complete.
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
@@ -23,7 +31,7 @@ take_setup_lock() {
     [[ -O $lock ]] || die "$lock belongs to another account; remove it, then try again."
     chmod 600 -- "$lock"
     if ! flock -n 8; then
-        echo 'waiting for another subspace-setup run or a payload upload on this VM to finish' >&2
+        echo 'waiting for another subspace-setup run or payload publication on this VM to finish' >&2
         flock 8
     fi
 }
@@ -51,9 +59,6 @@ restore_previous() {
     elif [[ $mode == install && -f $state/link ]]; then
         rm -f -- "$command_path" || return
     fi
-    if [[ -f $state/providers ]] && cmp -s -- "$state/providers" "$providers_path"; then
-        rm -f -- "$providers_path" || return
-    fi
     if [[ -d $previous ]]; then mv -T -- "$previous" "$dest" || return; fi
     rm -rf -- "$state"
 }
@@ -67,15 +72,14 @@ if [[ ! -e $dest && ! -L $dest ]]; then
     done
 fi
 rm -rf -- "$dest.new" "$dest".new.* "$dest".old.* "$dest.setup.new"
-if [[ $mode == install ]]; then rm -f -- "$command_path.new" "$providers_path.new"; fi
-stage=$(mktemp -d -- "$dest.new.XXXXXX") old='' backup='' providers_new=''
+if [[ $mode == install ]]; then rm -f -- "$command_path.new"; fi
+stage=$(mktemp -d -- "$dest.new.XXXXXX") old='' backup=''
 restore() {
     # The staged tree's rename is the last required operation and the commit point.
     if [[ -n $old && -d $stage ]]; then
         restore_previous "$old" || echo "receive-payload: could not put the previous payload back from $old." >&2
     fi
     rm -rf -- "$stage" "$dest.setup.new"
-    if [[ -n $providers_new ]]; then rm -f -- "$providers_new"; fi
     if [[ -n $backup && -z $old ]]; then rm -rf -- "$backup"; fi
 }
 trap restore EXIT
@@ -146,21 +150,10 @@ check_payload() {
     done <<< "$executables"
 }
 
-archive=$(mktemp -- "$upload/payload.XXXXXXXX")
-cat > "$archive" || die 'could not receive the payload archive.'
-tar --warning=no-unknown-keyword --no-same-owner -xzf "$archive" -C "$stage" || die 'could not unpack the payload.'
-rm -f -- "$archive"
+tar --warning=no-unknown-keyword --no-same-owner -xzf "$upload/payload.tgz" -C "$stage" || die 'could not unpack the payload.'
 check_payload
-for path in source.json publication-id; do
-    [[ ! -e $stage/$path && ! -L $stage/$path ]] || die "the payload must not carry its own $path."
-done
-base64 -d <<<"$record" > "$stage/source.json" || die 'the source record is not Base64.'
-publication=$(tr -d '-' < /proc/sys/kernel/random/uuid)
-[[ $publication =~ ^[0-9a-f]{32}$ ]] || die 'could not generate a payload publication ID.'
-printf '%s\n' "$publication" > "$stage/publication-id"
-[[ ! -e $upload/publication-id && ! -L $upload/publication-id ]] || die 'This upload directory already has a publication ID.'
-(umask 077; printf '%s\n' "$publication" > "$upload/publication-id")
-chmod 644 "$stage/source.json"
+[[ ! -e $stage/source.json && ! -L $stage/source.json ]] || die 'the payload must not carry its own source.json.'
+install -m 644 -- "$upload/source.json" "$stage/source.json"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
 chmod 755 "$stage"
@@ -187,12 +180,6 @@ if "$migrate"; then
         : > "$backup/link"
     fi
 fi
-if [[ $mode == install && ! -e $providers_path && ! -L $providers_path ]]; then
-    mkdir -p -- "${providers_path%/*}"
-    providers_new=$providers_path.new
-    install -m 755 -- "$stage/subspace-installer/vm/providers.sh" "$providers_new"
-    cp -- "$providers_new" "$backup/providers"
-fi
 [[ ! -e $dest && ! -L $dest || -d $dest && ! -L $dest ]] || die "$dest is not a directory."
 : > "$backup/ready"
 old=$aside
@@ -200,9 +187,6 @@ if [[ -d $dest ]]; then
     mv -T -- "$dest" "$old" || die "could not move $dest aside."
 fi
 mv -Tf -- "$dest.setup.new" "$dest.setup" || die "could not publish the launcher $dest.setup."
-if [[ -n $providers_new ]]; then
-    mv -Tf -- "$providers_new" "$providers_path" || die "could not publish the providers helper."
-fi
 if "$migrate"; then
     # A legacy direct link must never see the new tree. Switch it while the destination is absent.
     if ! { ln -sfnT -- "$dest.setup" "$command_path.new" && mv -Tf -- "$command_path.new" "$command_path"; }; then
@@ -211,4 +195,4 @@ if "$migrate"; then
 fi
 mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
 rm -rf -- "$old" "$backup" || echo "receive-payload: published $dest; could not clean up the previous payload." >&2
-printf 'SUBSPACE-PAYLOAD-PUBLISHED-2:%s:%s\n' "$mode" "$publication"
+SUBSPACE_SETUP_UPLOAD=$upload SUBSPACE_SETUP_LOCK_FD=8 exec "$dest.setup" "$@"

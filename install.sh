@@ -107,7 +107,6 @@ umask 077
 root=$(cd "$(dirname "$0")" && pwd)
 home=${SUBSPACE_HOME:-$HOME/.subspace}
 payload_dir=/opt/subspace/bootstrap
-setup_cmd=/opt/subspace/bootstrap.setup
 
 command=install
 mode=
@@ -289,6 +288,11 @@ remove_transient() {
     transient=()
     vm sudo -n rm -rf "${dirs[@]}" 2>/dev/null ||
         note "Remove ${dirs[*]} on the VM by hand: they hold this run's copies, such as the IRC operator's password."
+}
+
+cleanup_setup_upload() {
+    remove_transient
+    if [ -n "${setup_results:-}" ]; then rm -rf -- "$setup_results"; fi
 }
 
 vm_setup_scratch() {
@@ -536,12 +540,13 @@ remote_connect() {
 # Payload --------------------------------------------------------------------
 
 send_payload() {
-    # Upload into this run's scratch; the receiver publishes the checked tree at the installed or dry-run path.
-    local upload=$1 destination=$payload_dir publish=${2:-install}
+    # Spool first, without a lock, then publish and run in the same foreground TTY command.
+    local upload=$1 destination=$payload_dir publish=$2
+    shift 2
     if [[ $publish == dry-run ]]; then destination=$upload/bootstrap; fi
     say "Copying the installer to $destination on the VM." >&2
     (
-        local scratch receiver source_b64 receipt
+        local scratch receiver source_b64
         scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
         trap 'rm -rf -- "$scratch"' EXIT
         cd "$root"
@@ -549,15 +554,12 @@ send_payload() {
         sh "$root/subspace-installer/pack-payload.sh" "$scratch" "$root" || exit 1
         receiver=$(base64 < "$scratch/receiver.sh" | tr -d '\n') || die 'Could not read the packaged receiver.'
         source_b64=$(base64 < "$scratch/source.json" | tr -d '\n') || die 'Could not read the payload source record.'
-        # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive. install.ps1's Send-Payload
-        # sends the same loader.
         # shellcheck disable=SC2016
-        receipt=$(vm sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && exec bash -c \$s bash \$2 \$3 \$4 \$5'" bash "$receiver" "$destination" "$source_b64" "$publish" "$upload" < "$scratch/payload.tgz") ||
-            die 'Could not copy the installer to the VM and unpack it.'
-        local prefix="SUBSPACE-PAYLOAD-PUBLISHED-2:$publish:"
-        [[ $receipt == "$prefix"* && ${receipt#"$prefix"} =~ ^[0-9a-f]{32}$ ]] ||
-            die 'The VM did not confirm payload publication.'
-        printf '%s\n' "${receipt#"$prefix"}"
+        vm sudo -n bash -c "'umask 077; cat > \"\$1/payload.tgz\" && base64 -d <<<\"\$2\" > \"\$1/source.json\"'" bash "$upload" "$source_b64" < "$scratch/payload.tgz" ||
+            die 'Could not spool the installer on the VM.'
+        # shellcheck disable=SC2016
+        vm_tty sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && shift && exec bash -c \$s bash \"\$@\"'" \
+            bash "$receiver" publish-and-run "$destination" "$upload" -- "$(quote_args "$@")"
     )
 }
 
@@ -574,6 +576,13 @@ fetch_private() {
     ( umask 077; vm "$@" > "$file.new" ) && mv -f "$file.new" "$file" && chmod 600 "$file"
 }
 
+receive_setup_results() {
+    setup_results=$(mktemp -d) || die 'Could not create a private results directory.'
+    fetch_private "$setup_results/result.tgz" sudo -n cat "$1/result.tgz" || die 'Could not read the setup results.'
+    tar -xzf "$setup_results/result.tgz" -C "$setup_results" || die 'Could not extract the setup results.'
+    install -m 0600 "$setup_results/summary.env" "$state/summary.env"
+}
+
 confirm_lockdown() {
     say "Confirming the lockdown over a new SSH connection."
     if vm_fresh sudo -n subspace-setup lockdown confirm "${SUBSPACE_LOCKDOWN_ID:-}"; then
@@ -586,10 +595,10 @@ confirm_lockdown() {
 
 require_private() {
     # Keep the lockdown only once a fresh SSH connection works, then require a passing audit.
-    local status report
+    local status
     if [ "${SUBSPACE_LOCKDOWN:-1}" = 0 ]; then
         say "WARNING: setup ran with --no-lockdown, so this VM has no lockdown firewall or SSH hardening."
-        report=$(vm sudo -n subspace-setup audit 2>&1) || printf '%s\n' "$report" | grep '^FAIL' >&2 || true
+        grep '^FAIL' "$setup_results/audit.txt" >&2 || true
         return 0
     fi
     status=$(vm sudo -n subspace-setup lockdown status 2>&1) || die "Could not read the lockdown status on the VM."
@@ -614,8 +623,8 @@ require_private() {
             *) die "The lockdown change $SUBSPACE_LOCKDOWN_ID rolled back before it was confirmed. Run the installer again." ;;
         esac
     fi
-    if ! report=$(vm sudo -n subspace-setup audit 2>&1); then
-        printf '%s\n' "$report" | grep '^FAIL' >&2 || true
+    if [ "$(cat "$setup_results/audit.exit")" != 0 ]; then
+        grep '^FAIL' "$setup_results/audit.txt" >&2 || true
         die "Setup finished, but the privacy audit failed. Fix the FAIL lines, then run the installer again."
     fi
     say "The lockdown is confirmed and the privacy audit passed."
@@ -1002,7 +1011,7 @@ do_install() {
     # Directories on the VM that hold this run's own copies (a dry run's files, the IRC operator's passwords),
     # removed when the run ends, however it ends.
     transient=()
-    trap remove_transient EXIT
+    trap cleanup_setup_upload EXIT
     inputs=$(vm_setup_scratch) || exit 1
     transient+=("$inputs")
     # A Subspace API on another host excludes another fleet's API and a database here.
@@ -1030,7 +1039,7 @@ do_install() {
             ca_digest=${ca_digest%% *}
             ca_target=$inputs/irc-ca-$ca_digest.pem
             # A rejected setup must leave the previous IRC endpoint's trust anchor intact.
-            vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $ca_target.new && mv -f $ca_target.new $ca_target'" < "$ca_source" ||
+            vm sudo -n sh -c "'umask 077; cat > $ca_target'" < "$ca_source" ||
                 die "Could not copy the IRC certificate to the VM."
             passthrough+=(--irc-ca "$ca_target")
         else
@@ -1045,12 +1054,12 @@ do_install() {
         if [ "$os" = Darwin ]; then perms=$(stat -f %Lp "$database_url_file"); else perms=$(stat -c %a "$database_url_file"); fi
         case $perms in [0-7]00) ;; *) die "--database-url-file $database_url_file must be private to you: chmod 600 it." ;; esac
         [ -z "$api_target" ] || die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
-        vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/database-url.new && mv -f $inputs/database-url.new $inputs/database-url'" < "$database_url_file" ||
+        vm sudo -n sh -c "'umask 077; cat > $inputs/database-url'" < "$database_url_file" ||
             die "Could not copy the database URL to the VM."
         passthrough+=(--database-url-file "$inputs/database-url")
     fi
     if [ -n "${preview_cloudflare_credentials_file:-}" ]; then
-        local preview_perms preview_remote
+        local preview_perms
         [ -f "$preview_cloudflare_credentials_file" ] && [ -r "$preview_cloudflare_credentials_file" ] ||
             die "Cannot read --preview-cloudflare-credentials-file."
         if [ "$os" = Darwin ]; then
@@ -1059,11 +1068,11 @@ do_install() {
             preview_perms=$(stat -c %a "$preview_cloudflare_credentials_file")
         fi
         case $preview_perms in [0-7]00) ;; *) die "Set the Cloudflare publisher credentials file to mode 0600." ;; esac
-        preview_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/preview-cloudflare.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$preview_cloudflare_credentials_file") ||
+        vm sudo -n sh -c "'umask 077; cat > $inputs/preview-cloudflare-credentials'" < "$preview_cloudflare_credentials_file" ||
             die "Could not copy the Cloudflare publisher credentials to the VM."
-        passthrough+=(--preview-cloudflare-credentials-file "$preview_remote")
+        passthrough+=(--preview-cloudflare-credentials-file "$inputs/preview-cloudflare-credentials")
     fi
-    local view_option view_file view_name view_perms view_remote
+    local view_option view_file view_name view_perms
     for view_option in database reader; do
         if [ "$view_option" = database ]; then
             view_file=$agentsview_database_url_file
@@ -1079,19 +1088,17 @@ do_install() {
             view_perms=$(stat -c %a "$view_file")
         fi
         case $view_perms in [0-7]00) ;; *) die "Set the AgentsView URL file to mode 0600." ;; esac
-        view_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/$view_name.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$view_file") ||
+        vm sudo -n sh -c "'umask 077; cat > $inputs/$view_name'" < "$view_file" ||
             die "Could not copy the AgentsView $view_option URL to the VM."
-        passthrough+=("--$view_name-file" "$view_remote")
+        passthrough+=("--$view_name-file" "$inputs/$view_name")
     done
     if [ -n "$database_ca_file" ]; then
         [ -f "$database_ca_file" ] || die "Cannot read --database-ca-file $database_ca_file."
-        vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/database-ca.pem.new && mv -f $inputs/database-ca.pem.new $inputs/database-ca.pem'" < "$database_ca_file" ||
+        vm sudo -n sh -c "'umask 077; cat > $inputs/database-ca.pem'" < "$database_ca_file" ||
             die "Could not copy the database CA certificate to the VM."
         passthrough+=(--database-ca-file "$inputs/database-ca.pem")
     fi
-    # The IRC operator's passwords and the hosted API's enrolment token are for this run only: checked here,
-    # copied to the VM only after the installer, never into the fleet's inputs (setup keeps what it needs), and
-    # removed when the run ends.
+    # Run-only credentials stay in this upload (setup keeps only what it needs).
     local option file name operator_perms
     for option in irc-operator-password irc-operator-account-password api-enrolment-token; do
         file=$(run_only_file "$option")
@@ -1099,52 +1106,38 @@ do_install() {
         [ -f "$file" ] && [ -r "$file" ] || die "Cannot read --$option-file $file."
         if [ "$os" = Darwin ]; then operator_perms=$(stat -f %Lp "$file"); else operator_perms=$(stat -c %a "$file"); fi
         case $operator_perms in [0-7]00) ;; *) die "--$option-file $file must be private to you: chmod 600 it." ;; esac
-    done
-
-    # The dry run's installer copy goes beside its files and is removed with them, so the installed
-    # /opt/subspace/bootstrap and the subspace-setup command stay as the last real run left them.
-    local publication
-    if "$dry_run"; then publication=$(send_payload "$inputs" dry-run) || exit 1
-    else publication=$(send_payload "$inputs") || exit 1; fi
-    for option in irc-operator-password irc-operator-account-password api-enrolment-token; do
-        file=$(run_only_file "$option")
-        [ -n "$file" ] || continue
         name=$inputs/$option
         vm sudo -n sh -c "'umask 077; cat > $name'" < "$file" ||
             die "Could not copy the --$option-file to the VM."
         passthrough+=("--$option-file" "$name")
     done
 
-    local -a setup_args=(setup --upload-inputs "$inputs")
+    local -a setup_args=(setup)
     interactive || setup_args+=(--non-interactive)
     setup_args+=(${passthrough[@]+"${passthrough[@]}"})
-    local setup_status=0
     if "$dry_run"; then
         say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-        vm_tty sudo "$inputs/bootstrap.setup" --payload-id "$publication" "$(quote_args "${setup_args[@]}")" || setup_status=$?
+        send_payload "$inputs" dry-run "${setup_args[@]}" || die "The dry run failed; read subspace-setup's output above."
         remove_transient
-        [ "$setup_status" = 0 ] || die "The dry run failed; read subspace-setup's output above."
         say "Dry run complete. Run the same command without --dry-run to install."
         return
     fi
+    if [ -n "$irc_target" ]; then setup_args+=(--result-irc-bundle); fi
+    if "$local_demo"; then prepare_local_demo; fi
     say "Running subspace-setup on the VM. This takes a while the first time."
-    vm_tty sudo "$setup_cmd" --payload-id "$publication" "$(quote_args "${setup_args[@]}")" || setup_status=$?
+    send_payload "$inputs" install "${setup_args[@]}" || die "subspace-setup failed on the VM; read its output above."
+    receive_setup_results "$inputs"
     remove_transient
-    [ "$setup_status" = 0 ] || die "subspace-setup failed on the VM; read its output above."
-
-    fetch_private "$state/summary.env" sudo -n cat /root/fleet/summary.env
     read_summary
     require_private
     if "$local_demo"; then
-        finish_local_demo "$publication"
+        finish_local_demo "$setup_results/local-demo.json"
         return
     fi
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
-        fetch_private "$state/irc.password" sudo -n subspace-setup secret irc-admin
+        install -m 0600 "$setup_results/irc.password" "$state/irc.password"
     elif [ -n "$irc_target" ]; then
-        local bundle
-        bundle=$(mktemp)
-        fetch_private "$bundle" sudo -n subspace-setup irc-bundle
+        local bundle=$setup_results/irc-bundle.json
         say "Adding the fleet's accounts and channels to the shared IRC server '$irc_target'."
         on_target "$irc_target" vm sudo -n subspace-setup irc-server add - < "$bundle"
         rm -f "$bundle"
@@ -1161,12 +1154,10 @@ do_install() {
         printf '%s\n' "$irc_target" > "$state/irc-target"
     fi
     if [ "$SUBSPACE_STARGATE_API" = 1 ]; then
-        fetch_private "$state/stargate-api.token" sudo -n subspace-setup stargate-token
+        install -m 0600 "$setup_results/stargate-api.token" "$state/stargate-api.token"
     fi
     if [ -n "$api_target" ]; then
-        local registration
-        registration=$(mktemp)
-        vm sudo -n subspace-setup fleet-registration > "$registration"
+        local registration=$setup_results/fleet-registration.json
         say "Registering fleet '$SUBSPACE_FLEET_NAME' and its initiative with the Subspace API on '$api_target'."
         on_target "$api_target" vm sudo -n subspace-setup register-fleet - < "$registration"
         rm -f "$registration"
@@ -1196,22 +1187,20 @@ do_irc_server() {
         remote) remote_connect ;;
         '') load_target ;;
     esac
-    local publication inputs
+    local inputs
     transient=()
-    trap remove_transient EXIT
+    trap cleanup_setup_upload EXIT
     inputs=$(vm_setup_scratch) || exit 1
     transient+=("$inputs")
-    publication=$(send_payload "$inputs") || exit 1
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    vm_tty sudo "$setup_cmd" --payload-id "$publication" "$(quote_args "${args[@]}")"
+    send_payload "$inputs" install "${args[@]}" || exit 1
+    receive_setup_results "$inputs"
     remove_transient
-    fetch_private "$state/summary.env" sudo -n cat /root/irc/summary.env
     read_summary
     require_private
-    vm sudo -n subspace-setup irc-server ca > "$state/ca.pem"
-    chmod 644 "$state/ca.pem"
+    install -m 0644 "$setup_results/ca.pem" "$state/ca.pem"
     say "Shared IRC server '$target' is ready. Add fleets with: ./install.sh --irc-server $target ..."
 }
 
@@ -1267,8 +1256,8 @@ local_demo_forward() {
         "https://127.0.0.1:$port/health" >/dev/null
 }
 
-finish_local_demo() {
-    local dir port publication=$1 key=no invite=no
+prepare_local_demo() {
+    local dir port key=no invite=no
     dir=$(desktop_dir)
     install -d -m 0700 "$dir"
     write_fleet_universe
@@ -1295,12 +1284,14 @@ PY
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/owner-invite" ]; then
         invite=yes
     fi
-    (
-        local receipt
-        receipt=$(mktemp -d) || exit 1
-        trap 'rm -rf -- "$receipt"' EXIT
-        fetch_private "$receipt/result.json" sudo -n "$setup_cmd" --payload-id "$publication" local-demo-finish "$port" "$key" "$invite" || exit 1
-        python3 - "$dir" "$state" "$port" "$receipt/result.json" <<'PY'
+    setup_args+=(--demo-network "$port" "$key" "$invite")
+}
+
+finish_local_demo() {
+    local dir port
+    dir=$(desktop_dir)
+    port=$(cat "$state/local-demo-port")
+    python3 - "$dir" "$state" "$port" "$1" <<'PY'
 import ipaddress
 import json
 import sys
@@ -1336,7 +1327,6 @@ write(profile / "embedded-network.json", json.dumps({
 }, indent=2) + "\n")
 write(profile / "connection.json", json.dumps({"api_url": "https://api.subspace.test", "identity_provider": "pairing"}) + "\n")
 PY
-    ) || die 'Could not finish the local demo for this payload.'
     rm -f "$state/api.crt" "$state/irc.crt"
     printf '%s\n' "$dir" > "$state/local-demo-profile"
     local_demo_forward

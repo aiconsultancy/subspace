@@ -55,16 +55,21 @@ case ${1:-setup} in
         ;;
 esac
 
-# Kept identical to receive-payload.sh: both must lock before opening any code under bootstrap.
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
+    if [[ -v SUBSPACE_SETUP_LOCK_FD ]]; then
+        [[ $SUBSPACE_SETUP_LOCK_FD == 8 && -f /proc/self/fd/8 && ! -L $lock && -O $lock && $lock -ef /proc/self/fd/8 ]] ||
+            die 'Invalid inherited setup lock.'
+        flock -n 8 || die 'Could not adopt the inherited setup lock.'
+        return
+    fi
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
     exec 8<>"$lock" || die "Could not open $lock."
     [[ $(readlink /proc/self/fd/8) == "$lock" ]] || die "$lock changed while it was opened."
     [[ -O $lock ]] || die "$lock belongs to another account; remove it, then try again."
     chmod 600 -- "$lock"
     if ! flock -n 8; then
-        echo 'waiting for another subspace-setup run or a payload upload on this VM to finish' >&2
+        echo 'waiting for another subspace-setup run or payload publication on this VM to finish' >&2
         flock 8
     fi
 }
@@ -76,16 +81,7 @@ if [[ ! -e $tree && ! -L $tree ]]; then
         [[ ! -f $ready || -L ${ready%/*} ]] || die 'A payload upload stopped mid-swap. Rerun the upload.'
     done
 fi
-publication=''
-if [[ ${1:-} == --payload-id ]]; then
-    [[ ${2:-} =~ ^[0-9a-f]{32}$ ]] || die 'Invalid payload publication ID.'
-    [[ -f $tree/publication-id && ! -L $tree/publication-id && $(< "$tree/publication-id") == "$2" ]] ||
-        die 'The payload published by this upload is no longer installed. Rerun the host installer.'
-    publication=$2
-    shift 2
-fi
 entry=$tree/subspace-installer/vm/setup.sh
 # Only an upload checks a version's contract. This launcher may survive an upload of a newer tree.
 [[ -f $entry && ! -L $entry && -x $entry ]] || die 'The payload has no executable setup.sh. Run the host installer again.'
-# Routing and lock ownership are distinct: setup_inputs consumes the descriptor variable when it adopts the lock.
-SUBSPACE_SETUP_LAUNCHED=1 SUBSPACE_SETUP_LOCK_FD=8 SUBSPACE_SETUP_PAYLOAD_ID="$publication" exec "$entry" "$@"
+SUBSPACE_SETUP_ENTRY=$entry SUBSPACE_SETUP_LOCK_FD=8 exec "$entry" "$@"

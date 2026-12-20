@@ -101,12 +101,12 @@ class HeadscaleTest(unittest.TestCase):
             root = Path(directory)
             state, profile = root / "state", root / "profile"
             state.mkdir()
+            profile.mkdir()
             (state / "local-demo-port").write_text("23456\n")
             (state / "api.crt").write_text("stale api cert\n")
             (state / "irc.crt").write_text("stale irc cert\n")
             control_pem = "-----BEGIN CERTIFICATE-----\nCONTROL\n-----END CERTIFICATE-----\n"
             ca_pem = "-----BEGIN CERTIFICATE-----\nSHARED_ROOT\n-----END CERTIFICATE-----\n"
-            publication = "a" * 32
             (root / "finish.json").write_text(json.dumps({
                 "address": "100.64.0.1", "controlCA": control_pem, "fleetCA": ca_pem,
                 "desktop-key": "tskey-auth-fixture\n", "owner-invite": "spair1." + "0" * 64 + "\n"}))
@@ -117,20 +117,13 @@ class HeadscaleTest(unittest.TestCase):
             script.write_text(f"""#!/usr/bin/env bash
 set -euo pipefail
 state={state}
-setup_cmd=/opt/subspace/bootstrap.setup
 desktop_dir() {{ printf '%s\\n' {profile}; }}
 write_fleet_universe() {{ :; }}
-fetch_private() {{
-    local dest=$1
-    shift
-    [[ $* == 'sudo -n /opt/subspace/bootstrap.setup --payload-id {publication} local-demo-finish 23456 yes yes' ]]
-    cp {root / "finish.json"} "$dest"
-}}
 local_demo_forward() {{ :; }}
 say() {{ :; }}
 note() {{ :; }}
 {text[start:end]}
-finish_local_demo {publication}
+finish_local_demo {root / "finish.json"}
 """)
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)

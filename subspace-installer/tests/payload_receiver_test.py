@@ -11,6 +11,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import tarfile
 import time
 import unittest
 
@@ -25,7 +26,6 @@ class ReceiverTests(PayloadFixture):
             "(( EUID == 0 )) || die 'Run with sudo.'": ": # fixture setup",
             ". /etc/os-release": "ID=ubuntu VERSION_ID=24.04", "apt-get ": "true ",
             "/usr/local/sbin/subspace-setup": str(self.public),
-            "/opt/subspace/bootstrap/subspace-installer/vm/setup.sh": str(self.installed / "subspace-installer/vm/setup.sh"),
             "/opt/subspace/bootstrap.setup": str(self.installed.with_suffix(".setup"))})
 
     def test_manifest_lists_itself_as_required(self):
@@ -56,20 +56,16 @@ class ReceiverTests(PayloadFixture):
                     with self.assertRaises(ValueError):
                         payload_entries(base=base)
 
-    def test_the_receiver_and_launcher_open_the_same_lock_the_same_way(self):
-        pattern = r"(?ms)^take_setup_lock\(\) \{.*?^\}"
-        self.assertEqual(re.search(pattern, RECEIVER)[0], re.search(pattern, LAUNCHER)[0])
-
     @receiver_tools
     def test_the_receiver_replaces_the_payload_only_after_every_step(self):
         self.init()
         good = self.archive(publish=True)
         self.assertEqual(self.receiver.read_text(), RECEIVER)
         before = self.installed_files()
-        record = base64.b64encode(b'{"repo":null,"commit":null,"localChanges":null}\n').decode()
-        for stdin, encoded in ((good[: len(good) // 2], record), (good, "not*base64")):
-            with self.subTest(stdin=len(stdin), encoded=encoded):
-                result = subprocess.run(self.receiver_argv(encoded), input=stdin,
+        record = b'{"repo":null,"commit":null,"localChanges":null}\n'
+        for archive, source in ((good[: len(good) // 2], record), (good, None)):
+            with self.subTest(size=len(archive), source=source):
+                result = subprocess.run(self.receiver_argv(source, archive),
                                         capture_output=True, env={**os.environ, "PATH": self.vm_path})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.installed_files(), before)
@@ -115,7 +111,6 @@ exec {shlex.quote(shutil.which('rm'))} "$@"
         wrapper.chmod(0o755)
         result = self.receive("new", self.archive())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, rb"\ASUBSPACE-PAYLOAD-PUBLISHED-2:install:[0-9a-f]{32}\n\Z")
         self.assertIn(b"could not clean up the previous payload", result.stderr)
         self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "replacement\n")
         wrapper.unlink()
@@ -165,8 +160,8 @@ with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected secon
     [[ -e $RELEASE ]] || exit 73
 fi''')
         arrived, release = self.work / "arrived", self.work / "release"
-        with archive.open("rb") as payload, subprocess.Popen(
-            self.receiver_command("replacement"), stdin=payload,
+        with subprocess.Popen(
+            self.receiver_command("replacement", archive.read_bytes()),
             env={**os.environ, "PATH": self.vm_path, "ARRIVED": str(arrived), "RELEASE": str(release)},
         ) as receiver:
             try:
@@ -247,13 +242,13 @@ fi''')
         self.lock.write_text("")
         self.lock.chmod(0o666)
         inode = self.lock.stat().st_ino
-        result = subprocess.run(self.receiver_command("again"), input=good, capture_output=True, timeout=5,
+        result = subprocess.run(self.receiver_command("again", good), capture_output=True, timeout=5,
                                 env={**os.environ, "PATH": self.vm_path})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((stat.S_IMODE(self.lock.stat().st_mode), self.lock.stat().st_ino), (0o600, inode))
         self.lock.unlink()
         self.lock.symlink_to(self.work / "elsewhere.lock")
-        result = subprocess.run(self.receiver_command("linked"), input=good, capture_output=True, timeout=5,
+        result = subprocess.run(self.receiver_command("linked", good), capture_output=True, timeout=5,
                                 env={**os.environ, "PATH": self.vm_path})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"is a symbolic link", result.stderr)
@@ -274,8 +269,8 @@ fi''')
 fi''')
         arrived, release = self.work / "arrived", self.work / "release"
         env = {**os.environ, "PATH": self.vm_path}
-        with first_archive.open("rb") as archive, subprocess.Popen(
-            self.receiver_command("first"), stdin=archive,
+        with subprocess.Popen(
+            self.receiver_command("first", first_archive.read_bytes()),
             env={**env, "HOLD": "yes", "ARRIVED": str(arrived), "RELEASE": str(release)},
         ) as first:
             try:
@@ -284,10 +279,10 @@ fi''')
                     time.sleep(.025)
                 self.assertTrue(arrived.exists(), "first promotion reached its renames")
                 # The destination stays unchanged by the second job until the first releases its lock.
-                with subprocess.Popen(self.receiver_command("second"), stdin=subprocess.PIPE, env=env) as second:
+                with subprocess.Popen(self.receiver_command("second", second_payload), env=env) as second:
                     try:
                         with self.assertRaises(subprocess.TimeoutExpired):
-                            second.communicate(second_payload, timeout=.2)
+                            second.communicate(timeout=.2)
                     finally:
                         release.touch()
                     second.communicate(timeout=6)
@@ -305,9 +300,9 @@ fi''')
         before = self.installed_files()
         self.tracked.write_text("new payload\n")
         self.archive()
-        with self.lock.open("rb") as lock, self.capture.open("rb") as archive:
+        with self.lock.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with subprocess.Popen(self.receiver_command("replacement"), stdin=archive, stderr=subprocess.PIPE,
+            with subprocess.Popen(self.receiver_command("replacement", self.capture.read_bytes()), stderr=subprocess.PIPE,
                                   env={**os.environ, "PATH": self.vm_path}) as receiver:
                 try:
                     with self.assertRaises(subprocess.TimeoutExpired):
@@ -317,7 +312,7 @@ fi''')
                 finally:
                     fcntl.flock(lock, fcntl.LOCK_UN)
                 self.assertEqual(receiver.wait(timeout=6), 0)
-                self.assertIn(b"waiting for another subspace-setup run or a payload upload", receiver.stderr.read())
+                self.assertIn(b"waiting for another subspace-setup run or payload publication", receiver.stderr.read())
         self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
         self.assertIn("/replacement.git", json.loads(self.record.read_text())["repo"])
 
@@ -428,9 +423,10 @@ fi''')
         bootstrap = re.search(r"(?m)^\s*\$bootstrap = '([^']+)'$", (REPO / "install.ps1").read_text())[1]
         record = base64.b64encode(json.dumps({"repo": "https://example.com/" + "x" * 1024,
                                               "commit": "a" * 64, "localChanges": True}).encode())
-        fields = [b"sudo -n bash -c", bootstrap.encode(), b"bash", base64.b64encode(RECEIVER.encode()),
-                  b"/root/subspace-setup-run.12345678/bootstrap", record, b"dry-run", b"/root/subspace-setup-run.12345678"]
+        fields = [b"sudo -n bash -c", bootstrap.encode(), b"bash", base64.b64encode(RECEIVER.encode()), b"publish-and-run",
+                  b"/root/subspace-setup-run.12345678/bootstrap", b"/root/subspace-setup-run.12345678", b"-- setup --dry-run"]
         self.assertLess(len(b" ".join(fields)) + 2, 24 * 1024)
+        self.assertLess(len(record) + 512, 24 * 1024, "the spooling command carries the record separately")
 
     @receiver_tools
     def test_failed_launcher_refresh_restores_the_tree_launcher_and_source(self):
@@ -505,6 +501,10 @@ exec {git} "$@"
             self.assertIn("Lockdown has never been applied on this VM.", absent.stderr)
             stable = self.launcher("providers", "status", timeout=1)
             self.assertEqual((stable.returncode, stable.stdout.strip()), (0, "stable providers status"), stable.stderr)
+            self.providers.unlink()
+            missing = self.launcher("providers", "status", timeout=1)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Run subspace-setup first", missing.stderr)
             for command in ("help", "--help", "-h"):
                 result = self.launcher(command, timeout=1)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -513,7 +513,7 @@ exec {git} "$@"
                 with self.subTest(command=command), self.assertRaises(subprocess.TimeoutExpired):
                     self.launcher(command, timeout=.2)
         self.assertEqual(self.launcher("setup").returncode, 0)
-        self.assertEqual(seen.read_text().splitlines(), ["setup 8 held"])
+        self.assertEqual(seen.read_text().splitlines(), ["setup 8 held", "setup 8 held"])
 
     @receiver_tools
     def test_first_link_migration_restores_the_legacy_tree_and_its_lock_boundary(self):
@@ -559,11 +559,11 @@ fi''')
         pending_link.symlink_to("fixture")
         result = self.receive("dry", self.archive(), mode="dry-run", dest=dry)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertRegex(result.stdout, rb"\ASUBSPACE-PAYLOAD-PUBLISHED-2:dry-run:[0-9a-f]{32}\n\Z")
         self.assertEqual(os.readlink(pending_link), "fixture")
         self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
         self.assertTrue(os.access(dry.with_suffix(".setup"), os.X_OK))
-        self.assertNotEqual(self.receive("unknown", self.archive(), mode="other").returncode, 0)
+        invalid = self.receiver_command("wrong-mode", self.archive(), args=["setup", "--dry-run"])
+        self.assertNotEqual(subprocess.run(invalid, capture_output=True).returncode, 0)
 
     @receiver_tools
     def test_interrupted_first_migration_recovers_the_legacy_link_and_tree_together(self):
@@ -628,72 +628,122 @@ fi'''}))
         self.assertEqual((setup.returncode, stdout.strip()), (0, "configured through launcher"), stderr)
 
     @receiver_tools
-    def test_a_later_runs_upload_cannot_replace_the_inputs_of_the_admitted_run(self):
+    def test_a_later_upload_cannot_swap_the_payload_or_inputs_of_running_setup(self):
         self.setup.write_text(self.real_setup_fixture())
         live = self.work / "fleet"
         live.mkdir(mode=0o700)
         vm_library = REPO / "subspace-installer/vm"
+        arrived, release = self.work / "setup-arrived", self.work / "setup-release"
         self.setup.with_name("fleet_setup.py").write_text(f'''
 from pathlib import Path
-import os, sys
+import os, sys, time
 sys.path.insert(0, {str(vm_library)!r})
 import fleet_setup as setup
 setup.SETUP_LOCK = Path({str(self.lock)!r})
 setup.SECRET_OWNER = os.getuid()
 setup.os.geteuid = lambda: 0
-def configure(args, staging):
+def configure(args, staging, *, locations):
     assert setup.setup_inputs.INHERITED_LOCK == 8
     staged = Path(args.database_url_file)
     assert staged.is_relative_to(staging.scratch)
-    print(staged.read_text().strip())
+    Path({str(arrived)!r}).write_text(str(os.getpid()))
+    until = time.monotonic() + 8
+    while not Path({str(release)!r}).exists():
+        assert time.monotonic() < until
+        time.sleep(.025)
+    assert (Path(__file__).parents[1] / "fixture.txt").read_text() == "payload\\n"
     staging.publish()
-    assert Path(args.upload_locations[str(staged)]).read_text() == staged.read_text()
+    assert Path(locations[str(staged)]).read_text() == staged.read_text()
+    setup.INPUTS = staging.live
+    setup.write_json(staging.live / "answers.json", {{"irc": "local", "admin": "example-admin"}})
+    setup.write_json(staging.live / "generated-secrets.json", {{"irc-example-admin": staged.read_text().strip()}})
+    (staging.live / "summary.env").write_text("SUBSPACE_STARGATE_API=0\\nSUBSPACE_FLEET_NAME=Fixture A\\n")
 setup.configure = configure
+setup.audit_results = lambda: {{"audit.txt": "fixture audit\\n", "audit.exit": "0\\n"}}
 setup.main(sys.argv[1:])
 ''')
-        archive = self.archive()
-        command = self.receiver_command("a")
-        upload_a = Path(command[-1])
+        archive_a = self.archive()
+        upload_a = self.work / "upload-a"
+        upload_a.mkdir(mode=0o700)
         private = upload_a / "database-url"
         private.write_text("A's fixture URL\n")
         private.chmod(0o600)
-        first = subprocess.run(command, input=archive, capture_output=True, env={**os.environ, "PATH": self.vm_path})
-        self.assertEqual(first.returncode, 0, first.stderr)
-        id_a = first.stdout.decode().strip().rsplit(":", 1)[1]
         upload_b = self.work / "other-upload"
         upload_b.mkdir(mode=0o700)
-        (upload_b / "database-url").write_text("B's fixture URL\n")
-        marker_b = upload_b / "publication-id"
-        marker_b.write_text("b" * 32 + "\n")
-        marker_b.chmod(0o600)
-        # Also overwrite the previous shared destination: no admitted run reads it as an uploaded input.
-        (live / "database-url").write_text("B's fixture URL\n")
-        wrong = self.launcher("--payload-id", id_a, "setup", "--inputs", str(live), "--upload-inputs", str(upload_b))
-        self.assertNotEqual(wrong.returncode, 0)
-        self.assertIn("do not belong to this payload publication", wrong.stderr)
-        result = self.launcher("--payload-id", id_a, "setup", "--inputs", str(live), "--upload-inputs", str(upload_a),
-                               "--database-url-file", str(private))
-        self.assertEqual((result.returncode, result.stdout.strip()), (0, "A's fixture URL"), result.stderr)
-        self.assertEqual((live / "host-inputs/database_url_file").read_text(), "A's fixture URL\n")
+        self.setup.write_text('#!/bin/sh\nexit 0\n')
+        self.tracked.write_text("B's payload\n")
+        archive_b = self.archive()
+        args = ["setup", "--inputs", str(live), "--database-url-file", str(private)]
+        env = {**os.environ, "PATH": self.vm_path}
+        with subprocess.Popen(self.receiver_command("a", archive_a, args=args, upload=upload_a),
+                              env=env, stderr=subprocess.PIPE) as first:
+            try:
+                until = time.monotonic() + 5
+                while not arrived.exists() and first.poll() is None and time.monotonic() < until:
+                    time.sleep(.025)
+                if not arrived.exists():
+                    self.fail(f"Setup did not arrive: {first.communicate(timeout=6)[1]!r}")
+                self.assertEqual(int(arrived.read_text()), first.pid, "receiver, launcher and setup share the lock owner's PID")
+                (upload_b / "database-url").write_text("B's fixture URL\n")
+                # Another upload's input cannot change the run; even the former shared path can be replaced.
+                # Write it before staging's final race check by using a path outside the target's live inputs.
+                (self.work / "database-url").write_text("B's fixture URL\n")
+                with subprocess.Popen(self.receiver_command("b", archive_b, upload=upload_b), env=env) as second:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            second.wait(timeout=.2)
+                        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "payload\n")
+                    finally:
+                        release.touch()
+                    self.assertEqual(second.wait(timeout=6), 0)
+                _, stderr = first.communicate(timeout=6)
+                self.assertEqual(first.returncode, 0, stderr)
+            finally:
+                release.touch()
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "B's payload\n")
+        self.assertEqual(stat.S_IMODE((upload_a / "result.tgz").stat().st_mode), 0o600)
+        with tarfile.open(upload_a / "result.tgz") as result:
+            self.assertEqual(result.extractfile("irc.password").read(), b"A's fixture URL\n")
+            self.assertIn(b"SUBSPACE_FLEET_NAME=Fixture A", result.extractfile("summary.env").read())
+        staged, = (live / "host-inputs").glob("*/database_url_file")
+        self.assertEqual(staged.read_text(), "A's fixture URL\n")
+
+        nested = upload_b / "nested"
+        nested.mkdir()
+        unimported = ["setup", "--inputs", str(live), "--database-ca-file", str(nested / "ca.pem")]
+        failed = subprocess.run(self.receiver_command("bad", archive_a, args=unimported, upload=upload_b),
+                                env=env, capture_output=True, timeout=6)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"still names a path in the host upload", failed.stderr)
 
     @receiver_tools
-    def test_setup_refuses_if_another_upload_published_after_its_receipt(self):
-        self.setup.write_text('#!/bin/sh\nprintf "setup from A\\n"\n')
-        first = self.receive("a", self.archive())
-        self.assertEqual(first.returncode, 0, first.stderr)
-        id_a = first.stdout.decode().strip().rsplit(":", 1)[1]
-        self.setup.write_text('#!/bin/sh\nprintf "setup from B\\n"\n')
-        second = self.receive("b", self.archive())
-        self.assertEqual(second.returncode, 0, second.stderr)
-        id_b = second.stdout.decode().strip().rsplit(":", 1)[1]
-        self.assertNotEqual(id_a, id_b)
-        self.assertEqual((self.installed / "publication-id").read_text().strip(), id_b)
-        stale = self.launcher("--payload-id", id_a, "setup")
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn("payload published by this upload is no longer installed", stale.stderr)
-        self.assertEqual(stale.stdout, "")
-        current = self.launcher("--payload-id", id_b, "setup")
-        self.assertEqual((current.returncode, current.stdout.strip()), (0, "setup from B"), current.stderr)
+    def test_a_slow_archive_upload_does_not_hold_the_setup_lock(self):
+        started, release = self.work / "spool-arrived", self.work / "spool-release"
+        command, env = self.archive_command(publish=True)
+        env.update(FIXTURE_SPOOL_STARTED=str(started), FIXTURE_SPOOL_RELEASE=str(release))
+        with subprocess.Popen(command, cwd=self.work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
+            try:
+                until = time.monotonic() + 5
+                while not started.exists() and host.poll() is None and time.monotonic() < until:
+                    time.sleep(.025)
+                self.assertTrue(started.exists())
+                with self.lock.open("ab") as test_lock:
+                    fcntl.flock(test_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                release.touch()
+            _, stderr = host.communicate(timeout=8)
+            self.assertEqual(host.returncode, 0, stderr)
+
+    @receiver_tools
+    def test_missing_tracker_skill_leaves_the_previous_publication(self):
+        self.archive(publish=True)
+        before = self.installed_files()
+        launcher = self.installed.with_suffix(".setup").read_bytes()
+        (self.root / "agent-skills/opencode/subspace-tracker/SKILL.md").unlink()
+        self.assertIn("The payload has no agent-skills/opencode/subspace-tracker/SKILL.md.",
+                      self.archive(publish=True, fails=True))
+        self.assertEqual(self.installed_files(), before)
+        self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
 
 
 if __name__ == "__main__":

@@ -416,7 +416,8 @@ def parse_args(argv):
     parser.add_argument("--no-lockdown", dest="lockdown", action="store_false", default=None,
                         help="skip the inbound firewall and SSH hardening (not recommended; agent isolation stays)")
     parser.add_argument("--inputs", default=str(INPUTS), help=argparse.SUPPRESS)
-    parser.add_argument("--upload-inputs", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--demo-network", nargs=3, help=argparse.SUPPRESS)
+    parser.add_argument("--result-irc-bundle", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="validate the inputs only, changing nothing")
     parser.add_argument("--non-interactive", action="store_true", help="never prompt; fail on missing answers")
     parser.add_argument("--initiative", help="adopt an existing initiative, by its UUID, as the fleet's, instead of "
@@ -4204,32 +4205,30 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
-def import_upload(args, live):
+def import_upload(args, live, upload):
     """Import only this invocation's uploaded files, after the launcher and setup lock have admitted it."""
-    upload = args.upload_inputs
-    if upload is None:
-        return {}
-    publication = os.environ.get("SUBSPACE_SETUP_PAYLOAD_ID", "")
+    require(setup_inputs.INHERITED_LOCK is not None, "Uploaded inputs require the inherited setup lock.")
     try:
         info = upload.lstat()
         require(upload.is_absolute() and upload.resolve() == upload and stat.S_ISDIR(info.st_mode)
                 and info.st_uid == SECRET_OWNER and stat.S_IMODE(info.st_mode) == 0o700,
                 "Invalid setup upload directory.")
-        require(re.fullmatch(r"[0-9a-f]{32}", publication)
-                and secret_file(upload / "publication-id", "--upload-inputs", "publication ID") == publication,
-                "The uploaded inputs do not belong to this payload publication.")
     except OSError:
         raise SetupError("Cannot open the setup upload directory.") from None
 
-    persistent = ("irc_ca", "database_url_file", "database_ca_file", "agentsview_database_url_file",
-                  "agentsview_reader_url_file", "preview_cloudflare_credentials_file")
-    run_only = ("irc_operator_password_file", "irc_operator_account_password_file", "api_enrolment_token_file")
+    run_only = {"irc_operator_password_file", "irc_operator_account_password_file", "api_enrolment_token_file"}
     locations = {}
-    for key in (*persistent, *run_only):
-        value = getattr(args, key)
-        if not value or (source := Path(value)).parent != upload:
+    persistent_dir = None
+    for key, value in vars(args).items():
+        if not isinstance(value, str) or not value or (source := Path(value)).parent != upload:
             continue  # An explicit VM-local path that was not uploaded on this run.
-        target = (INPUTS / HOST_INPUTS if key in persistent else INPUTS.parent / "run-only") / key
+        if key in run_only:
+            target = INPUTS.parent / "run-only" / key
+        else:
+            if persistent_dir is None:
+                (INPUTS / HOST_INPUTS).mkdir(mode=0o700, parents=True, exist_ok=True)
+                persistent_dir = Path(tempfile.mkdtemp(prefix="run-", dir=INPUTS / HOST_INPUTS))
+            target = persistent_dir / key
         try:
             require(source.lstat().st_uid == SECRET_OWNER, f"The uploaded input {source.name} is not owned by root.")
             data = runtime.private_file(source)
@@ -4238,18 +4237,68 @@ def import_upload(args, live):
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         runtime.write_private(target, data)
         setattr(args, key, str(target))
-        if key in persistent:
-            locations[str(target)] = str(live / HOST_INPUTS / key)
+        if key not in run_only:
+            locations[str(target)] = str(live / target.relative_to(INPUTS))
+    for value in vars(args).values():
+        for item in value if isinstance(value, (tuple, list)) else (value,):
+            if isinstance(item, (str, Path)) and Path(item).is_absolute():
+                path = Path(item)
+                require(not (path.is_relative_to(upload) or path.resolve().is_relative_to(upload)),
+                        "An option still names a path in the host upload that could not be imported.")
     return locations
 
 
 def relocated_uploads(answers, locations):
     """Translate the staged copies in saved answers to where publication puts them, including preview settings."""
-    if isinstance(answers, dict):
-        return {key: relocated_uploads(value, locations) for key, value in answers.items()}
-    if isinstance(answers, str):
-        return locations.get(answers, answers)
-    return answers
+    result = dict(answers)
+    for key in ("ircCa", "databaseUrlFile", "databaseCaFile", "agentsviewDatabaseUrlFile", "agentsviewReaderUrlFile"):
+        if (value := result.get(key)) in locations:
+            result[key] = locations[value]
+    preview = result.get("mockupPreviews") or {}
+    if (value := preview.get("cloudflareCredentialsFile")) in locations:
+        result["mockupPreviews"] = {**preview, "cloudflareCredentialsFile": locations[value]}
+    return result
+
+
+def audit_results():
+    report = subprocess.run([HERE / "audit.sh"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", check=False)
+    return {"audit.txt": report.stdout, "audit.exit": str(report.returncode) + "\n"}
+
+
+def demo_network_result(options):
+    port, desktop_key, owner_invite = options
+    require(desktop_key in {"yes", "no"} and owner_invite in {"yes", "no"}, "Invalid local demo options.")
+    script = HERE / "local-demo-network.sh"
+    run(script, "install", port)
+    try:
+        result = {"address": run(script, "address", port, capture=True),
+                  "controlCA": Path("/etc/subspace-local-network/control.crt").read_text(),
+                  "fleetCA": (INPUTS / SECRETS_DIR / "local-demo-ca.crt").read_text()}
+    except (OSError, UnicodeError):
+        raise SetupError("Cannot read the local demo's certificates.") from None
+    for action, requested in (("desktop-key", desktop_key), ("owner-invite", owner_invite)):
+        if requested == "yes":
+            result[action] = run(script, action, port, capture=True) + "\n"
+    return json.dumps(result) + "\n"
+
+
+def host_results(args, upload):
+    values = (INPUTS / "summary.env").read_text()
+    summary = dict(line.split("=", 1) for line in values.splitlines())
+    files = {"summary.env": values, **audit_results()}
+    answers = read_json(INPUTS / "answers.json")
+    if answers["irc"] == "local":
+        files["irc.password"] = irc_secret("irc-admin") + "\n"
+    elif args.result_irc_bundle:
+        files["irc-bundle.json"] = (INPUTS / "irc-bundle.json").read_text()
+    if summary["SUBSPACE_STARGATE_API"] == "1":
+        files["stargate-api.token"] = run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True) + "\n"
+    if args.shared_api_target:
+        files["fleet-registration.json"] = json.dumps(fleet_registration(answers)) + "\n"
+    if args.demo_network:
+        files["local-demo.json"] = demo_network_result(args.demo_network)
+    setup_inputs.write_results(upload, files)
 
 
 def staged_configure(args):
@@ -4257,12 +4306,20 @@ def staged_configure(args):
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
+    upload = Path(value) if (value := os.environ.get("SUBSPACE_SETUP_UPLOAD")) else None
+    require(not args.demo_network or (args.local_demo and upload), "Local demo networking requires a host demo install.")
+    if upload is not None:
+        require(not live.resolve().is_relative_to(upload.resolve()), "The fleet inputs cannot be inside the upload.")
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            args.upload_locations = import_upload(args, live)
-            return configure(args, None if args.dry_run else staging)
+            if upload is None:
+                return configure(args, None if args.dry_run else staging)
+            locations = import_upload(args, live, upload)
+            configure(args, None if args.dry_run else staging, locations=locations)
+            if not args.dry_run:
+                host_results(args, upload)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4332,7 +4389,7 @@ def setup(args):
     return staged_configure(args)
 
 
-def configure(args, staging):
+def configure(args, staging, *, locations=None):
     global INPUTS, GUARD
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
@@ -4393,7 +4450,7 @@ def configure(args, staging):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
-    locations = getattr(args, "upload_locations", {})
+    locations = locations or {}
     saved_uploads = relocated_uploads(answers, locations)
     if ingress:
         save_answers(saved_uploads)
@@ -5218,16 +5275,16 @@ def crew_names_supported():
         return False
 
 
-def print_secret(args):
+def irc_secret(name):
     store = read_json(INPUTS / "generated-secrets.json", {})
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("irc", "local") == "local",
             "This fleet uses a shared IRC server, which holds the human accounts. Ask it with "
             "'sudo subspace-setup irc-server secret <account>' on that host.")
     names = {"irc-admin": f"irc-{answers.get('admin', '')}", "irc-operator": "irc-operator"}
-    value = store.get(names[args.name])
+    value = store.get(names[name])
     require(value, "That secret has not been generated yet. Run setup first.")
-    sys.stdout.write(value + "\n")
+    return value
 
 
 def print_token(_args):
@@ -5240,7 +5297,7 @@ def main(argv):
     if argv and argv[0] == "secret":
         parser = argparse.ArgumentParser(prog="subspace-setup secret")
         parser.add_argument("name", choices=["irc-admin", "irc-operator"])
-        print_secret(parser.parse_args(argv[1:]))
+        sys.stdout.write(irc_secret(parser.parse_args(argv[1:]).name) + "\n")
     elif argv and argv[0] == "token":
         print_token(argv[1:])
     elif argv and argv[0] == "irc-bundle":

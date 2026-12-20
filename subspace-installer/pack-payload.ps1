@@ -30,30 +30,25 @@ function Get-PlainPayloadPath([string]$Root, [string]$Entry) {
     return $item
 }
 
-function Assert-PayloadRoot([string]$Root, [string]$Entry) {
-    if (-not (Get-PlainPayloadPath $Root $Entry).PSIsContainer) {
-        throw "Installer payload root must use real directories: $Entry"
-    }
-}
-
-function Get-PayloadExecutable([string]$Root, [string]$Entry) {
-    if ($Entry -cnotmatch '\A[A-Za-z0-9._/-]+\z') { throw "Invalid executable payload path: $Entry" }
-    if ((Get-PlainPayloadPath $Root $Entry) -isnot [IO.FileInfo]) { throw "Installer payload executable is not a regular file: $Entry" }
-    return $Entry
-}
-
 function New-ReleasePayload([string]$Root, [string]$Scratch) {
     $excludes = @(Read-PayloadList $Root 'excludes' | ForEach-Object { '--exclude'; $_ })
     $roots = @(Read-PayloadList $Root 'roots')
     if (-not $roots.Count) { throw 'The payload roots list names no directory.' }
-    foreach ($entry in $roots) { Assert-PayloadRoot $Root $entry }
+    foreach ($entry in $roots) {
+        if (-not (Get-PlainPayloadPath $Root $entry).PSIsContainer) {
+            throw "Installer payload root must use real directories: $entry"
+        }
+    }
     $receiver = Get-PlainPayloadPath $Root 'subspace-installer/vm/receive-payload.sh'
     if ($receiver -isnot [IO.FileInfo]) { throw 'The installer payload receiver is not a regular file.' }
     [IO.File]::Copy($receiver.FullName, (Join-Path $Scratch 'receiver.sh'))
     # Windows release tar does not preserve execute bits. Add these entries again with their mtree modes.
     $manifest = Join-Path $Scratch 'executables.mtree'
-    $lines = @('#mtree') + @(Read-PayloadList $Root 'executables' | ForEach-Object { Get-PayloadExecutable $Root $_ } |
-        ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
+    $lines = @('#mtree') + @(Read-PayloadList $Root 'executables' | ForEach-Object {
+        if ($_ -cnotmatch '\A[A-Za-z0-9._/-]+\z') { throw "Invalid executable payload path: $_" }
+        if ((Get-PlainPayloadPath $Root $_) -isnot [IO.FileInfo]) { throw "Installer payload executable is not a regular file: $_" }
+        "$_ type=file mode=0755 uid=0 gid=0 contents=$_"
+    })
     [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
     Push-Location $Root
     try {

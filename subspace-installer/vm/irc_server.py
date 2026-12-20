@@ -35,7 +35,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from fleet_setup import PAYLOAD, SetupError, password_file, read_json, require, run, say, setup_lock, write_json, write_private
+from fleet_setup import (PAYLOAD, SetupError, audit_results, password_file, read_json, require, run, say, setup_lock,
+                         write_json, write_private)
 import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
 
@@ -681,9 +682,8 @@ def remove(slug):
 def certificate():
     answers = read_json(STATE / "answers.json", {})
     if "tlsCert" in answers:
-        sys.stdout.write(Path(answers["tlsCert"]).read_text())
-    else:
-        sys.stdout.write(compose("exec", "-T", "irc", "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True) + "\n")
+        return Path(answers["tlsCert"]).read_text()
+    return compose("exec", "-T", "irc", "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True) + "\n"
 
 
 def main(argv):
@@ -712,6 +712,9 @@ def main(argv):
         args = parser.parse_args(rest)
         with setup_lock():
             setup(args)
+            if upload := os.environ.get("SUBSPACE_SETUP_UPLOAD"):
+                setup_inputs.write_results(Path(upload), {"summary.env": (STATE / "summary.env").read_text(),
+                                                          "ca.pem": certificate(), **audit_results()})
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")
         with setup_lock():
@@ -721,7 +724,7 @@ def main(argv):
         with setup_lock():
             remove(rest[0])
     elif command == "ca":
-        certificate()
+        sys.stdout.write(certificate())
     elif command == "secret":
         require(len(rest) == 1, "Usage: subspace-setup irc-server secret ACCOUNT")
         answers = read_json(STATE / "answers.json", {})

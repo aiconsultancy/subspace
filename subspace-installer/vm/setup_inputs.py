@@ -4,10 +4,13 @@ once the installer has accepted them."""
 import contextlib
 import fcntl
 import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
 import stat
+import tarfile
+import tempfile
 
 # Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
 LOCKED = False
@@ -78,6 +81,25 @@ def lock(path, waiting):
             LOCKED = False
     finally:
         os.close(descriptor)
+
+
+def write_results(upload, files):
+    """Publish a private archive of this run's results, only after every member is ready."""
+    if INHERITED_LOCK is None:
+        raise Refused("Setup results require the inherited upload lock.")
+    with tempfile.NamedTemporaryFile(dir=upload, delete=False) as output:
+        path = Path(output.name)
+        try:
+            with tarfile.open(fileobj=output, mode="w:gz") as archive:
+                for name, text in files.items():
+                    data = text.encode("utf-8")
+                    member = tarfile.TarInfo(name)
+                    member.size, member.mode = len(data), 0o600
+                    archive.addfile(member, io.BytesIO(data))
+            output.close()
+            path.replace(upload / "result.tgz")
+        finally:
+            path.unlink(missing_ok=True)
 
 
 def tree(root):

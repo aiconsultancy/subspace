@@ -9,7 +9,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 die() { printf 'subspace-setup: %s\n' "$*" >&2; exit 1; }
 helper() { env -u SUBSPACE_SETUP_LOCK_FD "$@" 8>&-; }
 (( EUID == 0 )) || die 'Run with sudo.'
-if [[ ${SUBSPACE_SETUP_LAUNCHED:-} != 1 ]]; then
+if [[ ! -v SUBSPACE_SETUP_ENTRY ]]; then
     # Bash may already have opened a legacy alias whose target has since changed. Do not resolve that alias.
     [[ ${BASH_SOURCE[0]} == /usr/local/sbin/subspace-setup ]] || die 'Run setup through its installed launcher.'
     launcher=/opt/subspace/bootstrap.setup
@@ -17,11 +17,7 @@ if [[ ${SUBSPACE_SETUP_LAUNCHED:-} != 1 ]]; then
     exec "$launcher" "$@" 8>&-
 fi
 entry=$(realpath -e -- "${BASH_SOURCE[0]}") || die 'Could not resolve the launched setup entry.'
-[[ $entry == "${BASH_SOURCE[0]}" && ${SUBSPACE_SETUP_LOCK_FD:-} == 8 ]] || die 'Unrecognised setup entry path or lock.'
-if [[ $entry != /opt/subspace/bootstrap/subspace-installer/vm/setup.sh &&
-      ! $entry =~ ^/root/subspace-setup-run\.[A-Za-z0-9]{8}/bootstrap/subspace-installer/vm/setup\.sh$ ]]; then
-    die 'Unrecognised setup entry path.'
-fi
+[[ $entry == "$SUBSPACE_SETUP_ENTRY" && ${SUBSPACE_SETUP_LOCK_FD:-} == 8 ]] || die 'Unrecognised setup entry path or lock.'
 here=${entry%/*}
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -47,9 +43,6 @@ fi
 command=${1:-setup}
 case $command in
     irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;
-    local-demo-finish)
-        [[ ${SUBSPACE_SETUP_PAYLOAD_ID:-} ]] || die 'Finishing the local demo requires the upload publication ID.'
-        shift; helper python3 -B "$here/local_demo_finish.py" "$@"; exit ;;
     lockdown) shift; helper "$here/lockdown.sh" "$@"; exit ;;
     audit) helper "$here/audit.sh"; exit ;;
 esac
