@@ -3568,7 +3568,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `irc.advertise` | Optional `host`, `port`, `tls` and `websocketUrl` that the API publishes. Defaults to the IRC endpoint used by the gateway. For a desktop on another machine, advertise an endpoint it can actually reach. |
 | `irc.compose` | Local mode only. Defaults to the Subspace repository. Requires a full `ref` and an `operator` account. Optional `repo`, `serverName`, `tlsBind`, `tlsPort` (6697), `tlsCert`, `tlsKey`, `channels` (additional channel names to seed) and `history`: `{"database": "sqlite"}` (the default) or `{"database": "postgresql", "host": …, "port": 5432, "user": "ergo", "name": "ergo_history", "sslMode": "disable", "network": <Docker network that reaches it>}` with `ircHistoryPassword` in the secrets file. `subspace-setup` uses the API's PostgreSQL this way on a single-host fleet. |
 | `usageGuard` | On by default. Configure `enabled` and the `claude` and `codex` warning and cutoff percentages. See [Usage guard](#usage-guard). |
-| `stargate` | Optional `repo` and `ref`. Defaults to the [Stargate pin](#stargate-pin): Stargate's latest release when this installer was released. Keep v0.46.0 or newer when the usage guard is enabled. `subspace-setup` (see [INSTALL.md](../INSTALL.md)) instead pins Stargate's newest `vX.Y.Z` release, looked up on every run. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway; the default pin has it. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
+| `stargate` | Optional `repo` and `ref`. Defaults to the [Stargate pin](#stargate-pin): Stargate's latest release when this installer was released. Keep v0.46.0 or newer when the usage guard is enabled. On a fresh public install, `subspace-setup` (see [INSTALL.md](../INSTALL.md)) instead pins the newest `vX.Y.Z` release. Reruns keep the installed repository and pin unless you change them. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway; the default pin has it. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
 | `dashboard` | `bind` defaults to `127.0.0.1`. `port` defaults to 8070. The listener proxies only the Stargate read-only dashboard socket. |
 | `proxy` | Loopback only. `port` defaults to 8317 and `requestRetries` to 2. |
 | `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
@@ -3965,6 +3965,18 @@ one is refused, none of them is applied.
   `sudo ./install.sh upgrade --config ~/fleet.json --dry-run`.
 
 ## Stargate pin
+
+On a fresh install, guided setup defaults to the latest public release. A
+rerun keeps the repository and commit from the installed `fleet.json`. If a
+hand-written `fleet.json` selects public Stargate but omits `stargate.ref`,
+guided setup selects and pins the newest public release on the rerun.
+To install or switch to a private fork, pass
+`--stargate-repo https://git.example.com/team/stargate.git` and
+`--stargate-ref <full commit SHA>` to `subspace-setup`. Configure Git access
+for the installer on the VM; do not put credentials in the URL. To refresh
+the public pin, pass `--stargate-ref latest`. This works only with the public
+repository: setup does not guess which release a fork should run, or fall
+back to the public repository when a private fetch fails.
 
 The installer pins Stargate by commit: `STARGATE_REF` in
 [lib/runtime.py](lib/runtime.py), with the release whose tag names that

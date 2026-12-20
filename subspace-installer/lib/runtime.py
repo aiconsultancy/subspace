@@ -95,6 +95,9 @@ TOOL_ENV = {"MISE_DATA_DIR": str(TOOL_HOME), "MISE_GLOBAL_CONFIG_FILE": str(ETC 
             "MISE_SYSTEM_CONFIG_DIR": str(TOOL_HOME / "system-config")}
 FLEET_PATH = f"{APP}/bin:{TOOL_HOME}/shims:/usr/local/bin:/usr/bin:/bin"
 STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
+OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
+                 "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
+                 "the VM's network security group, firewall or proxy settings, then run setup again.")
 # Stargate's latest release and the commit its tag names; every install gets exactly that commit. Agent
 # dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
 # against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
@@ -340,10 +343,41 @@ def shared_fleet_dispatch_ref(release, ref):
     return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
-def source(value, label, repo, ref=None):
+def is_public_stargate(repo):
+    if not isinstance(repo, str):
+        return False
+    scheme, _, path = repo.partition("://")
+    host, _, project = path.partition("/")
+    return f"{scheme.lower()}://{host.lower()}/{project.rstrip('/').removesuffix('.git')}.git" == STARGATE_REPO
+
+
+def source_repo(repo, label):
+    return pattern(repo, GIT_URL, f"{label} Git URL")
+
+
+def stargate_repo(repo, label):
+    if is_public_stargate(repo):
+        return STARGATE_REPO
+    if isinstance(repo, str) and repo[:8].lower() == "https://":
+        host, separator, path = repo[8:].partition("/")
+        repo = f"https://{host.lower()}{separator}{path}"
+    return source_repo(repo, label)
+
+
+def stargate_source(value, default_ref, label):
+    return {"repo": stargate_repo(value.get("repo", STARGATE_REPO), label),
+            "ref": pattern(value.get("ref", default_ref), r"[0-9a-f]{40}", "Stargate source full commit SHA")}
+
+
+def stargate_fetch_hint(repo):
+    return (OUTBOUND_HELP if is_public_stargate(repo) else
+            "Check the VM's Git access and that the commit is available in that repository.")
+
+
+def source(value, label, repo):
     value = fields(value, label, "repo ref")
-    repo = pattern(value.get("repo", repo), GIT_URL, f"{label} Git URL")
-    ref = pattern(value.get("ref", ref), COMMIT_SHA, f"{label} full commit SHA")
+    repo = source_repo(value.get("repo", repo), label)
+    ref = pattern(value.get("ref"), COMMIT_SHA, f"{label} full commit SHA")
     return {"repo": repo, "ref": ref}
 
 
@@ -1467,11 +1501,12 @@ def require_usage_guard_source(cfg, installed_only=False):
     ref = cfg["stargate"]["ref"]
     repo = cfg["stargate"]["repo"]
     source = stargate_checkout(ref)
+    update = "latest" if is_public_stargate(repo) else "<compatible commit SHA>"
     message = ("Usage guard requires a newer Stargate. For a guided fleet, re-run subspace-setup "
-               "--stargate-ref latest or --no-usage-guard. For a hand-written fleet.json, update "
+               f"--stargate-ref {update} or --no-usage-guard. For a hand-written fleet.json, update "
                "stargate.ref or turn off usageGuard.")
 
-    if not installed_only and (repo, ref) == (STARGATE_REPO, STARGATE_REF):
+    if not installed_only and ref == STARGATE_REF:
         return  # The installer's published pin includes the guard. The checkout is repaired before rendering.
 
     check_stargate_source(source, repo, ref, USAGE_GUARD_SOURCE, message, installed_only)
@@ -1631,8 +1666,8 @@ def require_officer_tool_sources(cfg, installed_only=False):
         except FileNotFoundError:
             raise Invalid("Install git before checking officer tools for a custom Stargate revision.") from None
         except (OSError, subprocess.SubprocessError):
-            raise Invalid(f"Could not verify officer tools in Stargate {ref[:12]}. Check GitHub access "
-                          "or choose a compatible Stargate release.") from None
+            raise Invalid(f"Could not verify officer tools in Stargate {ref[:12]} from {repo}. "
+                          + stargate_fetch_hint(repo)) from None
     contracts(result.stdout)
 
 
@@ -1704,8 +1739,8 @@ def check_stargate_source(source, repo, ref, path, message, installed_only, mark
         except FileNotFoundError:
             raise StargateSourceUnavailable("Install git before checking feature support for a custom Stargate revision.") from None
         except (OSError, subprocess.SubprocessError):
-            raise StargateSourceUnavailable(f"Could not check feature support in Stargate {ref[:12]}. Check GitHub access "
-                          "or choose a known Stargate release.") from None
+            raise StargateSourceUnavailable(f"Could not check feature support in Stargate {ref[:12]} from {repo}. "
+                                            + stargate_fetch_hint(repo)) from None
 
 
 def usage_guard_config(value):
@@ -2184,8 +2219,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
-        "stargate": {**source({key: stargate[key] for key in ("repo", "ref") if key in stargate},
-                              "Stargate source", STARGATE_REPO, compatible_ref), "api": stargate_api},
+        "stargate": {**stargate_source(stargate, compatible_ref, "Stargate source"), "api": stargate_api},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,

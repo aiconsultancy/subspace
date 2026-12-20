@@ -487,6 +487,14 @@ def copy_installer_payload(copy):
 
 
 class FleetPolicyTests(unittest.TestCase):
+    def test_enrolment_applies_the_published_release_version_to_the_same_commit_from_a_fork(self):
+        config = example_config()
+        config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
+        config["stargate"] = {"repo": "https://git.example.com/team/stargate.git", "ref": runtime.STARGATE_REF}
+        with patch.object(runtime, "STARGATE_RELEASE", "v0.1.0"):
+            with self.assertRaisesRegex(Invalid, "this installer's pinned release, v0.1.0"):
+                validate(config, officer_secrets(), check_files=False)
+
     def test_subspace_permissions_replace_local_irc_and_teams_lists(self):
         config = example_config()
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
@@ -3817,6 +3825,28 @@ class RepositoryAccessTests(unittest.TestCase):
             runtime.require_officer_tool_sources(cfg)
         self.assertEqual(git.call_args_list[1].args[0][-2:], [cfg["stargate"]["repo"], cfg["stargate"]["ref"]])
         self.assertEqual(git.call_args.args[0][-1], "FETCH_HEAD:scripts/officer-tools-contract.json")
+
+    def test_usage_guard_shortcut_depends_only_on_the_published_pin(self):
+        cfg = {"usageGuard": {"enabled": True},
+               "stargate": {"repo": runtime.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
+        with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime.subprocess, "run") as git:
+            runtime.require_usage_guard_source(cfg)
+            git.assert_not_called()
+            repo = cfg["stargate"]["repo"] = "https://git.example.com/team/stargate.git"
+            runtime.require_usage_guard_source(cfg)
+            git.assert_not_called()
+            ref = cfg["stargate"]["ref"] = "b" * 40
+            for url, hint in ((repo, "Check the VM's Git access"), (runtime.STARGATE_REPO, "Open outbound HTTPS")):
+                with self.subTest(repo=url):
+                    cfg["stargate"]["repo"] = url
+                    git.reset_mock()
+                    git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(128, "git")]
+                    with self.assertRaises(runtime.StargateSourceUnavailable) as error:
+                        runtime.require_usage_guard_source(cfg)
+                    self.assertIn(f"Stargate {ref[:12]} from {url}", str(error.exception))
+                    self.assertIn(hint, str(error.exception))
+                    self.assertEqual(git.call_count, 2)
+                    self.assertEqual(git.call_args.args[0][-2:], [url, ref])
 
     def test_the_check_asks_git_with_no_credentials_or_prompt(self):
         with patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 128)) as run:

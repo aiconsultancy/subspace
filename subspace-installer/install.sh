@@ -395,7 +395,8 @@ checkout_source() {
     fi
     rm -rf -- "$staging"
     git init -q "$staging"
-    git -C "$staging" -c advice.detachedHead=false fetch -q --depth=1 "$repo" "$revision"
+    git -C "$staging" -c advice.detachedHead=false fetch -q --depth=1 "$repo" "$revision" ||
+        die "Could not fetch $name $revision from $repo. Check Git access and that the commit is available there."
     git -C "$staging" checkout -q --detach FETCH_HEAD
     [[ $(git -C "$staging" rev-parse HEAD) == "$revision" ]] || die "Unexpected $name revision."
     # Fetch the release tag that points at this commit, if any, so the checkout knows its

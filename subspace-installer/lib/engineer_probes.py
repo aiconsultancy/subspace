@@ -140,8 +140,8 @@ def irc_reachable(config):
         return False
 
 
-def as_officer(installed, *command):
-    return ("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--", *command)
+def as_officer(officer_id, *command):
+    return ("/usr/sbin/runuser", "-u", "ss-" + officer_id, "--", *command)
 
 
 class Probes:
@@ -161,15 +161,15 @@ class Probes:
         self.invalid.add(label)
         return None
 
-    def http(self, url, *, unix=None, header=None, officer=None):
+    def http(self, url, *, unix=None, header=None, officer_id=None):
         args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",
                 "--output", "/dev/null", "--write-out", "%{http_code}"]
         if unix:
             args += ["--unix-socket", str(unix)]
         if header:
             args += ["--header", "@-"]
-        if officer is not None:
-            args = as_officer(officer, *args)
+        if officer_id is not None:
+            args = as_officer(officer_id, *args)
         result = self.root(*args, "--", url, capture=True, input=header)
         return result.returncode == 0 and result.stdout == "200"
 
@@ -191,10 +191,10 @@ class Probes:
     def officer(self, installed) -> Probe | None:
         if installed.enrolment:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
-            result = self.root(*as_officer(installed, APP / "bin/subspace-request", "/api/v1/me"))
+            result = self.root(*as_officer(installed.officer_id, APP / "bin/subspace-request", "/api/v1/me"))
             ok = result.returncode == 0
         elif installed.agent_url:
-            ok = self.http(installed.agent_url + "/api/v1/me", officer=installed,
+            ok = self.http(installed.agent_url + "/api/v1/me", officer_id=installed.officer_id,
                            header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
             return None

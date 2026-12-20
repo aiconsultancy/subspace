@@ -19,7 +19,7 @@ STUBS = {
     "check_usage_guard_source": lambda *_args: None,
     "check_officer_tool_source": lambda *_args: None,
     # A pinned commit's files: none has a Fleet API unless a test says so.
-    "stargate_files": lambda ref: frozenset(),
+    "stargate_files": lambda repo, ref: frozenset(),
 }
 
 
