@@ -58,13 +58,16 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                                # Inspect also matches an ID or its prefix: an answer for another name is no answer.
                                ([{"Name": "/ergo-old", "State": {"Status": "running"}, "Image": image}], None),
                                ([{"State": {"Status": "exited"}, "Image": image}], None),
-                               ([{**named, "State": {"Status": "running"}, "Image": image}], ("running", image)),
-                               ([{**named, "State": {"Status": "exited"}, "Image": image}], ("exited", image))):
+                               ([{**named, "State": {"Status": "running"}, "Image": image}],
+                                ("running", image, None, None)),
+                               ([{**named, "State": {"Status": "exited"}, "Image": image}],
+                                ("exited", image, None, None))):
             with self.subTest(answers=answers):
                 docker = observe.Docker(lambda *_, answers=iter(answers), **__: git_reader.Result(
                     0, json.dumps(next(answers))))
                 self.assertEqual(docker.container("ergo"), state)
-        labelled = {"Config": {"Labels": {observe.REVISION_LABEL: self.fx.u1}}}
+        labelled = {"Config": {"Labels": {observe.REVISION_LABEL: self.fx.u1}},
+                    "GraphDriver": {"Name": "overlay2", "Data": {"UpperDir": "/var/lib/docker/overlay2/example/diff"}}}
         for answer, revision in (({"Id": image, **labelled}, self.fx.u1),
                                  ({"Id": "sha256:" + "d" * 64, **labelled}, None), (labelled, None)):
             with self.subTest(answer=answer):
@@ -152,6 +155,92 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                 irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
                 self.assertEqual(irc["runningRevision"]["commit"], revision, "the container's own label is ignored")
                 self.assertEqual(irc["status"], "match" if revision else "unknown")
+
+    def test_running_irc_revision_uses_the_exact_platform_manifest_not_a_moved_tag(self):
+        # Docker 29.10.2 containerd acceptance sample: the container's old .Image is not resolvable, and its
+        # image reference resolves to an index unless inspected with --platform. Variant was absent.
+        fx = self.fx
+        stale = "sha256:495c019671155e3d8efdac339277073ca2d5d100d00c3ba22075f2939f93c9dc"
+        image = "sha256:e8aa87606f6cc50c3c0c7eb187892a8e73932102997abc36c8cf7137ba0d99b7"
+        index = "sha256:ba472bd18a91b26d4e747c517e06d39b86661418e8ab30115a21a59ac1d3e3be"
+        revision = "55a49cf56f3e7fcb5c223bafc582f31bdb92dc14"
+        other = "sha256:" + "a" * 64
+        tag = "subspace-fleet-irc-irc"
+        container = {"Name": "/irc", "State": {"Status": "running"}, "Image": stale,
+                     "Config": {"Image": tag, "Labels": {observe.REVISION_LABEL: fx.u2}}}
+        platform = {"os": "linux", "architecture": "arm64"}
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": image,
+                    "platform": platform, "size": 2000}
+        index_desc = {"mediaType": "application/vnd.oci.image.index.v1+json", "digest": index, "size": 856}
+        correct = {"Labels": {observe.REVISION_LABEL: revision}}
+        wrong = {"Labels": {observe.REVISION_LABEL: fx.u2}}
+        selected = {"Id": image, "Descriptor": manifest, "Config": correct, "Os": "linux", "Architecture": "arm64"}
+        tagged = {"Id": index, "Descriptor": index_desc, "RepoDigests": [f"{tag}@{index}"], "Config": correct,
+                  "Os": "linux", "Architecture": "arm64"}
+        containerd = {**container, "ImageManifestDescriptor": manifest, "Driver": "io.containerd.snapshotter.v1"}
+        config = fx.config({"irc": {"containers": ["irc"]}}, fleet=fx.fleet({"irc": fx.local_irc(revision)}))
+        platform_call = ("image", "inspect", "--platform=linux/arm64", "--format", "{{json .}}", "--", tag)
+        def direct(digest):
+            return ("inspect", "--type=image", "--format", "{{json .}}", "--", digest)
+
+        unsupported = git_reader.Result(125, "", "unknown flag: --platform")
+        classic = {"Id": stale, "Config": correct,
+                   "GraphDriver": {"Name": "overlay2", "Data": {"UpperDir": "/var/lib/docker/overlay2/example/diff"}}}
+        unproved_index = {key: value for key, value in tagged.items() if key != "Descriptor"}
+        for case, running, answers, expected in (
+                ("classic", container, {direct(stale): classic}, revision),
+                ("explicit image manifest", {**container, "Image": image}, {direct(image): selected}, revision),
+                ("direct Id conflicts with descriptor", container, {direct(stale): {
+                    **classic, "Descriptor": manifest, "Config": wrong}}, None),
+                ("direct Id with untyped descriptor", container, {direct(stale): {
+                    **classic, "Descriptor": {"digest": stale}}}, None),
+                ("containerd", containerd, {platform_call: selected}, revision),
+                ("descriptor without Id", containerd, {platform_call: {key: value for key, value in selected.items()
+                                                                       if key != "Id"}}, revision),
+                ("Id conflicts with descriptor", containerd, {platform_call: {**selected, "Id": other}}, None),
+                ("descriptor conflicts with Id", containerd, {platform_call: {**selected,
+                    "Descriptor": {**manifest, "digest": other}, "Config": wrong}}, None),
+                ("untyped response with matching Id", containerd, {platform_call: {**selected,
+                    "Descriptor": {"digest": image}}}, None),
+                ("no response descriptor with matching Id", containerd, {platform_call: {
+                    key: value for key, value in selected.items() if key != "Descriptor"}}, None),
+                ("moved", containerd, {platform_call: {**selected, "Id": other,
+                                                       "Descriptor": {**manifest, "digest": other}, "Config": wrong}}, None),
+                ("index without descriptor", {**container, "Image": index}, {direct(index): tagged}, None),
+                ("both descriptors absent", {**container, "Image": index}, {direct(index): unproved_index}, None),
+                ("old snapshotter response", {**container, "Image": index}, {direct(index): {
+                    **unproved_index, "GraphDriver": {"Name": "overlayfs", "Data": None}}}, None),
+                ("untyped container manifest", {**containerd, "ImageManifestDescriptor": {"digest": image,
+                                                                                         "platform": platform}}, {}, None),
+                ("invalid reference", {**containerd, "Config": {"Image": tag + "\0"}}, {}, None),
+                ("missing platform", {**containerd, "ImageManifestDescriptor": {**manifest, "platform": None}}, {}, None),
+                ("unsupported platform inspect", containerd, {platform_call: unsupported}, None)):
+            with self.subTest(case=case):
+                calls = []
+                class Inspects(Runner):
+                    def __call__(self, args, *rest, **options):
+                        if "--type=container" in args:
+                            value = running
+                        elif "--type=image" in args or args[5:7] == ["image", "inspect"]:
+                            call = tuple(args[5:])
+                            calls.append(call)
+                            value = answers.get(call)
+                        else:
+                            return super().__call__(args, *rest, **options)
+                        if isinstance(value, git_reader.Result):
+                            return value
+                        return (git_reader.Result(1, "", "No such image") if value is None
+                                else git_reader.Result(0, json.dumps(value)))
+
+                report = inventory(config, Inspects(), fetch_upstream=False)["components"]["irc"]
+                running_revision = report["runningRevision"]
+                self.assertEqual(running_revision["commit"] if running_revision else None, expected)
+                self.assertEqual(report["status"], "match" if expected else "unknown")
+                self.assertEqual(calls, list(answers))
+                if case == "containerd":
+                    self.assertEqual(report["runningRevision"]["imageIds"], [image])
+                if case == "unsupported platform inspect":
+                    self.assertIn(f"container irc runs image {image} with no verified platform revision", report["evidence"])
 
 
     def test_the_stock_local_irc_container_is_inspected_through_sudo(self):
