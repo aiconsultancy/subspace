@@ -107,6 +107,15 @@ class RunnerTests(unittest.TestCase):
         run_check(check, Path("/srv"), allow_network=True, spawn=vm.spawn)
         self.assertIn("--property=PrivateNetwork=no", vm.launches[0][0])
 
+    def test_network_enabled_checks_still_deny_loopback_and_private_ranges(self):
+        vm = FleetVM()
+        run_check(Check("network", ("true",), 10, True), Path("/srv"), allow_network=True, spawn=vm.spawn)
+        [(argv, _)] = vm.launches
+        prefix = "--property=IPAddressDeny="
+        denied = {network for arg in argv if arg.startswith(prefix) for network in arg.removeprefix(prefix).split()}
+        self.assertEqual(denied, {"localhost", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16",
+                                  "169.254.0.0/16", "fc00::/7", "fe80::/10"})
+
     def test_hash_covers_combined_output_while_tail_is_bounded(self):
         prefix = b"<<<<<<< fixture\n"
         chunks = (prefix,) + (b"\xff" * 1024,) * 70
