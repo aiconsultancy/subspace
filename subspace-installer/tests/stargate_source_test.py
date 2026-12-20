@@ -101,12 +101,11 @@ class SourceTest(SourcePreflightCase):
                 finally:
                     path.chmod(original)
         # A folder that cannot be read fails the walk itself: fail closed, rebuilt.
-        (checkout / "src").chmod(0o000)
-        try:
-            with self.assertRaises(OSError):
-                source_tools.inspect_generation(checkout)
-        finally:
-            (checkout / "src").chmod(0o755)
+        def denied(path, *, onerror):
+            onerror(PermissionError(str(path)))
+
+        with patch.object(source_tools.os, "walk", side_effect=denied), self.assertRaises(PermissionError):
+            source_tools.inspect_generation(checkout)
 
     def test_a_generation_is_self_contained_its_links_relative_and_inside_it(self):
         checkout = self.root / "published"
@@ -398,6 +397,8 @@ class SourceTest(SourcePreflightCase):
         config = self.repo / "src/config/composition.ts"
         config.parent.mkdir(parents=True)
         config.write_bytes(b"assignmentRequests: Schema.optional\xff")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Track malformed feature source")
         before = runtime.stargate_features(self.repo)
         self.assertFalse(before.has("assignment_requests"))
         config.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER)

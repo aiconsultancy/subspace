@@ -2866,7 +2866,7 @@ def slack_settings(app="AFIXTURE1", **extra):
     return {"appId": app, "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"], **extra}
 
 
-class OfficerSlackTests(unittest.TestCase):
+class OfficerSlackTests(setup_stubs.OfflineStargateTest):
     """An officer's own Slack bot, on the root session its IRC registration uses."""
 
     def setUp(self):

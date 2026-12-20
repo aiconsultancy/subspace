@@ -102,7 +102,8 @@ class OfflineStargateTest(unittest.TestCase):
         def stage(_app, selected, directory, _hint):
             return staged_files(runtime)(selected.repo, selected.ref, directory, selected.release)
 
-        with patch.object(runtime.stargate_source_tools, "stage_stargate", stage), \
+        with patch.object(runtime.stargate_source_tools, "lookup_release", return_value=""), \
+             patch.object(runtime.stargate_source_tools, "stage_stargate", stage), \
              patch.object(runtime, "applied_stargate", applied_source), \
              patch.object(runtime, "stargate_features", fixture_features), \
              patch.object(runtime, "require_stargate_capabilities", lambda *_: None):

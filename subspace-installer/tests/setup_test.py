@@ -5478,27 +5478,29 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
             if run is not None:
                 return run(*command, **kwargs)
 
-        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=pwnam), setup_stubs.effective_uid(fleet_setup, 0), \
-                patch.object(fleet_setup, "say"), \
-                patch.object(fleet_setup, "prove_sudo_inclusion", side_effect=prove), \
-                patch.object(fleet_setup, "configure_decision_outcome_dms"), \
-                patch.object(stargate_source, "stage_stargate", setup_stubs.staged_checkout({runtime.SUBSPACE_AGENTS_FILE})), \
-                patch.object(fleet_setup, "hosted_checks"), \
-                patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
-                patch.object(fleet_setup, "hosted_name_problems", return_value=[]), \
-                patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
-                patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
-                patch.object(fleet_setup, "ownership_check"), \
-                patch.object(fleet_setup, "installer_inputs", side_effect=preflight or checked), \
-                patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
-                patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
-                patch.object(runtime, "provision_selected_accounts", side_effect=provision), \
-                setup_stubs.host_commands(fleet_setup, side_effect=run_command), \
-                setup_stubs.patch_installer(fleet_setup, side_effect=install_boundary), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
-                publish_and_drop_the_copy(), \
-                self.assertRaises((fleet_setup.SetupError, setup_inputs.Refused)) as stopped:
-            fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(fleet_setup.pwd, "getpwnam", side_effect=pwnam))
+            stack.enter_context(setup_stubs.effective_uid(fleet_setup, 0))
+            stack.enter_context(patch.object(fleet_setup, "say"))
+            stack.enter_context(patch.object(fleet_setup, "prove_sudo_inclusion", side_effect=prove))
+            stack.enter_context(patch.object(fleet_setup, "configure_decision_outcome_dms"))
+            stack.enter_context(patch.object(stargate_source, "stage_stargate", setup_stubs.staged_checkout({runtime.SUBSPACE_AGENTS_FILE})))
+            stack.enter_context(patch.object(fleet_setup, "hosted_checks"))
+            stack.enter_context(patch.object(fleet_setup, "irc_name_problems", return_value=[]))
+            stack.enter_context(patch.object(fleet_setup, "hosted_name_problems", return_value=[]))
+            stack.enter_context(patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls))
+            stack.enter_context(patch.object(fleet_setup, "irc_source", return_value="b" * 40))
+            stack.enter_context(patch.object(fleet_setup, "ownership_check"))
+            stack.enter_context(patch.object(fleet_setup, "installer_inputs", side_effect=preflight or checked))
+            stack.enter_context(patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")))
+            stack.enter_context(patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")))
+            stack.enter_context(patch.object(runtime, "provision_selected_accounts", side_effect=provision))
+            stack.enter_context(setup_stubs.host_commands(fleet_setup, side_effect=run_command))
+            stack.enter_context(setup_stubs.patch_installer(fleet_setup, side_effect=install_boundary))
+            stack.enter_context(patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")))
+            stack.enter_context(publish_and_drop_the_copy())
+            with self.assertRaises((fleet_setup.SetupError, setup_inputs.Refused)) as stopped:
+                fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
 
     @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
