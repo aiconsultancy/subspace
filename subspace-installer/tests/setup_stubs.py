@@ -106,6 +106,7 @@ class OfflineStargateTest(unittest.TestCase):
              patch.object(runtime, "require_stargate_capabilities", lambda *_: None):
             return super().run(result)
 
+
 STUBS = {
     # Setup's outbound check; OutboundTests checks the real one.
     "check_outbound": lambda answers: None,

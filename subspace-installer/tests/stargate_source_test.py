@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -219,6 +221,7 @@ class SourcePreflightTest(unittest.TestCase):
         source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
                                       directory=self.root / "stage")
         self.assertTrue((source.path / "fixture").is_file())
+
         def result(*command, **_):
             path = command[command.index("--plan-result") + 1]
             path.write_text(json.dumps(runtime.PlanResult(None, (), False, False, False).wire()))
@@ -527,6 +530,7 @@ class SourcePreflightTest(unittest.TestCase):
         with patch.object(runtime.subprocess, "run", return_value=SimpleNamespace(stdout="MainPID=20\nActiveState=active\n")), \
                 patch.object(runtime.os.path, "samefile", return_value=True) as samefile, \
                 patch.object(runtime.dashboard_proxy, "UnixConnection") as connect:
+            connect.return_value.getresponse.return_value.status = 200
             peer = connect.return_value.sock.getsockopt
             peer.return_value = runtime.struct.pack("3i", 19, 1000, 1000)
             self.assertFalse(runtime.gateway_socket_ready(path, bun, 0.1))
@@ -535,6 +539,35 @@ class SourcePreflightTest(unittest.TestCase):
             samefile.return_value = False
             self.assertFalse(runtime.gateway_socket_ready(path, bun, 0.1))
             self.assertEqual(connect.return_value.connect.call_count, 2)
+
+    def test_a_gateway_is_ready_only_once_it_answers_its_fleet_endpoint(self):
+        bun, path = self.root / "generation" / source_tools.BUN, self.root / "ready.sock"
+        replies = {"hangs": None, "fails": b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                   "answers": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"}
+        shown = SimpleNamespace(stdout=f"MainPID={os.getpid()}\nActiveState=active\n")  # This process listens.
+        for name, reply in replies.items():
+            with self.subTest(name), socket.socket(socket.AF_UNIX) as server:
+                path.unlink(missing_ok=True)
+                server.bind(str(path))
+                server.listen()
+                requests = []
+
+                def answer(server=server, reply=reply, requests=requests):
+                    connection, _ = server.accept()
+                    with connection:
+                        requests.append(connection.recv(65536).split(b"\r\n", 1)[0])
+                        if reply:
+                            connection.sendall(reply)
+                        else:
+                            connection.recv(1)  # Never answers; returns when the client gives up.
+
+                thread = threading.Thread(target=answer)
+                thread.start()
+                with patch.object(runtime.subprocess, "run", return_value=shown), \
+                        patch.object(runtime.os.path, "samefile", return_value=True):
+                    ready = runtime.gateway_socket_ready(path, bun, 0.5)
+                thread.join(5)
+                self.assertEqual((ready, requests), (name == "answers", [b"GET /api/fleet HTTP/1.1"]))
 
     def test_publication_rechecks_a_warm_generations_worktree_and_dependencies(self):
         first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
@@ -690,6 +723,14 @@ class SourcePreflightTest(unittest.TestCase):
         (state / "pending").unlink()
         self.assertEqual(publish(ref).returncode, 0)
         self.assertFalse((state / "pending").exists(), "an installed revision is kept as it is")
+        # At the same revision, a tree whose files differ from the stage's is replaced by the staged tree.
+        compose = runtime.APP / "src" / f"irc-{ref}" / "subspace-irc/compose.yaml"
+        staged = (checkout / "subspace-irc/compose.yaml").read_bytes()
+        for damage in (lambda: compose.write_text("services: {}\n"), compose.unlink):
+            damage()
+            self.assertEqual(publish(ref).returncode, 0)
+            self.assertEqual((compose.read_bytes(), (state / "pending").exists()), (staged, True))
+            (state / "pending").unlink()
         # The guided apply holds the installer lock only until the apply child has finished.
         cutover, events = SimpleNamespace(fd=7, release=lambda: events.append("released")), []
         prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
@@ -742,6 +783,11 @@ class SourcePreflightTest(unittest.TestCase):
         (stage / "bun").unlink()
         with patch.object(source_tools, "urlopen", urlopen), \
                 self.assertRaisesRegex(runtime.Invalid, "does not match its pinned checksum"):
+            source_tools.acquire_bun(wrong, cache, stage)
+        # So is one larger than any Bun release, as it is copied, before its checksum is computed.
+        with patch.object(source_tools, "urlopen", urlopen), \
+                patch.object(source_tools, "MAX_BUN_ARCHIVE", len(data) - 1), \
+                self.assertRaisesRegex(runtime.Invalid, "larger than any Bun release"):
             source_tools.acquire_bun(wrong, cache, stage)
         self.assertFalse((stage / "bun").exists())
         self.assertEqual(sorted(path.name for path in cache.iterdir()), [f"{row.checksum}-{row.asset}"])
@@ -1135,6 +1181,7 @@ install_releases "$scratch"
         fleet["agentDispatch"] = {"enabled": False, "morningSummary": {"scope": "initiative", "timezone": "UTC"}}
         path.write_text(json.dumps(fleet))
         before = self.snapshot()
+
         def installer(path, **kwargs):
             self.assertTrue(kwargs["dry_run"])
             dispatch = json.loads(path.read_text())["agentDispatch"]
@@ -1144,7 +1191,8 @@ install_releases "$scratch"
 
         self.install.side_effect = installer
         with patch.object(setup, "planned_api_block", return_value={"url": "http://127.0.0.1:8000", "enrolment": True}):
-            setup.check_switch(answers, self.root / "switch", dry_run=True)
+            (self.root / "switch").mkdir()
+            setup.check_switch(answers, setup.Scratch(self.root / "switch"), dry_run=True)
         self.assertEqual(self.snapshot(), before)
         self.save.assert_not_called()
         self.install.assert_called_once()

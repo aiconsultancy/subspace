@@ -31,8 +31,8 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import copy
 from dataclasses import dataclass
-import fcntl
 import hashlib
 from ipaddress import ip_address
 import json
@@ -2192,6 +2192,7 @@ class Preflight:
     store: Secrets
     hook: dict
 
+
 def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
     with tempfile.TemporaryDirectory(prefix="subspace-plan-result-") as temporary:
         result = Path(temporary) / "plan.json"
@@ -2309,10 +2310,10 @@ def stargate_request(repo_override, ref_override, prior_source):
 
 
 def resolve_stargate(request, *, dispatch=False):
-    """The pin a request selects: a StargatePin for a pinned commit, whose release stage_selected looks up, or a
-    StargateSelection of the latest release, with its tag."""
+    """The selection a request makes: a pinned commit, whose release is looked up when it is staged (stage_pin), or
+    the latest release, with its tag."""
     if request.ref is not None:
-        return stargate_source.StargatePin(request.repo, request.ref)
+        return stargate_source.StargateSelection(request.repo, request.ref)
     release, ref = latest_stargate()
     if dispatch and (dispatch_ref := runtime.shared_fleet_dispatch_ref(release, ref)) != ref:
         ref, release = dispatch_ref, ""
@@ -2453,6 +2454,7 @@ def finished_inputs(checked, late):
         config, private, _ = runtime.completed_inputs(checked.prepared, late)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
+
     def live_path(key, _relative):
         submitted = Path(checked.file_paths[key])
         return INPUTS / submitted.relative_to(checked.inputs) if submitted.is_relative_to(checked.inputs) else submitted
@@ -2482,10 +2484,20 @@ def late_values(api, private, token, dispatch_token="", enrolment=None):
     return late
 
 
-def select(answers, members, *, real, directory, renaming=False):
-    """Stage the selected source, then plan or prepare this run's inputs against it."""
+class Scratch:
+    """A run's private scratch folder and what it keeps there, each named here only."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.inputs, self.stargate, self.irc_checkout, self.candidate, self.bundles, self.revocations = (
+            self.root / name for name in ("inputs", "stargate", "irc-source", "candidate", "rename-bundles",
+                                          "metadata-revocations.nft"))
+
+
+def select(answers, members, *, real, scratch, renaming=False):
+    """Stage the selected source in the run's scratch, then plan or prepare this run's inputs against it."""
     stargate = stage_selected(answers["stargateRequest"], dispatch=bool(answers.get("agentDispatch")),
-                              directory=directory)
+                              directory=scratch.stargate)
     features = runtime.stargate_features(stargate.path)
     say(f"installing {stargate.describe()} from {stargate.repo}")
     configure_decision_outcome_dms(answers, members[0]["id"], features)
@@ -2493,7 +2505,7 @@ def select(answers, members, *, real, directory, renaming=False):
     hook = planned_irc_hook(answers)
     if hook:
         api_irc_hook(answers, {}, store, hook)
-    irc_checkout = directory.with_name("irc-source") if real and answers["irc"] == "local" else None
+    irc_checkout = scratch.irc_checkout if real and answers["irc"] == "local" else None
     irc_ref = irc_source(irc_checkout) if irc_checkout else None
     config, private = planned_run_inputs(answers, members, store, stargate, irc_ref=irc_ref, real=real,
                                          stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features),
@@ -2504,9 +2516,8 @@ def select(answers, members, *, real, directory, renaming=False):
         args = config_path, secrets_path, stargate
         options = dict(secrets_dir=secrets_dir, audit=audit, quiet=renaming)
         if real:
-            prepared = installer_prepare(*args, directory.with_name("candidate"), **options,
-                                         demo=answers.get("localDemo", False), late=deferred_late(answers, config),
-                                         irc_checkout=irc_checkout if irc_checkout and irc_checkout.is_dir() else None)
+            prepared = installer_prepare(*args, scratch.candidate, **options, demo=answers.get("localDemo", False),
+                                         late=deferred_late(answers, config), irc_checkout=irc_checkout)
             return Preflight(prepared, prepared.plan, prepared.config(), prepared.secrets(), paths, INPUTS, store, hook)
         return Preflight(None, installer_plan(*args, **options), config, private, paths, INPUTS, store, hook)
 
@@ -2864,11 +2875,8 @@ def stage_selected(request, *, dispatch, directory):
     try:
         stargate_source.require_git()
         choice = resolve_stargate(request, dispatch=dispatch)
-        hint = runtime.stargate_fetch_hint(choice.repo)
-        if not isinstance(choice, stargate_source.StargateSelection):
-            choice = stargate_source.StargateSelection(
-                choice.repo, choice.ref, stargate_source.lookup_release(runtime.APP, choice.repo, choice.ref, hint))
-        return stargate_source.stage_stargate(runtime.APP, choice, directory, hint)
+        return stargate_source.stage_pin(runtime.APP, choice, directory, runtime.stargate_fetch_hint(choice.repo),
+                                         choice.release)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
@@ -4198,30 +4206,23 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
-class installer_cutover:
-    """The installer's lock, taken with the prepared install's freshness checked, and held from the cutover until the
-    apply child, which inherits its open description (fd), has finished (release)."""
+class InstallerCutover:
+    """The installer's lock (runtime.install_lock), taken with the prepared install's freshness checked, and held
+    from the cutover until the apply child, which inherits its open description (fd), has finished (release)."""
 
     def __init__(self, prepared):
-        self.prepared, self.lock = prepared, None
+        self.prepared, self.lock, self.held = prepared, None, contextlib.ExitStack()
 
     def __enter__(self):
-        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
-        self.lock = os.fdopen(os.open(runtime.INSTALL_LOCK, flags, 0o600), "r+")
-        try:
-            info = os.fstat(self.lock.fileno())
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
-                    "The fleet installer lock must be a protected regular file owned by the installer account.")
-            fcntl.flock(self.lock, fcntl.LOCK_EX)
+        with contextlib.ExitStack() as stack:
             try:
+                self.lock = stack.enter_context(runtime.install_lock())
                 runtime.require(runtime.PreparedInstall.parse(self.prepared.directory) == self.prepared,
                                 "The installer handoff changed after prepare. Re-run setup.")
                 runtime.check_prepared(self.prepared, verify_source=True)
             except runtime.Invalid as error:
                 raise SetupError(str(error)) from None
-        except BaseException:
-            self.release()
-            raise
+            self.held = stack.pop_all()
         return self
 
     @property
@@ -4229,24 +4230,24 @@ class installer_cutover:
         return self.lock.fileno()
 
     def release(self):
-        if self.lock is not None:
-            self.lock.close()
-            self.lock = None
+        self.held.close()
 
     def __exit__(self, *_exc):
         self.release()
 
 
-def staged_configure(args, *, checked=None, installer=None):
+def staged_configure(args, *, checked=None, installer=None, baseline=None):
     """Configure with the fleet's inputs copied: a dry run discards its copy; a real run publishes its own once the
-    installer's check has passed (configure), and works on the live inputs from then on."""
+    installer's check has passed (configure), and works on the live inputs from then on. baseline: the inputs as a
+    rename read them before its prepare, with its own writes (setup_inputs.tree's form), which they must still be."""
     global INPUTS, GUARD
     live = INPUTS
-    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
-        INPUTS = Path(scratch) / "inputs"
+    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as folder:
+        scratch = Scratch(folder)
+        INPUTS = scratch.inputs
         try:
-            staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            return prepare_configuration(args, staging, Path(scratch), checked, installer)
+            staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run, before=baseline)
+            return prepare_configuration(args, staging, scratch, checked, installer)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4388,14 +4389,14 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None, ins
         problems += local_name_problems(answers, members, api_reader(answers))
     require_names(problems)
     if checked is None:
-        checked = select(answers, members, real=not args.dry_run, directory=scratch / "stargate")
+        checked = select(answers, members, real=not args.dry_run, scratch=scratch)
     plan = checked.plan
     teams_user = plan.teams_user
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
         answers["stargate"] = checked.prepared.source.pin()  # The resolved pin is saved; the request was this run's.
         # The installer lock, from here until the apply has finished (installer_apply releases it).
-        lock = installer_cutover(checked.prepared) if installer is None else contextlib.nullcontext(installer)
+        lock = InstallerCutover(checked.prepared) if installer is None else contextlib.nullcontext(installer)
         with lock as cutover:
             staging.require_unchanged()
             if answers.get("localDemo"):
@@ -4438,7 +4439,7 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         save_answers_keeping_ingress(answers, saved)
     dispatch_token = ""
     local_signing = local_signed_api(checked.config)
-    revocations = staging.scratch.parent / "metadata-revocations.nft"
+    revocations = Scratch(staging.scratch.parent).revocations
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
     for user in metadata_users(answers, teams_user, existing_only=True):
         metadata += ["--metadata-user", user]
@@ -4551,13 +4552,11 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         write_json(secrets_path, private)
         GUARD = None
         installer_apply(checked.prepared, late, cutover)
-        # What was installed, which every later step goes by.
-        installed = read_json(FLEET_ETC / FLEET_CONFIG, {}) or {}
-        if not answers["api"]:
-            api_down()
-        if stargate_api:
-            features = installed_features()
-            require(features.has("fleet_api"), "The installed Stargate has no Fleet API.")
+    # The apply succeeded: what follows is outside the cutover's cleanup, which would stop the new gateway. The
+    # prepared install's capabilities (stargate_api) are the installed generation's, which activation checked.
+    installed = read_json(FLEET_ETC / FLEET_CONFIG, {}) or {}  # What was installed, which every later step goes by.
+    if not answers["api"]:
+        api_down()
     ownership_check(answers, members, installed, adopt=bool(args.initiative))
     if answers["toolchains"] == "derive":
         # The repositories are cloned now. Nothing proposed is installed until the person confirms it, and nothing
@@ -4823,17 +4822,18 @@ def copy_gateway_key(old, new):
         say(f"copied Stargate's {source.name} to {target.name}")
 
 
-def check_switch(answers, staged_path, *, dry_run, certificates=None):
+def check_switch(answers, scratch, *, dry_run, certificates=None):
     """Check the rename's last step, the switch (setup's run with the new names), before the rename changes
     anything, with the code and checks the switch itself runs. answers are the switch's: plain names, and any new
     crew names with the crew's kept IDs. They are read and checked as setup reads and checks them, and the
     fleet.json and secrets setup then hands the fleet installer are checked by the fleet installer's validation,
     then by its own dry run (crew names across the fleet, pinned sessions, a new captain's crew, repositories). It
-    works on a private copy of the fleet's inputs. Returns the staged source for the real switch and its crew plan."""
+    works on a private copy of the fleet's inputs, staging the source in scratch (the rename's Scratch). Returns the
+    checked switch, staged for the real one, and its crew plan."""
     global INPUTS
     original = INPUTS
-    with tempfile.TemporaryDirectory(prefix="subspace-setup-rename-check-") as scratch:
-        INPUTS = Path(scratch) / "inputs"
+    with tempfile.TemporaryDirectory(prefix="subspace-setup-rename-check-") as folder:
+        INPUTS = Path(folder) / "inputs"
         if original.is_dir():
             shutil.copytree(original, INPUTS, symlinks=True)
         for officer, bundle in (certificates or {}).items():
@@ -4842,12 +4842,12 @@ def check_switch(answers, staged_path, *, dry_run, certificates=None):
             write_private(path, bundle.read_text())
         try:
             args = parse_args(["--non-interactive"])
-            switch = gather(args, answers)
+            switch = gather(args, copy.deepcopy(answers))  # A private copy: gather fills it in.
             rear, captains = check_answers(switch)
             members = roster(switch, rear, captains)
             update_toolchains(args, switch)
             try:
-                checked = select(switch, members, real=not dry_run, directory=staged_path, renaming=True)
+                checked = select(switch, members, real=not dry_run, scratch=scratch, renaming=True)
                 if not dry_run:
                     check_teams_metadata_user(switch, checked.plan.teams_user)
             except SetupError as error:
@@ -4870,12 +4870,16 @@ def rename_officers(argv):
     plain names once IRC and the API have them; "switched" only once setup has run with them and, with certificate
     sign-in, every installed certificate signs in as its new account. Until then every run resumes at that last
     step, and only then does it print what is left to remove."""
-    global INPUTS
+    global INPUTS, GUARD
     args = rename_parser().parse_args(argv)
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
-    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as scratch, contextlib.ExitStack() as live:
-        return rename(args, Path(scratch) / "stargate", live)
+    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as folder, \
+            contextlib.ExitStack() as live:
+        try:
+            return rename(args, Scratch(folder), live)
+        finally:
+            GUARD = None
 
 
 def rename_subjects(plan, record, call):
@@ -4888,8 +4892,10 @@ def rename_subjects(plan, record, call):
     return {**record, "subjects": subjects}
 
 
-def rename(args, checkout, live):
+def rename(args, scratch, live):
     """rename-officers, with the setup lock held."""
+    global GUARD
+    baseline = setup_inputs.tree(INPUTS)  # The one snapshot the rename and its switch both go by.
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}
@@ -4946,11 +4952,11 @@ def rename(args, checkout, live):
             officer = person["id"]
             bundle = staged_bundle(officer)
             if bundle is None:
-                bundle = checkout.parent / "rename-bundles" / officer / runtime.IRC_CLIENT_PEM
+                bundle = scratch.bundles / officer / runtime.IRC_CLIENT_PEM
                 bundle.parent.mkdir(mode=0o700, parents=True)
                 write_private(bundle, runtime.new_irc_bundle(new))
             checked_bundles[officer] = bundle
-    checked, lines = check_switch(plain, checkout, dry_run=args.dry_run, certificates=checked_bundles)
+    checked, lines = check_switch(plain, scratch, dry_run=args.dry_run, certificates=checked_bundles)
     for line in lines:
         say(line)
     if officers:
@@ -5004,7 +5010,14 @@ def rename(args, checkout, live):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
-    cutover = live.enter_context(installer_cutover(checked.prepared))
+    cutover = live.enter_context(InstallerCutover(checked.prepared))
+    # The inputs as the rename read them before its prepare, checked under the installer lock before its first write;
+    # from here its writes are tracked (guarded), and the switch publishes against that same baseline.
+    GUARD = setup_inputs.Guard(INPUTS, (".",), baseline)
+    try:
+        GUARD.check()
+    except setup_inputs.Changed as error:
+        raise SetupError(f"{error} The rename stops here. Nothing was changed.") from None
     if officers and certificate:
         # Saved for a resumed rename: the very bytes prepare checked, which registration and the switch use too.
         for officer in checked_bundles:
@@ -5053,7 +5066,8 @@ def rename(args, checkout, live):
     # 4. Switch: the fleet's inputs, Stargate, the officers' configuration and the summary, as a re-run does. A run
     # that stops here, or whose certificates do not sign in yet, is resumed from here by the next one.
     say("running setup with the new names")
-    staged_configure(parse_args(["--non-interactive"]), checked=checked, installer=cutover)
+    baseline, GUARD = GUARD.snapshot(), None
+    staged_configure(parse_args(["--non-interactive"]), checked=checked, installer=cutover, baseline=baseline)
     if officers or pending:
         finish_rename(plan)
 

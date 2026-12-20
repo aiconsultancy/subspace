@@ -73,10 +73,7 @@ prepare_stargate_entry() {
             --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
             --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
             --defer-demo-overlay-user) defer_demo_overlay_user=true; shift ;;
-            --late-field)
-                [[ ${2:-} =~ ^(initiatives|apiToken|rearAdmiralApiToken|enrolmentToken)$ ]] ||
-                    die 'Unknown late installer value.'
-                late_fields+=(--late-field "$2"); shift 2 ;;
+            --late-field) late_fields+=(--late-field "${2:?missing late field}"); shift 2 ;;  # runtime.py checks it.
             --irc-checkout) irc_checkout=$(realpath -- "${2:?missing IRC checkout}"); shift 2 ;;
             --audit-identity)
                 [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
@@ -102,55 +99,56 @@ case ${1:-} in
     prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
     apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
     *)
-while (( $# )); do
-    case $1 in
-        install|upgrade|uninstall) action=$1; shift ;;
-        --config) config=${2:?missing config file}; shift 2 ;;
-        --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
-        --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
-        --prune-secrets) prune_secrets=true; shift ;;
-        --dry-run) dry_run=true; shift ;;
-        --no-systemd) no_systemd=true; shift ;;
-        --verify-toolchains) verify_toolchains=true; shift ;;
-        --no-wait) wait_for_install_lock=false; shift ;;
-        --stargate-checkout)
-            [[ -z $stargate_path ]] || die 'Specify only one Stargate checkout.'
-            stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
-        --plan-result)
-            [[ -z $plan_result ]] || die 'Specify only one plan result.'
-            plan_result=$(realpath -m -- "${2:?missing plan result}"); shift 2 ;;
-        --audit-identity)
-            [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
-            audit_identity=$2; shift 2 ;;
-        --help|-h) usage; exit ;;
-        *) die "Unknown argument $1" ;;
-    esac
-done
-[[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
-[[ -z $audit_identity || $dry_run == true ]] ||
-    die 'An audit identity is for a dry run or prepare-stargate.'
-if [[ $action == uninstall ]]; then
-    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && -z $stargate_path$plan_result$audit_identity ]] ||
-        die 'Uninstall uses the installed fleet.'
-else
-    config=${config:-$etc/fleet.json}
-    [[ -f $config ]] || die 'Supply a fleet config with --config.'
-    if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
-        secrets=${secrets:-$etc/secrets.json}
-    else
-        if [[ -z $secrets ]]; then
-            secrets=${config%.json}.secrets.json
-            if [[ $action == upgrade && ! -e $secrets && -f $etc/secrets.json ]]; then
-                secrets=$etc/secrets.json
+        while (( $# )); do
+            case $1 in
+                install|upgrade|uninstall) action=$1; shift ;;
+                --config) config=${2:?missing config file}; shift 2 ;;
+                --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
+                --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
+                --prune-secrets) prune_secrets=true; shift ;;
+                --dry-run) dry_run=true; shift ;;
+                --no-systemd) no_systemd=true; shift ;;
+                --verify-toolchains) verify_toolchains=true; shift ;;
+                --no-wait) wait_for_install_lock=false; shift ;;
+                --stargate-checkout)
+                    [[ -z $stargate_path ]] || die 'Specify only one Stargate checkout.'
+                    stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
+                --plan-result)
+                    [[ -z $plan_result ]] || die 'Specify only one plan result.'
+                    plan_result=$(realpath -m -- "${2:?missing plan result}"); shift 2 ;;
+                --audit-identity)
+                    [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
+                    audit_identity=$2; shift 2 ;;
+                --help|-h) usage; exit ;;
+                *) die "Unknown argument $1" ;;
+            esac
+        done
+        [[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
+        [[ -z $audit_identity || $dry_run == true ]] ||
+            die 'An audit identity is for a dry run or prepare-stargate.'
+        if [[ $action == uninstall ]]; then
+            [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false &&
+                -z $stargate_path$plan_result$audit_identity ]] ||
+                die 'Uninstall uses the installed fleet.'
+        else
+            config=${config:-$etc/fleet.json}
+            [[ -f $config ]] || die 'Supply a fleet config with --config.'
+            if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
+                secrets=${secrets:-$etc/secrets.json}
+            else
+                if [[ -z $secrets ]]; then
+                    secrets=${config%.json}.secrets.json
+                    if [[ $action == upgrade && ! -e $secrets && -f $etc/secrets.json ]]; then
+                        secrets=$etc/secrets.json
+                    fi
+                fi
+                if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
+                    app_secrets=$(realpath -- "${config%.json}.secrets")
+                fi
             fi
+            [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
+            [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
         fi
-        if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
-            app_secrets=$(realpath -- "${config%.json}.secrets")
-        fi
-    fi
-    [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
-    [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
-fi
     ;;
 esac
 stargate_options=()
@@ -391,8 +389,8 @@ SOURCE
 }
 
 fetch_release_archive() {
-    local tool version repo asset checksum url
-    read -r tool _ version repo asset checksum _ <<< "$1"
+    local version repo asset checksum url
+    read -r _ _ version repo asset checksum _ <<< "$1"
     url="https://github.com/$repo/releases/download/v$version/$asset"
     if [[ ! -f $scratch/$asset ]]; then
         curl -fsSL --retry 3 "$url" -o "$scratch/$asset" || return
@@ -402,8 +400,8 @@ fetch_release_archive() {
 }
 
 extract_release() {
-    local archive=$1 member=$2 destination=$3
-    case ${4:-$archive} in
+    local archive=$1 member=$2 destination=$3 asset=$4
+    case $asset in
         *.tar.gz) tar -xOzf "$archive" "$member" > "$destination" ;;
         *) [[ $member == - ]] || die 'Unknown release asset format.'; cp -- "$archive" "$destination" ;;
     esac
@@ -493,16 +491,20 @@ checkout_source() {
 
 publish_staged_source() {
     # A checkout prepare kept in its private stage (guided setup's local IRC), published under the installer lock.
+    # A tree already there is kept only at the same revision with the same files (Git's own records aside, which
+    # differ from run to run); otherwise the staged tree replaces it.
     local name=$1 checkout=$2 revision=$3 destination=$app/src/$1-$3 staging=$app/src/.$1-$3
-    if [[ -d $destination ]]; then
-        [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
+    [[ $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] || die "The prepared $name checkout changed."
+    if [[ -d $destination && $(git -C "$destination" rev-parse HEAD 2>/dev/null) == "$revision" ]] &&
+        diff -rq --no-dereference --exclude=.git -- "$checkout" "$destination" > /dev/null; then
         return
     fi
-    [[ $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] || die "The prepared $name checkout changed."
-    rm -rf -- "$staging"
+    rm -rf -- "$staging" "$staging.old"
     cp -a -- "$checkout" "$staging"
     chmod -R a+rX "$staging"
+    if [[ -e $destination ]]; then mv -T -- "$destination" "$staging.old"; fi
     mv -T -- "$staging" "$destination"
+    rm -rf -- "$staging.old"
     touch "$state/pending"
 }
 
@@ -592,7 +594,7 @@ install_fleet() {
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
-    if [[ -n $prepared_install ]]; then ensure_base_packages; fi
+    ensure_base_packages
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     mapfile -t source < "$inputs/sources"
     install_releases "$inputs"

@@ -119,8 +119,9 @@ class Staging:
     installer's check has passed and then publishes. A run refused, failed or killed before that leaves the live
     inputs as they were."""
 
-    def __init__(self, live, scratch, publishing):
-        """publishing: a real run's, which may publish (and so clears what an interrupted publish left)."""
+    def __init__(self, live, scratch, publishing, before=None):
+        """publishing: a real run's, which may publish (and so clears what an interrupted publish left). before: the
+        inputs as an earlier step of the same run read and wrote them (tree()), which live must still be."""
         self.live, self.scratch, self.area = live, scratch, area(live)
         if found := [live] if live.is_symlink() else links(live) if live.is_dir() else []:
             raise Refused(f"{found[0]} is a symbolic link: setup keeps the fleet's inputs in {live} as plain files and "
@@ -130,7 +131,8 @@ class Staging:
                 raise Refused(f"{self.area} is not subspace-setup's: move it away, then run setup again.")
             # What an interrupted publish left.
             shutil.rmtree(self.area)
-        self.before = tree(live)
+        self.before = tree(live) if before is None else before
+        self.require_unchanged()
         if live.is_dir():
             shutil.copytree(live, scratch)
 
@@ -233,6 +235,12 @@ class Guard:
             for folder in Path(relative).parents:
                 if self.watched(str(folder)):
                     self.expected[f"{folder}/"] = stat.S_IMODE((self.root / folder).stat().st_mode)
+
+    def snapshot(self):
+        """The record as tree() gives it: what the inputs must be now."""
+        files = {relative: value for relative, value in self.expected.items()
+                 if not relative.endswith("/") and value is not None}
+        return files, {relative[:-1]: mode for relative, mode in self.expected.items() if relative.endswith("/")}
 
     def check(self):
         found = self.watching(tree(self.root))

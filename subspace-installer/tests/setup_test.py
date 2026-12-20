@@ -1281,7 +1281,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
              patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
              patch.object(fleet_setup, "preflight", side_effect=preflight), \
              self.assertRaisesRegex(fleet_setup.SetupError, "stop at preflight"):
-            fleet_setup.prepare_configuration(args, None, root, None)
+            fleet_setup.prepare_configuration(args, None, fleet_setup.Scratch(root), None)
         self.assertEqual(events, ["prepare"])
 
     def test_local_demo_api_and_irc_share_one_private_root_and_migrate(self):
@@ -3156,7 +3156,8 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
                 runtime, "require_stargate_capabilities", side_effect=runtime.Invalid("unsupported Stargate")) as check, \
                 setup_stubs.patch_installer(fleet_setup, side_effect=plan_only) as plan:
             with self.assertRaisesRegex(fleet_setup.SetupError, "unsupported Stargate"):
-                fleet_setup.check_switch(answers, fleet_setup.INPUTS / "unused-checkout", dry_run=True)
+                fleet_setup.check_switch(answers, fleet_setup.Scratch(self.enterContext(tempfile.TemporaryDirectory())),
+                                         dry_run=True)
             self.assertTrue(check.call_args.args[0]["agentDispatch"]["decisionOutcomeDms"])
             plan.assert_called_once()
 
@@ -3639,7 +3640,6 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(order[:5], ["prepare", "lockdown.sh", "lockdown.sh", "docker.sh", ("api", True)])
         self.assertNotIn("install", order)
         register.assert_not_called()
-
 
     def test_the_dry_run_checks_the_database_read_only_and_says_what_it_found(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
@@ -4205,19 +4205,30 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         configure.assert_not_called()
         self.assertEqual(server.accounts["atlas"], set())
         self.assertEqual(fleet_setup.registered_accounts(), {"atlas": fingerprints["atlas"]})
-        # Setup itself then stops part-way through the switch to the new names. The resumed rename's saved captain
-        # bundle is replaced once prepare has checked it: registration, the saved copies and the switch use the
-        # bytes prepare checked.
+        # Setup itself then stops part-way through the switch to the new names. Before that, an input changed once
+        # prepare has checked it (fleet.json, or the resumed rename's saved captain bundle) stops the rename under the
+        # installer lock, before it writes anything or registers anyone.
         output.clear()
         checked_ouzel, check_switch = staged["ouzel"].read_text(), fleet_setup.check_switch
+        for path, edit in ((fleet_setup.INPUTS / "fleet.json", lambda text: text + "\n"),
+                           (staged["ouzel"], lambda _text: runtime.new_irc_bundle("ouzel"))):
+            original, answers = path.read_text(), (fleet_setup.INPUTS / "answers.json").read_bytes()
+            requests = list(server.requests)
 
-        def replace_after_prepare(*args, **kwargs):
-            result = check_switch(*args, **kwargs)
-            fleet_setup.write_private(staged["ouzel"], runtime.new_irc_bundle("ouzel"))
-            return result
+            def edit_after_prepare(*args, path=path, edit=edit, original=original, **kwargs):
+                result = check_switch(*args, **kwargs)
+                fleet_setup.write_private(path, edit(original))
+                return result
 
+            with self.subTest(path.name), patch.object(fleet_setup, "configure") as configure, \
+                    patch.object(fleet_setup, "check_switch", side_effect=edit_after_prepare), \
+                    self.assertRaisesRegex(fleet_setup.SetupError, r"changed after setup checked .* The rename stops"):
+                fleet_setup.rename_officers(rename)
+            configure.assert_not_called()
+            changes = [request for request in server.requests[len(requests):] if request[0] != "INFO"]  # Name probes.
+            self.assertEqual(((fleet_setup.INPUTS / "answers.json").read_bytes(), changes), (answers, []))
+            fleet_setup.write_private(path, original)
         with patch.object(fleet_setup, "configure", side_effect=fleet_setup.SetupError("setup stopped")), \
-                patch.object(fleet_setup, "check_switch", side_effect=replace_after_prepare), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "setup stopped"):
             fleet_setup.rename_officers(rename)
         self.assertEqual(staged["ouzel"].read_text(), checked_ouzel, "the saved copy is prepare's")
@@ -5521,6 +5532,7 @@ class FirstFleetTests(setup_stubs.OfflineStargateTest):
         checkout = fixture.stargate_generation("a" * 40, runtime.STARGATE_REPO)
         with patch.object(fleet_setup, "FLEET_ETC", etc), patch.object(runtime, "applied_stargate", return_value=checkout):
             self.assertEqual(fleet_setup.installed_features().path, checkout)
+
     def test_the_fleet_api_is_found_where_each_supported_stargate_keeps_it(self):
         # v0.40 to v0.43 keep it in src/api/v1; v0.44, v0.45 and commit 5630a5c in src/observability/dashboard/api/v1.
         for relative in ("src/api/v1/server.ts", "src/observability/dashboard/api/v1/server.ts",

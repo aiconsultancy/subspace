@@ -3,6 +3,7 @@
 
 import base64
 import argparse
+import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import difflib
@@ -11,6 +12,7 @@ import fcntl
 import grp
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -2529,6 +2531,7 @@ ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
 MORNING_APP = "src/app/morning-summary.ts"
 
+
 class Feature(NamedTuple):
     path: str
     marker: str | None = None
@@ -2596,7 +2599,6 @@ class StargateFeatures:
         return name in self.supported
 
 
-
 def feature_pattern(path):
     """A feature path as a regular expression over tracked paths: ** spans directories, * stays within one."""
     parts = re.split(r"(\*\*/|\*)", path)
@@ -2660,11 +2662,12 @@ def stargate_features(source, *, files=stargate_source_tools.tracked_files, read
                           if any(matches(p, feature.marker, feature.absent) for p in (feature.path, *feature.alternates))
                           and all(matches(*r) for r in feature.also))
     try:
-        contract = json.loads(contents.get(CONTRACT, "{}"))
+        declared = json.loads(contents.get(CONTRACT, "{}"))
     except ValueError:
-        contract = {}
+        declared = {}
+    contract = ({key: value for key, value in declared.items() if type(value) is int}
+                if isinstance(declared, dict) else {})
     scripts = frozenset(str(file) for file in paths if file.parent == Path("scripts") and file.suffix == ".ts")
-    contract = {key: value for key, value in contract.items() if type(value) is int} if isinstance(contract, dict) else {}
     # A gateway installed before generation-owned binaries still uses its legacy Bun.
     bun = source / stargate_source_tools.BUN if (source / stargate_source_tools.BUILD_RECEIPT).is_file() else APP / "bin/bun"
     return StargateFeatures(source, supported, scripts, MappingProxyType(contract), bun)
@@ -3529,8 +3532,8 @@ def own_file(path, content, user):
             temp.unlink(missing_ok=True)
 
 
-def effective_irc_bundles(cfg, supplied, *, preparing):
-    """Resolve each identity once. Plans report missing bundles without generating them."""
+def effective_irc_bundles(cfg, supplied, *, generate_missing):
+    """Resolve each identity once. Plans report missing bundles without generating them (generate_missing)."""
     if cfg["irc"]["auth"] != "certificate":
         return {}
     bundles = dict(supplied)
@@ -3538,12 +3541,12 @@ def effective_irc_bundles(cfg, supplied, *, preparing):
         key = person["id"]
         path = irc_client_pem(key)
         if key in bundles:
-            if preparing and (installed := read_irc_bundle(path)) and installed != bundles[key]:
+            if generate_missing and (installed := read_irc_bundle(path)) and installed != bundles[key]:
                 print(f"Replacing {key}'s IRC certificate {irc_fingerprint(installed, key)} with the supplied "
                       f"{irc_fingerprint(bundles[key], key)}. Bind the new fingerprint on the IRC server.")
             continue
-        bundle = read_irc_bundle(path) if preparing or os.access(path, os.R_OK) else None
-        if bundle is None and preparing:
+        bundle = read_irc_bundle(path) if generate_missing or os.access(path, os.R_OK) else None
+        if bundle is None and generate_missing:
             bundle = new_irc_bundle(person["account"])
         if bundle is not None:
             irc_fingerprint(bundle, key)
@@ -4631,7 +4634,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         tracking = TRACK_INSTALL_CHANGES.set(False)
         try:
             render(candidate, read_json(ETC / "extra-secrets.json", private=True), source, install=False,
-                   bundles=effective_irc_bundles(candidate, {}, preparing=True))
+                   bundles=effective_irc_bundles(candidate, {}, generate_missing=True))
         finally:
             TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
@@ -4767,9 +4770,24 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             report(outcome, summary, name)
 
 
-def maintain(action):
-    with open(INSTALL_LOCK, "a") as lock:
+@contextlib.contextmanager
+def install_lock():
+    """Hold the fleet installer's lock for the block: a protected regular file of the installer account's. Yields
+    the open lock, whose descriptor an apply child inherits."""
+    try:
+        lock = os.fdopen(os.open(INSTALL_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "r+")
+    except OSError as error:
+        raise Invalid(f"Cannot open the fleet installer lock {INSTALL_LOCK} ({error.strerror}).") from None
+    with lock:
+        info = os.fstat(lock.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+                "The fleet installer lock must be a protected regular file owned by the installer account.")
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock
+
+
+def maintain(action):
+    with install_lock():
         config = read_json(ETC / "fleet.json", private=True)
         secret_config = read_json(ETC / "secrets.json", private=True)
         cfg = validate(config, secret_config, check_files=False)
@@ -5531,7 +5549,7 @@ def commission(prune, existing=False, *, restart_marker=None):
             pinned.append(person["id"])
     if pinned:
         render(cfg, read_json(ETC / "extra-secrets.json", private=True), stargate, prune, install=False,
-               bundles=effective_irc_bundles(cfg, {}, preparing=True))
+               bundles=effective_irc_bundles(cfg, {}, generate_missing=True))
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5721,7 +5739,7 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
         }}
     keys = app_keys(cfg["members"], directory, saved_people)
     extra = extra_snapshot(cfg, directory, previous, prune)
-    bundles = effective_irc_bundles(cfg, irc_bundles(cfg, directory), preparing=preparing)
+    bundles = effective_irc_bundles(cfg, irc_bundles(cfg, directory), generate_missing=preparing)
     # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
     site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
     web.check_files(cfg["sites"], site_files)
@@ -6172,7 +6190,8 @@ def publish_prepared(directory, late=None):
 
 
 def gateway_socket_ready(path, bun, timeout):
-    """The primary gateway's listening dashboard socket belongs to the unit's active generation, not a stale peer."""
+    """The primary gateway's listening dashboard socket belongs to the unit's active generation, not a stale peer,
+    and the gateway answers on it: GET /api/fleet, the Engineer probe's endpoint, succeeds within timeout."""
     connection = dashboard_proxy.UnixConnection(str(path), timeout=timeout)
     try:
         shown = subprocess.run(["systemctl", "show", "--property=ActiveState,MainPID", f"{PREFIX}gateway.service"],
@@ -6184,8 +6203,13 @@ def gateway_socket_ready(path, bun, timeout):
         connection.connect()
         peer, _, _ = struct.unpack("3i", connection.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
                                                                    struct.calcsize("3i")))
-        return peer == pid
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if peer != pid:
+            return False
+        connection.request("GET", "/api/fleet", headers={"Host": "stargate"})
+        response = connection.getresponse()
+        response.read(1 << 16)
+        return 200 <= response.status < 300
+    except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
         return False
     finally:
         connection.close()
@@ -6219,10 +6243,8 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
     target = stage / "stargate"
     stargate_source_tools.require_git()
     if checkout is None:
-        hint = stargate_fetch_hint(repo)
-        release = stargate_source_tools.lookup_release(APP, repo, ref, hint)
-        source = stargate_source_tools.stage_stargate(APP, stargate_source_tools.StargateSelection(repo, ref, release),
-                                                     target, hint)
+        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
+                                                 stargate_fetch_hint(repo))
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)

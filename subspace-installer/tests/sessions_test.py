@@ -35,7 +35,8 @@ GOLDEN = Path(__file__).resolve().parent / "golden" / "default-render.json"
 
 def render_fixture(cfg, extra):
     runtime.render(cfg, extra, runtime.stargate_features(setup_stubs.installed_source(cfg).path),
-                   bundles=runtime.effective_irc_bundles(cfg, {}, preparing=True))
+                   bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=True))
+
 
 # Tests never reach the network (policy_test.py checks the anonymous repository check itself).
 runtime.readable_without_credentials = lambda url: True

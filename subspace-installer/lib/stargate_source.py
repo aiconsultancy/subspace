@@ -56,7 +56,7 @@ class StargateRequest:
 
 @dataclass(frozen=True)
 class StargateSelection(StargatePin):
-    release: str  # Its release tag, or "" for none: lookup_release() finds it for a pinned commit.
+    release: str | None = None  # Its release tag, "" for none, or None for a pinned commit's, looked up when staged.
 
 
 @dataclass(frozen=True)
@@ -308,6 +308,13 @@ def lookup_release(app, repo, ref, hint):
             f"Could not fetch Stargate {ref[:12]}'s release tags from {repo}. {hint}") from None
 
 
+def stage_pin(app, pin, directory, hint, release=None):
+    """Stage pin at release, looking a pinned commit's (None) up first (lookup_release)."""
+    if release is None:
+        release = lookup_release(app, pin.repo, pin.ref, hint)
+    return stage_stargate(app, StargateSelection(pin.repo, pin.ref, release), directory, hint)
+
+
 def stage_stargate(app, selection, directory, hint):
     """Fetch and check selection into directory, at its release tag (none for ""). Its caller has checked for Git
     (require_git)."""
@@ -373,13 +380,16 @@ def acquire_bun(row, cache, stage):
                         output.seek(0)
                         output.truncate()
                         with urlopen(url, timeout=120) as response:
-                            shutil.copyfileobj(response, output)
+                            while chunk := response.read(1 << 20):
+                                require(output.tell() + len(chunk) <= MAX_BUN_ARCHIVE,
+                                        f"The downloaded Bun {row.version} archive is larger than any Bun release.")
+                                output.write(chunk)
                         break
                     except (OSError, URLError):
                         if attempt == 2:
                             raise Invalid(f"Could not download Bun {row.version} from {url}.") from None
                 output.close()
-                require(partial.stat().st_size <= MAX_BUN_ARCHIVE and file_digest(partial) == row.checksum,
+                require(file_digest(partial) == row.checksum,
                         f"The downloaded Bun {row.version} archive does not match its pinned checksum.")
                 partial.replace(archive)
             finally:
