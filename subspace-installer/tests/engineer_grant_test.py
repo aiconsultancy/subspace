@@ -117,6 +117,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             with self.subTest(code=code, prefix=content[:60]):
                 self.path.write_text(grant.encode({0: "root", 1701: "alice"}))
                 self.inputs.write_bytes(content)
+                self.inputs.chmod(0o600)
                 result = subprocess.run([sys.executable, "-B", "-c", runner, isolated, self.path, self.inputs],
                                         capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, code, result.stderr)
@@ -140,7 +141,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             (enabled_users, True, False, True, plans.Retain),
             (enabled_users, False, False, False, plans.Fresh),
         ):
-            self.assertIs(admission.publication_plan(users, reapply, present, guarded), expected)
+            self.assertIs(admission.publication_plan(users, reapply, present=present, guarded=guarded), expected)
         self.stage_policy([])
         with patch.object(admission, "pinned", wraps=admission.pinned) as pinned:
             self.publish("--reapply")
@@ -157,7 +158,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
                 admission.check_eligible(fresh_requests(cfg), self.hosts({**cfg, "sites": sites}).identities)
             operator = {**cfg, "sites": sites, "operators": ["maintainer"], "engineer": None}
             with patch.object(runtime.web, "check_listeners"):
-                runtime.check_network_hosts(operator, self.hosts(operator), people.operator_uids(operator["operators"]))
+                runtime.check_hosts(operator, listen=True)
             (identity / "gateway").write_text("1700\n")
             with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be"):
                 admission.check_eligible(fresh_requests(cfg), self.hosts(cfg).identities)
@@ -257,8 +258,8 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         with passwd({"maintainer": 1700}):
             args = {"current": admission.retained_file(self.path), "accounts": people.Accounts()}
             users = frozenset({"maintainer"})
-            self.assertEqual(admission.configured_requests(users, plan=admission.Publication.Retain, **args), {0: "root"})
-            fresh = admission.configured_requests(users, plan=admission.Publication.Fresh, **args)
+            self.assertEqual(admission.retained_requests(users, **args), {0: "root"})
+            fresh = admission.fresh(users, args["accounts"])
             with admission.exclusive_lock(self.path):
                 admission.replace(fresh, self.path)
             self.assertTrue(grant.guarded(self.path))
@@ -287,9 +288,8 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         identity = self.root / "identity"
         identity.mkdir()
         (identity / "ss-atlas").write_text("1800\n")
-        active = people.inputs(cfg, ["ss-atlas"])
         with passwd({"ss-atlas": 1800}):
-            hosts = runtime.checked_hosts(active)
+            hosts, _ = runtime.check_hosts(cfg, services={"ss-atlas": 1800})
             admission.record_rendered_hosts(self.root, hosts)
         rendered = admission.read_private_json(self.rendered)
         self.assertEqual(rendered, {"registered": {"ss-atlas": 1800}, "fleet": {"ss-atlas": 1800},
@@ -304,10 +304,10 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg = enabled(requestUsers=["maintainer"])
         users = runtime.firewall_users(cfg, collector=False)
         self.assertNotIn(runtime.PROXY, users.names)
-        inputs = people.inputs(cfg, services=[runtime.PROXY])
         self.stage_policy(["maintainer"])
         with passwd({runtime.PROXY: 1800}):
-            admission.record_rendered_hosts(self.root, runtime.checked_hosts(inputs))
+            hosts, _ = runtime.check_hosts(cfg, services={runtime.PROXY: 1800})
+            admission.record_rendered_hosts(self.root, hosts)
         self.path.write_text(GRANT_TEXT)
         with passwd({runtime.PROXY: 1801, "maintainer": 1700}), self.assertRaisesRegex(Invalid, "passwd binding changed"):
             self.publish()
@@ -331,30 +331,96 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.assertEqual(grant.effective(self.path), {0: "root"})
 
     def test_registry_read_failure_during_provisioning_guards_a_preflighted_grant(self):
-        cfg = enabled(requestUsers=["maintainer"])
         identity = self.root / "identity"
         identity.mkdir()
         user, home = runtime.gateway_account()
         record = identity / user
         record.write_text("1800\n")
         self.path.write_text(GRANT_TEXT)
-        with (passwd({"maintainer": 1700, user: 1800}), patch.object(runtime, "check_network_hosts"),
-              patch.object(runtime, "directory")):
-            runtime.preflight_hosts(cfg)
-            self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
-            with patch.object(people, "registered_uid", side_effect=OSError(errno.EIO, "fixture registry read")), \
-                    self.assertRaisesRegex(OSError, "fixture registry read"):
-                runtime.account(user, home)
+        with (patch.object(people.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1800, pw_dir=str(home))),
+              patch.object(runtime, "directory"), patch.object(runtime, "render_command", side_effect=lambda _: runtime.account(user, home)),
+              patch.object(people, "registered_uid", side_effect=OSError(errno.EIO, "fixture registry read")),
+              self.assertRaisesRegex(people.IdentityError, "fixture registry read")):
+            runtime.main(["render", "--stage", str(self.root), "false"])
         self.assertEqual(grant.effective(self.path), {0: "root"})
+
+    def test_only_model_proxy_service_names_must_be_canonical(self):
+        self.stage_policy(["maintainer"])
+        for group, input_ in (
+            ("fleet", people.HostInputs((), (), None, {"alias": 1800})),
+            ("overlays", people.HostInputs((), ("alias",), None)),
+            ("gateway", people.HostInputs((), (), "alias")),
+            ("proxies", people.HostInputs(("alias",), (), None)),
+        ):
+            with self.subTest(group=group):
+                # First render while the configured name is canonical; resolve again with an alias to check parity.
+                with passwd({"alias": 1800}):
+                    hosts = people.resolve(input_, state=self.root, strict=True, accounts=people.Accounts())
+                    self.assertEqual(dict(hosts.identities.passwd_bound()), {"alias": 1800})
+                    admission.record_rendered_hosts(self.root, hosts)
+                with passwd({"maintainer": 1700, "canonical": 1800, "alias": 1800}):
+                    if group == "proxies":
+                        with self.assertRaisesRegex(people.IdentityError, "own unprivileged UID"):
+                            people.resolve(input_, state=self.root, strict=True, accounts=people.Accounts())
+                        with self.assertRaisesRegex(Invalid, "canonical passwd binding changed"):
+                            self.publish()
+                    else:
+                        people.resolve(input_, state=self.root, strict=True, accounts=people.Accounts())
+                        self.publish()
+                        admission.finish(self.path)
+                        self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
+
+    def test_home_group_lookup_failure_guards_at_the_verb_without_relooking_up_the_uid(self):
+        identity = self.root / "identity"
+        identity.mkdir()
+        user, home = runtime.gateway_account()
+        (identity / user).write_text("1800\n")
+        self.path.write_text(GRANT_TEXT)
+        current = SimpleNamespace(pw_uid=1800, pw_dir=str(home))
+
+        def directory(path, mode, owner="root", group=None, *, uid=None):
+            if path == home:
+                self.assertEqual((owner, uid), (user, current.pw_uid))
+                raise KeyError("fixture group unavailable")
+
+        with (patch.object(people.pwd, "getpwnam", return_value=current) as lookup,
+              patch.object(runtime, "directory", side_effect=directory),
+              patch.object(runtime, "render_command", side_effect=lambda _: runtime.account(user, home)),
+              self.assertRaisesRegex(people.IdentityError, "fixture group unavailable")):
+            runtime.main(["render", "--stage", str(self.root), "false"])
+        lookup.assert_called_once_with(user)
+        self.assertEqual(grant.effective(self.path), {0: "root"})
+
+    def test_failed_closure_reports_itself_without_masking_the_identity_error(self):
+        self.path.write_text(GRANT_TEXT)
+        with (patch.object(runtime, "render_command", side_effect=people.IdentityError("fixture identity failure")),
+              patch.object(admission, "write_grant", side_effect=OSError("fixture unlink failure")),
+              patch.object(admission, "raise_publication_guard", side_effect=OSError("fixture guard failure")),
+              patch("sys.stderr") as stderr,
+              self.assertRaisesRegex(people.IdentityError, "fixture identity failure")):
+            runtime.main(["render", "--stage", str(self.root), "false"])
+        self.assertIn("Could not close non-root Engineer admissions", stderr.write.call_args_list[0].args[0])
+
+    def test_closure_can_delete_an_unreadable_grant_under_its_lock(self):
+        self.path.write_text(GRANT_TEXT)
+        with (patch.object(runtime, "render_command", side_effect=people.IdentityError("fixture identity failure")),
+              patch.object(grant, "read_file", side_effect=grant.GrantUnreadable("fixture read failure")),
+              patch.object(admission, "raise_publication_guard", side_effect=OSError("fixture guard failure")),
+              self.assertRaisesRegex(people.IdentityError, "fixture identity failure")):
+            runtime.main(["render", "--stage", str(self.root), "false"])
+        self.assertFalse(self.path.exists())
 
     def test_prepare_rejects_an_oversize_staged_fleet_before_preflight(self):
         config, secrets = self.root / "config.json", self.root / "secrets.json"
-        write_json(config, {"fixture": "a" * (1024 * 1024)})
+        config.write_text(json.dumps({"fixture": "é" * 200_000}, ensure_ascii=False))
+        config.chmod(0o600)
         write_json(secrets, {})
         with (patch.object(runtime, "validate", return_value={"irc": {"mode": "remote"}}),
               patch.object(runtime, "prepare_engineer") as preflight,
-              self.assertRaisesRegex(Invalid, "staged fleet.json exceeds 1048576 bytes")):
-            runtime.main(["prepare", str(config), str(secrets), str(self.root), "", "false"])
+              patch.object(runtime, "check_hosts")):
+            for verb, extra in (("prepare", [str(self.root)]), ("plan", [])):
+                with self.subTest(verb=verb), self.assertRaisesRegex(Invalid, "staged fleet.json exceeds 1048576 bytes"):
+                    runtime.main([verb, str(config), str(secrets), *extra, "", "false"])
         preflight.assert_not_called()
         self.assertFalse(self.inputs.exists())
 
@@ -465,7 +531,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.path.write_text(GRANT_TEXT)
         with patch.object(people.pwd, "getpwuid", side_effect=OSError("passwd unavailable")):
             with self.assertRaisesRegex(OSError, "passwd unavailable"), admission.pinned(self.path) as pinned:
-                pinned.hosts(people.HostInputs((), (), None), state=self.root, strict=True)
+                pinned.close_stale(people.ServiceIdentities({}, {}, {}, {}, {}))
         self.assertEqual(grant.effective(self.path), {0: "root"})
 
     def test_bad_dashboard_operator_does_not_guard_a_verified_requester(self):
@@ -473,7 +539,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.path.write_text(GRANT_TEXT)
         with passwd({"maintainer": 1700}), patch.object(runtime, "render_engineer_preflight"):
             with self.assertRaisesRegex(Invalid, "operatorUsers.*Linux account"):
-                runtime.preflight_hosts(cfg)
+                runtime.check_hosts(cfg)
             self.assertFalse(grant.guarded(self.path))
             self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
 
@@ -500,6 +566,21 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_shell_snapshot_has_the_same_exact_byte_budget_as_the_staged_reader(self):
+        lifecycle = shell_lifecycle("snapshot_config") + '\nsnapshot_config "$1" "$2"\n'
+        with tempfile.TemporaryDirectory() as folder:
+            source, staged = Path(folder) / "source", Path(folder) / "snapshot"
+            for size, accepted in ((admission.MAX_BYTES, True), (admission.MAX_BYTES + 1, False)):
+                with self.subTest(size=size):
+                    source.write_bytes(b" " * (size - 2) + b"{}")
+                    result = subprocess.run(["bash", "-euc", "umask 077\n" + lifecycle, "fixture", source, staged],
+                                            capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    self.assertLessEqual(staged.stat().st_size, admission.MAX_BYTES)
+                    if accepted:
+                        with patch.object(grant, "OWNER", os.getuid()):
+                            self.assertEqual(admission.read_private_json(staged), {})
+
     def test_shell_before_python_distinguishes_denied_lookup_from_absence(self):
         lifecycle = shell_lifecycle("request_files_present", "revoke_request_grant", "prepare_request_grant")
         script = '''
@@ -533,7 +614,7 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
         start = installer.index("    scratch=$(mktemp -d) ||")
         stage_config = dedent(installer[start:installer.index("    check_secrets_directory\n", start)])
         for failure, reapply in (("bootstrap", False), ("check", False), ("activation", False),
-                                 ("reader", False), ("malformed", False),
+                                 ("reader", False), ("malformed", False), ("oversize", False),
                                  ("commission", False), ("grant", False), ("none", False), ("none", True),
                                  ("sync", False), ("cleanup", False), ("off", False), ("guard", False),
                                  ("retained-render", False), ("retained-final", False), ("scratch-cleanup", False),
@@ -561,6 +642,9 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
                 write_json(source, config)
                 if failure == "malformed":
                     source.write_text("[" * 5000)
+                if failure == "oversize":
+                    with source.open("wb") as stream:
+                        stream.truncate(admission.MAX_BYTES + 1)
                 write_json(root / "edited.json", {**config, "engineer": {**config["engineer"], "requestUsers": ["removed"]}})
                 write_json(etc / "fleet.json", config)
                 write_json(etc / "secrets.json", officer_secrets())
@@ -638,11 +722,14 @@ with (patch.multiple(runtime, ETC=etc, STATE=root, APP=root, SESSIONS=root / "se
                 sys.exit(admission.main([command, *args], state=root))
             if command == "rendered-hosts":
                 if failure == "engineer-registration-render":
-                    runtime.render(runtime.checked_config(etc), {{}})
+                    def render_fixture(_):
+                        runtime.render(runtime.checked_config(etc), {{}})
                 else:
-                    inputs = runtime.people.inputs({{"members": [], "sites": [], "loopbackGateway": None}})
-                    hosts = runtime.checked_hosts(inputs)
-                    admission.record_rendered_hosts(Path(args[0]), hosts)
+                    def render_fixture(_):
+                        hosts, _ = runtime.check_hosts({{"members": [], "sites": [], "loopbackGateway": None, "operators": []}})
+                        admission.record_rendered_hosts(Path(args[0]), hosts)
+                with patch.object(runtime, "render_command", render_fixture):
+                    runtime.main(["render", "--stage", args[0], "false"])
             else:
                 runtime.main([command, *args])
         except runtime.Invalid as error:
@@ -734,7 +821,7 @@ finalise_install "${{options[@]}}"
                            "engineer-registration-render"}
                 if failure in guarded | {"malformed"}:
                     expected = {0: "root"}
-                if failure in {"reader", "snapshot", "off", "guard", "missing-explicit", "missing-default"}:
+                if failure in {"reader", "snapshot", "oversize", "off", "guard", "missing-explicit", "missing-default"}:
                     expected = None
                 if failure == "none" and not reapply:
                     expected[1702] = "added"

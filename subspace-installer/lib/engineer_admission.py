@@ -10,7 +10,7 @@ from pathlib import Path
 import stat
 import sys
 
-from agent_files import MAX_BYTES, private_file
+from agent_files import MAX_BYTES, private_file, write_private
 import durable_file
 import engineer_grant as grant
 from engineer_model import STATE
@@ -59,21 +59,19 @@ class Publication(Enum):
     Fresh = auto()
 
 
-def publication_plan(users, reapply, present, guarded):
+def publication_plan(users, reapply, *, present, guarded):
     if users is None or reapply:
         return Publication.Retain if present or guarded else Publication.Skip
     return Publication.Fresh
 
 
-def configured_requests(users, *, plan, current, accounts):
-    if plan is Publication.Skip:
-        return {}
-    if plan is Publication.Fresh:
-        return fresh(users, accounts)
+def retained_requests(users, current, accounts):
     return {uid: name for uid, name in narrow(users, current).items() if accounts.owns(uid, name)}
 
 
 def check_eligible(requests, hosts):
+    if not requests.keys() & hosts.service_uids():
+        return
     roles = [(set(hosts.registered.values()) | set(hosts.fleet.values()) | set(hosts.proxies.values()),
               "Fleet service and model proxy UIDs cannot be Engineer request users.")]
     roles.extend(({uid}, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
@@ -168,16 +166,12 @@ def replace(requests, path):
 class Admission:
     """A pinned grant and one phase's passwd lookups."""
 
-    def __init__(self, path, current, *, locked):
+    def __init__(self, path, current, *, locked, accounts=None):
         self.path, self.current, self.locked = path, current, locked
-        self._accounts = people.Accounts()
+        self._accounts = accounts or people.Accounts()
 
-    def hosts(self, host_inputs, *, state, strict):
-        hosts = people.resolve(host_inputs, state=state, strict=strict, accounts=self._accounts)
-        self._check_retained(hosts.identities)
-        return hosts
-
-    def _check_retained(self, hosts):
+    def close_stale(self, hosts):
+        """Close admission for stale requester bindings and check the remaining names against service exclusions."""
         retained = {uid: name for uid, name in self.current.items() if uid != 0}
         verified = {uid: name for uid, name in retained.items() if self._accounts.matches(uid, name)}
         if verified != retained:
@@ -188,8 +182,14 @@ class Admission:
         if verified:
             check_eligible(verified, hosts)
 
-    def requests(self, users, hosts, *, plan):
-        requests = configured_requests(users, plan=plan, current=self.current, accounts=self._accounts)
+    def check_requests(self, users, hosts, *, reapply):
+        if users is None:
+            return
+        requests = (retained_requests(users, self.current, self._accounts) if reapply else fresh(users, self._accounts))
+        self.check_grant(requests, hosts)
+
+    @staticmethod
+    def check_grant(requests, hosts):
         if requests:
             check_eligible(requests, hosts)
             try:
@@ -197,7 +197,6 @@ class Admission:
             except ValueError:
                 raise Invalid("The local Engineer request grant cannot be written: it must fit "
                               f"{grant.LIMIT} bytes and name valid UIDs and accounts.") from None
-        return requests
 
     def publication(self, users, plan, stage, *, state):
         if plan is Publication.Skip:
@@ -209,9 +208,17 @@ class Admission:
         require(people.registrations(state, strict=True) == hosts.registered,
                 "The fleet's identity registry changed after render; rerun the installer.")
         for name, uid in hosts.passwd_bound():
-            require(self._accounts.matches(uid, name), "A rendered service's passwd binding changed; rerun the installer.")
-        self._check_retained(hosts)
-        replace(self.requests(users, hosts, plan=plan), self.path)
+            require(self._accounts.binds(name, uid), "A rendered service's passwd binding changed; rerun the installer.")
+        for name, uid in hosts.proxies.items():
+            require(self._accounts.matches(uid, name), "A rendered model proxy's canonical passwd binding changed; rerun the installer.")
+        self.close_stale(hosts)
+        match plan:
+            case Publication.Retain:
+                requests = retained_requests(users, self.current, self._accounts)
+            case Publication.Fresh:
+                requests = fresh(users, self._accounts)
+        self.check_grant(requests, hosts)
+        replace(requests, self.path)
 
 
 def grant_present(path):
@@ -223,7 +230,7 @@ def grant_present(path):
 
 
 @contextmanager
-def pinned(path, *, lock=True, create=False):
+def pinned(path, *, lock=True, create=False, accounts=None):
     """Pin a real install's retained grant and fail closed on errors; a plan cannot change it."""
     with ExitStack() as stack:
         might_admit, locked = True, False
@@ -234,24 +241,43 @@ def pinned(path, *, lock=True, create=False):
                 locked = True
             current = retained_file(path) if present or create else {}
             might_admit = any(uid != 0 for uid in current)
-            yield Admission(path, current, locked=locked)
+            yield Admission(path, current, locked=locked, accounts=accounts)
         except BaseException:
             if lock and might_admit and not confirmed_guard(path):
-                if locked:
-                    guard_or_delete(path)
-                else:
-                    raise_publication_guard(path)  # Cannot delete a grant while the listener still holds its lock.
+                try:
+                    if locked:
+                        guard_or_delete(path)
+                    else:
+                        raise_publication_guard(path)  # Cannot delete a grant while the listener holds its lock.
+                except Exception as error:
+                    report_close_failure(error)
             raise
 
 
-@contextmanager
-def guard_identity_error(path):
-    """Run identity work unlocked, but re-raise failures under the same fail-closed boundary."""
+def report_close_failure(error):
+    print(f"subspace-fleet: Could not close non-root Engineer admissions: {error}", file=sys.stderr)
+
+
+def close_admission(path):
+    """After an identity or publication-input error, try to close retained non-root admission without masking it."""
     try:
-        yield
-    except BaseException:
-        with pinned(path):
-            raise
+        if grant_present(path) and not confirmed_guard(path):
+            with exclusive_lock(path):
+                try:
+                    current = grant.read_file(path) or {}
+                except ValueError:
+                    return  # Invalid contents cannot admit anyone.
+                except OSError:
+                    # The locked grant might still admit. Keep the deletion fallback if the marker cannot be raised.
+                    guard_or_delete(path)
+                    return
+                if any(current):
+                    guard_or_delete(path)
+    except Exception:
+        try:
+            raise_publication_guard(path)
+        except Exception as error:
+            report_close_failure(error)
 
 
 def read_private_json(path):
@@ -272,7 +298,7 @@ def private_json(name, data):
 def narrow_config(config, path):
     reason = None
     try:
-        fleet = json.loads(config.read_text(encoding="utf-8"))
+        fleet = read_private_json(config)
         require(isinstance(fleet, dict), "fleet must be an object.")
         users = policy(fleet.get("engineer", {}))
     except (Invalid, json.JSONDecodeError) as error:
@@ -293,7 +319,7 @@ def narrow_config(config, path):
 
 
 def record_rendered_hosts(stage, hosts):
-    durable_file.write_durable(stage / RENDERED_UIDS, private_json(RENDERED_UIDS, asdict(hosts.identities)), 0o600)
+    write_private(stage / RENDERED_UIDS, private_json(RENDERED_UIDS, asdict(hosts.identities)).encode())
 
 
 def read_rendered_hosts(stage):
@@ -307,11 +333,14 @@ def read_rendered_hosts(stage):
 
 
 def publish_stage(stage, *, reapply, state, path):
-    with guard_identity_error(path):
+    try:
         fleet = read_private_json(stage / "fleet.json")
         require(isinstance(fleet, dict), "The staged fleet must be an object.")
         users = policy(fleet.get("engineer", {}))
-        plan = publication_plan(users, reapply, grant_present(path), grant.guarded(path))
+        plan = publication_plan(users, reapply, present=grant_present(path), guarded=grant.guarded(path))
+    except BaseException:
+        close_admission(path)
+        raise
     with pinned(path, create=plan is not Publication.Skip) as admission:
         admission.publication(users, plan, stage, state=state)
 

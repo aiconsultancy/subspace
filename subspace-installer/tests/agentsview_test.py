@@ -58,7 +58,7 @@ class AgentsViewTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
                 users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, users.names)
+                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
                 hosts = people.resolve(inputs, state=runtime.STATE, strict=True, accounts=people.Accounts())
                 runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"]), users)
         rules = write.call_args_list[0].args[1]

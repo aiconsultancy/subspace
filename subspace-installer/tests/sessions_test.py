@@ -418,27 +418,35 @@ class InstalledFleet(unittest.TestCase):
         # Do not record a host-specific Node probe in the golden subprocess calls.
         self.start(patch.object(runtime.screenshots, "flint_ready", return_value=False))
         self.start(patch.object(runtime.subprocess, "run"))
-        self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700, group=None: home))
-        # The account stub never provisions passwd entries. Allocate fixture UIDs for otherwise absent service users
-        # but keep real lookup failures for operator names and preserve explicitly mocked passwd entries.
-        self.service_uids, linux_uid = {}, runtime.people.linux_uid
+        service_uids = self.service_uids = {}
         self.start(patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()))
         self.start(patch.object(runtime.engineer_grant, "OWNER", os.getuid()))
 
-        def fixture_uid(user, label, accounts):
-            try:
-                return linux_uid(user, label, accounts)
-            except runtime.Invalid:
-                if label != "fleet service account":
-                    raise
-                return self.service_uids.setdefault(user, 2100 + len(self.service_uids))
+        class FixtureAccounts(runtime.people.Accounts):
+            def __init__(self):
+                super().__init__()
+                lookup = self.by_name
 
-        self.start(patch.object(runtime.people, "linux_uid", side_effect=fixture_uid))
+                def named(user):
+                    try:
+                        return lookup(user)
+                    except KeyError:
+                        return SimpleNamespace(pw_uid=service_uids[user])
+
+                self.by_name = named
+
+        self.start(patch.object(runtime.people, "Accounts", FixtureAccounts))
+        self.start(patch.object(runtime, "account", side_effect=self.fixture_account))
+
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
         self.start(patch.object(runtime.web, "migrate", return_value=[]))
         self.start(patch.object(runtime.web, "adapt", side_effect=lambda caddy, text: {"adapted": len(text)}))
         self.render_proxy = runtime.render_proxy
-        self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
+        def proxy(*_, provision, **_kwargs):
+            current = provision(runtime.PROXY, self.state / "proxy")
+            return "subspace-fleet-proxy.service", current.pw_uid
+
+        self.start(patch.object(runtime, "render_proxy", side_effect=proxy))
         self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
         self.start(patch.object(runtime.web, "owned", return_value=True))
@@ -459,6 +467,14 @@ class InstalledFleet(unittest.TestCase):
         value = patcher.start()
         self.addCleanup(patcher.stop)
         return value
+
+    def fixture_account(self, user, _home, *_args, accounts=None):
+        try:
+            current = (accounts or runtime.people.Accounts()).by_name(user)
+        except KeyError:
+            current = SimpleNamespace(pw_uid=2100 + len(self.service_uids))
+        self.service_uids[user] = current.pw_uid
+        return current
 
     def render(self, config, secrets):
         self.events.clear()
@@ -576,10 +592,11 @@ class InstalledFleet(unittest.TestCase):
         config["operatorUsers"] = ["fixture-operator"]
         registration = self.state / "identity" / runtime.mockups.USER
 
-        def account(user, home, *_args):
+        def account(user, home, *args, **kwargs):
             if user == runtime.mockups.USER:
                 registration.write_text("1700\n")
-            return home
+                self.service_uids[user] = 1700
+            return self.fixture_account(user, home, *args, **kwargs)
 
         with passwd({"fixture-operator": 1700}), patch.object(runtime.account, "side_effect", account), \
                 self.assertRaisesRegex(runtime.Invalid, "Fleet service and model proxy UIDs cannot be operators"):
@@ -859,6 +876,7 @@ class InstalledFleet(unittest.TestCase):
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
         cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start")
         read_text = Path.read_text
+        get_by_name = runtime.pwd.getpwnam
         initial = SimpleNamespace(pw_uid=1700, pw_shell="/usr/sbin/nologin")
         for shell, limit, message in (("/bin/sh", "1024", "non-login shell"),
                                       ("/usr/sbin/nologin", "0", "port must require a bind capability")):
@@ -869,16 +887,18 @@ class InstalledFleet(unittest.TestCase):
                     return next(limits) if path == cutoff else read_text(path, *args, **kwargs)
 
                 final = SimpleNamespace(pw_uid=1701, pw_shell=shell)
+                gateway = iter((initial, final))
                 with patch.object(runtime.engineer_grant, "PATH", self.etc / "grant.json"), \
-                        patch.object(runtime.people, "gateway_account", side_effect=[initial, final]), \
+                        patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: next(gateway) if user == "fixture-gateway" else get_by_name(user)), \
                         patch.object(Path, "read_text", read), patch.object(runtime.web, "check_listeners") as listeners, \
                         self.assertRaisesRegex(runtime.Invalid, message):
                     runtime.render(cfg, extra)
-                listeners.assert_called_once()
+                listeners.assert_not_called()
                 runtime.render_firewall.assert_not_called()
 
     def test_a_render_with_the_engineer_checks_sudo_first_and_grants_it_only_after_its_units(self):
         config, secrets = crew_fleet("ouzel")
+        config.pop("mockupPreviews")
         config["engineer"] = {"enabled": True, "account": "example-engineer"}
         drop_ins = Path(self.root.name) / "sudoers.d"
         drop_ins.mkdir()
@@ -915,6 +935,13 @@ class InstalledFleet(unittest.TestCase):
         with passwd({**self.service_uids, "maintainer": 1700}):
             runtime.engineer_admission.main(["publish", str(stage)], state=self.state)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
+        runtime.engineer_admission.finish(grant_path)
+        publisher = runtime.mockups.USER
+        self.assertNotIn(publisher, runtime.render_firewall.call_args.args[4].names)
+        with passwd({**self.service_uids, "maintainer": 1700, publisher: 8800}), \
+                self.assertRaisesRegex(runtime.Invalid, "passwd binding changed"):
+            runtime.engineer_admission.main(["publish", str(stage)], state=self.state)
+        self.assertEqual(runtime.engineer_grant.effective(grant_path), {0: "root"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
         drop_ins.rmdir()
@@ -1095,7 +1122,7 @@ class InstalledFleet(unittest.TestCase):
         with (passwd({user: 1800}), patch.multiple(grant, PATH=path, engineer_gid=os.getgid),
               patch.object(runtime.people, "registered_uid", side_effect=OSError("fixture read failed")),
               self.assertRaisesRegex(runtime.Invalid, "Cannot read the registration")):
-            runtime.commission(False, stage=stage)
+            runtime.main(["commission", "--stage", str(stage), "false"])
         self.assertEqual(grant.effective(path), {0: "root"})
 
     def test_one_failing_captain_does_not_hold_back_the_others(self):
@@ -1285,7 +1312,7 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("fleet.json", config), ("secrets.json", secrets), ("extra-secrets.json", extra)):
             (self.etc / name).write_text(json.dumps(value))
             (self.etc / name).chmod(0o600)
-        self.start(patch.object(runtime, "reconcile_workspaces", side_effect=lambda cfg, homes: (
+        self.start(patch.object(runtime, "reconcile_workspaces", side_effect=lambda cfg, homes, **_: (
             self.state / "references/atlas" if cfg["repositories"] else None)))
         server = FakeOpenCode()
         self.start(patch.object(runtime.sessions, "OpenCode", return_value=server))
@@ -1395,9 +1422,9 @@ class InstalledFleet(unittest.TestCase):
         config["agentDispatch"] = {"decisionOutcomeDms": True}
         accounts = set()
 
-        def account(user, home, mode=0o700):
+        def account(user, home, *args, **kwargs):
             accounts.add(user)
-            return home
+            return self.fixture_account(user, home, *args, **kwargs)
 
         def directory(path, mode, owner="root", group=None):
             if group and group.startswith("ss-"):

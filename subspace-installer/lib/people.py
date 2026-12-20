@@ -1,6 +1,6 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 import os
 import pwd
@@ -11,6 +11,10 @@ import stat
 from fleet_validate import Invalid, require
 
 REGISTRY_OWNER = 0
+
+
+class IdentityError(Invalid):
+    """The installer could not verify a service identity."""
 
 
 class Accounts:
@@ -29,7 +33,14 @@ class Accounts:
     def matches(self, uid, name):
         """An absent or different passwd pair is a mismatch; a read failure is not evidence of one."""
         try:
-            return self.by_uid(uid).pw_name == name and self.by_name(name).pw_uid == uid
+            return self.by_uid(uid).pw_name == name and self.binds(name, uid)
+        except KeyError:
+            return False
+
+    def binds(self, name, uid):
+        """A service name can be a passwd alias; it must still resolve to the checked UID."""
+        try:
+            return self.by_name(name).pw_uid == uid
         except KeyError:
             return False
 
@@ -60,7 +71,7 @@ class HostInputs:
     proxies: tuple[str, ...]
     overlays: tuple[str, ...]
     gateway: str | None
-    services: tuple[str, ...] = ()
+    services: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -77,6 +88,10 @@ class ServiceIdentities:
         """Current bindings, not registry reservations, which also cover accounts that no longer exist."""
         return (pair for group in (self.fleet, self.proxies, self.overlays, self.gateway) for pair in group.items())
 
+    def service_uids(self, *, gateway=True):
+        return {*self.registered.values(), *self.fleet.values(), *self.proxies.values(), *self.overlays.values(),
+                *(self.gateway.values() if gateway else ())}
+
 
 @dataclass(frozen=True)
 class HostPeople:
@@ -84,20 +99,26 @@ class HostPeople:
     gateway_passwd: struct_passwd | None
 
 
-def inputs(cfg, services=()):
+def inputs(cfg, services=None):
     gateway = cfg.get("loopbackGateway")
     return HostInputs(tuple(slack_model_proxy_users(cfg)), tuple(overlay_users(cfg["sites"])),
-                      gateway["user"] if gateway else None, tuple(services))
+                      gateway["user"] if gateway else None, dict(services or {}))
 
 
 def resolve(host_inputs, *, state, strict, accounts):
     """Resolve service identities, independently of dashboard access."""
-    proxies = proxy_bindings(host_inputs.proxies, accounts)
-    overlays = overlay_uids(host_inputs.overlays, accounts)
-    gateway = gateway_account(host_inputs.gateway, accounts) if host_inputs.gateway else None
-    active = {user: linux_uid(user, "fleet service account", accounts) for user in host_inputs.services}
-    identities = ServiceIdentities(registrations(state, strict=strict), active, proxies, overlays,
-                                   {host_inputs.gateway: gateway.pw_uid} if gateway is not None else {})
+    try:
+        proxies = proxy_bindings(host_inputs.proxies, accounts)
+        overlays = overlay_uids(host_inputs.overlays, accounts)
+        gateway = gateway_account(host_inputs.gateway, accounts) if host_inputs.gateway else None
+        identities = ServiceIdentities(registrations(state, strict=strict), host_inputs.services, proxies, overlays,
+                                       {host_inputs.gateway: gateway.pw_uid} if gateway is not None else {})
+        require(all(accounts.binds(name, uid) for name, uid in identities.passwd_bound()),
+                "A service's passwd binding changed during provisioning.")
+    except Invalid as error:
+        raise IdentityError(str(error)) from error
+    except OSError as error:
+        raise IdentityError("Cannot read the fleet's service accounts.") from error
     return HostPeople(identities, gateway)
 
 
@@ -136,8 +157,7 @@ def check_separation(hosts, operators):
             "Fleet service and model proxy UIDs cannot be operators.")
     require(not proxies & registered, "Fleet service UIDs cannot be model proxy accounts.")
     if hosts.gateway_passwd is not None:
-        require(hosts.gateway_passwd.pw_uid not in {0, *operators, *proxies, *registered,
-                                                   *identities.overlays.values()},
+        require(hosts.gateway_passwd.pw_uid not in {0, *operators, *identities.service_uids(gateway=False)},
                 "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
 
 

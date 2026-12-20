@@ -253,7 +253,7 @@ class SiteTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
                 collector = runtime.firewall_users(cfg, collector=True)
-                inputs = people.inputs(cfg, collector.names)
+                inputs = people.inputs(cfg, {name: uids[name] for name in collector.names})
                 hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
                 operators = people.operator_uids(cfg["operators"])
                 runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, runtime.firewall_users(cfg))
@@ -322,7 +322,8 @@ class SiteTests(unittest.TestCase):
     def test_a_management_site_turns_on_the_cliproxy_panel_with_only_the_keys_hash_and_a_writable_panel(self):
         cfg = {"proxy": {"port": 8317, "key": "fixture", "requestRetries": 2},
                "sites": [{**self.site, "upstream": "cliproxy", "management": {}}]}
-        with patch.object(runtime, "account", return_value=Path("/fixture")), \
+        with patch.object(runtime, "account", return_value=SimpleNamespace(pw_uid=1700)), \
+                patch.object(runtime, "STATE", Path("/fixture")), \
                 patch.object(runtime.web, "management_hash", return_value="$2a$10$fixture") as hashed, \
                 tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
                 patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
@@ -336,8 +337,8 @@ class SiteTests(unittest.TestCase):
             cache.write_text("digest hash\n")
             self.assertNotIn("fixture-management-key", json.dumps(save.call_args.args[1]))
             # CLIProxyAPI downloads its panel into its own writable home, not beside the read-only config.
-            self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
-            self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture")])
+            self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/proxy/static"})
+            self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture/proxy")])
             cfg["sites"] = []
             runtime.render_proxy(cfg, "fixture-management-key")
             self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
@@ -475,7 +476,7 @@ class AgentEgressTests(unittest.TestCase):
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
                 users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, users.names)
+                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
                 hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
                 runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"]), users)
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
@@ -637,7 +638,7 @@ class FleetPolicyTests(unittest.TestCase):
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
                 users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, users.names)
+                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
                 hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
                 operators = people.operator_uids(cfg["operators"])
                 runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts, operators, users)
@@ -3029,7 +3030,7 @@ class OfficerSlackTests(unittest.TestCase):
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
             with self.assertRaisesRegex(Invalid, "cannot be operators"):
-                runtime.check_network_hosts(cfg, hosts, people.operator_uids(["fixture-participant"]))
+                runtime.check_hosts({**cfg, "operators": ["fixture-participant"]}, strict=False)
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -3446,6 +3447,7 @@ class PlainNamesTests(unittest.TestCase):
             for verb, tail in (("plan", []), ("prepare", [str(work / "stage")])):
                 with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
+                        patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *map(str, paths), *tail, "", "false"])
@@ -3602,6 +3604,7 @@ class RepositoryAccessTests(unittest.TestCase):
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"},
                                   {"id": "library", "url": "https://github.com/example/library.git"}]
         (self.work / "fleet.json").write_text(json.dumps(config))
+        (self.work / "fleet.json").chmod(0o600)
         (self.work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
         (self.work / "fleet.secrets.json").chmod(0o600)
 
@@ -3610,6 +3613,7 @@ class RepositoryAccessTests(unittest.TestCase):
         (self.work / "stage").mkdir(exist_ok=True)
         tail = [str(self.work / "stage")] if verb == "prepare" else []
         with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
+                patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
             runtime.main([verb, str(self.work / "fleet.json"), str(self.work / "fleet.secrets.json"), *tail, "", "false"])
@@ -4007,6 +4011,7 @@ class OfficerModelTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         work = Path(temporary.name)
         (work / "fleet.json").write_text(json.dumps(self.config()))
+        (work / "fleet.json").chmod(0o600)
         (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets("example-vireo")))
         (work / "fleet.secrets.json").chmod(0o600)
         auth = work / "state/proxy/auth"
@@ -4016,6 +4021,7 @@ class OfficerModelTests(unittest.TestCase):
             (work / "stage").mkdir(exist_ok=True)
             tail = [str(work / "stage")] if verb == "prepare" else []
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                     contextlib.redirect_stdout(output):
                 runtime.main([verb, str(work / "fleet.json"), str(work / "fleet.secrets.json"), *tail, "", "false"])
             return output.getvalue()

@@ -215,7 +215,7 @@ CREW_EFFORT_GRANTS = [{"action": "stargate_model", "resource": operation, "effec
                      for operation in ("inspect", "effort")]
 
 
-def read_json(path, private=False):
+def read_json(path, private=False, *, maximum=None):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if private:
         flags |= os.O_NOFOLLOW
@@ -225,7 +225,11 @@ def read_json(path, private=False):
             require(stat.S_ISREG(info.st_mode), f"Expected a regular file at {path}.")
             if private:
                 require(info.st_mode & 0o077 == 0, f"Set private permissions on {path} (chmod 600).")
-            return json.load(stream)
+            if maximum is None:
+                return json.load(stream)
+            data = stream.buffer.read(maximum + 1)
+            require(len(data) <= maximum, f"The fleet config exceeds {maximum} bytes.")
+            return json.loads(data.decode("utf-8"))
     except (OSError, ValueError) as error:
         if isinstance(error, Invalid):
             raise
@@ -2234,11 +2238,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
                 check(temp)
             os.replace(temp, path)
             if durable:
-                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+                durable_file.sync_directory(path.parent)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -2417,12 +2417,13 @@ def extra_snapshot(cfg, directory, previous, prune):
     return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical, "engineer": engineer}
 
 
-def directory(path, mode, owner="root", group=None):
+def directory(path, mode, owner="root", group=None, *, uid=None):
     if not path.exists():
         path.mkdir(mode=mode)
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode), f"Expected a directory at {path}.")
-    uid = pwd.getpwnam(owner).pw_uid
+    if uid is None:
+        uid = pwd.getpwnam(owner).pw_uid
     gid = grp.getgrnam(group or owner).gr_gid
     if (info.st_uid, info.st_gid) != (uid, gid):
         os.chown(path, uid, gid, follow_symlinks=False)
@@ -2455,39 +2456,45 @@ def engineer_account():
     return engineer_model.ENGINEER_USER, STATE / "engineer"
 
 
-def account(user, home, mode=0o700, group=None):
+def account(user, home, mode=0o700, group=None, *, accounts=None):
     registry = STATE / "identity"
-    with engineer_admission.guard_identity_error(engineer_grant.PATH):
+    accounts = accounts or people.Accounts()
+    try:
         directory(registry, 0o700)
         try:
-            current = pwd.getpwnam(user)
+            current = accounts.by_name(user)
         except KeyError:
             run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home,
                 "--shell", "/usr/sbin/nologin", user)
-            current = pwd.getpwnam(user)
+            current = accounts.by_name(user)
             write(registry / user, f"{current.pw_uid}\n")
-        require(account_matches(user, home, current),
+        require(account_matches(user, home, current) and accounts.binds(user, current.pw_uid),
                 f"Linux user {user} is outside this fleet. Resolve the account collision.")
-    directory(home, mode, user, group)
-    return home
+        directory(home, mode, user, group, uid=current.pw_uid)
+    except Invalid as error:
+        raise people.IdentityError(str(error)) from error
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        raise people.IdentityError(f"Cannot verify or provision Linux user {user}: {error}") from error
+    return current
 
 
-def provision_accounts(cfg):
+def provision_accounts(cfg, *, provision=None):
     """Create the accounts needed by fleet services and their isolation rules."""
     directory(STATE, 0o755)
     directory(STATE / "agents", 0o711)
-    account(*gateway_account())
+    provision = provision or account
+    provision(*gateway_account())
     for person in cfg["members"]:
-        account(*officer_account(person))
+        provision(*officer_account(person))
     # Keep the session directory's group stable even when the viewer is off.
-    account(VIEW, STATE / "view")
+    provision(VIEW, STATE / "view")
     if officer_history_enabled(cfg):
-        account(VIEW_READER, STATE / "view-reader")
+        provision(VIEW_READER, STATE / "view-reader")
     if web.enabled(cfg):
-        account(web.USER, STATE / "web")
+        provision(web.USER, STATE / "web")
     if cfg["engineer"]:
         # Before the firewall renders, which lets it reach the model proxy.
-        account(*engineer_account())
+        provision(*engineer_account())
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
@@ -3792,8 +3799,9 @@ def irc_officer(cfg, person, registration):
     }
 
 
-def render_proxy(cfg, management_key, *, stage=None):
-    home = account(PROXY, STATE / "proxy")
+def render_proxy(cfg, management_key, *, stage=None, provision=None):
+    home = STATE / "proxy"
+    current = (provision or account)(PROXY, home)
     proxy = cfg["proxy"]
     panel = web.management(cfg)
     options = {
@@ -3820,8 +3828,9 @@ def render_proxy(cfg, management_key, *, stage=None):
         write(stage / config_path.name, json_text(options), 0o640, PROXY)
     # CLIProxyAPI keeps the panel it downloads beside its config unless told otherwise; /etc is read-only to it.
     env = {"MANAGEMENT_STATIC_PATH": str(home / "static")} if panel else None
-    return serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}", PROXY, user_paths=[home],
-                      env=env, service_options=memory.SHARED_OPTIONS)
+    unit = serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}",
+                      PROXY, user_paths=[home], env=env, service_options=memory.SHARED_OPTIONS)
+    return unit, current.pw_uid
 
 
 def usage_collector_units(cfg, management_key, stage):
@@ -3986,14 +3995,15 @@ def claude_history_units(person, home, destination):
     return [service, timer]
 
 
-def render_mockups(cfg):
+def render_mockups(cfg, *, provision):
     options = cfg["mockupPreviews"]
     if not options["enabled"]:
         mockups.TMPFILES.unlink(missing_ok=True)
         return []
     # The web server, whose account render() creates first, reads the published previews through the group.
     local = mockups.local(options)
-    home = account(mockups.USER, STATE / mockups.STORE, 0o2750 if local else 0o700, web.USER if local else None)
+    home = STATE / mockups.STORE
+    provision(mockups.USER, home, 0o2750 if local else 0o700, web.USER if local else None)
     sockets = mockups.SOCKETS
     directory(sockets.parent, 0o711)
     directory(sockets, 0o711)
@@ -4552,10 +4562,11 @@ def unserved_message(unserved, accounts):
             "--captain-model and --rear-admiral-model, or harness in fleet.json; installer README, 'Officer models').")
 
 
-def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
+def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True, provision=None):
     if not cfg["repositories"]:
         return None
-    cache = account(REPOS, STATE / "repositories", 0o711)
+    cache = STATE / "repositories"
+    (provision or account)(REPOS, cache, 0o711)
     directory(STATE / "references", 0o711)
     rear = cfg["members"][0]["id"]
     references = STATE / "references" / rear
@@ -4998,7 +5009,7 @@ def engineer_units(cfg, extra, others):
     return list(files)
 
 
-def medical_units(cfg, extra, after):
+def medical_units(cfg, extra, after, *, provision):
     path = ETC / "medical.json"
     medical = cfg["medical"]
     if medical is None:
@@ -5010,7 +5021,8 @@ def medical_units(cfg, extra, after):
     settings.update(irc=irc, token=credentials[SENTRY_TOKEN[-1]],
                     target=medical["target"]["account"] if medical["target"] else None)
     write(path, json_text(settings))
-    home = account(MEDICAL, STATE / "medical")
+    home = STATE / "medical"
+    provision(MEDICAL, home)
     service = serve_unit(
         "medical", "Poll Sentry for fleet errors",
         f"{APP}/lib/medical.py %d/{path.name} {home}/receipts.sqlite3",
@@ -5291,22 +5303,22 @@ def check_engineer_identity(*, real):
     except KeyError:
         return False  # The Engineer's account is created during render.
     except (OSError, ValueError) as error:
-        require(not real and isinstance(error, PermissionError), f"Cannot read the registration of Linux user {user}.")
+        if real or not isinstance(error, PermissionError):
+            raise people.IdentityError(f"Cannot read the registration of Linux user {user}.") from error
         ours = None
     if ours is False:
         if real:
-            engineer_install.revoke_sudo()
-            raise Invalid(f"Linux user {user} is outside this fleet, so its sudo rule was removed. Resolve the "
-                          "account collision.")
-        raise Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
+            try:
+                engineer_install.revoke_sudo()
+            except (OSError, Invalid) as error:
+                raise people.IdentityError(f"Linux user {user} is outside this fleet and its sudo rule could not be removed: {error}") from error
+            raise people.IdentityError(f"Linux user {user} is outside this fleet, so its sudo rule was removed. Resolve "
+                                       "the account collision.")
+        raise people.IdentityError(f"Linux user {user} is outside this fleet. Resolve the account collision.")
     return ours is None
 
 
 def engineer_preflight(*, real):
-    if real:
-        with engineer_admission.guard_identity_error(engineer_grant.PATH):
-            check_engineer_identity(real=True)
-            return engineer_install.preflight(real=True)
     deferred = check_engineer_identity(real=real)
     return engineer_install.preflight(real=real) or deferred
 
@@ -5317,33 +5329,23 @@ def prepare_engineer(cfg, *, real):
 
 
 def render_engineer_preflight():
-    with engineer_admission.guard_identity_error(engineer_grant.PATH):
-        check_engineer_identity(real=True)
-        engineer_install.check_sudo()
+    check_engineer_identity(real=True)
+    engineer_install.check_sudo()
 
 
-def checked_hosts(host_inputs, *, users=None, strict=True, reapply=False):
-    with engineer_admission.pinned(engineer_grant.PATH, lock=strict) as admission:
-        hosts = admission.hosts(host_inputs, state=STATE, strict=strict)
-        plan = engineer_admission.publication_plan(users, reapply, bool(admission.current), False)
-        admission.requests(users, hosts.identities, plan=plan)
-    return hosts
-
-
-def check_host_separation(cfg, hosts, operators):
+def check_hosts(cfg, *, users=None, strict=True, reapply=False, listen=False, accounts=None, services=None):
+    accounts = accounts or people.Accounts()
+    hosts = people.resolve(people.inputs(cfg, services), state=STATE, strict=strict, accounts=accounts)
+    with engineer_admission.pinned(engineer_grant.PATH, lock=strict, accounts=accounts) as admission:
+        admission.close_stale(hosts.identities)
+        admission.check_requests(users, hosts.identities, reapply=reapply)
+    operators = people.operator_uids(cfg["operators"])
     people.check_separation(hosts, operators)
     if gateway := cfg["loopbackGateway"]:
         web.check_gateway_host(gateway, hosts.gateway_passwd)
-
-
-def check_network_hosts(cfg, hosts, operators):
-    check_host_separation(cfg, hosts, operators)
-    web.check_listeners(cfg["sites"])
-
-
-def preflight_hosts(cfg):
-    hosts = checked_hosts(people.inputs(cfg))
-    check_network_hosts(cfg, hosts, people.operator_uids(cfg["operators"]))
+    if listen:
+        web.check_listeners(cfg["sites"])
+    return hosts, operators
 
 
 def render(cfg, extra, prune=False, *, install=True, stage=None):
@@ -5354,7 +5356,7 @@ def render(cfg, extra, prune=False, *, install=True, stage=None):
     else:
         render_engineer_preflight()
     if install:
-        preflight_hosts(cfg)
+        check_hosts(cfg)
     render_fleet(cfg, extra, prune, install=install, request_stage=stage)
     if cfg["engineer"]:
         engineer_install.grant_sudo(write)
@@ -5366,7 +5368,14 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-    provision_accounts(cfg)
+    accounts, active = people.Accounts(), {}
+
+    def provision(user, home, *args):
+        entry = account(user, home, *args, accounts=accounts)
+        active[user] = entry.pw_uid
+        return entry
+
+    provision_accounts(cfg, provision=provision)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
     pins = captain_pins(cfg, roots)
@@ -5392,11 +5401,12 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         staged = snapshot_key is not None or (ETC / USAGE_COLLECTOR_CONFIG).exists()
         if staged:
             directory(stage, 0o700)
-        units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
+        proxy, proxy_uid = render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"),
+                                        stage=stage if staged else None, provision=provision)
+        units = [proxy]
         if snapshot_key is not None:
             units.extend(usage_collector_units(cfg, snapshot_key, stage))
-        with engineer_admission.guard_identity_error(engineer_grant.PATH):
-            collector_uid = pwd.getpwnam(PROXY).pw_uid if snapshot_key is not None else None
+        collector_uid = proxy_uid if snapshot_key is not None else None
         quota_settings = {}
     else:
         # Checkout changes and commissioning restart the engines and gateway with their installed quota settings.
@@ -5475,7 +5485,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg)
     configure_github_officer_tools(cfg, homes)
-    reconcile_workspaces(cfg, homes)
+    reconcile_workspaces(cfg, homes, provision=provision)
     databases, engines = [], []
     registrations, environments = {}, {}
     controls = {person["id"]: fleet_control(cfg, person, pins.get(person["id"]), rear_session, gateway_home, pins)
@@ -5513,7 +5523,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
-    units.extend(medical_units(cfg, extra, medical_after))
+    units.extend(medical_units(cfg, extra, medical_after, provision=provision))
     groups = {}
     rear = cfg["members"][0]
     default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
@@ -5642,19 +5652,12 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     else:
         for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
             (ETC / name).unlink(missing_ok=True)
-    previews = render_mockups(cfg)
+    previews = render_mockups(cfg, provision=provision)
     units.extend(previews)
     replaced = []
     if install:
         users = firewall_users(cfg, collector=collector_uid is not None)
-        # The proxy itself is always an admission exclusion, even without the collector's firewall rule.
-        services = (*users.names, PROXY)
-        hosts = checked_hosts(people.inputs(cfg, services=services))
-        operators = people.operator_uids(cfg["operators"])
-        check_host_separation(cfg, hosts, operators)
-        with engineer_admission.guard_identity_error(engineer_grant.PATH):
-            require(not users.collector or hosts.identities.fleet[users.collector] == collector_uid,
-                    "The proxy UID changed while rendering its collector configuration.")
+        hosts, operators = check_hosts(cfg, accounts=accounts, services=active)
         replaced = web.migrate(ETC, SYSTEMD)
         units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
         units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
@@ -5977,22 +5980,30 @@ def prepare_flags(verb, tail):
 
 def main(args):
     verb, *tail = args
+    try:
+        run_command(verb, tail)
+    except people.IdentityError:
+        if verb in {"prepare", "render"} or (verb == "commission" and tail[:1] == ["--stage"]):
+            engineer_admission.close_admission(engineer_grant.PATH)
+        raise
+
+
+def run_command(verb, tail):
     if verb in {"prepare", "plan"}:
         # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         preparing = verb == "prepare"
         managed, reapply, tail = prepare_flags(verb, tail)
-        config, private = read_json(tail[0]), read_json(tail[1], private=True)
+        config = (engineer_admission.read_private_json(Path(tail[0])) if preparing else
+                  read_json(tail[0], maximum=engineer_admission.MAX_BYTES))
+        private = read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = validate(config, private, installed=prior)
-        if preparing:
-            if cfg["irc"]["mode"] == "local":
-                config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
-            fleet_json = engineer_admission.private_json("fleet.json", config)
-        host_inputs = people.inputs(cfg)
+        if cfg["irc"]["mode"] == "local":
+            config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
+        fleet_json = engineer_admission.private_json("fleet.json", config)
         users = cfg["engineer"]["requestUsers"] if cfg["engineer"] else None
         prepare_engineer(cfg, real=preparing)
-        hosts = checked_hosts(host_inputs, users=users, strict=preparing, reapply=reapply)
-        check_network_hosts(cfg, hosts, people.operator_uids(cfg["operators"]))
+        check_hosts(cfg, users=users, strict=preparing, reapply=reapply, listen=True)
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
@@ -6032,7 +6043,7 @@ def main(args):
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if preparing:
             stage = Path(tail[2])
-            durable_file.write_durable(stage / "fleet.json", fleet_json, 0o600)
+            write_private(stage / "fleet.json", fleet_json.encode())
             (stage / "secrets.json").write_text(json_text(private))
             (stage / "extra-secrets.json").write_text(json_text(extra))
             for member_id, key in keys.items():

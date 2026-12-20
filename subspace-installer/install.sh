@@ -242,14 +242,17 @@ snapshot_config() {
     perl -MFcntl=O_RDONLY,O_NONBLOCK -e '
         sysopen(my $source, $ARGV[0], O_RDONLY | O_NONBLOCK) or exit 1;
         -f $source or exit 1;
-        while (1) {
-            my $size = sysread($source, my $bytes, 65536);
+        my $remaining = $ARGV[1] + 1;
+        while ($remaining) {
+            my $size = sysread($source, my $bytes, $remaining < 65536 ? $remaining : 65536);
             defined($size) or exit 1;
             last unless $size;
+            $remaining -= $size;
+            exit 1 unless $remaining;
             print $bytes or exit 1;
         }
         close(STDOUT) or exit 1;
-    ' -- "$1" > "$2"
+    ' -- "$1" 1048576 > "$2"  # agent_files.MAX_BYTES, also enforced by the staged readers.
 }
 
 acquire_install_lock /run/lock/subspace-fleet.lock
@@ -258,7 +261,7 @@ if [[ $action != uninstall ]]; then
     # Narrow and prepare must see the same policy; a later source edit belongs to the next install.
     if ! snapshot_config "$config" "$scratch/input-fleet.json"; then
         revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
-        die 'Could not snapshot the fleet config; supply a regular file with --config.'
+        die 'Could not snapshot the fleet config; supply a readable regular file no larger than 1 MiB with --config.'
     fi
     config=$scratch/input-fleet.json
     prepare_request_grant || exit

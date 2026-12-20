@@ -45,9 +45,10 @@ LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password
 
 
 def setUpModule():
-    owner = patch.object(people, "REGISTRY_OWNER", os.getuid())
-    owner.start()
-    unittest.addModuleCleanup(owner.stop)
+    for module, attribute in ((people, "REGISTRY_OWNER"), (runtime.engineer_grant, "OWNER")):
+        owner = patch.object(module, attribute, os.getuid())
+        owner.start()
+        unittest.addModuleCleanup(owner.stop)
 
 
 class ConfigTests(unittest.TestCase):
@@ -385,7 +386,7 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
                 users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, users.names)
+                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
                 hosts = people.resolve(inputs, state=path, strict=True, accounts=people.Accounts())
                 operators = people.operator_uids(cfg["operators"])
                 off = {**cfg, "engineer": None}
@@ -584,6 +585,7 @@ class PrepareTests(unittest.TestCase):
                     (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
                     (work / "secrets/engineer/irc-password").chmod(0o600)
                 (work / "fleet.json").write_text(json.dumps(config))
+                (work / "fleet.json").chmod(0o600)
                 (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
                 (work / "fleet.secrets.json").chmod(0o600)
                 (work / "stage").mkdir()
@@ -628,6 +630,7 @@ class PrepareTests(unittest.TestCase):
             config = example_config()
             config["engineer"] = {"enabled": True, "account": "example-engineer"}
             (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.json").chmod(0o600)
             (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
             (work / "fleet.secrets.json").chmod(0o600)
             (work / "stage").mkdir()
@@ -663,6 +666,7 @@ class PrepareTests(unittest.TestCase):
             config = example_config()
             config["engineer"] = {"enabled": True, "account": "example-engineer"}
             (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.json").chmod(0o600)
             (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
             (work / "fleet.secrets.json").chmod(0o600)
             (work / "stage").mkdir()
