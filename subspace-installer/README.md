@@ -3754,6 +3754,10 @@ setting together before it changes the fleet, in the dry run and the real
 run alike, so when an upgrade introduces several new settings at once and
 one is refused, none of them is applied.
 
+- **Chief Engineer reapply state.** A manual move does not migrate pending
+  journal rows or receipts. Hand-editing `stateDir` or `fleetConfig` in
+  `engineer.json` while a reapply is queued is unsupported.
+
 - **One web server.** Previews and OfficerCode move into one Caddy service,
   `subspace-fleet-web`, which also serves [operator sites](#operator-sites).
   The `preview` and `officer-code` services are retired. `officerCode`'s
