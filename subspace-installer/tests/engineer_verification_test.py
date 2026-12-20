@@ -1,8 +1,10 @@
 """Verification evidence, fresh diagnoses and ladder expiry in the same repair pass."""
 
 import json
+from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +35,37 @@ class VerificationTests(Fixture):
         self.assertEqual((outcome, json.loads(evidence)["units"]), ("unresolved", {GATEWAY: "unresolved"}))
         self.assertEqual([(item.key, item.observed) for item in self.novel], [(GATEWAY, "dashboard not responding")])
 
+    def test_unreadable_probe_inputs_prove_neither_failure_nor_restoration(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lambda _: None)
+        for unit, name, check in ((GATEWAY, "stargate.json", model.GATEWAY_CHECK),
+                                  (model.PROXY, "proxy.json", model.PROXY_CHECK)):
+            path = str(model.ETC / name)
+            with self.subTest(unit=unit):
+                vm.files[str(model.ETC / "units")] = f"{unit}\n"
+                vm.files[path] = b"not JSON"
+                vm.commands.clear()
+                scan = fleet.verify([unit], sample=True)
+                self.assertNotIn(check, scan.endpoints)
+                self.assertNotIn(unit, scan.endpoint_faults)
+                self.assertIn(name, scan.faults[model.CONFIG].cause)
+                self.assertEqual(engineer.participant(scan, unit), model.Outcome.PENDING)
+                self.assertFalse(any("/usr/bin/curl" in args and any("/api/fleet" in arg or "/v1/models" in arg
+                                                                     for arg in args) for args in vm.commands))
+                del vm.files[path]
+                vm.gateway_up = vm.proxy_up = False
+                vm.unit_properties[unit] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
+                                            "StateChangeTimestampMonotonic=1000000\n")
+                if unit == GATEWAY:
+                    vm.gateway_setting_broken = True
+                scan = fleet.verify([unit], sample=True)
+                self.assertIs(scan.endpoints[check], False, "a curl request failed, unlike the unreadable input")
+                self.assertIn(unit, scan.endpoint_faults)
+                self.assertEqual(engineer.participant(scan, unit), model.Outcome.UNRESOLVED)
+                vm.gateway_up = vm.proxy_up = True
+                vm.gateway_setting_broken = False
+
     def test_partial_reapply_escalates_only_confirmed_failures_and_rechecks_pending_without_replaying(self):
         self.fleet.faults.update({unit: fault(unit, Action.REAPPLY) for unit in (GATEWAY, OTHER, TIMER)})
 
@@ -51,7 +84,7 @@ class VerificationTests(Fixture):
         # A later pass still lacks one sample, but can independently prove the gateway healthy.
         self.fleet.starting.clear()
         self.passes(1070)
-        self.assertEqual(self.job.journal.pending_verification(), [(TIMER, Action.REAPPLY)])
+        self.assertEqual(self.job.journal.pending_verification(), [(1, TIMER, Action.REAPPLY)])
         self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target=? AND action='reapply'", (TIMER,)), [(1,)])
         self.assertNotIn(GATEWAY, self.job.journal.status(keys.LAST_PASS)["verificationPending"])
         # Only positive failure escalates the timer, without charging or running a second reapply.
@@ -71,8 +104,21 @@ class VerificationTests(Fixture):
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
         self.assertEqual(self.novel, [])
         self.fleet.unread.clear()
+        awaiting = self.job.journal.pending_verification()
+        with self.db:
+            self.db.execute("CREATE TRIGGER refused_resolution BEFORE UPDATE OF outcome ON retry "
+                            "BEGIN SELECT raise(ABORT, 'fixture'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.job.settle_outstanding(None, [], awaiting)
+        self.assertEqual(self.job.journal.summary()["lastRun"]["outcome"], "verification pending")
+        self.assertEqual(self.job.journal.pending_verification(), awaiting)
+        self.db.execute("DROP TRIGGER refused_resolution")
         self.passes(1200)
         self.assertEqual(self.job.journal.pending_verification(), [])
+        resolved = self.job.journal.summary()["lastRun"]
+        self.assertEqual(resolved["outcome"], "restored")
+        self.assertEqual(resolved["verification"]["units"], {GATEWAY: "restored"})
+        self.assertNotIn("verificationPending", resolved["verification"])
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
 
     def test_timeout_after_pid_one_takes_restart_does_not_restore_an_activating_unit(self):
@@ -339,26 +385,52 @@ class VerificationTests(Fixture):
         self.assertIs(self.job.accept_settlement(run, scan, scan), model.Outcome.RESTORED)
         self.assertEqual(self.rows("SELECT target FROM retry ORDER BY target"), [(GATEWAY,), (new_watch,)])
 
-    def test_a_lease_lost_during_verification_leaves_the_reapply_pending(self):
+    def test_brokers_own_descriptors_can_disappear_before_the_committer_releases_the_lease(self):
         vm = FleetVM(self.path)
         vm.gateway_properties = "LoadState=bad-setting\nActiveState=inactive\n"
+        children = []
+        program = f'''import os, socket, sys
+sys.path.insert(0, {str(Path(engineer.__file__).parent)!r})
+import engineer_reapply_unit as helper
+helper.SETUP_LOCK, helper.INSTALL_LOCK = {str(vm.lock_paths[0])!r}, {str(vm.lock_paths[1])!r}
+helper.ROOT = os.geteuid()
+with socket.socket(fileno=0) as channel:
+    helper.send_lease(channel)
+'''
 
-        def lose_lease(_):
-            vm.leased = False  # The acknowledged helper exits before the verification can commit.
+        def spawn(_command, **kwargs):
+            child = subprocess.Popen([sys.executable, "-B", "-c", program], **kwargs)
+            children.append(child)
+            return child
 
-        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lose_lease, spawn=vm.spawn)
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lambda _: None, spawn=spawn)
         self.job = engineer.Engineer(self.db, fleet, self.job.config, self.inbox.connect, lambda: self.now)
         self.passes(1000)
         name = unit_of(self.db, 1)
-        self.passes(1001)
-        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
-        self.assertEqual(self.rows("SELECT target FROM retry"), [])
-        self.assertEqual(self.rows("SELECT run FROM reports"), [])
-        self.assertIn(name, vm.reapplies, "do not unload a reapply whose settlement rolled back")
-        fleet.sleep = lambda _: None
-        self.passes(1002)
+        settle = self.job.journal.write_settlement
+
+        def while_holding(*args, **kwargs):
+            # The broker has already closed both of its descriptors; these locks are held by the committer.
+            self.assertEqual(children[0].poll(), 0)
+            self.assertTrue(vm.leased)
+            result = settle(*args, **kwargs)
+            self.assertTrue(vm.leased)
+            return result
+
+        with patch.object(self.job.journal, "write_settlement", side_effect=while_holding) as written:
+            self.passes(1001)
+        written.assert_called_once()
+        self.assertFalse(vm.leased)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         self.assertNotIn(name, vm.reapplies)
+
+    def test_an_unconfirmed_launch_records_each_participant_without_charging_attempts(self):
+        self.fleet.faults.update({unit: fault(unit, Action.REAPPLY) for unit in (GATEWAY, OTHER)})
+        self.fleet.lost = True
+        self.passes(1000, 1100)
+        run = self.job.journal.summary()["lastRun"]
+        self.assertEqual(run["verification"]["units"], {GATEWAY: "deferred", OTHER: "deferred"})
+        self.assertEqual(self.fleet_backoff(), [("reapply", 0, 1160)])
 
     def test_a_later_repair_that_verifies_the_unit_supersedes_its_earlier_stability_failure(self):
         """A reload finds A unstable; after the timer's repair A is seen failed and restarted in the same pass, and
@@ -390,7 +462,7 @@ class VerificationTests(Fixture):
         another = self.job.journal.begin(fault(OTHER), [OTHER])
         self.assertCountEqual([run.id for run in self.job.journal.started_runs()], [crashed.id, another.id])
         with patch.object(self.fleet, "verify", wraps=self.fleet.verify) as verify:
-            self.job.reconcile(None, [crashed, another])
+            self.job.settle_outstanding(None, [crashed, another], [])
         verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True)
         self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
 

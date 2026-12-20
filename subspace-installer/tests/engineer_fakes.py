@@ -2,8 +2,8 @@
 state, with Inbox for IRC."""
 
 from contextlib import contextmanager
+import fcntl
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -12,12 +12,13 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_model  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
+import engineer_reapply_unit as helper  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
@@ -61,37 +62,42 @@ class FleetVM:
         self.files = {}
         self.restarts_after = {}  # unit: properties systemctl show gives once it has been shown this many times
         self.commands = []
-        self.leased = False  # Whether the Engineer's lease child holds both installer locks.
+        self.lock_paths = (path / "setup-lease.lock", path / "install-lease.lock")
         self.lease_silent = self.lease_stuck = self.lease_unsignalled = False
 
+    @property
+    def leased(self):
+        """Both real advisory locks are held on fixture files by open descriptions other than these probes."""
+        for path in self.lock_paths:
+            with path.open("a") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                return False
+        return True
+
     def spawn(self, args, **kwargs):
-        """The lease's root child (Fleet.lease) on a real pipe: it holds both locks, if free, until its input
-        closes; otherwise it exits as flock does. lease_silent keeps it from saying anything, lease_stuck from
-        exiting when its input closes, and lease_unsignalled from being signalled too (root's, through sudo)."""
-        assert args == [*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c", engineer.LEASE], args
-        self.leased = self.installer_locked is None and self.lock_check_rc is None and not self.lease_silent
-        read, write = os.pipe()
-        os.write(write, b"held\n" if self.leased else b"")
-        if not (self.lease_silent or self.leased):
-            os.close(write)
-            write = None
-        holder = MagicMock(stdout=os.fdopen(read))
-        holder.stdin.closed = False
-        holder.wait.return_value = 75 if self.installer_locked else 1 if self.lock_check_rc else 0
-        holder.poll.side_effect = lambda: None if self.leased else holder.wait.return_value
+        """The fixture broker transfers real locked descriptors, then closes its own copies before returning."""
+        assert args == [*engineer.SUDO, "/usr/bin/python3", "-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py"),
+                        "--lease"], args
+        broker = kwargs["stdin"]
+        holder = MagicMock()
+        holder.wait.return_value = 0
+        if self.lease_silent:
+            peer = broker.dup()
+            holder.wait.side_effect = lambda **_: peer.close() or 0
+        elif self.installer_locked:
+            broker.sendall(b"B")
+        elif self.lock_check_rc is None:
+            with patch.multiple(helper, SETUP_LOCK=self.lock_paths[0], INSTALL_LOCK=self.lock_paths[1],
+                                ROOT=self.path.stat().st_uid):
+                helper.send_lease(broker)
         if self.lease_stuck:
             holder.wait.side_effect = [subprocess.TimeoutExpired(args, 1)] * 2 + [-9]
         if self.lease_unsignalled:
             holder.wait.side_effect = subprocess.TimeoutExpired(args, 1)
             holder.terminate.side_effect = holder.kill.side_effect = PermissionError("not permitted")
-        def release():
-            nonlocal write
-            self.leased = False
-            holder.stdin.closed = True
-            if write is not None:
-                os.close(write)
-                write = None
-        holder.stdin.close.side_effect = release
         return holder
 
     def run(self, *args, **kwargs):
@@ -434,7 +440,7 @@ class Fixture(unittest.TestCase):
         self.addCleanup(self.db.close)
         irc = IrcSettings(host="irc.example.com", port=6697, tls=True, account="example-engineer",
                           password="fixture-password", channel="#example-fleet")
-        config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc, None,
+        config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc,
                                          tuple(self.fleet.units), ())
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
         self.novel = []

@@ -185,13 +185,43 @@ class Journal:
                         (target, Action.WATCH.value, kept.value))
 
     def pending_verification(self):
-        """The participants of settled repairs still awaiting evidence, not the fleet charge itself."""
-        return [(target, Action(action)) for target, action in self.db.execute(
-            "SELECT target, action FROM retry WHERE outcome=? AND target<>? ORDER BY target, action",
-            (Outcome.PENDING.value, FLEET))]
+        """Outstanding participants, with the originating run even when another participant already failed."""
+        return [(run, unit, Action(action)) for run, unit, action in self.db.execute(
+            "SELECT r.id, p.key, r.action FROM runs r, json_each(r.verification, '$.verificationPending') p "
+            "WHERE r.outcome IN (?, ?) ORDER BY r.id, p.key", (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
 
-    def write_verification(self, target, action, result):
-        """Update the already charged attempt from a later scan, without creating or charging another repair."""
+    def write_verification(self, run_id, target, action, result):
+        """Resolve the originating run and its charged ladder from the caller's single transaction."""
+        row = self.db.execute("SELECT target, verification FROM runs WHERE id=? AND action=?",
+                              (run_id, action.value)).fetchone()
+        if row is None:
+            return False
+        run_target, encoded = row
+        verification = json.loads(encoded)
+        pending = verification.get("verificationPending", {})
+        if target not in pending:
+            return False
+        del pending[target]
+        if not pending:
+            verification.pop("verificationPending")
+        units = verification["units"]
+        units[target] = result.value
+        present = [value for value in units.values() if value != Outcome.REMOVED.value]
+        outcome = (Outcome.UNRESOLVED if Outcome.UNRESOLVED.value in present else Outcome.PENDING if pending else
+                   Outcome.RESTORED if present else Outcome.REMOVED)
+        after = outcome.value
+        if run_target == FLEET and present:
+            after = f"{present.count(Outcome.RESTORED.value)}/{len(present)} restored"
+            if pending:
+                after += f"; {len(pending)} awaiting verification"
+        verification["after"] = after
+        self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
+                        (outcome.value, json.dumps(verification), run_id))
+        if run_target == FLEET:
+            self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND outcome=? AND ? = "
+                            "(SELECT max(id) FROM runs WHERE target=? AND action=? AND outcome NOT IN (?, ?))",
+                            (outcome.value, FLEET, action.value, Outcome.PENDING.value, run_id, FLEET, action.value,
+                             Outcome.STARTED.value, Outcome.DEFERRED.value))
         changed = self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND outcome=?",
                                   (result.value, target, action.value, Outcome.PENDING.value)).rowcount
         if changed and result is Outcome.RESTORED:

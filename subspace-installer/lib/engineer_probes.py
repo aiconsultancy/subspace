@@ -267,13 +267,15 @@ class Probes:
         if header:
             args += ["--header", "@-"]
         result = (self.root if privileged else self.run)(*args, "--", url, capture=True, input=header)
+        if not getattr(result, "started", True):
+            return None
         return result.returncode == 0 and result.stdout == "200"
 
     def gateway(self):
         sock = self.read(ETC / "stargate.json", gateway_socket, "stargate.json")
         # The socket is inside the gateway account's private directory.
-        ok = sock is not None and self.http("http://stargate/api/fleet", unix=sock, privileged=True)
-        fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART) if not ok else None
+        ok = self.http("http://stargate/api/fleet", unix=sock, privileged=True) if sock is not None else None
+        fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART) if ok is False else None
         return Probe(GATEWAY_CHECK, ok, fault)
 
     def proxy(self, installed):
@@ -281,9 +283,9 @@ class Probes:
             return Probe(PROXY_CHECK, None)
         key = self.read(ETC / "proxy.json", proxy_credential, "proxy.json")
         # The firewall allows the proxy port to officers and the gateway, not the Engineer (pre-D2b).
-        ok = bool(key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
-                                                  header=f"Authorization: Bearer {key}\n", privileged=True))
-        fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
+        ok = (self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
+                        header=f"Authorization: Bearer {key}\n", privileged=True) if key is not None else None)
+        fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if ok is False else None
         return Probe(PROXY_CHECK, ok, fault)
 
     def officer(self, installed) -> Probe:
@@ -292,7 +294,7 @@ class Probes:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
             result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--",
                                APP / "bin/subspace-request", "/api/v1/me")
-            ok = result.returncode == 0
+            ok = result.returncode == 0 if getattr(result, "started", True) else None
         else:
             ok = self.http(installed.agent_url + "/api/v1/me",
                            header=f"X-Subspace-Agent: {installed.officer_account}\n")

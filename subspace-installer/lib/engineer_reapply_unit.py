@@ -13,6 +13,7 @@ It exits BUSY if another installer held a lock
 and nothing was done, with a refusal in ERRORS (engineer_model.py), or with install.sh's own status, where any status
 that would read as one of those is 1."""
 
+from array import array
 from contextlib import contextmanager
 import errno
 import fcntl
@@ -21,15 +22,17 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 
 from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH,
-                            REAPPLY_UNIT, SETUP_LOCK, UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
+                            OVERSIZED, REAPPLY_UNIT, SETUP_LOCK, UNCONFIGURED, UNPROTECTED, UNRECORDED, UNSTAGED,
+                            reapply_paths, receipt_path)
 from fleet_validate import mapping
-from payload import parse, payload_entries, selected  # The installed copy, beside this file: never the tree's.
+from payload import parse, selected  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
@@ -39,13 +42,22 @@ STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temp
 RECEIPT = re.compile(REAPPLY_UNIT.pattern + r"\.json")
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 LIST = "lib/payload.list"
+MAX_LIST_BYTES = 256 * 1024
+MAX_CONFIG_BYTES = 1024 * 1024
+MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_FILE_BYTES = 32 * 1024 * 1024
+MAX_PAYLOAD_BYTES = 256 * 1024 * 1024
+COPY_CHUNK_BYTES = 64 * 1024
 
 
 @contextmanager
 def locked(path):
     """A descriptor holding path's lock for the block, or None if another installer holds it."""
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | NOFOLLOW, 0o644)
     try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT or info.st_mode & 0o022:
+            raise OSError("The installer lock is not a protected regular file owned by root.")
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -54,6 +66,19 @@ def locked(path):
             yield descriptor
     finally:
         os.close(descriptor)
+
+
+def send_lease(channel):
+    """Transfer the same locked file descriptions; closing our copies does not release the receiver's locks."""
+    if os.geteuid() != ROOT:
+        raise PermissionError("Run the Engineer lease broker as root.")
+    with locked(SETUP_LOCK) as setup:
+        if setup is not None:
+            with locked(INSTALL_LOCK) as install:
+                if install is not None:
+                    channel.sendmsg([b"L"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [setup, install]))])
+                    return
+    channel.sendall(b"B")
 
 
 def run_install(argv, install):
@@ -72,9 +97,13 @@ class Untrusted(ValueError):
     """A file the payload list names is not a root-owned regular file."""
 
 
-def read_checked(path, *, protected=False):
-    """The bytes of path, opened without following a link or blocking (a FIFO is never waited on), and read only if
-    the open descriptor is a root-owned regular file. Raises Untrusted or OSError."""
+class Oversized(ValueError):
+    """A staging byte limit was exceeded."""
+
+
+@contextmanager
+def open_checked(path, *, protected=False):
+    """Open without following a final link or blocking, then admit only a root-owned regular descriptor."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | NOFOLLOW)
     except OSError as error:
@@ -85,35 +114,79 @@ def read_checked(path, *, protected=False):
         info = os.fstat(stream.fileno())
         if info.st_uid != ROOT or not stat.S_ISREG(info.st_mode) or protected and info.st_mode & 0o022:
             raise Untrusted(path)
-        return stream.read()
+        yield stream
+
+
+def read_checked(path, limit, *, protected=False):
+    with open_checked(path, protected=protected) as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise Oversized
+    return data
+
+
+def copy_checked(source, target, limit):
+    """Stream a checked descriptor, enforcing the limit even if the source grows after fstat."""
+    with open_checked(source) as stream:
+        if os.fstat(stream.fileno()).st_size > limit:
+            raise Oversized
+        copied = 0
+        with target.open("xb") as output:
+            while chunk := stream.read(min(COPY_CHUNK_BYTES, limit - copied + 1)):
+                copied += len(chunk)
+                if copied > limit:
+                    raise Oversized
+                output.write(chunk)
+        return copied
+
+
+def copy_plan(installer, staged, listed):
+    """Validate the entire plan before opening payload sources or making any staged files."""
+    sources, destinations, plan = set(), set(), []
+    for source, destination, _, optional in parse(listed.decode()):
+        path = Path(source)
+        target = Path(os.path.normpath(staged / path))
+        if ("\0" in source or path.is_absolute() or path.as_posix() != source or ".." in path.parts[1:]
+                or not target.is_relative_to(staged.parent) or target in {staged, staged.parent} or target in sources):
+            raise ValueError("Invalid or repeated payload source")
+        sources.add(target)
+        if destination != "-":
+            dest = Path(destination)
+            if ("\0" in destination or dest.is_absolute() or ".." in dest.parts or not dest.parts
+                    or dest.as_posix() != destination or dest in destinations):
+                raise ValueError("Invalid or repeated payload destination")
+            destinations.add(dest)
+        if selected(installer, source, optional):
+            plan.append((source, target))
+    if not {staged / LIST, staged / "install.sh"} <= {p for _, p in plan} or any(
+            parent in targets for targets in (sources, destinations) for path in targets for parent in path.parents):
+        raise ValueError("Incomplete or conflicting payload plan")
+    return plan
 
 
 def stage(installer, private):
-    """Copy the payload list of installer, and each file it names, into private, keeping their layout, each read
-    with read_checked, and return the copy's subspace-installer directory. Raises Untrusted, ValueError for a list
-    that does not parse or a source that leaves the checkout, or OSError."""
+    """Copy a bounded, checked payload to private and return (staged installer, manifest source names)."""
     staged = private / "subspace-installer"
-    listed = read_checked(installer / LIST)
-    for source, _, _, optional in parse(listed.decode()):
-        if not selected(installer, source, optional):
-            continue  # As the installer chooses; a required file that is missing fails to copy (OSError).
-        target = Path(os.path.normpath(staged / source))
-        if not target.is_relative_to(private):
-            raise ValueError("A payload source leaves the checkout")
+    listed = read_checked(installer / LIST, min(MAX_LIST_BYTES, MAX_FILE_BYTES, MAX_PAYLOAD_BYTES))
+    plan = copy_plan(installer, staged, listed)
+    remaining = MAX_PAYLOAD_BYTES - len(listed)
+    for source, target in plan:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(listed if source == LIST else read_checked(installer / source))
-    return staged
+        if source == LIST:
+            target.write_bytes(listed)
+        else:
+            remaining -= copy_checked(installer / source, target, min(MAX_FILE_BYTES, remaining))
+    return staged, [source for source, _ in plan]
 
 
-def matches(installer):
+def matches(installer, sources):
     """Whether the manifest install.sh would write for installer's payload, every file its list names, optional ones
     that are present included, is the installed manifest byte for byte: made as install_payload_manifest makes it,
     by sha256sum in installer on the same sources in the same order, so its escaping of unusual names is the same."""
     try:
-        sources = [source for source, _, _ in payload_entries(base=installer)]
         made = subprocess.run([SHA256SUM, "--", *sources], cwd=installer, capture_output=True, timeout=120,
                               env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
-        return made.returncode == 0 and made.stdout == MANIFEST.read_bytes()
+        return made.returncode == 0 and made.stdout == read_checked(MANIFEST, MAX_MANIFEST_BYTES, protected=True)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
 
@@ -158,7 +231,7 @@ def write_receipt(path, record, *, prune=False):
 
 def main(name):
     if not REAPPLY_UNIT.fullmatch(name):
-        return UNRECORDED
+        return UNCONFIGURED
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
@@ -166,10 +239,11 @@ def main(name):
             if install is None:
                 return BUSY
             try:
-                data = mapping(json.loads(read_checked(ENGINEER_CONFIG, protected=True)), "Engineer configuration")
+                data = mapping(json.loads(read_checked(ENGINEER_CONFIG, MAX_CONFIG_BYTES, protected=True)),
+                               "Engineer configuration")
                 state, config, tree = reapply_paths(data)
             except (OSError, ValueError, RecursionError):
-                return UNRECORDED
+                return UNCONFIGURED
             return reapply(tree or BOOTSTRAP_CHECKOUT, install, config, receipt_path(state, name))
 
 
@@ -193,14 +267,16 @@ def reapply(tree, install, config, receipt):
 
 def run_staged(tree, private, install, config, receipt):
     try:
-        staged = stage(tree / "subspace-installer", private)
+        staged, sources = stage(tree / "subspace-installer", private)
     except Untrusted:
         return UNPROTECTED
+    except Oversized:
+        return OVERSIZED
     except ValueError:
         return MISMATCH
     except OSError:  # a missing file, or no space to copy it
         return UNSTAGED
-    if not matches(staged):
+    if not matches(staged, sources):
         return MISMATCH
     try:
         write_receipt(receipt, {"started": True}, prune=True)
@@ -215,4 +291,8 @@ def run_staged(tree, private, install, config, receipt):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--lease"]:
+        with socket.socket(fileno=0) as channel:
+            send_lease(channel)
+        sys.exit(0)
     sys.exit(main(*sys.argv[1:]))

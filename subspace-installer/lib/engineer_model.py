@@ -34,11 +34,13 @@ INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 BUSY = 75
 BUSY_REASON = "installer busy"
 # The reapply unit's other refusals (engineer_reapply_unit.py), by exit status, as reports name them.
-UNPROTECTED, MISMATCH, UNRECORDED, UNSTAGED = 3, 4, 5, 6
+UNPROTECTED, MISMATCH, UNRECORDED, UNSTAGED, UNCONFIGURED, OVERSIZED = 3, 4, 5, 6, 7, 8
 ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file",
           MISMATCH: "installer checkout does not match the installed payload",
           UNRECORDED: "installer reapply could not record its run",
-          UNSTAGED: "installer reapply could not copy the checkout"}
+          UNSTAGED: "installer reapply could not copy the checkout",
+          UNCONFIGURED: "installer reapply could not read engineer.json",
+          OVERSIZED: "installer reapply payload exceeds the staging size limits"}
 MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
@@ -52,7 +54,7 @@ IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
-DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,), PROXY: (PROXY_CHECK,)}
+DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK,)}
 # The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
 RUNS = " runs"  # A timer job's runs are their own target, apart from its definition (runs()).
@@ -242,7 +244,7 @@ class ScanResult:
                 continue
             if unit in self.starting:
                 pending[unit] = "still starting" if verified is None else "still starting after the repair"
-            elif not self.confirmed_fault(unit) and not any(
+            elif not self.fault_of(unit, include_unread=False) and not any(
                     self.endpoints.get(check) is False for check in self.failing_dependents(unit)):
                 if verified is None:
                     pending[unit] = "stability not checked; repair did not run"
@@ -264,14 +266,12 @@ class ScanResult:
         return replace(self.with_stability_failures({**kept, **self.stability_failures}),
                        verification_pending={**pending, **self.verification_pending})
 
-    def confirmed_fault(self, key):
-        """Positive systemd or endpoint evidence. An unreadable unit is not itself a confirmed failure."""
+    def fault_of(self, key, *, include_unread):
+        """Systemd, endpoint or stability evidence, optionally falling back to an unreadable unit's diagnosis."""
         system = self.system_faults.get(key) if key not in self.unread else None
         endpoint = self.endpoint_faults.get(key) if key not in self.starting else None
-        return system or endpoint or self.stability_failures.get(key)
-
-    def assessment_fault(self, key):
-        return self.confirmed_fault(key) or self.system_faults.get(key)
+        return system or endpoint or self.stability_failures.get(key) or (
+            self.system_faults.get(key) if include_unread else None)
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs
@@ -295,7 +295,7 @@ class ScanResult:
         one assessment a settlement, an escalation, a report and a ladder's expiry all make. A key it did not observe
         is never restored."""
         healthy = (self.config_ok if key == CONFIG else self.units.get(key, self.endpoints.get(key, key in self.runs_read)))
-        return (healthy is True and self.assessment_fault(key) is None and not self.failing_dependents(key)
+        return (healthy is True and self.fault_of(key, include_unread=True) is None and not self.failing_dependents(key)
                 and key not in self.verification_pending
                 and (key not in self.repair_units or key in self.verified_units))
 

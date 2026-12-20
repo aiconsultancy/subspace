@@ -397,7 +397,8 @@ class FleetIntegrationTest(unittest.TestCase):
             component["ref"] = pin
             config_path.write_text(json.dumps(self.vm.config))
             if pin in (None, "a" * 40):
-                self.assertEqual(engineer.load_config(config_path).checkout, self.path / "bootstrap")
+                engineer.load_config(config_path)
+                self.assertEqual(engineer_model.reapply_paths(self.vm.config)[2], self.path / "bootstrap")
             else:
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
@@ -538,7 +539,7 @@ class EngineerTest(unittest.TestCase):
                                          IrcSettings(host="irc.example.com", port=6697, tls=True,
                                                      account="example-engineer", password="fixture-password",
                                                      channel="#example-fleet"),
-                                         None, tuple(self.fleet.units), ())
+                                         tuple(self.fleet.units), ())
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
         self.novel = []
         self.job.novel_fault = self.novel.append

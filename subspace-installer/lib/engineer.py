@@ -2,6 +2,7 @@
 """Diagnose and restore the installed fleet without depending on its services."""
 
 import argparse
+from array import array
 from collections import namedtuple
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -10,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
-import select
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -19,7 +20,7 @@ import traceback
 
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
-from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY, INSTALL_LOCK, INSTALLER,
+from engineer_model import (API_CHECK, APP, BUSY, BUSY_REASON, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY, GATEWAY_CHECK, INSTALL_LOCK, INSTALLER,
                             IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PASS_CHECK, PROXY, PROXY_CHECK, REPORT_NEXT_STEP,
                             REPORTED_CHECKS, SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault,
                             LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
@@ -93,81 +94,65 @@ class EngineerConfig:
     fleet_config: str
     interval: int
     irc: IrcSettings
-    checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
 
 
-# Run under INSTALLER_LOCKS, it says it holds them, then keeps them until its input closes (Fleet.lease).
-LEASE = "echo held; exec cat >/dev/null"
-# How long the lease helper may take to say it holds the locks, or to exit once its input closes. A live lease has
-# no deadline: it lasts as long as the verification and commit it covers.
+# Bound the root descriptor broker's handshake and cleanup, not the settlement using the transferred locks.
 LEASE_TIMEOUT = 10
 
 
-def readable(stream, timeout):
-    """Whether stream has something to read, or has closed, within timeout seconds."""
-    return bool(select.select([stream], [], [], timeout)[0])
-
-
-class LeaseLost(Exception):
-    """The installer locks could not be confirmed at settlement's commit boundary."""
-
-
 class Lease:
-    """Both installer locks, held by a root child for a with block, so no installer starts in between. Entered, its
-    lock is as found: FREE once the child holds it, HELD if another installer does, UNKNOWN if the child could not
-    say within LEASE_TIMEOUT. On the way out the child is reaped, stopped if it does not exit, and released says
-    whether it was, so the locks are surely free again."""
+    """Own both locked file descriptions through the commit. The root broker transfers them and can exit."""
 
     def __init__(self, spawn):
-        self.spawn, self.holder, self.lock, self.released = spawn, None, LockState.UNKNOWN, False
+        self.spawn, self.lock, self.released = spawn, LockState.UNKNOWN, False
+        self.descriptors = array("i")
 
     def __enter__(self):
         try:
-            self.holder = self.spawn([*SUDO, *INSTALLER_LOCKS, "/bin/sh", "-c", LEASE], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        except OSError:
-            self.released = True
-            return self
-        try:
-            self.lock = self.found()
+            self.acquire()
         except BaseException:
-            end_lease(self.holder)
+            self.__exit__()
             raise
         return self
 
     def __exit__(self, *_):
-        if self.holder is not None:
-            self.released = end_lease(self.holder)
+        for descriptor in self.descriptors:
+            os.close(descriptor)
+        del self.descriptors[:]
 
-    def found(self):
-        if not readable(self.holder.stdout, LEASE_TIMEOUT):
-            return LockState.UNKNOWN
-        if self.holder.stdout.readline() == "held\n":
-            return LockState.FREE
+    def acquire(self):
+        holder = None
         try:
-            return LockState.HELD if self.holder.wait(timeout=LEASE_TIMEOUT) == BUSY else LockState.UNKNOWN
-        except subprocess.TimeoutExpired:
-            return LockState.UNKNOWN
-
-    def holding(self):
-        """The child acknowledged both locks and its handshake pipe is still open, without waiting."""
-        try:
-            return (self.lock is LockState.FREE and not self.holder.stdin.closed and self.holder.poll() is None
-                    and not readable(self.holder.stdout, 0))
-        except (OSError, ValueError):
-            return False
+            owner, broker = socket.socketpair()
+            with owner, broker:
+                # Only standard descriptors survive sudo. Use stdin as the private descriptor channel.
+                holder = self.spawn([*SUDO, "/usr/bin/python3", "-B", str(APP / "lib/engineer_reapply_unit.py"),
+                                     "--lease"], stdin=broker, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+                broker.close()
+                owner.settimeout(LEASE_TIMEOUT)
+                size = self.descriptors.itemsize
+                message, ancillary, flags, _ = owner.recvmsg(1, socket.CMSG_SPACE(2 * size), socket.MSG_CMSG_CLOEXEC)
+                for level, kind, data in ancillary:
+                    if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                        self.descriptors.frombytes(data[:len(data) // size * size])
+                if message == b"L" and len(self.descriptors) == 2 and not flags & socket.MSG_CTRUNC:
+                    self.lock = LockState.FREE
+                else:
+                    had_descriptors = bool(self.descriptors)
+                    self.__exit__()
+                    if message == b"B" and not had_descriptors and not flags & socket.MSG_CTRUNC:
+                        self.lock = LockState.HELD
+        except OSError:
+            pass
+        finally:
+            self.released = holder is None or end_lease(holder)
 
 
 def end_lease(holder):
-    """Close the lease child's input and reap it, every wait bounded: wait, ask it to stop and wait, kill it and wait.
-    A child that cannot be signalled (root's, through sudo) or still runs is left: its cat ends once its input
-    closes, and with it the locks. Returns whether it was reaped."""
-    try:
-        holder.stdin.close()
-    except OSError:
-        pass
+    """Reap the descriptor broker, with bounded waits. Its exit does not release transferred locks."""
     try:
         for stop in (lambda: None, holder.terminate, holder.kill):
             stop()
@@ -178,8 +163,6 @@ def end_lease(holder):
                 continue
     except (PermissionError, ProcessLookupError):
         pass
-    finally:
-        holder.stdout.close()
     return False
 
 
@@ -260,14 +243,17 @@ class Fleet:
         # The officer check applies wherever officers request through the gateway, and while fleet.json cannot be
         # read, as it may: then a gateway is restored only once it is made and passes.
         required = {OFFICER_CHECK} if installed is None or officer_applies(installed) else set()
-        required.add(PROXY_CHECK)
+        required.update({GATEWAY_CHECK, PROXY_CHECK})
         if installed and installed.api:
-            endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
+            api_ok = probes.http(installed.api + "/health")
+            if api_ok is not None:
+                endpoints[API_CHECK] = api_ok
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
-            gateway_up = health.get(GATEWAY, False) and GATEWAY not in endpoint_faults
+            gateway_up = health.get(GATEWAY, False) and endpoints.get(GATEWAY_CHECK) is True
             if api_ok and officer_applies(installed) and (gateway_up or not installed.enrolment):
                 officer = probes.officer(installed)
-                endpoints[officer.check] = officer.ok
+                if officer.ok is not None:
+                    endpoints[officer.check] = officer.ok
         endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
         for check in REPORTED_CHECKS:
             if endpoints.get(check) is False:
@@ -354,7 +340,7 @@ def uncounted(lock):
 
 def escalation(unit, scan):
     """The escalation of unit, which a reapply did not restore, as scan saw it."""
-    found = scan.assessment_fault(unit)
+    found = scan.fault_of(unit, include_unread=True)
     failing = [f"{check} {'failing' if scan.endpoints.get(check) is False else 'not checked'}"
                for check in scan.failing_dependents(unit)]
     observed = found.observed if found else ", ".join(failing) or "not checked"
@@ -438,9 +424,7 @@ class Engineer:
                 after += f"; {len(pending)} awaiting verification"
         elif fault.key in pending:
             after = pending[fault.key]
-        elif fault.key in scan.starting:
-            after = "starting"
-        elif found := scan.assessment_fault(fault.key):
+        elif found := scan.fault_of(fault.key, include_unread=True):
             after = found.observed
         else:
             after = "responding" if scan.covers(fault.key) else "not checked"
@@ -485,18 +469,24 @@ class Engineer:
     def write_result(self, run, scan, repair=None, recovered=False, status=None):
         """Write the verdict and any unresolved reapply escalations in the caller's transaction."""
         settlement = self.settlement(run, scan, repair, recovered)
-        escalations = []
         if run.fault.action is Action.REAPPLY and settlement.outcome is not Outcome.DEFERRED:
-            escalations = [escalation(unit, scan) for unit, result in settlement.results.items()
-                           if result is Outcome.UNRESOLVED and not self.recorded(unit, Action.ESCALATE)]
+            unrestored = [unit for unit, result in settlement.results.items() if result is Outcome.UNRESOLVED]
+        else:
+            unrestored = []
         self.journal.write_settlement(run.id, settlement, status)
-        for fault in escalations:
-            self.write_observed(fault, scan)
+        escalations = [fault for unit in unrestored if (fault := self.escalate_unrestored(unit, scan)) is not None]
         return settlement.outcome, escalations
 
-    def accept_settlement(self, run, verified, scan, repair=None, status=None, *, lease=None):
+    def escalate_unrestored(self, unit, verified):
+        if not self.recorded(unit, Action.ESCALATE):
+            fault = escalation(unit, verified)
+            self.write_observed(fault, verified)
+            return fault
+        return None
+
+    def accept_settlement(self, run, verified, scan, repair=None, status=None):
         """Accept scan, the pass's, and settle run from its own verification, in one transaction."""
-        with self.accepting(scan, lease) as novel:
+        with self.accepting(scan) as novel:
             outcome, escalations = self.write_result(run, verified, repair, status=status)
             novel.extend(escalations)
         return outcome
@@ -521,7 +511,8 @@ class Engineer:
             alert = Fault(FLEET, f"{count} reapply launches unconfirmed", repair.reason, action)
             report = report_line(run.id, alert, Outcome.DEFERRED, "not started", None, self.config.irc.channel,
                                  "check the reapply launch")
-        verification = {"launch": "unconfirmed", "inARow": count, "repairError": repair.reason}
+        verification = {"launch": "unconfirmed", "inARow": count, "repairError": repair.reason,
+                        "units": dict.fromkeys(run.units, Outcome.DEFERRED.value)}
         self.journal.settle(run.id, Settlement(Outcome.DEFERRED, verification, report, [climb]),
                             status={UNCONFIRMED_COUNT: count})
 
@@ -530,33 +521,26 @@ class Engineer:
         verified = self.fleet.verify(units, sample=sample)
         return verified, verified if scan is None else verified.carrying(scan)
 
-    def reconcile(self, scan, started):
-        """Verify interrupted repairs together without replay, then accept the scan and settle each run."""
-        verified, scan = self.verified(sorted({unit for run in started for unit in run.units}), scan)
+    def settle_outstanding(self, scan, started, awaiting):
+        """Sample interrupted and pending repairs once, then settle all their evidence together without replay."""
+        units = {unit for run in started for unit in run.units} | {unit for _, unit, _ in awaiting}
+        verified, scan = self.verified(sorted(units), scan)
         with self.accepting(scan) as novel:
             for run in started:
                 novel.extend(self.write_result(run, verified, recovered=True)[1])
+            for run_id, unit, action in awaiting:
+                result = participant(verified, unit)
+                if result is Outcome.PENDING:
+                    continue
+                if (self.journal.write_verification(run_id, unit, action, result) and action is Action.REAPPLY
+                        and result is Outcome.UNRESOLVED and (fault := self.escalate_unrestored(unit, verified)) is not None):
+                    novel.append(fault)
         return scan
 
     def accept_scan(self):
         scan = self.fleet.scan()
         with self.accepting(scan):
             pass
-        return scan
-
-    def recheck(self, scan, pending):
-        """Accept new evidence for charged repairs. Only confirmed failed reapplies escalate."""
-        verified, scan = self.verified(sorted({unit for unit, _ in pending}), scan)
-        with self.accepting(scan) as novel:
-            for unit, action in pending:
-                result = participant(verified, unit)
-                if result in {Outcome.PENDING, Outcome.REMOVED}:
-                    continue
-                if (self.journal.write_verification(unit, action, result) and action is Action.REAPPLY
-                        and result is Outcome.UNRESOLVED and not self.recorded(unit, Action.ESCALATE)):
-                    fault = escalation(unit, verified)
-                    self.write_observed(fault, scan)
-                    novel.append(fault)
         return scan
 
     def novel_fault(self, fault):
@@ -580,8 +564,8 @@ class Engineer:
         return fault if previous is None else replace(fault, cause=not_restored(previous), action=action)
 
     @contextmanager
-    def accepting(self, scan, lease=None):
-        """Commit a scan's removals, settlements and timer episodes together, only while any lease still holds."""
+    def accepting(self, scan):
+        """Commit a scan's removals, settlements and timer episodes together."""
         novel = []
         with self.journal.transaction():
             if scan.listed is not None:
@@ -589,8 +573,6 @@ class Engineer:
                                          if action is not Action.WATCH and scan.gone(target)])
             yield novel
             novel[:0] = self.observe_timers(scan)
-            if lease is not None and not lease.holding():
-                raise LeaseLost
         for fault in novel:
             self.novel_fault(fault)
 
@@ -652,10 +634,7 @@ class Engineer:
                 return Settled(None, lease.lock, False)
             scan = (self.fleet.scan() if repair.status is RepairStatus.BUSY else
                     self.fleet.verify(run.units, sample=repair.needs_stability_check))
-            try:
-                self.accept_settlement(run, scan, scan, repair, status={UNCONFIRMED_COUNT: None}, lease=lease)
-            except LeaseLost:
-                return Settled(None, LockState.UNKNOWN, True)
+            self.accept_settlement(run, scan, scan, repair, status={UNCONFIRMED_COUNT: None})
         self.reapplies.release(reapplier.unit(run))
         # A lease child left running may still hold the locks: the pass cannot tell, so it repairs nothing more.
         return Settled(scan, lease.lock if lease.released else LockState.UNKNOWN, True)
@@ -772,14 +751,15 @@ class Engineer:
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)
         self.journal.recover_reports()
-        if started := self.journal.started_runs():
-            # Reapply already committed its scan. Recover from a fresh scan off the lease.
-            scan = self.reconcile(scan, started)
-        if awaiting:
-            scan = self.recheck(scan, awaiting)
+        started = self.journal.started_runs()
+        if started or awaiting:
+            scan = self.settle_outstanding(scan, started, awaiting)
         if scan is None:
             scan = self.accept_scan()
         self.reapplies.sweep()
+        return self.plan_repairs(scan, checked=checked, lock=lock, freed=freed)
+
+    def plan_repairs(self, scan, *, checked, lock, freed):
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit
         # already at that action on its ladder. Re-scan after each action so one repair cannot cause redundant
@@ -839,7 +819,7 @@ def load_config(path):
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
-    state_dir, fleet_config, checkout = reapply_paths(data)
+    state_dir, fleet_config, _ = reapply_paths(data)
     components = data["components"]
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
@@ -854,7 +834,7 @@ def load_config(path):
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    return EngineerConfig(state_dir, fleet_config, interval, irc_settings, checkout, targets(supported),
+    return EngineerConfig(state_dir, fleet_config, interval, irc_settings, targets(supported),
                           skipped)
 
 
