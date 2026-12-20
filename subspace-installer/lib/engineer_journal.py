@@ -19,7 +19,9 @@ record, including every attempt count, backoff and due time.
         journal.write_settlement(run_id, settlement, status=None)
                                                       a run's Settlement: its report, ladder rows (Climb), each Clear
                                                       target's older repair rows dropped, and status values
-        journal.write_update(run_id, settlement)      a rechecked run, its queued report and its ladder writes
+        journal.write_update(run_id, settlement)      a rechecked run, its queued report, and its intended ladder
+                                                      changes (Change) and clears, each where a guarded update finds
+                                                      the row still pending from the run
     journal.queue_report(run_id, message)         queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run ID, message, refusals,
                                                   first refused)
@@ -221,15 +223,17 @@ class Journal:
         self.write_run(run_id, settlement)
         if settlement.report is not None:
             self.db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'", (settlement.report, run_id))
-        # A recheck cannot reinsert an expired row or update one written by another run.
-        changed = set()
-        for climb in settlement.climbs:
+        # A recheck cannot reinsert an expired row or update one written by another run: the guarded update (owner
+        # and pending) applies each intended change, and only a restoration it applied clears older rows.
+        restored = set()
+        for change in settlement.changes:
             row = self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND run=? AND outcome=?",
-                                  (climb.outcome.value, climb.target, climb.action.value, run_id, Outcome.PENDING.value))
-            if row.rowcount and climb.outcome is Outcome.RESTORED:
-                changed.add((climb.target, climb.action))
+                                  (change.outcome.value, change.target, change.action.value, run_id,
+                                   Outcome.PENDING.value))
+            if row.rowcount and change.outcome is Outcome.RESTORED:
+                restored.add((change.target, change.action))
         for target, kept in settlement.clears:
-            if (target, kept) in changed:
+            if (target, kept) in restored:
                 self.write_clear(target, kept, run_id)
 
     def write_run(self, run_id, settlement):

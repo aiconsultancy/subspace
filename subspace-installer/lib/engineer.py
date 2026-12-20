@@ -24,8 +24,8 @@ from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFI
                             SUDO, SWEEP_CHECK, SWEEP_INCOMPLETE, SYSTEMCTL, SYSTEMCTL_VERBS, Action, BootTime, CommandResult,
                             Evidence, Fault, LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult,
                             Settlement, cooldown_row, exponential, ladder_rows, not_restored, observed_settlement,
-                            reapply_paths, recheck_rows, refused_sign_in, runs, sample_stability, verification_record,
-                            verification_scan)
+                            reapply_paths, recheck_changes, refused_sign_in, runs, sample_stability,
+                            verification_record, verification_scan)
 from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job,
                              officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
@@ -267,9 +267,9 @@ class Fleet:
         return scan.after_repair(units, verified | definitions, failures)
 
 
-# What settling the finished reapply left (Engineer.settle_reapply): the scan that verified it, if any, the lock the
-# pass goes on with, whether its lease found both locks free, and the reapplier.Hold that holds the pass instead.
-Settled = namedtuple("Settled", "scan lock freed hold", defaults=(None,))
+# What settling the finished reapply left (Engineer.settle_reapply), unless a reapplier.Hold holds the pass instead:
+# the scan that verified it, if any, the lock the pass goes on with, and whether its lease found both locks free.
+Settled = namedtuple("Settled", "scan lock freed")
 
 
 def uncounted(lock):
@@ -401,7 +401,8 @@ class Engineer:
 
     def settle_unconfirmed(self, run, repair):
         """Settle a reapply launch that left no receipt, so ran nothing: no attempt is used, but the fleet waits a
-        minute, and it is reported once it has happened UNCONFIRMED_LIMIT times in a row."""
+        minute, and it is reported once it has happened UNCONFIRMED_LIMIT times in a row. Staging is swept after it,
+        as after any settled reapply (sweep_due)."""
         count, action = (self.journal.status(UNCONFIRMED_COUNT) or 0) + 1, run.fault.action
         alert = Fault(FLEET, f"{count} reapply launches unconfirmed", repair.reason, action)
         verification = {"launch": "unconfirmed", "inARow": count, "repairError": repair.reason}
@@ -410,6 +411,7 @@ class Engineer:
             self.write_observation(run, alert, "not started", verification, outcome=Outcome.DEFERRED, climbs=[cooldown],
                                    status={UNCONFIRMED_COUNT: count}, report=count == UNCONFIRMED_LIMIT,
                                    next_step="check the reapply launch")
+        self.sweep_due = True
 
     def verified(self, units, *, sample=True):
         """A new verification of units: the verify scan, whose pending evidence is its own run's alone. The pass goes
@@ -448,7 +450,7 @@ class Engineer:
         pending reason changes. The outcome and what was seen after come from every participant's
         result again (aggregate); the verification keeps its first checks and records the evidence that resolved each
         participant; a still-queued report is replaced. Only pending ladder rows still owned by this run take the
-        new outcome."""
+        new outcome: the journal's guarded update decides that (write_update), from the intended changes."""
         waiting = dict(verification["verificationPending"])
         now = self.journal.now()
         clock = verification.get("verificationClock", {})
@@ -466,7 +468,7 @@ class Engineer:
         resolved = {unit: results[unit] for unit in waiting if unit not in pending}
         if not resolved and pending == waiting:
             return None
-        action, checks = run.fault.action, scan.checks()
+        checks = scan.checks()
         updated = {**verification, "after": after, "units": {unit: result.value for unit, result in results.items()},
                    "unitReasons": reasons}
         if pending:
@@ -474,16 +476,14 @@ class Engineer:
         else:
             for key in ("verificationPending", "verifyingSince", "verificationClock"):
                 updated.pop(key, None)
-        climbs, clears = (), ()
+        changes, clears = (), ()
         if resolved:
             resolved_evidence = {unit: {"outcome": result.value, "at": now, "check": checks.get(unit)}
                                  for unit, result in resolved.items()}
             updated["resolved"] = {**verification.get("resolved", {}), **resolved_evidence}
-            owners = {*resolved, FLEET} if run.fleet_wide else resolved
-            rows = {target: self.journal.ladder(target, action) for target in owners}
-            climbs, clears = recheck_rows(run, resolved, outcome, rows)
+            changes, clears = recheck_changes(run, resolved, outcome)
         report = self.report(run, outcome, after, scan, verification.get("repairError"), results)
-        return Settlement(outcome, updated, report, climbs, clears, results, deadline), resolved
+        return Settlement(outcome, updated, report, (), clears, results, deadline, changes), resolved
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -578,28 +578,22 @@ class Engineer:
         units = sorted(fault.key for fault in faults)
         return Fault(FLEET, f"{len(units)} units", "; ".join(sorted({fault.cause for fault in faults})), action), units
 
-    def settle_reapply(self, run, repair, checked):
-        """The Settled step: the pass goes on (lock FREE) with the scan that verified the run,
-        if any. A launch that ran nothing is settled at once (settle_unconfirmed), with the lock as checked and no
-        lease. Otherwise its verification and the journal commit are under one lease on both installer locks, so no
-        installer can change the VM in between, and the lock is the lease's fresh one, never the reapply's own before
-        it ended; nothing is settled if the lease is not taken, and the unit is unloaded only after it ends. A lease
-        that never arrives, though no installer was seen holding a lock, holds the pass as a running reapply does
-        (reapplier.Hold, with the lease's reason), never as another installer's contention."""
-        if repair.status is RepairStatus.UNCONFIRMED:
-            self.settle_unconfirmed(run, repair)
-            self.sweep_due = True
-            return Settled(None, checked, False)
+    def settle_reapply(self, run):
+        """Settle run, which the poll chose to try, as a Settled step (the pass goes on, lock FREE, with the scan that
+        verified it, if any), or a reapplier.Hold. Only the resolution under one lease on both installer locks
+        commits, so no installer can change the VM in between: the unit and receipt as they are then, a receipt or
+        unit that appeared since the poll included, and the lock is the lease's fresh one, never the reapply's own
+        before it ended. Nothing is settled if the lease is not taken, and the unit is unloaded only after it ends. A
+        lease that never arrives, though no installer was seen holding a lock, holds the pass as a running reapply
+        does (with the lease's reason), never as another installer's contention."""
         with self.fleet.lease() as lease:
             if lease.lock is LockState.UNKNOWN:
-                return Settled(None, lease.lock, False, reapplier.Hold(run, lease.why or reapplier.LEASE_UNAVAILABLE))
+                return self.reapplies.held(run, lease.why or reapplier.LEASE_UNAVAILABLE)
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
-            # The first poll only chose to try: what commits is the unit and receipt as they are under the lease, so
-            # a receipt completed in between settles as completed.
             match self.reapplies.resolve(run):
                 case reapplier.Hold() as hold:
-                    return Settled(None, lease.lock, True, hold)
+                    return hold._replace(freed=True)
                 case reapplier.Settle(_, repair) if repair.status is RepairStatus.UNCONFIRMED:
                     self.settle_unconfirmed(run, repair)
                     scan = None
@@ -625,8 +619,10 @@ class Engineer:
 
     def wait_for_reapply(self, held, checked):
         self.hold(held)
-        # A held lock may be the Engineer's own reapply's, never counted as another installer's.
-        return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason)
+        # A held lock may be the Engineer's own reapply's, never counted as another installer's; a lease that found
+        # both locks free still ends a held episode (freed).
+        return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason,
+                          freed=held.freed)
 
     def sweep_reapplies(self):
         """The one owner of reapply cleanup, on a free pass once it is due (sweep_due), at most once a pass. Only a
@@ -732,16 +728,17 @@ class Engineer:
             return self.observe_only(Fault(INSTALLER_CHECK, "check failed", "could not check the installer locks"), checked,
                                      checked)
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
+        # The poll only decides whether to try settlement; settle_reapply resolves the run again under its lease.
         match self.reapplies.poll():
+            case reapplier.Settle(run, _):
+                step = self.settle_reapply(run)
             case reapplier.Hold() as held:
-                return self.wait_for_reapply(held, checked)
-            case reapplier.Settle(run, repair):
-                step = self.settle_reapply(run, repair, checked)
-                if step.hold is not None:
-                    return self.wait_for_reapply(step.hold, checked)
+                step = held
             case None:
                 step = Settled(None, checked, False)
-        scan, lock, freed, _ = step
+        if isinstance(step, reapplier.Hold):
+            return self.wait_for_reapply(step, checked)
+        scan, lock, freed = step
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)
         self.journal.recover_reports()
