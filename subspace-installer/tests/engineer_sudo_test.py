@@ -49,23 +49,18 @@ class SudoTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.rule = self.drop_ins / "ss-fleet-engineer"
 
-    def write(self, path, content, mode=0o600, group="root", **options):
-        with patch.object(runtime.os, "fchown", lambda *_args: None), \
-                patch.object(runtime.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid())):
-            runtime.write(path, content, mode, group, **options)
-
     @unittest.skipUnless(HAS_VISUDO, "needs visudo")
     def test_the_rule_is_checked_by_visudo_installed_alone_and_revoked(self):
         (self.drop_ins / "README").write_text("# The operator's own file.\n")
         engineer_install.check_sudo()
-        engineer_install.grant_sudo(self.write)
+        engineer_install.grant_sudo()
         self.assertEqual(sorted(os.listdir(self.drop_ins)), ["README", "ss-fleet-engineer"])
         self.assertEqual(self.rule.read_text(), RULE)
         self.assertEqual(stat.S_IMODE(self.rule.stat().st_mode), 0o440)
         engineer_install.revoke_sudo()
         self.assertEqual(os.listdir(self.drop_ins), ["README"])
         with patch.object(engineer_install, "VISUDO", "/bin/false"), self.assertRaisesRegex(Invalid, "visudo refused"):
-            engineer_install.grant_sudo(self.write)
+            engineer_install.grant_sudo()
         self.assertEqual(os.listdir(self.drop_ins), ["README"])
 
     @unittest.skipUnless(HAS_VISUDO, "needs visudo")
@@ -78,7 +73,7 @@ class SudoTests(unittest.TestCase):
             engineer_install.check_sudo()
         parsed.assert_called_once_with(policy)
         self.assertEqual(list(self.drop_ins.iterdir()), [])
-        engineer_install.grant_sudo(self.write)
+        engineer_install.grant_sudo()
         self.assertIn("is the installer's rule", engineer_install.inspect_sudo(policy, self.drop_ins))
         site.write_text("# no drop-ins\n")
         with self.assertRaisesRegex(Invalid, "needs .* to include"):
@@ -141,7 +136,7 @@ class SudoTests(unittest.TestCase):
 
     def test_a_directory_in_place_of_the_rule_is_refused(self):
         self.rule.mkdir()
-        for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write),
+        for step in (engineer_install.check_sudo, engineer_install.grant_sudo,
                      engineer_install.revoke_sudo):
             with self.assertRaisesRegex(Invalid, "is a directory, not the Chief Engineer's rule"):
                 step()
@@ -224,7 +219,7 @@ class SudoTests(unittest.TestCase):
              patch.object(engineer_install, "check_sudoers", side_effect=lambda **_: order.append("sudoers")), \
              patch.object(runtime, "require_bootstrap", side_effect=lambda *_, **__: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
-             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
+             patch.object(engineer_install, "grant_sudo", side_effect=lambda: order.append("grant")), \
              patch.object(engineer_install, "verify_sudo", side_effect=lambda: order.append("verify")):
             runtime.render(enabled(), {})
         self.assertEqual(order, ["identity", "sudoers", "render", "identity", "bootstrap", "grant", "verify"])
@@ -268,7 +263,7 @@ class SudoTests(unittest.TestCase):
             with self.subTest(root=root, mode=oct(mode)), patch.object(engineer_install.installer_io, "ROOT_UID", root):
                 self.drop_ins.chmod(mode)
                 self.rule.write_text(RULE)
-                for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write)):
+                for step in (engineer_install.check_sudo, engineer_install.grant_sudo):
                     with self.assertRaisesRegex(Invalid, "root-owned and not group- or world-writable"):
                         step()
                 with self.assertRaisesRegex(Invalid, "root-owned and not group- or world-writable"):
@@ -285,7 +280,7 @@ class SudoTests(unittest.TestCase):
                 self.rule.write_bytes(raw)
                 self.rule.chmod(0o440)
                 with patch.object(engineer_install, "run", return_value=SimpleNamespace(returncode=0)) as check:
-                    engineer_install.grant_sudo(self.write)
+                    engineer_install.grant_sudo()
                 self.assertEqual(self.rule.read_bytes(), RULE.encode())
                 self.assertEqual(check.call_count, int(raw != RULE.encode()))
                 if check.called:

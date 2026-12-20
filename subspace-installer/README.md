@@ -3139,7 +3139,9 @@ The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** The installer installs `sudo` if missing. Plan and prepare
-refuse an account that is not this fleet's and check an existing `/etc/sudoers`,
+refuse an account that is not this fleet's or whose primary group is not
+`ss-fleet-engineer`. The installer rechecks the group before publishing the settings.
+Plan and prepare also check an existing `/etc/sudoers`,
 and that `/opt/subspace/bootstrap`, which a reapply runs, is root's alone, has
 an executable `install.sh` and matches the payload being installed file for
 file. A real run that cannot verify the account removes the rule before it
@@ -3159,7 +3161,8 @@ to sudo groups. Installing `sudo` activates the distribution's stock
 rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is off
 or its service is absent, and separately checks that the Engineer can run one
 command through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the Engineer its
-components' sources, its units and its IRC sign-in.
+components' sources, its units and its IRC sign-in. On a host running systemd, turning the Engineer off or
+uninstalling with `--no-systemd` keeps these settings until a run without `--no-systemd` retires the units.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. The installer starts its units right
 after verifying sudo, or stops, disables and removes them when the Engineer is

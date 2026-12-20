@@ -1192,7 +1192,8 @@ engineer.main(sys.argv[1:], state=state)
                 program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
                                       f"no_systemd={no_systemd}", "systemctl() { return 1; }",
                                       f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke, units,
-                                      retire.replace("/etc/systemd/system", str(root / "systemd")),
+                                      retire.replace("/etc/systemd/system", str(root / "systemd"))
+                                      .replace("/run/systemd/system", str(root / "absent-manager")),
                                       function.replace("/usr/local/bin", str(root / "bin")),
                                       "uninstall"])
                 result = subprocess.run(["bash", "-euc", program], capture_output=True,

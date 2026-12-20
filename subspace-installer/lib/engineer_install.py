@@ -7,7 +7,7 @@ import grp
 import pwd
 import stat
 import sys
-import tempfile
+from uuid import uuid4
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require
@@ -75,34 +75,25 @@ def check_sudoers(*, prove=False):
         return True
     if prove:
         # visudo does not report an empty includedir. Never use an access rule as its probe. The comment is written
-        # under a dotted name, which sudo ignores, with its final owner and mode, then renamed to an included name,
-        # so sudo never sees it partly written; whatever happens, neither name is left.
-        names = []
+        # under a dotted name ignored by sudo, then published under the random included name with its final mode.
+        probe = SUDOERS_D / (INCLUSION_PROBE + uuid4().hex)
         try:
-            with tempfile.NamedTemporaryFile(prefix="." + INCLUSION_PROBE, dir=SUDOERS_D, delete=False) as marker:
-                staged = Path(marker.name)
-                names += [staged, staged.with_name(staged.name.removeprefix("."))]
-                marker.write(b"# Check inclusion of the Chief Engineer's drop-in directory.\n")
-                marker.flush()
-                os.fchown(marker.fileno(), installer_io.ROOT_UID, installer_io.ROOT_GID)
-                os.fchmod(marker.fileno(), 0o440)
-                os.fsync(marker.fileno())
-            installer_io.publish(*names)
-            require_included(SUDOERS, names[1])
+            installer_io.install_text(probe, "# Check inclusion of the Chief Engineer's drop-in directory.\n",
+                                      0o440, installer_io.ROOT_UID, installer_io.ROOT_GID, durable=True, check=None)
+            require_included(SUDOERS, probe)
         finally:
-            for name in names:
-                name.unlink(missing_ok=True)
+            probe.unlink(missing_ok=True)
         return True
     parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
     return False
 
 
 def check_identity(state):
-    """Return False for an absent account; refuse a foreign account or an unreadable registration."""
+    """Return the registered passwd entry, or None if absent. Refuse a foreign account or unreadable registration."""
     try:
         current = pwd.getpwnam(USER)
     except KeyError:
-        return False
+        return None
     try:
         uid = read_protected_record(state / "identity" / USER, uid=installer_io.ROOT_UID)
     except FileNotFoundError:
@@ -113,7 +104,7 @@ def check_identity(state):
         raise Invalid(f"Linux user {USER} has an unprotected registration. Resolve it before installing.") from None
     require(registration_matches(uid, state / "engineer", current),
             ACCOUNT_COLLISION.format(user=USER))
-    return True
+    return current
 
 
 GROUP_COLLISION = (f"Linux group {USER} exists without its user. The installer does not adopt it: remove the group or "
@@ -121,15 +112,18 @@ GROUP_COLLISION = (f"Linux group {USER} exists without its user. The installer d
 
 
 def check_account(state):
-    """check_identity, and for an absent user, refuse a same-named group, which useradd --user-group could not make
-    and the installer never adopts."""
-    if check_identity(state):
-        return True
+    """Return the registered user's verified primary GID, or None if neither user nor group exists."""
+    current = check_identity(state)
     try:
-        grp.getgrnam(USER)
+        group = grp.getgrnam(USER)
     except KeyError:
-        return False
-    raise Invalid(GROUP_COLLISION)
+        group = None
+    if current is None:
+        require(group is None, GROUP_COLLISION)
+        return None
+    require(group is not None and group.gr_gid == current.pw_gid,
+            f"Linux group {USER} must be the primary group of its registered user. Resolve the group mismatch.")
+    return current.pw_gid
 
 
 def preflight():
@@ -179,14 +173,14 @@ def keep_sudo():
             revoke_sudo()
 
 
-def guard_existing(state, *, check_account=False):
+def guard_existing(state, *, require_identity=False):
     """With the installer lock held, keep only a verified grant, even for a disabled candidate."""
     path = rule()
-    if not check_account and not os.path.lexists(path):
+    if not require_identity and not os.path.lexists(path):
         return False
     ours = False
     try:
-        ours = check_identity(state)
+        ours = bool(check_identity(state))
         if ours:
             keep_sudo()
         return ours
@@ -195,17 +189,15 @@ def guard_existing(state, *, check_account=False):
             revoke_sudo()
 
 
-def grant_sudo(write):
-    """Install the rule through runtime.py's write(), checked by visudo under its dotted temporary name, which
-    sudo's includedir skips."""
+def grant_sudo():
+    """Install the rule after visudo checks its dotted temporary file, which sudo's includedir skips."""
     def visudo(path):
         checked = run(VISUDO, "-c", "-q", "-f", str(path), timeout=30)
         require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
 
     check_drop_ins()
-    path = rule()
-    if not installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID):
-        write(path, SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
+    installer_io.install_text(rule(), SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID,
+                              durable=True, check=visudo)
 
 
 def inspect_sudo(sudoers, drop_ins):

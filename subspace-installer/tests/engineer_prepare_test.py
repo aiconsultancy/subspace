@@ -88,7 +88,7 @@ class PrepareTests(unittest.TestCase):
                     patch.object(runtime, "require_bootstrap", side_effect=require_bootstrap), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
-                    patch.object(runtime.engineer_install, "check_identity", return_value=True), \
+                    patch.object(runtime.engineer_install, "check_account", return_value=990), \
                     patch.object(engineer_install, "preflight"), \
                     patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                     patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", bootstrap), \
@@ -236,6 +236,31 @@ class PrepareTests(unittest.TestCase):
                     self.assertEqual(str(raised.exception), engineer_install.GROUP_COLLISION)
             self.assertEqual(list((work / "stage").iterdir()), [])
         self.assertIn("does not adopt it", engineer_install.GROUP_COLLISION)
+
+    def test_plan_and_prepare_refuse_changed_primary_gid_with_the_same_uid_and_home(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            config = example_config()
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            fleet, secrets, stage = (work / name for name in ("fleet.json", "secrets.json", "stage"))
+            fleet.write_text(json.dumps(config))
+            secrets.write_text(json.dumps(officer_secrets()))
+            secrets.chmod(0o600)
+            stage.mkdir()
+            state = work / "state"
+            (state / "identity").mkdir(parents=True)
+            (state / "identity" / engineer_install.USER).write_text("990\n")
+            current = SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"), pw_gid=991)
+            group = SimpleNamespace(gr_gid=990)
+            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", state), \
+                    patch.multiple(runtime.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
+                    patch.object(runtime.pwd, "getpwnam", return_value=current), \
+                    patch.object(runtime.grp, "getgrnam", return_value=group), \
+                    patch.object(engineer_install, "preflight", side_effect=AssertionError("checked after the account")):
+                for verb, extra in (("plan", []), ("prepare", [str(stage)])):
+                    with self.subTest(verb=verb), self.assertRaisesRegex(Invalid, "must be the primary group"):
+                        runtime.main([verb, str(fleet), str(secrets), *extra, "", "false"])
+            self.assertEqual(list(stage.iterdir()), [])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every file")
     def test_a_dry_run_without_root_leaves_what_it_cannot_read_to_the_real_run(self):

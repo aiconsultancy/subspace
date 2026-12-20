@@ -806,7 +806,17 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()))
         self.start(patch.object(runtime.engineer_install, "verify_sudo"))
         self.start(patch.object(runtime.engineer_install, "parsed_policy", side_effect=lambda _: set(map(str, drop_ins.iterdir()))))
+        self.start(patch.object(runtime.engineer_install, "run", return_value=subprocess.CompletedProcess([], 0)))
         self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        publish = runtime.installer_io.publish
+
+        def record_publish(staged, path, *, durable):
+            publish(staged, path, durable=durable)
+            if path.name == runtime.engineer_install.USER:
+                self.events.append(("write", path.name))
+
+        self.start(patch.object(runtime.installer_io, "publish", side_effect=record_publish))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
                  "engineer": engineer_cache(cfg)}
@@ -1653,6 +1663,7 @@ class InstalledFleet(unittest.TestCase):
         rule.write_text(runtime.engineer_install.SUDO_RULE)
         rule.unlink()
         self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
         grant = self.start(patch.object(runtime.engineer_install, "grant_sudo"))
         protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
         protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))

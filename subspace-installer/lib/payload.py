@@ -45,6 +45,11 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
     return present_entries(parse(payload_text(text, base)), optional, base)
 
 
+def source_row(installed_path, *, base=PACKAGE):
+    """The present payload row for installed_path, or None if the plan does not install it."""
+    return next((row for row in payload_entries(base=base) if row[1] == installed_path), None)
+
+
 def present_entries(entries, optional, base):
     missing = [source for source, _, _, maybe in entries if not maybe and not (base / source).is_file()]
     if missing:

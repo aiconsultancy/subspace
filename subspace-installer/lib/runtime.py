@@ -2275,11 +2275,8 @@ def mark_install_pending():
         (STATE / "pending").touch()
 
 
-def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
-    """Atomically install a root-owned file with mode, owned by group (a name or a GID), through a temporary file
-    under a dotted name beside it (which sudo's includedir skips), checked by check(temporary path) if given before it
-    replaces path. With pending, mark the install pending if anything changed; with durable, sync the file and the
-    directory."""
+def write(path, content, mode=0o600, group="root", *, pending=True, durable=False):
+    """Install a root-owned file, marking the install pending before publishing a change unless opted out."""
     uid = installer_io.ROOT_UID
     if group == "root":
         gid = installer_io.ROOT_GID
@@ -2287,28 +2284,8 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
         gid = group
     else:
         gid = grp.getgrnam(group).gr_gid
-    if installer_io.installed_exactly(path, content, mode, uid, gid):
-        return
-    if pending:
-        mark_install_pending()
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False,
-                                     encoding="utf-8") as stream:
-        temp = Path(stream.name)
-        try:
-            os.fchmod(stream.fileno(), mode)
-            os.fchown(stream.fileno(), uid, gid)
-            stream.write(content)
-            if durable:
-                stream.flush()
-                os.fsync(stream.fileno())
-            stream.close()
-            if check:
-                check(temp)
-            os.replace(temp, path)
-            if durable:
-                installer_io.fsync_directory(path.parent)
-        finally:
-            temp.unlink(missing_ok=True)
+    installer_io.install_text(path, content, mode, uid, gid, durable=durable,
+                              check=(lambda _staged: mark_install_pending()) if pending else None)
 
 
 def run(*args, user=None, quiet=False):
@@ -5054,7 +5031,9 @@ def engineer_units(cfg, service_passwords, others):
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
                                          bootstrap=installer_io.BOOTSTRAP_CHECKOUT,
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
-    write(path, json_text(settings), 0o640, user)
+    gid = engineer_install.check_account(STATE)
+    require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
+    write(path, json_text(settings), 0o640, gid)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
@@ -5376,7 +5355,7 @@ def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        engineer_install.guard_existing(STATE, check_account=True)
+        engineer_install.guard_existing(STATE, require_identity=True)
         if install:
             engineer_install.check_sudo()
 
@@ -5384,10 +5363,11 @@ def before_engineer_render(cfg, install):
 def after_engineer_render(cfg, install):
     if not (cfg["engineer"] and install):
         return
-    require(engineer_install.guard_existing(STATE, check_account=True), "The Chief Engineer's account is missing; sudo was not granted.")
+    require(engineer_install.guard_existing(STATE, require_identity=True),
+            "The Chief Engineer's account is missing; sudo was not granted.")
     require_bootstrap(installer_io.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
     # Keep a published grant even if a later step fails, so the Engineer can repair that install.
-    engineer_install.grant_sudo(write)
+    engineer_install.grant_sudo()
     engineer_install.verify_sudo()
 
 
@@ -5708,11 +5688,11 @@ def render_fleet(cfg, extra, prune, *, install):
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
     units.extend(engineer_units(cfg, service_passwords, units))
-    retire_units(units, unit_file, previous_units, replaced)
+    record_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
 
-def retire_units(units, unit_file, previous_units, replaced):
+def record_units(units, unit_file, previous_units, replaced):
     """Record the units kept and retired, for install.sh's retire_unit_files: it stops each retired unit, disables
     and deletes it, then reloads systemd."""
     retired_path = ETC / "retired-units"
@@ -5974,27 +5954,17 @@ def main(args):
         with plan_may_defer(verb):
             saved_config = prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb == "plan" and cfg["engineer"]:
-            try:
+        if cfg["engineer"] and verb in {"plan", "prepare"}:
+            with plan_may_defer(verb):
                 engineer_install.check_account(STATE)
-            except installer_io.Deferred as deferred:
-                print(deferred)
-            try:
-                if not engineer_install.preflight():
+            with plan_may_defer(verb):
+                if not engineer_install.preflight() and verb == "plan":
                     print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
                           "read-only plan cannot.")
-            except installer_io.Deferred as deferred:
-                print(deferred)
-            try:
-                bootstrap_readable(bootstrap)
-            except installer_io.Deferred as deferred:
-                print(deferred)
-            else:
+            with plan_may_defer(verb):
+                if verb == "plan":
+                    bootstrap_readable(bootstrap)
                 require_bootstrap(bootstrap, manifest)
-        if verb == "prepare" and cfg["engineer"]:
-            engineer_install.check_account(STATE)
-            engineer_install.preflight()
-            require_bootstrap(bootstrap, manifest)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

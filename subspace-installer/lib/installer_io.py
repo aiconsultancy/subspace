@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import tempfile
 
 from fleet_validate import Invalid
 
@@ -89,10 +90,34 @@ def fsync_directory(path):
         os.close(descriptor)
 
 
-def publish(staged, path):
-    """Rename a complete staged file to path, in the same directory, durably."""
+def publish(staged, path, *, durable):
+    """Rename a complete staged file to path, in the same directory."""
     os.rename(staged, path)
-    fsync_directory(path.parent)
+    if durable:
+        fsync_directory(path.parent)
+
+
+def install_text(path, content, mode, uid, gid, *, durable, check):
+    """Stage a changed file under a dotted name beside path, then check and publish it atomically."""
+    if installed_exactly(path, content, mode, uid, gid):
+        return
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False,
+                                         encoding="utf-8") as stream:
+            temp = Path(stream.name)
+            os.fchown(stream.fileno(), uid, gid)
+            os.fchmod(stream.fileno(), mode)
+            stream.write(content)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
+        if check is not None:
+            check(temp)
+        publish(temp, path, durable=durable)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def run(*args, timeout=8, capture=False, input=None):

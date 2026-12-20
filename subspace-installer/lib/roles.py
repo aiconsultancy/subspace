@@ -1,5 +1,6 @@
 """Render fleet roles and default OpenCode permissions."""
 
+from functools import cache
 import os
 from pathlib import Path
 import stat
@@ -126,18 +127,23 @@ def add_request_guidance(documents, command):
     documents["claudePrompt"] += guidance
 
 
-def api_skill_path():
-    """Where the Subspace API skill officers get is, or None. An incoming tree, with lib/payload.list beside this file
+@cache
+def api_skill_source():
+    """Choose the Subspace API skill's source once. An incoming tree, with lib/payload.list beside this file
     (a row the payload never installs), counts only the source its payload installs at API_SKILL_INSTALLED, so an
     embedded copy there, which the payload plan removes, is never taken for it; the installed tree reads that path."""
     lib = Path(__file__).resolve().parent
     if (lib / "payload.list").is_file():
-        from payload import payload_entries  # The incoming tree's own reader, which is never installed.
-        source = next((source for source, path, _ in payload_entries(base=lib.parent)
-                       if path == API_SKILL_INSTALLED), None)
-        return None if source is None else lib.parent / source
-    path = lib.parent / API_SKILL_INSTALLED
-    return path if path.is_file() else None
+        from payload import source_row  # The incoming tree's own reader, which is never installed.
+        row = source_row(API_SKILL_INSTALLED, base=lib.parent)
+        return None if row is None else lib.parent / row[0]
+    return lib.parent / API_SKILL_INSTALLED
+
+
+def api_skill_path():
+    """Where the Subspace API skill officers get is, or None when absent."""
+    path = api_skill_source()
+    return path if path is not None and path.is_file() else None
 
 
 def api_skill():

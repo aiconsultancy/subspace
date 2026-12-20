@@ -4384,8 +4384,11 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
-            "off, --no-systemd: only the files go": dict(
+            "off, --no-systemd without a live manager: files and settings go": dict(
                 no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], gone_after=units, marker=True),
+            "off, --no-systemd with a live manager: keep settings": dict(
+                no_systemd=True, manager=True, retired_entry=True, expected=["render", "fleet-check"],
+                gone_after=units, marker=True),
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
@@ -4420,10 +4423,17 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             systemd = scratch / "systemd"
-            runnable = program.replace("{functions}", functions.replace("/etc/systemd/system", str(systemd)))
+            manager = scratch / "manager"
+            runnable = program.replace("{functions}", functions.replace("/etc/systemd/system", str(systemd))
+                                       .replace("/run/systemd/system", str(manager)))
             for name, scenario in scenarios.items():
                 with self.subTest(name):
                     on, gone = scenario.get("on", False), scenario.get("gone", [])
+                    live = scenario.get("manager", False)
+                    if live:
+                        manager.mkdir()
+                    elif manager.is_dir():
+                        manager.rmdir()
                     (scratch / "pending").touch()
                     settings = scratch / "engineer.json"
                     settings.write_text("{}")
@@ -4482,7 +4492,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                     self.assertFalse(link.is_symlink())
                     self.assertEqual(marker.exists(), scenario.get("marker", False), result.stderr)
                     # The settings outlive the units: a turned-off Engineer's go only once retirement succeeds.
-                    self.assertEqual(settings.exists(), on or result.returncode != 75, name)
+                    self.assertEqual(settings.exists(), on or live or result.returncode != 75, name)
+                    self.assertEqual("re-run without --no-systemd to finish retiring them" in result.stderr, live)
 
     def test_an_invalid_retirement_entry_stops_retirement_before_any_action(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

@@ -290,10 +290,12 @@ stop_loaded() {
 # systemd's jobs and units have been read. Record the reload obligation before the first change on disk, and honour
 # any obligation left behind at the end of every call. The whole batch is checked first: one name that is not a fleet
 # unit's, or the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired, stops it before any
-# template pattern is derived, systemd is asked anything or a file changes.
+# template pattern is derived, systemd is asked anything or a file changes. retirement_complete is false when
+# --no-systemd leaves the live unit state untouched on a running systemd host.
 retire_unit_files() {
     local unit
     local -a patterns=() present=() links=() files=()
+    retirement_complete=false
     for unit; do
         [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
             die 'Invalid installed unit name; no unit was retired.'
@@ -321,33 +323,44 @@ retire_unit_files() {
         rm -f -- "${links[@]}" "${files[@]}" || return
     fi
     # This call's obligation, or one an earlier run left when it stopped short.
-    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
+    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files || return; fi
+    if "$no_systemd" && [[ -d /run/systemd/system ]]; then
+        if (( $# )); then
+            printf 'subspace-fleet: units may still be running; re-run without --no-systemd to finish retiring them.\n' >&2
+        fi
+    else
+        retirement_complete=true
+    fi
 }
 
 # The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
 engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.service subspace-fleet-engineer-daily.timer)
 
 uninstall() {
-    local unit list
+    local list sorted
     local -a units=() listed=("${engineer_units[@]}")
-    local -a ingress_cleanup=(remove)
+    local -a ingress_cleanup=(remove) remove_files=(/usr/local/bin/subspace-fleetctl)
     revoke_engineer_sudo
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
     for list in "$etc/units" "$etc/retired-units"; do
         if [[ -f $list ]]; then
-            while IFS= read -r unit; do listed+=("$unit"); done < "$list"
+            mapfile -t -O "${#listed[@]}" listed < "$list" || die "Could not read the installed unit list $list."
         fi
     done
-    mapfile -t units < <(printf '%s\n' "${listed[@]}" | sort -u)
+    sorted=$(printf '%s\n' "${listed[@]}" | LC_ALL=C sort -u)
+    mapfile -t units <<< "$sorted"
     retire_unit_files "${units[@]}"
-    rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
+    if "$retirement_complete"; then
+        rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
+        remove_files+=("$etc/units" "$etc/retired-units")
+    fi  # Keep the inventories while they are still needed to retire loaded units on the next run.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
         /usr/sbin/nft delete table inet subspace_fleet
     fi
     rm -rf -- "$app"
-    rm -f -- /usr/local/bin/subspace-fleetctl "$etc/units" "$etc/retired-units" "$state/pending"
+    rm -f -- "${remove_files[@]}" "$state/pending"
     printf 'Fleet programs removed. Configuration and data remain under %s and %s.\n' "$etc" "$state"
 }
 
@@ -541,7 +554,7 @@ start_engineer() {
     if [[ ! -e $scratch/engineer-enabled ]]; then
         # Turned off: every Engineer unit retires, then the settings they read go.
         retire_unit_files "${engineer_units[@]}"
-        rm -f -- "$etc/engineer.json"
+        if "$retirement_complete"; then rm -f -- "$etc/engineer.json"; fi
         return
     fi
     retire_unit_files  # Only a reload an earlier run left pending.
