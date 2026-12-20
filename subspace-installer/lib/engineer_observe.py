@@ -315,11 +315,13 @@ class Docker:
         if media in IMAGE_INDEX_TYPES:
             return None  # The index's default Config does not prove which platform ran.
         if platform is None:
-            # Classic Moby exposes layer metadata in GraphDriver.Data. Containerd never fills it in, even on
-            # older APIs that return the snapshotter's name in GraphDriver. Default Config alone proves nothing.
-            driver = found.get("GraphDriver")
-            layers = driver.get("Data") if isinstance(driver, dict) else None
-            single = media in IMAGE_MANIFEST_TYPES or (isinstance(layers, dict) and bool(layers))
+            if "Descriptor" in found:
+                single = media in IMAGE_MANIFEST_TYPES and descriptor.get("digest") == image
+            else:
+                # Only classic Moby fills in GraphDriver.Data; it cannot override a contradictory descriptor.
+                driver = found.get("GraphDriver")
+                layers = driver.get("Data") if isinstance(driver, dict) else None
+                single = isinstance(layers, dict) and bool(layers)
             # A manifest list without its index descriptor still does not identify a running platform.
             if not single or found.get("Manifests") or found.get("Id") != image:
                 return None

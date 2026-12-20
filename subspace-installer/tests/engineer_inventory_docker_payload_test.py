@@ -190,6 +190,10 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
         for case, running, answers, expected in (
                 ("classic", container, {direct(stale): classic}, revision),
                 ("explicit image manifest", {**container, "Image": image}, {direct(image): selected}, revision),
+                ("direct Id conflicts with descriptor", container, {direct(stale): {
+                    **classic, "Descriptor": manifest, "Config": wrong}}, None),
+                ("direct Id with untyped descriptor", container, {direct(stale): {
+                    **classic, "Descriptor": {"digest": stale}}}, None),
                 ("containerd", containerd, {platform_call: selected}, revision),
                 ("descriptor without Id", containerd, {platform_call: {key: value for key, value in selected.items()
                                                                        if key != "Id"}}, revision),
