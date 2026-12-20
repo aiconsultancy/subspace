@@ -33,6 +33,7 @@ def unit_state(unit, run):
 
 
 def transient(root, unit, argv, *properties):
+    stderr = () if any(prop.startswith("StandardError=") for prop in properties) else ("--property=StandardError=journal",)
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
-                "--property=LogNamespace=subspace-fleet", "--property=StandardError=journal",
+                "--property=LogNamespace=subspace-fleet", *stderr,
                 *(f"--property={prop}" for prop in properties), *argv, timeout=None)

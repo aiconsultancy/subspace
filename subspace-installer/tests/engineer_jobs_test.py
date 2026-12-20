@@ -109,6 +109,57 @@ class JobsTest(unittest.TestCase):
     def rows(self, sql):
         return self.db.execute(sql).fetchall()
 
+    def queue_integration(self, key="fixture:integrate"):
+        with self.db:
+            self.db.execute("INSERT INTO model_jobs (kind, key) VALUES (?, ?)", (JobKind.INTEGRATE.value, key))
+        return self.journal.due_job(integration=True)
+
+    def test_integration_has_its_own_claim_and_does_not_block_repairs(self):
+        integration = self.journal.claim(self.queue_integration())
+        self.assertIsNotNone(integration)
+        self.assertEqual(self.journal.running_jobs(), [])
+        self.assertEqual(self.journal.running_jobs(integration=True), [integration])
+        self.assertIsNone(self.journal.claim(self.queue_integration("other")))
+        self.assertFalse(jobs.conflicts(self.journal, self.fleet))
+        self.fleet.action = Action.RESTART
+        self.engineer.check()
+        self.assertEqual(len(self.fleet.repairs), 1)
+
+    def test_installer_and_repair_claim_do_not_block_integration(self):
+        self.enqueue()
+        repair = self.journal.claim(self.journal.due_job())
+        self.assertIsNotNone(repair)
+        self.fleet.lock = LockState.HELD
+        calls = []
+
+        def systemd(*args, **kwargs):
+            self.assertIn("-integration-", args[-1])
+            return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\n")
+
+        def launch(state, job_id, argv, root, *, run):
+            calls.append(job_id)
+            private = attempt_path(state, job_id)
+            private.mkdir(parents=True)
+            write_receipt(private, ModelResult(ModelStatus.CHECK_REQUIRED))
+
+        queued = self.queue_integration()
+        worker = jobs.IntegrationWorker(self.journal, self.path, self.fleet.root, lambda _: ("/bin/true",),
+                                        run=systemd, invoke=launch)
+        worker.step()
+        worker.step()
+        self.assertEqual(calls, [queued.id])
+        self.assertEqual(self.journal.running_jobs(), [repair])
+        self.assertFalse(self.journal.running_jobs(integration=True))
+        self.assertEqual(self.rows("SELECT state, cause FROM model_jobs WHERE kind='integrate'"),
+                         [("done", "check_required")])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM runs WHERE action='model'"), [(0,)])
+
+    def test_integration_claim_ignores_a_started_repair_run(self):
+        fault = Fault(GATEWAY, "stopped", "fixture failure", Action.RESTART)
+        self.journal.begin(fault, [GATEWAY])
+        self.assertTrue(self.journal.repair_in_progress())
+        self.assertIsNotNone(self.journal.claim(self.queue_integration()))
+
     def enqueue(self):
         self.engineer.check()
 
