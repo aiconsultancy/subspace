@@ -187,13 +187,28 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertEqual(self.last_pass()["faults"], [])
 
     def test_a_parser_bug_on_valid_input_reaches_check_with_a_traceback(self):
-        with patch.object(engineer, "fleet_input", side_effect=ValueError("fixture parser bug")), \
+        with patch.object(engineer, "fleet_input", side_effect=TypeError("fixture parser bug")), \
                 redirect_stderr(StringIO()) as errors:
             self.job.check()
         self.assertIn("Traceback", errors.getvalue())
-        self.assertIn("ValueError: fixture parser bug", errors.getvalue())
+        self.assertIn("TypeError: fixture parser bug", errors.getvalue())
         self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer_model.PASS_CHECK, "observed")])
         self.assertNotIn("fixture parser bug", self.inbox.messages[0])
+
+    def test_json_decoder_limits_report_config_and_still_let_a_timer_start(self):
+        self.vm.files[str(engineer.ETC / "units")] = TIMER + "\n"
+        path = self.vm.config["fleetConfig"]
+        for count, document in enumerate((b'{"oversized":' + b"1" * 5000 + b"}",
+                                          b'{"nested":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}"), 1):
+            with self.subTest(count=count):
+                self.now += 100
+                self.vm.files[path] = document
+                self.vm.unit_properties[TIMER] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
+                self.job.check()
+                self.assertIn(engineer.CONFIG, self.last_pass()["faults"])
+                self.assertNotIn(engineer_model.PASS_CHECK, self.last_pass()["faults"])
+                self.assertEqual(self.rows("SELECT COUNT(*) FROM runs WHERE target=? AND outcome='restored'", (TIMER,)),
+                                 [(count,)])
 
     def test_receipt_io_errors_leave_the_run_pending_until_the_receipt_can_be_read(self):
         self.vm.gateway_up, self.vm.gateway_setting_broken = True, False

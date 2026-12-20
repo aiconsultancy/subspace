@@ -744,9 +744,10 @@ class ReapplyLaunchTest(unittest.TestCase):
                 self.vm.gateway_properties = "LoadState=loaded\nActiveState=failed\nNRestarts=1\n"
 
         self.job.fleet.sleep = sleep
+        self.vm.commands.clear()
         self.job.check()
         self.assertEqual(self.sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS])
-        batch = (engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES, "--", GATEWAY, engineer.PROXY)
+        batch = (engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES, "--", GATEWAY, engineer.PROXY)
         self.assertEqual(self.vm.commands.count(batch), 2, "one batch before and one after the settle interval")
         (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE action='reapply'")
         verification = json.loads(verification)
@@ -939,7 +940,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
         after = self.vm.commands[settled[-1]:]
-        self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES, "--", GATEWAY,
+        self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES, "--", GATEWAY,
                                   engineer.PROXY)], "one command, so one timeout, for every unit")
         self.assertEqual({unit: scan.stability_failures[unit].observed for unit in (GATEWAY, engineer.PROXY)},
                          dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
@@ -959,7 +960,7 @@ class ReapplyLaunchTest(unittest.TestCase):
                 self.assertTrue(scan.restored(GATEWAY), "a valid sample counts, whatever systemctl's exit status")
                 calls = [call for call in self.vm.commands if "show" in call]
                 self.assertEqual(len(calls), 2)
-                self.assertEqual(calls[0], (engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES,
+                self.assertEqual(calls[0], (engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES,
                                              "--", GATEWAY, engineer.PROXY))
         # Blocks are taken by the unit each names, never by their order.
         shown = engineer.Fleet(self.job.fleet.config, run=lambda *args, **kwargs: subprocess.CompletedProcess(

@@ -7,8 +7,8 @@ record, including every attempt count, backoff and due time.
     journal.blocked(target, action=None)          target's repairs are backing off (from action alone, if given)
     journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
-    journal.recover()                             the runs a crash left started, as Runs; unconfirmed sends become
-                                                  uncertain
+    journal.started_runs()                        the runs a crash left started, as Runs
+    journal.recover_reports()                     unconfirmed sends become uncertain, never resent
     journal.settle(run_id, settlement, status=None)
                                                   end a run in one transaction (write_settlement)
     with journal.transaction():                   one transaction for the writes in it:
@@ -143,12 +143,14 @@ class Journal:
                               (Outcome.STARTED.value, action.value, FLEET)).fetchone()
         return None if row is None else self.run_of(row)
 
-    def recover(self):
-        with self.db:
-            self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
+    def started_runs(self):
         return [self.run_of(row) for row in self.db.execute(
             "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=?",
             (Outcome.STARTED.value,))]
+
+    def recover_reports(self):
+        with self.db:
+            self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
 
     @contextmanager
     def transaction(self):
@@ -170,9 +172,8 @@ class Journal:
                             after=max(retry.after, excluded.after), outcome=excluded.outcome""",
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
         for target, kept in settlement.clears:
-            value = None if kept is None else kept.value
-            self.db.execute("DELETE FROM retry WHERE target=? AND action<>? AND (? IS NULL OR action<>?)",
-                            (target, Action.WATCH.value, value, value))
+            self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
+                            (target, Action.WATCH.value, kept.value))
         for key, value in (status or {}).items():
             self.put_status(key, value)
 

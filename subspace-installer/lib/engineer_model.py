@@ -103,7 +103,7 @@ class Run(namedtuple("Run", "id started fault units")):
 
 
 # What settling a run writes besides the run itself: a ladder row (Journal.settle's climbs), and a target whose
-# repair rows are dropped, keeping the action that restored it, or none if it was removed (its clears).
+# repair rows are dropped, keeping the action that restored it (its clears).
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each

@@ -28,17 +28,11 @@ INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
 
-class InvalidInput(ValueError):
-    """An installed health input could not be read or decoded; its contents are not reported."""
-
-
-def decode_input(parse, result, label):
-    if result.returncode == 0:
-        try:
-            return parse(result.stdout.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError, Invalid):
-            pass
-    raise InvalidInput(label) from None
+def input_text(contents):
+    try:
+        return contents.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Invalid("Installed health input is not UTF-8.") from None
 
 
 def number(value):
@@ -145,6 +139,14 @@ def health_input(value):
     return mapping(value, "health input")
 
 
+def json_object(text):
+    """Decode an installed JSON object without reporting its private contents."""
+    try:
+        return health_input(json.loads(text))
+    except (ValueError, RecursionError):
+        raise Invalid("Invalid installed health input.") from None
+
+
 def live_units(text):
     """Validate the entire inventory before selecting units the Engineer supports."""
     rows = text.removesuffix("\n").split("\n") if text not in ("", "\n") else []
@@ -165,7 +167,7 @@ class FleetInput:
 
 
 def fleet_input(text):
-    data = health_input(json.loads(text))
+    data = json_object(text)
     api = {} if data.get("api") is None else health_input(data["api"])
     rear = health_input(data.get("rearAdmiral"))
     officer = fleet_member_id(rear.get("id"), "rearAdmiral.id")
@@ -180,7 +182,7 @@ def fleet_input(text):
 
 
 def gateway_socket(text):
-    data = health_input(json.loads(text))
+    data = json_object(text)
     require(data.get("dashboard") is True and isinstance(data.get("dataDirectory"), str))
     directory = Path(data["dataDirectory"])
     require(directory.is_absolute() and "\0" not in str(directory))
@@ -188,7 +190,7 @@ def gateway_socket(text):
 
 
 def proxy_credential(text):
-    data = health_input(json.loads(text))
+    data = json_object(text)
     keys = health_input(data.get("access")).get("api-keys")
     require(isinstance(keys, list) and keys and isinstance(keys[0], str) and re.fullmatch(r"[!-~]+", keys[0]))
     return keys[0]
@@ -212,10 +214,12 @@ class Probes:
         if result.returncode and missing is not None and self.root("/usr/bin/test", "-e", path).returncode == 1:
             return missing
         try:
-            return decode_input(parse, result, label)
-        except InvalidInput:
-            self.invalid.add(label)
-            return None
+            if result.returncode == 0:
+                return parse(input_text(result.stdout))
+        except Invalid:
+            pass
+        self.invalid.add(label)
+        return None
 
     def http(self, url, *, unix=None, header=None, privileged=False):
         args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",

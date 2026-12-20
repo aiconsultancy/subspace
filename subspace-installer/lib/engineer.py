@@ -24,7 +24,7 @@ from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, ETC, FLEET, GA
                             REPORTED_CHECKS, SELF,
                             SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault, LockState, Outcome,
                             PassResult, Repair, RepairStatus, ScanResult, Settlement, runs)
-from engineer_probes import (INVALID_LOAD, SKIP, Probes, classify, completed_run, fleet_input, irc_reachable,
+from engineer_probes import (SKIP, Probes, classify, completed_run, fleet_input, irc_reachable,
                              is_timer_job, live_units, number, officer_applies, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import alert_line, fleet_line, report_line, restored_count
@@ -59,6 +59,7 @@ REFUSAL_WINDOW = 24 * 3600
 HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
+COMMAND_TIMEOUT = 125  # Command could not finish (or could not start).
 
 
 def command(*args, timeout=8, capture=False, input=None, text=True):
@@ -72,9 +73,9 @@ def command(*args, timeout=8, capture=False, input=None, text=True):
         output = error.stdout or ("" if text else b"")
         if text and isinstance(output, bytes):  # TimeoutExpired can carry bytes even in text mode.
             output = output.decode("utf-8", errors="replace")
-        return subprocess.CompletedProcess(args, 125, output)
+        return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, output)
     except OSError:
-        return subprocess.CompletedProcess(args, 125, "" if text else b"")
+        return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "" if text else b"")
 
 
 def flags(output):
@@ -211,18 +212,18 @@ class Fleet:
     def read(path):
         return Path(path).read_bytes()
 
-    def unit_properties(self, name):
-        props, ok = self.show(name, PROPERTIES)
-        return props if ok or props.get("LoadState") in INVALID_LOAD else {}
-
     def show_all(self, names, properties):
         """{unit: systemctl show's properties} for each of names it answered for, from one batched systemctl show
-        within one timeout. Each usable block is taken by Id, even if systemctl times out or cannot show another unit."""
-        result = self.run(SYSTEMCTL, "show", "--property=Id," + properties, "--", *names, capture=True)
-        blocks = show_blocks(result.stdout or "", partial=result.returncode == 125)
-        return {name: blocks[name] for name in names if name in blocks}
+        within one timeout. Match the canonical Id or an explicit alias, never the order of the blocks."""
+        if not names:
+            return {}
+        result = self.run(SYSTEMCTL, "show", "--property=Id,Names," + properties, "--", *names, capture=True)
+        blocks = show_blocks(result.stdout or "", partial=result.returncode == COMMAND_TIMEOUT)
+        aliases = {name: props for props in blocks.values() for name in props.get("Names", "").split()}
+        by_name = {**aliases, **blocks}
+        return {name: by_name[name] for name in names if name in by_name}
 
-    def scan(self, *, batched=False):
+    def scan(self):
         probes = Probes(self.run, self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
         units = probes.read(ETC / "units", live_units, "units", missing=ABSENT)
@@ -234,13 +235,12 @@ class Fleet:
             listed, units = None, ()
         else:
             listed = frozenset(units)
-        properties = self.show_all(units, PROPERTIES) if batched and units else {}
+        properties = self.show_all(units, PROPERTIES)
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints, jobs, runs_read = {}, {}, {}, set(), set()
         now, installed_jobs = self.clock(), timer_jobs(units)
         for unit in units:
-            props = properties.get(unit, {}) if batched else self.unit_properties(unit)
-            properties[unit] = props
+            props = properties.get(unit, {})
             job = is_timer_job(props, unit in installed_jobs)
             fault = classify(unit, props, now, job)
             if job:
@@ -305,7 +305,7 @@ class Fleet:
         verify_stability = repair.needs_stability_check
         if verify_stability:
             self.sleep(STARTUP_GRACE)
-        scan = self.scan(batched=True)
+        scan = self.scan()
         # A timer job, restored once its definition loads and is valid, is not expected to stay active.
         up = [unit for unit in units if verify_stability and scan.units.get(unit) and unit not in scan.faults
               and unit not in scan.jobs]
@@ -505,21 +505,9 @@ class Engineer:
         self.journal.settle(run.id, Settlement(Outcome.DEFERRED, verification, report, [climb]),
                             status={UNCONFIRMED_COUNT: count})
 
-    def reconcile(self, scan, *, accepted):
-        """Settle interrupted synchronous runs without replay, or accept a fresh scan on its own."""
-        runs = self.journal.recover()
-        if accepted:
-            if not runs:
-                return scan
-            # The reapply scan was already committed under its lease. Reconcile from a fresh scan, off the lease.
-            scan = self.fleet.scan().with_stability_failures(scan.stability_failures)
-
-        def write_recovered():
-            return [fault for run in runs for fault in self.write_result(run, scan, recovered=True)[1]]
-
-        for fault in self.accepted(scan, commit=write_recovered):
-            self.novel_fault(fault)
-        return scan
+    def reconcile(self, scan):
+        """Settle interrupted synchronous runs without replay, in this scan's transaction."""
+        return [fault for run in self.journal.started_runs() for fault in self.write_result(run, scan, recovered=True)[1]]
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -551,17 +539,18 @@ class Engineer:
             return current.with_stability_failures({**scan.stability_failures, **current.stability_failures})
         return current
 
-    def accepted(self, scan, *, commit, lease=None):
+    def accepted(self, scan, *, commit=None, lease=None):
         """Commit a scan's removals, settlements and timer episodes together, only while any lease still holds."""
         with self.journal.transaction():
             if scan.listed is not None:
                 self.journal.write_drop([(target, action) for target, action, _ in self.journal.retry_rows()
                                          if action is not Action.WATCH and scan.gone(target)])
-            result = commit()
+            recovered = self.reconcile(scan) if commit is None else []
+            result = scan if commit is None else commit()
             observed = self.observe_timers(scan)
             if lease is not None and not lease.holding():
                 raise LeaseLost
-        for fault in observed:
+        for fault in (*observed, *recovered):
             self.novel_fault(fault)
         return result
 
@@ -739,10 +728,12 @@ class Engineer:
         scan, lock, freed = settled
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)
-        accepted = scan is not None
-        if not accepted:
-            scan = self.fleet.scan()
-        scan = self.reconcile(scan, accepted=accepted)
+        self.journal.recover_reports()
+        if scan is None:
+            scan = self.accepted(self.fleet.scan())
+        elif self.journal.started_runs():
+            # Reapply already committed its scan. Recover from a fresh scan off the lease.
+            scan = self.accepted(self.fleet.scan().with_stability_failures(scan.stability_failures))
         self.reapplies.sweep()
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit

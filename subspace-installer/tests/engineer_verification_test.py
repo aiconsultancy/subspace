@@ -46,6 +46,24 @@ class VerificationTests(Fixture):
                              dict.fromkeys((GATEWAY, absent), "stability unverified"))
         run.assert_called_once()
 
+    def test_timeout_on_a_timer_job_line_ending_does_not_confirm_its_definition(self):
+        output = b"Id=example.timer\nActiveState=active\n\nId=example.service\nLoadState=loaded\n"
+        fleet = engineer.Fleet(self.job.config)
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 8, output=output)):
+            blocks = fleet.show_all(["example.service", "example.timer"], engineer.PROPERTIES)
+        self.assertEqual(set(blocks), {"example.timer"})
+        fault = engineer_probes.classify("example.service", blocks.get("example.service", {}), 1000, True)
+        self.assertIs(fault.action, engineer.Action.OBSERVE)
+
+    def test_an_alias_uses_the_block_with_its_canonical_id(self):
+        alias = "example-alias.service"
+        output = f"Id={OTHER}\nActiveState=inactive\n\nId={GATEWAY}\nNames={GATEWAY} {alias}\nActiveState=active\n"
+        fleet = engineer.Fleet(self.job.config, run=lambda *args, **_: subprocess.CompletedProcess(args, 1, output))
+        blocks = fleet.show_all([alias, OTHER], "ActiveState")
+        self.assertEqual(blocks[alias]["Id"], GATEWAY)
+        self.assertEqual(blocks[alias]["ActiveState"], "active")
+        self.assertEqual(blocks[OTHER]["ActiveState"], "inactive")
+
     def test_loaded_service_without_an_active_state_is_not_healthy(self):
         found = engineer_probes.classify(GATEWAY, {"LoadState": "loaded"}, 1000, False)
         self.assertEqual((found.key, found.action), (GATEWAY, engineer.Action.OBSERVE))

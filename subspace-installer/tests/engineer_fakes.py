@@ -129,13 +129,13 @@ class FleetVM:
                 output = output.encode("utf-8")
         elif exe == "systemctl":
             names = args[args.index("--") + 1:] if "--" in args else ()
-            if args[1] == "show" and args[2].startswith("--property=Id,"):  # A batched show: a block per unit.
+            if args[1] == "show" and args[2].startswith("--property=Id,Names,"):  # A batched show: a block per unit.
                 logged = len(self.commands)
-                single = (*args[:2], args[2].replace("--property=Id,", "--property="), "--")
+                single = (*args[:2], args[2].replace("--property=Id,Names,", "--property="), "--")
                 shown = [self.run(*single, name) for name in names]
                 del self.commands[logged:]  # The fake's own per-unit reads: systemctl ran once.
                 if self.show_stalls:
-                    return CompletedProcess(args, 125, "", "")
+                    return CompletedProcess(args, engineer.COMMAND_TIMEOUT, "", "")
                 blocks = [f"Id={name}\n{part.stdout.strip(chr(10))}" for name, part in zip(names, shown)
                           if name not in self.show_omits]
                 rc = max([part.returncode for part in shown] + [1 if self.show_omits else 0])
