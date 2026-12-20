@@ -1174,26 +1174,38 @@ engineer.main(sys.argv[1:], state=state)
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         units = re.search(r"^engineer_units=.*$", script, re.M).group(0)
-        retire = re.search(r"^retire_unit_files\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        retire = "".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", script, re.M | re.S).group(0) + "\n"
+                         for name in ("loaded_units", "stop_loaded", "retire_unit_files"))
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for name in ("app", "etc", "state", "sudoers.d", "bin", "systemd"):
-                (root / name).mkdir()
-            (root / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n")
-            (root / "bin" / "python3").chmod(0o755)
-            for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
-                         root / "sudoers.d" / "90-other", root / "systemd" / "subspace-fleet-engineer-daily.service"):
-                path.write_text("fixture\n")
-            program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
-                                  "no_systemd=true", f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke, units,
-                                  retire.replace("/etc/systemd/system", str(root / "systemd")),
-                                  function.replace("/usr/local/bin", str(root / "bin")),
-                                  "uninstall"])
-            subprocess.run(["bash", "-euc", program], check=True, capture_output=True,
-                           env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
-            self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()),
-                             ["90-other", "pending-unit-reload", "python3"])
+        for no_systemd in ("false", "true"):
+            with self.subTest(no_systemd=no_systemd), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name in ("app", "etc", "state", "sudoers.d", "bin", "systemd"):
+                    (root / name).mkdir()
+                (root / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n")
+                (root / "bin" / "python3").chmod(0o755)
+                daily = root / "systemd" / "subspace-fleet-engineer-daily.service"
+                for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
+                             root / "sudoers.d" / "90-other", daily):
+                    path.write_text("fixture\n")
+                # With systemd, its jobs cannot be listed: retirement stops before any unit changes.
+                program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
+                                      f"no_systemd={no_systemd}", "systemctl() { return 1; }",
+                                      f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke, units,
+                                      retire.replace("/etc/systemd/system", str(root / "systemd")),
+                                      function.replace("/usr/local/bin", str(root / "bin")),
+                                      "uninstall"])
+                result = subprocess.run(["bash", "-euc", program], capture_output=True,
+                                        env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
+                files = sorted(path.name for path in root.rglob("*") if path.is_file())
+                if no_systemd == "true":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(files, ["90-other", "pending-unit-reload", "python3"])
+                else:
+                    # The sudo rule is revoked first; the settings stay with the units that still read them.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(files, ["90-other", "engineer.json", "python3",
+                                             "subspace-fleet-engineer-daily.service"])
 
     def test_installer_revokes_an_existing_rule_if_its_guard_cannot_run(self):
         script = (VM.parent / "install.sh").read_text()

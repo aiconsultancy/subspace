@@ -70,12 +70,26 @@ def check_sudoers(*, prove=False):
         require_included(SUDOERS, path)
         return True
     if prove:
-        # visudo does not report an empty includedir. Never use an access rule as its probe.
-        with tempfile.NamedTemporaryFile(prefix="subspace-engineer-check-", dir=SUDOERS_D) as marker:
-            marker.write(b"# Check inclusion of the Chief Engineer's drop-in directory.\n")
-            marker.flush()
-            os.fchmod(marker.fileno(), 0o440)
-            require_included(SUDOERS, Path(marker.name))
+        # visudo does not report an empty includedir. Never use an access rule as its probe. The comment is written
+        # under a dotted name, which sudo ignores, with its final owner and mode, then renamed to an included name,
+        # so sudo never sees it partly written.
+        with tempfile.NamedTemporaryFile(prefix=".subspace-engineer-check-", dir=SUDOERS_D, delete=False) as marker:
+            staged = Path(marker.name)
+            try:
+                marker.write(b"# Check inclusion of the Chief Engineer's drop-in directory.\n")
+                marker.flush()
+                os.fchown(marker.fileno(), installer_io.ROOT_UID, installer_io.ROOT_GID)
+                os.fchmod(marker.fileno(), 0o440)
+                os.fsync(marker.fileno())
+            except BaseException:
+                staged.unlink(missing_ok=True)
+                raise
+        probe = staged.with_name(staged.name.removeprefix("."))
+        os.rename(staged, probe)
+        try:
+            require_included(SUDOERS, probe)
+        finally:
+            probe.unlink(missing_ok=True)
         return True
     parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
     return False

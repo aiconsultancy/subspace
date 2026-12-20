@@ -268,29 +268,34 @@ reload_unit_files() {
     rm -f -- "$state/pending-unit-reload"
 }
 
+# Stop the units systemd has loaded or queued for the patterns given: the triggers (sockets and timers) or the others.
+stop_loaded() {
+    local kind=$1 kind_of listing unit
+    local -a loaded=() stopping=()
+    shift
+    listing=$(loaded_units "$@") || return
+    mapfile -t loaded <<< "$listing"
+    for unit in "${loaded[@]}"; do
+        [[ -n $unit ]] || continue
+        if [[ $unit == *.socket || $unit == *.timer ]]; then kind_of=triggers; else kind_of=others; fi
+        if [[ $kind_of == "$kind" ]]; then stopping+=("$unit"); fi
+    done
+    if (( ${#stopping[@]} )); then systemctl stop -- "${stopping[@]}"; fi
+}
+
 # Retire by name, each phase in one batch: stop what systemd has loaded (a template's loaded instances with it),
 # sockets and timers first, then whatever else is loaded or queued once they are stopped, so a service a trigger
 # started meanwhile stops too; disable the units whose files are present; remove the dangling enablement links named
 # for the rest, which systemd may refuse to disable once their files are gone. No unit file or link changes until
-# systemd's jobs and units have been read. Record the reload obligation before the first change on disk.
+# systemd's jobs and units have been read. Record the reload obligation before the first change on disk, and honour
+# any obligation left behind at the end of every call.
 retire_unit_files() {
-    (( $# )) || return 0
-    local unit listing
-    local -a patterns=() loaded=() triggers=() services=() present=() links=() files=()
-    if ! "$no_systemd"; then
+    local unit
+    local -a patterns=() present=() links=() files=()
+    if (( $# )) && ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
-        listing=$(loaded_units "${patterns[@]}") || return
-        mapfile -t loaded <<< "$listing"
-        for unit in "${loaded[@]}"; do
-            if [[ $unit == *.socket || $unit == *.timer ]]; then triggers+=("$unit"); fi
-        done
-        if (( ${#triggers[@]} )); then systemctl stop -- "${triggers[@]}" || return; fi
-        listing=$(loaded_units "${patterns[@]}") || return
-        mapfile -t loaded <<< "$listing"
-        for unit in "${loaded[@]}"; do
-            if [[ -n $unit && $unit != *.socket && $unit != *.timer ]]; then services+=("$unit"); fi
-        done
-        if (( ${#services[@]} )); then systemctl stop -- "${services[@]}" || return; fi
+        stop_loaded triggers "${patterns[@]}" || return
+        stop_loaded others "${patterns[@]}" || return
         for unit; do
             if [[ -f /etc/systemd/system/$unit ]]; then
                 present+=("$unit")
@@ -304,11 +309,13 @@ retire_unit_files() {
             files+=("/etc/systemd/system/$unit")
         fi
     done
-    (( ${#present[@]} + ${#links[@]} + ${#files[@]} )) || return 0
-    mkdir -p -- "$state" && touch "$state/pending-unit-reload" && sync -f -- "$state" || return
-    if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
-    rm -f -- "${links[@]}" "${files[@]}" || return
-    if ! "$no_systemd"; then reload_unit_files; fi
+    if (( ${#present[@]} + ${#links[@]} + ${#files[@]} )); then
+        mkdir -p -- "$state" && touch "$state/pending-unit-reload" && sync -f -- "$state" || return
+        if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
+        rm -f -- "${links[@]}" "${files[@]}" || return
+    fi
+    # This call's obligation, or one an earlier run left when it stopped short.
+    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
 }
 
 # The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
@@ -319,7 +326,6 @@ uninstall() {
     local -a units=() listed=("${engineer_units[@]}")
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    rm -f -- "$etc/engineer.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
@@ -335,11 +341,9 @@ uninstall() {
             die 'Invalid installed unit name.'
     done
     retire_unit_files "${units[@]}"
-    if ! "$no_systemd"; then
-        if [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
-        if /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
-            /usr/sbin/nft delete table inet subspace_fleet
-        fi
+    rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
+    if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
+        /usr/sbin/nft delete table inet subspace_fleet
     fi
     rm -rf -- "$app"
     rm -f -- /usr/local/bin/subspace-fleetctl "$etc/units" "$etc/retired-units" "$state/pending"
@@ -541,10 +545,10 @@ start_engineer() {
         fi
     done
     retire_unit_files "${retiring[@]}"
+    # Turned off, the Engineer's settings go once the units that read them are retired.
+    if (( ${#retiring[@]} == ${#engineer_units[@]} )); then rm -f -- "$etc/engineer.json"; fi
     if "$no_systemd"; then return; fi
-    if [[ -e $state/pending-unit-reload ]] || { (( ${#enableable[@]} )) && [[ -e $state/pending ]]; }; then
-        reload_unit_files
-    fi
+    if (( ${#enableable[@]} )) && [[ -e $state/pending ]]; then reload_unit_files; fi
     if (( ${#enableable[@]} )); then
         local activation=start
         if [[ -e $state/pending ]]; then activation=restart; fi
@@ -579,7 +583,7 @@ start_services() {
         is_engineer_unit "$unit" || removing+=("$unit")
     done
     retire_unit_files "${removing[@]}"
-    if [[ -e $state/pending || -e $state/pending-unit-reload ]]; then reload_unit_files; fi
+    if [[ -e $state/pending ]]; then reload_unit_files; fi
     if [[ -e $state/pending ]]; then
         systemctl enable "${units[@]}"
     else

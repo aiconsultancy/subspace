@@ -115,6 +115,20 @@ class SudoTests(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "visudo -c refused the sudo policy .*: its syntax, owner or mode"):
                 engineer_install.check_sudoers()
 
+    def test_the_inclusion_probe_appears_under_an_included_name_only_complete_and_with_its_final_mode(self):
+        seen = []
+
+        def included(_sudoers, path):
+            info = path.stat()
+            seen.append((path.name.startswith("."), path.read_bytes().startswith(b"# "), stat.S_IMODE(info.st_mode),
+                         info.st_uid, sorted(os.listdir(self.drop_ins)) == [path.name]))
+
+        with patch.object(engineer_install, "check_drop_ins"), \
+                patch.object(engineer_install, "require_included", side_effect=included):
+            self.assertIs(engineer_install.check_sudoers(prove=True), True)
+        self.assertEqual(seen, [(False, True, 0o440, os.getuid(), True)])
+        self.assertEqual(os.listdir(self.drop_ins), [], "the probe is removed")
+
     def test_a_directory_in_place_of_the_rule_is_refused(self):
         self.rule.mkdir()
         for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write),
@@ -411,6 +425,7 @@ else:
             self.rule.mkdir()
             with self.assertRaisesRegex(Invalid, "is a directory, not the Chief Engineer's rule"):
                 runtime.render(cfg, {})
+
 
 if __name__ == "__main__":
     unittest.main()

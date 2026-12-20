@@ -5036,10 +5036,10 @@ def service_irc(cfg, account_name, room, password):
 
 
 def engineer_units(cfg, service_passwords, others):
-    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
+    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Turned off,
+    its settings stay until install.sh's start_engineer has retired the units that read them."""
     path = ETC / "engineer.json"
     if not (engineer := cfg["engineer"]):
-        path.unlink(missing_ok=True)
         return []
     user, home = engineer_install.USER, STATE / "engineer"
     account(user, home)
@@ -5708,8 +5708,8 @@ def render_fleet(cfg, extra, prune, *, install):
 
 
 def retire_units(units, unit_file, previous_units, replaced):
-    """Record the units kept and retired. A retired unit leaves the units file, whose write marks the install
-    pending, so install.sh reloads systemd after deleting it."""
+    """Record the units kept and retired, for install.sh's retire_unit_files: it stops each retired unit, disables
+    and deletes it, then reloads systemd."""
     retired_path = ETC / "retired-units"
     retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()
     removed = (retired | set(previous_units) | set(replaced)) - set(units)
@@ -6034,6 +6034,8 @@ def main(args):
         try:
             previous = previous_credentials()
         except installer_io.Deferred as deferred:
+            if verb != "plan":
+                raise
             print(deferred)
             previous = None
         extra = extra_snapshot(cfg, directory, previous, prune, saved_config)

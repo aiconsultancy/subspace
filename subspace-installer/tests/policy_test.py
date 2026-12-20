@@ -234,6 +234,7 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(runtime.loopback_api_ports({"url": "https://api.example.com"}), set())
         self.assertEqual(runtime.loopback_api_ports(None), set())
         self.assertFalse(runtime.loopback_api({"url": "http://127.0.0.1:3100"}))
+
     def test_the_web_server_reaches_only_the_services_its_sites_name(self):
         cfg = {
             "agentsview": {"enabled": True, "port": 8080}, "dashboard": {"port": 8070}, "proxy": {"port": 8317},
@@ -1451,6 +1452,21 @@ class FleetPolicyTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stderr.strip(), f"subspace-fleet: {roles.API_SKILL_MISSING}")
+            # An upgrade from a tree that has only an embedded copy (lib/agent-skills/): the payload plan would not
+            # install it, so the plan refuses the configuration just the same, before any fleet write.
+            embedded = copy / "lib/agent-skills/subspace-tracker/SKILL.md"
+            embedded.parent.mkdir(parents=True)
+            embedded.write_text("embedded skill\n")
+            self.assertNotIn("lib/agent-skills/subspace-tracker/SKILL.md",
+                             [path for _, path, _ in payload_entries(base=copy)])
+            result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
+                                    capture_output=True, text=True)
+            self.assertEqual((result.returncode != 0, result.stderr.strip()),
+                             (True, f"subspace-fleet: {roles.API_SKILL_MISSING}"))
+            # The installed tree reads its embedded copy.
+            with patch.object(roles, "API_SKILL_SOURCES", (embedded, copy.parent / "missing/SKILL.md")), \
+                    patch.object(roles, "INSTALLED_APP", Path(roles.__file__).resolve().parents[1]):
+                self.assertEqual(roles.api_skill_path(), embedded)
             # Without the agent listener, the missing skill is not needed.
             fleet.write_text(json.dumps({**config, "api": {"url": "http://127.0.0.1:3000"}}))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -4301,8 +4317,8 @@ class PayloadInstallTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("unit_enablement_links", "loaded_units", "reload_unit_files", "retire_unit_files",
-                                         "start_engineer"))
+                            for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
+                                         "retire_unit_files", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
@@ -4407,6 +4423,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 with self.subTest(name):
                     on, gone = scenario.get("on", False), scenario.get("gone", [])
                     (scratch / "pending").touch()
+                    settings = scratch / "engineer.json"
+                    settings.write_text("{}")
                     marker = scratch / "pending-unit-reload"
                     if scenario.get("retry_reload"):
                         self.assertTrue(marker.exists(), "the failed reload left a persistent obligation")
@@ -4457,6 +4475,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                                      [unit not in gone_after for unit in units])
                     self.assertFalse(link.is_symlink())
                     self.assertEqual(marker.exists(), scenario.get("marker", False), result.stderr)
+                    # The settings outlive the units: a turned-off Engineer's go only once retirement succeeds.
+                    self.assertEqual(settings.exists(), on or result.returncode != 75, name)
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
@@ -4727,6 +4747,7 @@ install_releases
                                             env={**os.environ, "FIXTURE_EXIT": str(status)}, capture_output=True, text=True)
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertEqual(snapshot(), before)
+
     def test_dry_run_on_a_host_without_python_names_the_missing_prerequisite(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         with tempfile.TemporaryDirectory() as folder:
@@ -4748,7 +4769,7 @@ install_releases
     def test_sudo_tools_are_restored_and_the_policy_checked_before_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         block = re.search(r"(?ms)^prepare_engineer_sudo\(\) \{\n.*?^}\n", script).group(0)
-        lock = script.index("\nacquire_install_lock /run/lock/subspace-fleet.lock\n")
+        lock = script.index(f"\nacquire_install_lock {installer_io.INSTALL_LOCK}\n")
         self.assertLess(lock, script.index("\n    prepare_engineer_sudo\n    exit\n"))
         self.assertLess(script.index("\n    prepare_engineer_sudo\nelse\n"), script.index('install_file "$scratch/fleet.json"'))
         with tempfile.TemporaryDirectory() as folder:

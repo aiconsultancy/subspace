@@ -16,12 +16,13 @@ import mockups
 
 ROLES = Path(__file__).parent / "roles"
 # The generic Subspace API skill from agent-skills/, which the fleet installer copies beside the role
-# templates; from a source checkout, the repository's own copy.
+# templates (the embedded copy, first); from an incoming tree, the repository's own copy, which the payload installs.
 API_SKILL = "subspace-tracker"
 API_SKILL_SOURCES = (
     Path(__file__).parent / "agent-skills" / API_SKILL / "SKILL.md",
     Path(__file__).resolve().parents[2] / "agent-skills" / "opencode" / API_SKILL / "SKILL.md",
 )
+INSTALLED_APP = Path("/opt/subspace-fleet")
 SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL, agentsview.SKILL)
 
 
@@ -130,8 +131,11 @@ def add_request_guidance(documents, command):
 
 
 def api_skill_path():
-    """Where the Subspace API skill is, or None when the installer has no copy."""
-    return next((path for path in API_SKILL_SOURCES if path.is_file()), None)
+    """Where the Subspace API skill officers get is, or None. The installed tree reads its embedded copy. An incoming
+    tree's plan and prepare count only the repository copy its payload installs (lib/payload.list): an embedded copy
+    there is not in the payload plan, which removes it, so it is never taken for one."""
+    installed = Path(__file__).resolve().parents[1] == INSTALLED_APP
+    return next((path for path in API_SKILL_SOURCES[0 if installed else 1:] if path.is_file()), None)
 
 
 def api_skill():

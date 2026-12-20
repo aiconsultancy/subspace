@@ -4440,6 +4440,9 @@ class HostedApiSetupTests(unittest.TestCase):
             if run is not None:
                 return run(*command, **kwargs)
 
+        # The sudo inclusion probe is written with root's owner; here the test account's.
+        self.enterContext(patch.multiple(runtime.engineer_install.installer_io, ROOT_UID=os.getuid(),
+                                         ROOT_GID=os.getgid()))
         with patch.object(fleet_setup.pwd, "getpwnam", side_effect=pwnam), \
                 patch.object(fleet_setup.os, "geteuid", return_value=0), \
                 patch.object(fleet_setup, "say"), \

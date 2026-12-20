@@ -471,5 +471,6 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(program, "docker")
             self.assertEqual(args[-6:], ["up", "--detach", "--wait", "--wait-timeout", "240", "--build"])
 
+
 if __name__ == "__main__":
     unittest.main()

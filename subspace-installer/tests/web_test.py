@@ -531,7 +531,8 @@ class ActivationTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
         function = (re.search(r"^engineer_units=\([^\n]*\)\n", script, re.M).group(0)
-                    + re.search(r"^reload_unit_files\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+                    + "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0)
+                              for name in ("reload_unit_files", "retire_unit_files"))
                     + re.search(r"^is_engineer_unit\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0) + function)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -556,7 +557,6 @@ python3() {{
     if [[ $2 == activate-proxy ]]; then [[ $2 != "{failing}" ]]; else return {share}; fi
 }}
 grep() {{ return 0; }}
-retire_unit_files() {{ :; }}
 {function}
 start_services
 echo activated
