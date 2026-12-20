@@ -9,6 +9,7 @@ No fetch starts Git's automatic maintenance, which would detach and outlive the 
 Git's thresholds call for it, in the foreground under the lock, after its fetches.
 """
 
+from collections.abc import Callable
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -20,8 +21,9 @@ import signal
 import stat
 import tempfile
 import threading
+from typing import NamedTuple
 
-from engineer_git import GroupUncertain, Terminated, git, group_exists, untrusted_objects
+from engineer_git import GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -33,6 +35,11 @@ RELEASE_REF = "refs/engineer/release"
 
 class FetchError(RuntimeError):
     """The selected source or its upstream history could not be verified."""
+
+
+class WorkStore(NamedTuple):
+    path: Path
+    objects: Callable[..., Result]  # The offline reader; only valid inside work_store().
 
 
 def credential_config(directory=None):
@@ -183,9 +190,38 @@ class SourceCache:
         return objects
 
     @contextmanager
-    def fetching(self, repo, *, deployment=False, release=False):
+    def work_store(self, repo, *, pins=()):
+        """Refresh a separate full-blob mirror; optionally bring in exact (remote, commit) inputs.
+
+        Remote ref names stay under their own prefix. Pruning never deletes integration branches or plan pins.
+        Hold the store's lock while comparing or starting an integration; the caller must not keep the reader.
+        """
+        self.check_remote(repo)
+        pins = tuple(pins)
+        for remote, commit in pins:
+            self.check_remote(remote)
+            if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+                raise FetchError("a work store input is not a full commit SHA")
+        with self.fetching(repo, integration=True) as dest:
+            mirrored = self.fetch(dest, "--quiet", "--atomic", "--prune", "--no-tags", "--refmap=", "--", repo,
+                                  "+refs/heads/*:refs/engineer/mirror/heads/*",
+                                  "+refs/tags/*:refs/engineer/mirror/tags/*")
+            if not mirrored.ok:
+                raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
+            for remote, commit in pins:
+                self._verify_remote_pin(remote, commit)
+                self._fetch_commit(dest, remote, commit, f"refs/engineer/inputs/{commit}",
+                                   f"work store input from {display_url(remote)}", "--refmap=")
+            shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
+            if not shallow.ok or shallow.stdout.strip() != "false":
+                raise FetchError("the work store history is shallow or its completeness is unknown")
+            self.compact(dest)
+            yield WorkStore(dest, self.local_objects(dest))
+
+    @contextmanager
+    def fetching(self, repo, *, deployment=False, integration=False, release=False):
         try:
-            with self.locked(repo, deployment=deployment, release=release) as dest:
+            with self.locked(repo, deployment=deployment, integration=integration, release=release) as dest:
                 yield dest
         except GroupUncertain as error:
             raise FetchError(str(error)) from None
@@ -209,16 +245,22 @@ class SourceCache:
         return sha
 
     @contextmanager
-    def locked(self, oss, *, deployment=False, release=False):
-        """The deployment store, or this remote's ancestry or release store, under its exclusive lock.
+    def locked(self, oss, *, deployment=False, integration=False, release=False):
+        """The deployment store, or this remote's ancestry, release or integration store, under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
         the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
         command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
         never hidden behind a pending signal."""
+        store = self.root
+        if integration:
+            store = self.root.parent / "integration"
+            store.mkdir(mode=0o700, exist_ok=True)
+            if untrusted_path(store, trusted_uids()) or stat.S_IMODE(store.stat().st_mode) != 0o700:
+                raise FetchError("the integration cache directory is not private")
         key = hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24]
         dest = (self.root.parent / "deployment.git" if deployment else
-                self.root / f"{'release-' if release else ''}{key}.git")
+                store / f"{'release-' if release else ''}{key}.git")
         handled = threading.current_thread() is threading.main_thread()
         self.signals = pending = []
         unrecorded = False
