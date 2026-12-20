@@ -46,6 +46,8 @@ class GrantTests(unittest.TestCase):
         self.root = Path(scratch.name)
         self.path = self.root / grant.FILENAME
         self.inputs = self.root / admission.REQUEST_INPUT
+        self.rendered = self.root / admission.RENDERED_UIDS
+        write_json(self.rendered, [])
         contexts = ExitStack()
         self.addCleanup(contexts.close)
         contexts.enter_context(patch.multiple(runtime, ETC=self.root, STATE=self.root))
@@ -175,12 +177,14 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         for install in (False, True):
             with (patch.object(runtime, "check_crew_ids"),
                   patch.object(runtime, "render_engineer_preflight"),
+                  patch.object(admission, "pinned", wraps=admission.pinned) as pinned,
                   patch.object(admission, "fresh", side_effect=AssertionError("resolved a requester")),
                   patch.object(people, "resolve", return_value=people.HostPeople(set(), set(), {}, None, set())) as resolve,
                   patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning sentinel")),
                   self.assertRaisesRegex(Invalid, "provisioning sentinel")):
                 runtime.render_fleet(cfg, {}, False, install=install)
             self.assertEqual(resolve.call_count, int(install))
+            self.assertEqual(pinned.call_count, int(install))
 
     def test_publication_is_checked_at_the_grant_path_without_network_preflight(self):
         cfg = {**enabled(requestUsers=["maintainer"]), "operators": ["departed"],
@@ -238,6 +242,23 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.assertFalse(grant.guarded(self.path))
         self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
 
+    def test_publication_requires_and_respects_the_rendered_uid_exclusions(self):
+        cfg = {**enabled(requestUsers=["maintainer"]), "loopbackGateway": {"user": "gateway", "port": 1}}
+        inputs = admission.admission_input(cfg["engineer"], people.inputs(cfg))
+        write_json(self.inputs, inputs.to_json())
+        self.rendered.unlink()
+        with passwd({"maintainer": 1700, "gateway": 1800}):
+            with self.assertRaisesRegex(Invalid, "Cannot read the private staged"):
+                self.publish()
+            self.assertFalse(self.path.exists())
+        with passwd({"gateway": 1700}):
+            admission.record_rendered_hosts(self.root, self.hosts(cfg))
+        self.assertEqual(self.rendered.stat().st_mode & 0o777, 0o600)
+        with passwd({"maintainer": 1700, "gateway": 1800}):
+            with self.assertRaisesRegex(Invalid, "install's rendered roles"):
+                self.publish()
+            self.assertFalse(self.path.exists(), "checking only the later passwd snapshot would admit a service UID")
+
     def test_unchanged_narrowing_keeps_the_grant_inode_and_tightens_the_legacy_lock_in_place(self):
         self.path.write_text(GRANT_TEXT)
         lock = grant.lock_path(self.path)
@@ -280,16 +301,20 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         write.assert_not_called()
 
     def test_interrupted_retained_check_guards_only_on_a_real_install(self):
-        def interrupted(_current):
-            raise SystemExit(7)
-
         self.path.write_text(GRANT_TEXT)
         for lock in (False, True):
             with self.assertRaises(SystemExit) as stopped:
-                with admission.decision(self.path, people.Accounts(), interrupted, reapply=False, lock=lock):
-                    self.fail("an interrupted decision cannot finish")
+                with admission.pinned(self.path, lock=lock):
+                    raise SystemExit(7)
             self.assertEqual(stopped.exception.code, 7)
             self.assertEqual(grant.guarded(self.path), lock)
+
+    def test_an_unreadable_passwd_is_not_a_verified_mismatch(self):
+        self.path.write_text(GRANT_TEXT)
+        with patch.object(people.pwd, "getpwuid", side_effect=OSError("passwd unavailable")):
+            with self.assertRaisesRegex(OSError, "passwd unavailable"), admission.pinned(self.path) as pinned:
+                pinned.check_retained(people.HostPeople(set(), set(), {}, None, set()))
+        self.assertEqual(grant.effective(self.path), {0: "root"})
 
     def test_reader_cannot_admit_from_a_provisional_inode_after_another_install(self):
         self.path.write_text(GRANT_TEXT)
@@ -318,7 +343,7 @@ class LifecycleTests(unittest.TestCase):
                                  ("sync", False), ("cleanup", False), ("off", False), ("guard", False),
                                  ("retained-render", False), ("retained-final", False), ("scratch-cleanup", False),
                                  ("unreadable-prepare", False), ("unreadable-registered", False),
-                                 ("unverifiable", True), ("snapshot", False), ("missing-explicit", False),
+                                 ("stale-retained", True), ("stale-retained", False), ("snapshot", False), ("missing-explicit", False),
                                  ("missing-default", False), ("engineer-registration-prepare", False),
                                  ("engineer-registration-render", False)):
             with self.subTest(failure=failure, reapply=reapply), tempfile.TemporaryDirectory() as folder:
@@ -383,8 +408,8 @@ if command == "prepare":
     accounts["viewer"] = 1704
 if "--reapply" not in args:
     accounts["added"] = 1702
-if command == "publish" and failure == "unverifiable":
-    del accounts["kept"]
+if command == "publish" and failure == "stale-retained":
+    accounts["kept"] = 1706
 real_sync, real_write = durable_file.sync_directory, durable_file.write_durable
 expanded = {{0: "root", 1700: "kept", 1702: "added"}}
 def assert_not_admitted():
@@ -419,7 +444,8 @@ with (patch.multiple(runtime, ETC=etc, STATE=root, APP=root, SESSIONS=root / "se
                 if failure == "engineer-registration-render":
                     runtime.render(runtime.checked_config(etc), {{}})
                 else:
-                    runtime.rendered_hosts({{"operators": [], "members": [], "sites": []}})
+                    hosts = runtime.rendered_hosts({{"operators": [], "members": [], "sites": []}})
+                    admission.record_rendered_hosts(Path(args[0]), hosts)
             else:
                 runtime.main([command, *args])
         except runtime.Invalid as error:
@@ -477,7 +503,7 @@ install -m 0600 "$scratch/secrets.json" "$etc/secrets.json"
 if [[ $failure == retained-render ]]; then echo 1700 > "$state/identity/fixture-service"; fi
 if [[ $failure == unreadable-registered ]]; then echo invalid > "$state/identity/fixture-service"; fi
 if [[ $failure == engineer-registration-render ]]; then mkdir "$state/identity/ss-fleet-engineer"; fi
-python3 "$app/lib/runtime.py" rendered-hosts
+python3 "$app/lib/runtime.py" rendered-hosts "$scratch"
 [[ $failure != activation ]] || exit 8
 [[ $failure != commission ]] || exit 9
 # An installed-file edit after commissioning must not choose the grant or its secrets input.
@@ -489,7 +515,7 @@ finalise_install "${{options[@]}}"
 '''
                 result = subprocess.run(["bash", "-euc", shell, "fixture", LIB, root, failure],
                                         env={**os.environ, "PYTHON": sys.executable}, capture_output=True, timeout=15)
-                self.assertEqual(result.returncode == 0, failure in {"none", "off"}, result.stderr)
+                self.assertEqual(result.returncode == 0, failure in {"none", "off", "stale-retained"}, result.stderr)
                 if failure == "reader":
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(b"can't open file", result.stderr)
@@ -497,24 +523,24 @@ finalise_install "${{options[@]}}"
                     self.assertEqual(result.returncode, admission.INVALID_POLICY, result.stderr)
                 if failure in {"grant", "retained-render", "retained-final"}:
                     self.assertIn(b"Fleet service and model proxy UIDs cannot be", result.stderr)
-                if failure == "unverifiable":
-                    self.assertIn(b"Cannot verify a retained Engineer request identity", result.stderr)
                 if failure == "sync":
                     self.assertIn(b"non-root admissions remain closed", result.stderr)
                 expected = {0: "root", 1700: "kept"}
-                guarded = {"sync", "cleanup", "grant", "retained-render", "retained-final", "unverifiable", "scratch-cleanup",
+                guarded = {"sync", "cleanup", "grant", "retained-render", "retained-final", "scratch-cleanup",
                            "unreadable-prepare", "unreadable-registered", "engineer-registration-prepare",
                            "engineer-registration-render"}
                 if failure in guarded | {"malformed"}:
                     expected = {0: "root"}
-                if failure in {"reader", "snapshot", "off", "missing-explicit", "missing-default"}:
+                if failure in {"reader", "snapshot", "off", "guard", "missing-explicit", "missing-default"}:
                     expected = None
                 if failure == "none" and not reapply:
                     expected[1702] = "added"
+                if failure == "stale-retained":
+                    expected = {0: "root"} if reapply else {0: "root", 1706: "kept", 1702: "added"}
                 with patch.object(grant, "OWNER", os.getuid()):
                     self.assertEqual(grant.effective(path), expected, result.stderr)
                 self.assertEqual(grant.guarded(path), failure in guarded)
-                finalised = failure in {"none", "off", "guard", "grant", "sync", "cleanup", "retained-final", "unverifiable",
+                finalised = failure in {"none", "off", "guard", "grant", "sync", "cleanup", "retained-final", "stale-retained",
                                         "scratch-cleanup"}
                 self.assertEqual((root / "pending").exists(), not finalised)
                 self.assertEqual((root / "pending-fleet-checkouts").exists(), not finalised)

@@ -166,7 +166,17 @@ revoke_request_grant() {
         # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
         if [[ -f $request_grant.lock && ! -L $request_grant.lock ]]; then
             # Same exclusive wait as engineer_grant.EXCLUSIVE_WAIT.
-            exec 8<"$request_grant.lock" && flock -x -w 15 8 || return
+            if ! { exec 8<"$request_grant.lock" && flock -x -w 15 8; }; then
+                # The listener checks the guard even if the old grant is still present. Create it without waiting
+                # on the listener's lock and keep it when teardown cannot finish.
+                local guard=$request_grant.publishing
+                if [[ ! -e $guard && ! -L $guard ]]; then
+                    (set -o noclobber; : > "$guard") || return 1
+                fi
+                sync -- "$etc" || return 1
+                printf 'subspace-fleet: Could not lock the old grant; non-root Engineer admissions are guarded.\n' >&2
+                return 1
+            fi
         fi
         rm -f -- "$request_grant" "$@" && sync -- "$etc"
     )
@@ -628,7 +638,7 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+python3 "$app/lib/runtime.py" render --stage "$scratch" "$prune_secrets"
 python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
@@ -641,7 +651,7 @@ fi
 if ! "$no_systemd"; then
     # Update pinned captain sessions' permissions on their running engines before the gateway
     # restarts with the new policy. Best effort: the full commission below reports any failure.
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
+    python3 "$app/lib/runtime.py" commission --stage "$scratch" "$prune_secrets" existing
 fi
 start_services
 if "$no_systemd"; then
@@ -650,7 +660,7 @@ else
     # Crew need their captain's root session, created on the running engine. The gateway serves a
     # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.
     commissioned=true
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+    python3 "$app/lib/runtime.py" commission --stage "$scratch" "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
     if [[ -e $scratch/restart-after-commission ]]; then
         python3 "$app/lib/runtime.py" check
         start_services

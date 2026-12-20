@@ -3,7 +3,6 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import cache
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ import people
 
 INVALID_POLICY = 65  # EX_DATAERR: the grant was narrowed successfully, but the installer must stop.
 REQUEST_INPUT = "engineer-admission.json"
+RENDERED_UIDS = "engineer-rendered-uids.json"
 
 
 def policy(section):
@@ -149,6 +149,16 @@ def raise_publication_guard(path):
     durable_file.write_durable(grant.guard_path(path), "", 0o644)
 
 
+def guard_or_delete(path):
+    """With the exclusive lock held, close non-root admission even if the guard cannot be written."""
+    try:
+        raise_publication_guard(path)
+    except OSError:
+        write_grant({}, path)
+        return False
+    return True
+
+
 def replace(requests, path, *, raise_guard):
     """Apply one change under the exclusive lock; leave any guard until installer finalisation."""
     try:
@@ -156,11 +166,8 @@ def replace(requests, path, *, raise_guard):
             return
     except ValueError:
         pass
-    if raise_guard:
-        try:
-            raise_publication_guard(path)
-        except OSError:
-            raise Invalid("Could not raise the Engineer request publication guard; no new grant was published.") from None
+    if raise_guard and not guard_or_delete(path):
+        raise Invalid("Could not raise the Engineer request publication guard; the grant was deleted.")
     try:
         write_grant(requests, path)
     except OSError:
@@ -169,38 +176,51 @@ def replace(requests, path, *, raise_guard):
         raise
 
 
-@contextmanager
-def decision(path, accounts, resolve, *, reapply, lock=True, create=False):
-    """Resolve policy and host identities, returning checked requests with the grant pinned for the caller.
+class Admission:
+    """A pinned grant and one phase's passwd lookups."""
 
-    A plan never takes the writer lock or changes admission. Under the installer lock, only publication
-    needs to create a grant that did not already exist. The resolver can omit hosts if it only revokes access.
-    """
+    def __init__(self, path, current, *, locked):
+        self.path, self.current, self.locked = path, current, locked
+        self.accounts = people.Accounts()
+
+    def check_retained(self, hosts):
+        retained = {uid: name for uid, name in self.current.items() if uid != 0}
+        verified = {uid: name for uid, name in retained.items() if self.accounts.matches(uid, name)}
+        if verified != retained:
+            # A stale identity is closed now, but a fresh install may name its replacement at publication.
+            if self.locked:
+                guard_or_delete(self.path)
+            self.current = narrow(frozenset(), self.current)
+        if verified:
+            check_eligible(verified, hosts)
+
+    def requests(self, users, hosts, *, reapply):
+        requests = configured_requests(users, reapply=reapply, current=self.current, accounts=self.accounts)
+        if requests:
+            check_eligible(requests, hosts)
+        return requests
+
+
+@contextmanager
+def pinned(path, *, lock=True, create=False):
+    """Pin a real install's retained grant and fail closed on errors; a plan cannot change it."""
     present = os.path.lexists(path)
     with ExitStack() as stack:
-        if lock and (present or create):
-            stack.enter_context(exclusive_lock(path))
-        might_admit = present
+        might_admit, locked = present, False
         try:
+            if lock and (present or create):
+                stack.enter_context(exclusive_lock(path))
+                locked = True
             current = retained_file(path) if present or create else {}
-            non_root = {uid: name for uid, name in current.items() if uid != 0}
-            might_admit = bool(non_root)
-            users, hosts = resolve(current)
-            if hosts is not None and non_root and lock:
-                require(all(accounts.owns(uid, name) for uid, name in non_root.items()),
-                        "Cannot verify a retained Engineer request identity.")
-                check_eligible(non_root, hosts)
-            requests = configured_requests(users, reapply=reapply, current=current, accounts=accounts)
-            if requests:
-                check_eligible(requests, hosts)
+            might_admit = any(uid != 0 for uid in current)
+            yield Admission(path, current, locked=locked)
         except BaseException:
-            if lock and might_admit:
-                try:
-                    raise_publication_guard(path)
-                except OSError:
-                    replace({}, path, raise_guard=False)
+            if lock and might_admit and os.path.lexists(path) and not grant.guarded(path):
+                if locked:
+                    guard_or_delete(path)
+                else:
+                    raise_publication_guard(path)  # Cannot delete a grant while the listener still holds its lock.
             raise
-        yield requests, hosts
 
 
 def read_private_json(path):
@@ -239,23 +259,31 @@ def narrow_config(config, path):
     return INVALID_POLICY
 
 
+def record_rendered_hosts(stage, hosts):
+    excluded = hosts.registered | hosts.proxies | set(hosts.overlays.values())
+    if hosts.gateway is not None:
+        excluded.add(hosts.gateway.pw_uid)
+    durable_file.write_durable(stage / RENDERED_UIDS, json.dumps(sorted(excluded)) + "\n", 0o600)
+
+
 def publish_stage(stage, *, reapply, state, path):
-    @cache
-    def staged():
-        return AdmissionInput.from_json(read_private_json(stage / REQUEST_INPUT))
-
-    if not os.path.lexists(path) and not grant.guarded(path) and (staged().users is None or reapply):
-        return  # A fresh disabled install or retain-only reapply needs no lock or host lookups.
-    accounts = people.Accounts()
-
-    def resolve(current):
-        data = staged()
-        if data.users is None or reapply and not current:
-            return data.users, None  # Revoking all access needs no account lookups.
-        return data.users, people.resolve(people.HostInputs((), data.proxies, data.overlays, data.gateway),
-                                          state=state, strict=True, accounts=accounts)
-
-    with decision(path, accounts, resolve, reapply=reapply, create=True) as (requests, _):
+    data = None
+    if not os.path.lexists(path) and not grant.guarded(path):
+        data = AdmissionInput.from_json(read_private_json(stage / REQUEST_INPUT))
+        if data.users is None or reapply:
+            return  # A fresh disabled install or retain-only reapply needs no lock or host lookups.
+    with pinned(path, create=True) as admission:
+        data = data or AdmissionInput.from_json(read_private_json(stage / REQUEST_INPUT))
+        requests = {}
+        if not (data.users is None or (reapply and not admission.current)):
+            activated = read_private_json(stage / RENDERED_UIDS)
+            require(isinstance(activated, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in activated),
+                    "Invalid staged Engineer exclusions from render.")
+            hosts = people.resolve(people.HostInputs((), data.proxies, data.overlays, data.gateway),
+                                   state=state, strict=True, accounts=admission.accounts)
+            admission.check_retained(hosts)
+            requests = admission.requests(data.users, hosts, reapply=reapply)
+            require(not requests.keys() & set(activated), "A UID used by this install's rendered roles cannot request Engineer work.")
         replace(requests, path, raise_guard=True)
 
 

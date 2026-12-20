@@ -5,7 +5,6 @@ import base64
 from contextvars import ContextVar
 import difflib
 import fcntl
-from functools import partial
 import grp
 import hashlib
 import hmac
@@ -5282,18 +5281,6 @@ def engineer_preflight(*, real):
     return engineer_install.preflight(real=real) or deferred
 
 
-def install_admission(host_inputs, users=None, *, reapply=True, real=True, before=None):
-    accounts = people.Accounts()
-
-    def resolve(_current):
-        if before is not None:
-            before()
-        hosts = None if host_inputs is None else people.resolve(host_inputs, state=STATE, strict=real, accounts=accounts)
-        return users, hosts
-
-    return engineer_admission.decision(engineer_grant.PATH, accounts, resolve, reapply=reapply, lock=real)
-
-
 def prepare_engineer(cfg, *, real):
     if cfg["engineer"] and engineer_preflight(real=real) and not real:
         print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
@@ -5309,18 +5296,23 @@ def render(cfg, extra, prune=False, *, install=True):
     Engineer, and revoked by name if its account is not this fleet's."""
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
-    render_fleet(cfg, extra, prune, install=install)
+    hosts = render_fleet(cfg, extra, prune, install=install)
     if cfg["engineer"]:
         engineer_install.grant_sudo(write)
+    return hosts
 
 
 def render_fleet(cfg, extra, prune, *, install: bool):
     """Install the firewall with resolved people, or render for maintenance without resolving them."""
-    if install or cfg["engineer"]:
-        with install_admission(people.inputs(cfg) if install else None,
-                               before=render_engineer_preflight if cfg["engineer"] else None) as (_, hosts):
-            if install:
-                check_network_hosts(cfg, hosts)
+    if install:
+        with engineer_admission.pinned(engineer_grant.PATH) as admission:
+            if cfg["engineer"]:
+                render_engineer_preflight()
+            hosts = people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=admission.accounts)
+            admission.check_retained(hosts)
+        check_network_hosts(cfg, hosts)
+    elif cfg["engineer"]:
+        render_engineer_preflight()
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5621,6 +5613,7 @@ def render_fleet(cfg, extra, prune, *, install: bool):
     units.extend(engineer_units(cfg, extra, units))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
+    return hosts if install else None
 
 
 def retire_units(units, unit_file, previous_units, replaced):
@@ -5636,13 +5629,14 @@ def retire_units(units, unit_file, previous_units, replaced):
     write(unit_file, "".join(f"{unit}\n" for unit in units))
 
 
-def commission(prune, existing=False, *, restart_marker=None):
+def commission(prune, existing=False, *, restart_marker=None, stage=None):
     """Pin every crew-hosting captain's root session on its running engine; re-render once if any is new.
 
     With existing, only reconcile already pinned roots on engines that answer now, so a changed policy
     reaches the session before the gateway restarts with it. That pass is best effort and renders nothing.
     """
-    cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True))
+    inputs = ETC if stage is None else stage
+    cfg = validate(read_json(inputs / "fleet.json", private=True), read_json(inputs / "secrets.json", private=True))
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pinned, failed = [], []
     for person in cfg["members"]:
@@ -5680,7 +5674,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
+        render(cfg, read_json(inputs / "extra-secrets.json", private=True), prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5857,9 +5851,11 @@ def check_network_hosts(cfg, hosts):
 def rendered_hosts(cfg):
     """All render-time service UIDs are now known, but their roles have not been activated."""
     # Read the complete registry and passwd again, not from before the last registration.
-    with install_admission(people.inputs(cfg)) as (_, hosts):
-        people.check_separation(hosts)
-        return hosts
+    with engineer_admission.pinned(engineer_grant.PATH) as admission:
+        hosts = people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=admission.accounts)
+        admission.check_retained(hosts)
+    people.check_separation(hosts)
+    return hosts
 
 
 def checked_config(directory):
@@ -5874,20 +5870,32 @@ def usage_guard_summary(tail):
     print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
 
 
+def stage_arg(tail):
+    if tail[:1] == ["--stage"]:
+        require(len(tail) >= 2, "--stage takes the private installer staging directory.")
+        return Path(tail[1]), tail[2:]
+    return None, tail
+
+
 def render_command(tail):
     """render CONFIG SECRETS [PRUNE]: converge the installed fleet."""
+    stage, tail = stage_arg(tail)
+    if stage is not None:
+        tail = [stage / "fleet.json", stage / "secrets.json", *tail]
     require(len(tail) in (2, 3), "render takes CONFIG SECRETS [PRUNE]")
     config_path, secrets_path, prune = (*tail, "false")[:3]
     require(prune in ("true", "false"), "render's PRUNE must be true or false.")
-    config, private = read_json(config_path), read_json(secrets_path, private=True)
-    saved_config, prior = installed_fleet_config(ETC / "fleet.json")
+    config, private = read_json(config_path, private=stage is not None), read_json(secrets_path, private=True)
+    saved_config, prior = installed_fleet_config(ETC / "fleet.json") if stage is None else (config, config)
     cfg = validate(config, private, installed=prior)
     check_inputs(cfg, saved_config, installed_only=True)
     # Say once per install which captains keep a root other than the workspace, and why.
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
-    render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true")
+    hosts = render(cfg, read_json((ETC if stage is None else stage) / "extra-secrets.json", private=True), prune == "true")
+    if stage is not None:
+        engineer_admission.record_rendered_hosts(stage, hosts)
 
 
 def check_inputs(cfg, saved_config, *, installed_only):
@@ -5917,26 +5925,34 @@ def check_inputs(cfg, saved_config, *, installed_only):
         require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=installed_only)
 
 
+def prepare_flags(verb, tail):
+    """Read the trailing plan/prepare options without passing them to the positional inputs."""
+    flags = set()
+    allowed = {"--reapply", "no-systemd"} if verb == "plan" else {"--reapply"}
+    while tail and tail[-1] in allowed:
+        flag = tail.pop()
+        require(flag not in flags, f"Duplicate {flag} option.")
+        flags.add(flag)
+    return "no-systemd" not in flags, "--reapply" in flags
+
+
 def main(args):
     verb, *tail = args
-    # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
-    managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
-    if not managed:
-        tail = tail[:-1]
     if verb in {"prepare", "plan"}:
         # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         preparing = verb == "prepare"
-        reapply = tail[-1:] == ["--reapply"]
-        if reapply:
-            tail = tail[:-1]
+        managed, reapply = prepare_flags(verb, tail)
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = validate(config, private, installed=prior)
         host_inputs = people.inputs(cfg)
         inputs = engineer_admission.admission_input(cfg["engineer"], host_inputs)
-        with install_admission(host_inputs, inputs.users, reapply=reapply, real=preparing,
-                               before=partial(prepare_engineer, cfg, real=preparing)) as (_, hosts):
-            check_network_hosts(cfg, hosts)
+        with engineer_admission.pinned(engineer_grant.PATH, lock=preparing) as admission:
+            prepare_engineer(cfg, real=preparing)
+            hosts = people.resolve(host_inputs, state=STATE, strict=preparing, accounts=admission.accounts)
+            admission.check_retained(hosts)
+            admission.requests(inputs.users, hosts, reapply=reapply)
+        check_network_hosts(cfg, hosts)
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
@@ -6121,9 +6137,10 @@ def main(args):
     elif verb == "usage-guard-summary":
         usage_guard_summary(tail)
     elif verb == "commission":
+        stage, tail = stage_arg(tail)
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,
-                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None)
+                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None, stage=stage)
     elif verb == "engine":
         engine(tail[0], attach="attach" in tail[1:])
     elif verb == "gateway":

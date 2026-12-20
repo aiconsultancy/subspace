@@ -803,6 +803,33 @@ class InstalledFleet(unittest.TestCase):
                          ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
 
+    def test_install_render_uses_the_private_snapshot_even_if_the_saved_fleet_was_edited(self):
+        config, secrets = crew_fleet("ouzel")
+        config["operatorUsers"] = ["fixture-operator"]
+        stage = self.state / "stage"
+        stage.mkdir(mode=0o700)
+        for name, value in (("fleet.json", config), ("secrets.json", secrets),
+                            ("extra-secrets.json", {"tokens": MANAGEMENT_KEY, "cloud": {}})):
+            path = stage / name
+            path.write_text(json.dumps(value))
+            path.chmod(0o600)
+        edited = self.etc / "fleet.json"
+        edited.write_text(json.dumps({**config, "operatorUsers": ["not-in-passwd"]}))
+        edited.chmod(0o600)
+        (self.state / "identity/ss-legacy").write_text("1900\n")
+        # This fixture has no installed Stargate source, but exercises the real render and firewall inputs.
+        with passwd({"fixture-operator": 1700}), patch.object(runtime, "check_inputs") as check:
+            runtime.main(["render", "--stage", str(stage), "false"])
+        self.assertEqual(check.call_args.args[1]["operatorUsers"], ["fixture-operator"])
+        self.assertEqual(runtime.render_firewall.call_args.args[2].operators, {1700})
+        self.assertEqual(json.loads(edited.read_text())["operatorUsers"], ["not-in-passwd"])
+        record = stage / runtime.engineer_admission.RENDERED_UIDS
+        self.assertEqual(json.loads(record.read_text()), [1900])
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        (self.etc / "secrets.json").write_text("not JSON\n")
+        with patch.object(runtime.sessions.SessionRecord, "load", return_value=None):
+            runtime.main(["commission", "--stage", str(stage), "false", "existing"])
+
     def test_a_render_with_the_engineer_checks_sudo_first_and_grants_it_only_after_its_units(self):
         config, secrets = crew_fleet("ouzel")
         config["engineer"] = {"enabled": True, "account": "example-engineer"}
@@ -833,12 +860,13 @@ class InstalledFleet(unittest.TestCase):
                     self.assertRaisesRegex(runtime.Invalid, "sudo check failed"):
                 runtime.render(cfg, extra)
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
-            runtime.render(cfg, extra)
+            hosts = runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
         inputs = self.etc / runtime.engineer_admission.REQUEST_INPUT
         inputs.write_text(json.dumps(runtime.engineer_admission.admission_input(cfg["engineer"],
                                                                                      runtime.people.inputs(cfg)).to_json()))
         inputs.chmod(0o600)
+        runtime.engineer_admission.record_rendered_hosts(self.etc, hosts)
         with passwd({"maintainer": 1700}):
             runtime.engineer_admission.main(["publish", str(self.etc)], state=self.state)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})

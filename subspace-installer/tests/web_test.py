@@ -279,6 +279,13 @@ class FileTests(unittest.TestCase):
 class HostTests(unittest.TestCase):
     sites = web.config([site()], UPSTREAMS, RESERVED)
 
+    def test_a_stalled_socket_probe_fails_with_a_bounded_timeout(self):
+        expired = subprocess.TimeoutExpired("ss", timeout=5)
+        with patch.object(web.subprocess, "run", side_effect=expired) as run, \
+                self.assertRaisesRegex(Invalid, "Cannot list the listening sockets"):
+            web.listening()
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
     def test_an_address_the_vm_lacks_or_a_taken_port_is_refused(self):
         with patch.object(web, "owned", return_value=False), \
                 self.assertRaisesRegex(Invalid, "Site fleet-api: this VM does not have the address 10.20.0.6"):

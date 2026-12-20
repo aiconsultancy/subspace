@@ -17,8 +17,15 @@ class Accounts:
 
     def owns(self, uid, name):
         try:
+            return self.matches(uid, name)
+        except OSError:
+            return False
+
+    def matches(self, uid, name):
+        """An absent or different passwd pair is a mismatch; a read failure is not evidence of one."""
+        try:
             return self.by_uid(uid).pw_name == name and self.by_name(name).pw_uid == uid
-        except (KeyError, OSError):
+        except KeyError:
             return False
 
 

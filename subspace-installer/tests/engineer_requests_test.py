@@ -317,6 +317,25 @@ class RequestsTest(Fixture):
                 writer.execute("BEGIN IMMEDIATE")
                 self.assertEqual(writer.execute("SELECT id FROM model_jobs").fetchall(), [])
 
+    def test_revocation_timeout_guards_later_connections_before_the_grant_can_be_deleted(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        revoke = script[script.index("revoke_request_grant() {"):script.index("prepare_request_grant() {")]
+        self.assertIn(f"flock -x -w {engineer_grant.EXCLUSIVE_WAIT:g} 8", revoke)
+        lock = engineer_grant.lock_path(self.grant_file)
+        with lock.open("rb") as stalled:
+            engineer_grant.fcntl.flock(stalled, engineer_grant.fcntl.LOCK_SH)
+            # Keep the actual lock contention but expire the fixture's wait immediately.
+            shell = 'etc=$1 request_grant=$2\nflock() { command flock -nx "${@: -1}"; }\n' + revoke
+            result = subprocess.run(["bash", "-euc", shell + "\nrevoke_request_grant", "fixture", self.path, self.grant_file],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+            self.assertIn("non-root Engineer admissions are guarded", result.stderr)
+            self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT)
+            conn, sent = self.handle(submission())
+            self.assertEqual(sent, [{"reply": "not-authorised"}])
+            conn.recv.assert_not_called()
+        self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
+
     def test_missing_or_drifted_lock_reports_unavailable_with_diagnostics(self):
         path = engineer_grant.lock_path(self.grant_file)
         for issue in ("missing", "world-readable", "wrong owner", "wrong group"):

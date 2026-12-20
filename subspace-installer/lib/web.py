@@ -586,8 +586,8 @@ def owned(address):
 def listening():
     """TCP listeners as (address, port, process name or None, uid or None), from ss."""
     try:
-        output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
         raise Invalid("Cannot list the listening sockets with ss to check the sites' addresses.") from None
     found = []
     for line in output.splitlines():
