@@ -8,12 +8,12 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import Forge, ForgeError, Pull, Unconfirmed, load_credential_line, merge_record  # noqa: E402
+from engineer_forge import CREDENTIAL, Forge, ForgeError, HTTPFailure, Pull, Unconfirmed, merge_record  # noqa: E402
 from engineer_git import Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
@@ -36,6 +36,8 @@ class FakeForge:
         self.row = None
         self.calls = []
         self.lose_reply = False
+        self.create_error = None
+        self.fail_recovery_lookup = False
         self.commit_create = True
         self.replies = {}
 
@@ -48,6 +50,8 @@ class FakeForge:
         if endpoint in self.replies:
             value = self.replies[endpoint]
         elif endpoint == "/pulls" and request.method == "GET":
+            if self.fail_recovery_lookup and ("POST", "/pulls") in self.calls:
+                raise HTTPError(request.full_url, 502, TOKEN, None, None)
             assert parse_qs(url.query) == {"state": ["all"], "head": [f"example-org:{BRANCH}"],
                                            "base": ["main"], "per_page": ["100"]}
             value = [self.row] if self.row else []
@@ -55,6 +59,8 @@ class FakeForge:
             assert json.loads(request.data)["head"] == BRANCH
             if self.commit_create:
                 self.row = pull()
+            if self.create_error:
+                raise HTTPError(request.full_url, self.create_error, TOKEN, None, None)
             if self.lose_reply:
                 raise URLError(TOKEN)  # diagnostics must not echo the transport's text
             value = self.row
@@ -71,11 +77,11 @@ class ForgeTests(unittest.TestCase):
         self.forge = Forge(REPO, TOKEN, opener=self.fake.open)
 
     def create(self):
-        return self.forge.find_or_create(BRANCH, "main", SHA, "Fixture update", "Engineer-Plan: 42")
+        return self.forge.publication(BRANCH, "main").find_or_create(SHA, "Fixture update", "Engineer-Plan: 42")
 
     def test_create_recovers_lost_response_and_reuses_the_pr_even_after_merge(self):
         self.fake.lose_reply = True
-        self.assertEqual(self.create(), Pull(17, BRANCH, "main", SHA, "open", None))
+        self.assertEqual(self.create(), Pull(17, SHA, "open", None))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls"),
                                            ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
@@ -90,12 +96,38 @@ class ForgeTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
+    def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
+        self.fake.commit_create = False
+        self.fake.create_error = 422
+        with self.assertRaises(HTTPFailure) as caught:
+            self.create()
+        self.assertEqual(caught.exception.code, 422)
+        self.assertNotIn(TOKEN, str(caught.exception))
+        self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+
+    def test_create_422_with_an_existing_pr_recovers_its_identity(self):
+        self.fake.create_error = 422
+        self.assertEqual(self.create(), Pull(17, SHA, "open", None))
+        self.assertEqual(self.fake.calls.count(("POST", "/pulls")), 1)
+
+    def test_failed_recovery_lookup_preserves_uncertainty(self):
+        self.fake.lose_reply = True
+        self.fake.fail_recovery_lookup = True
+        with self.assertRaises(Unconfirmed) as caught:
+            self.create()
+        self.assertIsInstance(caught.exception.__cause__, HTTPFailure)
+        self.assertEqual(caught.exception.__cause__.code, 502)
+        self.assertEqual(self.fake.calls.count(("POST", "/pulls")), 1)
+        self.fake.fail_recovery_lookup = False
+        self.assertEqual(self.create().number, 17)
+        self.assertEqual(self.fake.calls.count(("POST", "/pulls")), 1)
+
     def test_unrelated_or_ambiguous_lookup_refuses_to_create(self):
         self.fake.replies["/pulls"] = [pull(), pull(number=23)]
         with self.assertRaisesRegex(ForgeError, "unique"):
             self.create()
         self.fake.replies["/pulls"] = [pull(head={"ref": BRANCH, "repo": {"full_name": "other/project"}})]
-        with self.assertRaisesRegex(ForgeError, "unique"):
+        with self.assertRaisesRegex(ForgeError, "identity"):
             self.create()
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
@@ -153,13 +185,11 @@ class ForgeTests(unittest.TestCase):
                 self.forge.push(repo, runner, BRANCH, MERGED)
 
     def test_credential_wiring_only_loads_the_named_systemd_file(self):
-        self.assertEqual(load_credential_line("/etc/example"),
-                         "LoadCredential=engineer-forge-token:/etc/example/engineer/engineer-forge-token")
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(ForgeError, "cannot read"):
                 Forge.from_systemd(REPO, temp)
             # Use a non-secret fixture in the systemd stand-in.
-            path = Path(temp) / "engineer-forge-token"
+            path = Path(temp) / CREDENTIAL
             path.write_text("dummy\n")
             path.chmod(0o400)
             self.assertEqual(Forge.from_systemd(REPO, temp).repository, REPO)
@@ -185,7 +215,7 @@ class ForgeTests(unittest.TestCase):
             def objects(*args):
                 return hardened_git(run, repo / ".git", *args)
 
-            row = Pull(17, BRANCH, "main", tested, "merged", merged)
+            row = Pull(17, tested, "merged", merged)
             record = merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(record, {"pullRequest": 17, "testedHead": tested, "mergedCommit": merged,
                                       "intendedUpstream": SHA, "incorporatedUpstream": SHA, "upstreamEvidence": "trailer",
@@ -198,7 +228,7 @@ class ForgeTests(unittest.TestCase):
             git("merge", "--squash", BRANCH, cwd=repo)
             git("commit", "-qm", "Squash without a trailer", cwd=repo)
             release = git("rev-parse", "HEAD", cwd=repo)
-            result = merge_record(Pull(18, BRANCH, "release", tested, "merged", release), objects,
+            result = merge_record(Pull(18, tested, "merged", release), objects,
                                   default_head=release, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["upstreamEvidence"], "plan")
             self.assertEqual(result["incorporatedUpstream"], SHA)
@@ -210,7 +240,7 @@ class ForgeTests(unittest.TestCase):
             git("add", "notes", cwd=repo)
             git("commit", "-qm", "Squash dropped tested change", "-m", f"Upstream-Commit: {SHA}", cwd=repo)
             edited = git("rev-parse", "HEAD", cwd=repo)
-            result = merge_record(Pull(19, BRANCH, "another-release", tested, "merged", edited), objects,
+            result = merge_record(Pull(19, tested, "merged", edited), objects,
                                   default_head=edited, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["intendedUpstream"], SHA)
             self.assertIsNone(result["incorporatedUpstream"])
