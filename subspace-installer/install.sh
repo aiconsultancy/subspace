@@ -522,9 +522,10 @@ install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
 install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
 mapfile -t source < "$scratch/sources"
 ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
-# The Chief Engineer's sudoers rule needs sudo, which a minimal image can leave out; only a fleet with it gets sudo.
-if [[ -e $scratch/engineer-sudo && ! -x /usr/bin/sudo ]]; then
+# A removed sudo package can leave its configuration behind. Check that policy once the tools are installed.
+if [[ -e $scratch/engineer-sudo && ( ! -x /usr/bin/sudo || ! -x /usr/sbin/visudo ) ]]; then
     ensure_packages sudo
+    python3 -B "$here/lib/engineer_install.py" check-sudo
 fi
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
 mapfile -t system_packages < "$scratch/system-packages"

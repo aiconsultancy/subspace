@@ -4498,20 +4498,27 @@ install_releases
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(result.stderr, "subspace-fleet: Install python3 to validate a dry run.\n")
 
-    def test_existing_sudo_executable_does_not_install_the_sudo_package(self):
+    def test_sudo_prerequisites_are_installed_and_checked_only_when_needed(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        block = re.search(r'^if \[\[ -e \$scratch/engineer-sudo.*\n    ensure_packages sudo\nfi$', script, re.M).group()
+        block = re.search(r'^if \[\[ -e \$scratch/engineer-sudo.*\n    ensure_packages sudo\n    python3 .*check-sudo\nfi$',
+                          script, re.M).group()
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             (scratch / "engineer-sudo").touch()
-            sudo = scratch / "sudo"
-            sudo.touch()
-            program = 'ensure_packages() { printf "install %s\\n" "$@"; }\n' + block.replace('/usr/bin/sudo', '"$scratch/sudo"')
-            for mode, expected in ((0o755, ""), (0o644, "install sudo\n")):
-                with self.subTest(mode=mode):
-                    sudo.chmod(mode)
+            sudo, visudo = (scratch / name for name in ("sudo", "visudo"))
+            program = ('here=$scratch\nensure_packages() { printf "install %s\\n" "$@"; }\n'
+                       'python3() { printf "%s\\n" "${@: -1}"; }\n'
+                       + block.replace('/usr/bin/sudo', '"$scratch/sudo"').replace('/usr/sbin/visudo', '"$scratch/visudo"'))
+            for sudo_present, visudo_present in ((True, True), (False, True), (True, False), (False, False)):
+                with self.subTest(sudo=sudo_present, visudo=visudo_present):
+                    for executable, present in ((sudo, sudo_present), (visudo, visudo_present)):
+                        if present:
+                            executable.touch(mode=0o755)
+                        else:
+                            executable.unlink(missing_ok=True)
                     result = subprocess.run(["bash", "-euc", program], env={**os.environ, "scratch": folder},
                                             capture_output=True, text=True, check=True)
+                    expected = "" if sudo_present and visudo_present else "install sudo\ncheck-sudo\n"
                     self.assertEqual(result.stdout, expected)
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):

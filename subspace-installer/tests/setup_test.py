@@ -4504,6 +4504,39 @@ class HostedApiSetupTests(unittest.TestCase):
             self.assertEqual(calls, [True])
             self.assertEqual(order, [], "no fleet operations run after the guard refuses the account")
 
+    def test_guided_root_preflight_refuses_an_unsafe_retained_identity_without_a_drop_in(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        state = self.root / "state"
+        record = state / "identity" / runtime.engineer_install.USER
+        record.parent.mkdir(parents=True)
+        record.write_text("990\n")
+        record.chmod(0o666)
+        drop_ins = self.root / "sudoers.d"
+        drop_ins.mkdir()
+        account = SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
+
+        def installer(path, *, dry_run, secrets_dir=None, **_):
+            self.assertTrue(dry_run)
+            try:
+                runtime.main(["plan", str(path), str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
+            except runtime.Invalid as error:
+                raise fleet_setup.SetupError(str(error)) from None
+
+        with patch.object(runtime, "STATE", state), patch.object(runtime, "ETC", fleet_setup.FLEET_ETC), \
+             patch.multiple(runtime.engineer_install, IDENTITY_ROOT=self.root, ROOT_UID=os.getuid(), SUDOERS_D=drop_ins), \
+             patch.object(runtime, "validate", side_effect=lambda *a, **k: validate(*a, **{**k, "check_files": False})), \
+             patch.object(fleet_setup.setup_inputs.Staging, "publish", side_effect=AssertionError("published unsafe inputs")):
+            error, order = self.hosted_rerun(installer=installer, pwnam=lambda _: account, preflight=fleet_setup.preflight)
+        self.assertIn("unprotected registration", error)
+        self.assertEqual(order, [])
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(list(drop_ins.iterdir()), [])
+
     def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the
         # answers, the stored token and the toolchain record are as they were, byte for byte.

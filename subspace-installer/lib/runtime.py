@@ -5908,7 +5908,9 @@ def main(args):
         if verb == "plan":
             state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
             print(f"Chief Engineer: {state}.")
-        if cfg["engineer"] and not os.access(engineer_install.SUDO[0], os.X_OK):
+        if cfg["engineer"] and engineer_install.needs_sudo():
+            if verb == "plan":
+                print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if verb == "prepare":
             stage = Path(tail[2])
@@ -5937,7 +5939,7 @@ def main(args):
             if not cfg["impeccable"] or len(cfg["members"]) == 1:
                 (stage / "skip-impeccable").touch()
             if cfg["engineer"]:
-                # install.sh keeps the rule and installs sudo only if its executable is missing.
+                # install.sh keeps the rule and installs sudo only if one of its tools is missing.
                 (stage / "engineer-sudo").touch()
             sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
             if cfg["irc"]["mode"] == "local":

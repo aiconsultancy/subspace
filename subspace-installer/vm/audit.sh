@@ -449,7 +449,8 @@ if "$engineer_installed"; then
     else
         fail "$rule_result"
     fi
-    if runuser -u ss-fleet-engineer -- sudo -n /bin/true >/dev/null 2>&1; then
+    # Match engineer_install.py's effective-access probe timeout, separate from identity and rule inspection.
+    if timeout --signal=KILL 30s runuser -u ss-fleet-engineer -- sudo -n /bin/true >/dev/null 2>&1; then
         pass 'ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).'
     else
         fail 'ss-fleet-engineer cannot run sudo -n /bin/true without a password. A later sudoers rule may override its drop-in.'

@@ -3121,7 +3121,10 @@ or generates one if needed. On remote IRC, register the account, grant it the
 channel and put its password in `<secrets-dir>/fleet-engineer/irc-password`
 (mode `0600`). A saved password belongs to its IRC endpoint and SASL account.
 Use a distinct remote password: the installer rejects passwords previously used
-on local IRC, even after a credential change or a prune.
+on local IRC, even after a credential change or a prune. When switching between
+remote IRC endpoints or SASL accounts, replace the saved password with this
+server's credential. The installer refuses a supplied password that matches the
+one saved for the previous endpoint or account.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

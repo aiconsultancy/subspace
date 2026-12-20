@@ -27,6 +27,7 @@ IDENTITY_ROOT = Path("/")
 VISUDO = "/usr/sbin/visudo"
 # The harmless command that shows the Engineer can use sudo without a password.
 PROBE = "/bin/true"
+PROBE_TIMEOUT = 30
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
 SETUP_INPUTS = Path("/root/fleet")
 
@@ -60,6 +61,9 @@ def credentials(cfg, supplied, previous, prune):
             require(digest(candidate) not in local,
                     f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
                     "secrets directory with the remote server's credential.")
+            require(same or password != old or old_identity.get("mode") != "remote",
+                    "The supplied Chief Engineer IRC password matches the credential saved for the previous "
+                    f"endpoint; supply this server's password in {'/'.join(IRC_PASSWORD)}.")
         if password is not None and (is_local or same or password != old):
             saved = {key: password, "generated": False, "identity": identity}
         elif same and old is not None and (not prune or previous.get("generated")):
@@ -135,22 +139,27 @@ def check_identity(state):
         uid = read_protected_record(state / "identity" / USER, uid=ROOT_UID, root=IDENTITY_ROOT)
     except FileNotFoundError:
         uid = None
+    except PermissionError:
+        error = Deferred if os.geteuid() != 0 else Invalid
+        raise error(f"Cannot read the registration of Linux user {USER} as a protected file.") from None
     except (OSError, ValueError):
-        raise Deferred(f"Cannot read the registration of Linux user {USER} as a protected file.") from None
+        raise Invalid(f"Linux user {USER} has an unprotected registration. Resolve it before installing.") from None
     require(uid == str(current.pw_uid) and current.pw_dir == str(state / "engineer"),
             ACCOUNT_COLLISION.format(user=USER))
     return True
 
 
 def preflight():
-    """Check existing sudoers; render checks a file newly installed by sudo."""
-    if not SUDOERS.exists():
+    """Check an existing policy when visudo is available; install checks it after supplying sudo otherwise."""
+    if not os.access(VISUDO, os.X_OK) or not SUDOERS.exists():
         return
     if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):
         raise Deferred(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
-    if not os.access(VISUDO, os.X_OK):
-        raise Deferred("Cannot run visudo to check the Chief Engineer's sudo policy.")
     check_sudoers()
+
+
+def needs_sudo():
+    return any(not os.access(program, os.X_OK) for program in (SUDO[0], VISUDO))
 
 
 def check_sudo():
@@ -244,7 +253,7 @@ def verify_sudo():
         require_included(SUDOERS, rule())
     except Invalid as error:
         raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
-    require(run(RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=30).returncode == 0,
+    require(run(RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT).returncode == 0,
             f"{USER} cannot run sudo -n {PROBE}: a later sudoers rule may require a password. Its rule stays. Fix the "
             "policy, then re-run the installer.")
 
@@ -321,11 +330,13 @@ def main(argv, *, state=STATE):
             print(f"Linux user {USER} matches its fleet registration.")
         elif argv == ["guard"]:
             guard_existing(state)
+        elif argv == ["check-sudo"]:
+            check_sudo()
         elif argv[:1] == ["inspect"] and len(argv) == 3:
             sudoers, drop_ins = map(Path, argv[1:])
             print(inspect_sudo(sudoers, drop_ins))
         else:
-            raise Invalid("Use engineer_install.py guard, identity, or inspect SUDOERS DROP_INS.")
+            raise Invalid("Use engineer_install.py guard, identity, check-sudo, or inspect SUDOERS DROP_INS.")
     except (OSError, ValueError) as error:
         sys.exit(str(error))
 

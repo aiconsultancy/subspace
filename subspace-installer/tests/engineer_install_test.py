@@ -159,7 +159,9 @@ class CredentialTests(unittest.TestCase):
                     {**self.remote, "irc": {**self.remote["irc"], "port": 6700}},
                     {**self.remote, "engineer": {**self.remote["engineer"], "account": "other-engineer"}})
         for variant in variants:
-            with self.subTest(identity=variant["engineer"]["account"]), self.assertRaisesRegex(Invalid, "Supply irc-password"):
+            with self.subTest(identity=variant["engineer"]["account"]), \
+                 self.assertRaisesRegex(Invalid, "matches the credential saved for the previous endpoint; "
+                                        "supply this server's password"):
                 self.snapshot(variant, saved, directory=self.secrets)
             with self.assertRaisesRegex(Invalid, "does not match"):
                 engineer_install.cached_password(variant, saved)
@@ -407,26 +409,42 @@ class SudoTests(unittest.TestCase):
         target.write_text("990\n")
         account = SimpleNamespace(pw_uid=990, pw_dir=str(self.root / "engineer"))
         with patch.object(runtime, "STATE", self.root), patch.object(engineer_install.pwd, "getpwnam", return_value=account):
-            for kind in ("symlink", "writable", "fifo", "writable parent"):
+            for kind in ("symlink", "writable", "fifo", "writable parent", "too long", "wrong owner"):
                 with self.subTest(kind=kind):
                     if kind == "symlink":
                         record.symlink_to(target)
                     elif kind == "fifo":
                         os.mkfifo(record)
                     else:
-                        record.write_text("990\n")
-                        (record if kind == "writable" else parent).chmod(0o775)
+                        record.write_text("9" * 65 if kind == "too long" else "990\n")
+                        if kind in ("writable", "writable parent"):
+                            (record if kind == "writable" else parent).chmod(0o775)
                     try:
                         self.rule.write_text(RULE)
-                        with self.assertRaisesRegex(engineer_install.Deferred, "as a protected file"):
-                            engineer_install.check_identity(self.root)
-                        self.assertTrue(self.rule.exists(), "a plan or audit changes nothing")
-                        with self.assertRaisesRegex(engineer_install.Deferred, "as a protected file"):
-                            runtime.render(enabled(), {})
+                        with patch.object(engineer_install, "ROOT_UID", os.getuid() + (kind == "wrong owner")):
+                            for euid in (0, 1000):
+                                with patch.object(engineer_install.os, "geteuid", return_value=euid), \
+                                     self.assertRaisesRegex(Invalid, "unprotected registration") as problem:
+                                    engineer_install.check_identity(self.root)
+                                self.assertNotIsInstance(problem.exception, engineer_install.Deferred)
+                            self.assertTrue(self.rule.exists(), "a plan or audit changes nothing")
+                            with self.assertRaisesRegex(Invalid, "unprotected registration"):
+                                runtime.render(enabled(), {})
                         self.assertFalse(self.rule.exists())
                     finally:
                         record.unlink()
                         parent.chmod(0o755)
+
+    def test_only_a_nonroot_permissions_error_defers_identity(self):
+        account = SimpleNamespace(pw_uid=990, pw_dir=str(self.root / "engineer"))
+        with patch.object(engineer_install.pwd, "getpwnam", return_value=account), \
+             patch.object(engineer_install, "read_protected_record", side_effect=PermissionError):
+            with patch.object(engineer_install.os, "geteuid", return_value=1000), \
+                 self.assertRaises(engineer_install.Deferred):
+                engineer_install.check_identity(self.root)
+            with patch.object(engineer_install.os, "geteuid", return_value=0), self.assertRaises(Invalid) as problem:
+                engineer_install.check_identity(self.root)
+            self.assertNotIsInstance(problem.exception, engineer_install.Deferred)
 
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
@@ -683,6 +701,16 @@ class PrepareTests(unittest.TestCase):
                                     patch.object(engineer_install, "check_sudoers", side_effect=Invalid("fixture sudoers")), \
                                     self.assertRaisesRegex(Invalid, "fixture sudoers"):
                                 runtime.main(argv)
+                        # The retained conffile is not parsed until visudo has been restored.
+                        output.truncate(0)
+                        output.seek(0)
+                        with patch.object(engineer_install, "VISUDO", str(work / "missing-visudo")), \
+                             patch.object(engineer_install, "SUDO", (sys.executable,)), \
+                             patch.object(engineer_install, "check_sudoers") as check:
+                            runtime.main(prepare)
+                            runtime.main(plan)
+                        check.assert_not_called()
+                        self.assertIn("The real run installs sudo and checks its policy", output.getvalue())
                 self.assertEqual((work / "stage" / "engineer-sudo").exists(), on)
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
                 self.assertEqual(staged.get("irc-password"), "fixture-engineer-password" if on else None)
