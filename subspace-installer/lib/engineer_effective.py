@@ -1,12 +1,10 @@
-"""Redacted effective settings and pure preservation/decision policy.
+"""Redacted effective settings: the effective-config verb and the shim for older payloads.
 
 Run the legacy shim in a fresh, offline process with a trusted installed
 payload. Do not mount real credentials in an untrusted candidate checkout.
 """
 
 from contextlib import redirect_stderr, redirect_stdout
-from copy import deepcopy
-from dataclasses import dataclass
 import importlib
 import inspect
 import json
@@ -23,16 +21,6 @@ PRIVATE_PATHS = {
     ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
 }
 PRIVATE_FIELD = re.compile(r"(?:passwords?|secrets?|tokens?|apikey|privatekey|credentials?|authorization)$", re.I)
-# These generated fields can be compared but cannot be written back as raw fleet inputs.
-GENERATED_ROOTS = {"members", "repositories", "repositoryNotes", "repositoryChecks", "listeners", "operators"}
-DECISION_ROOTS = {
-    "access": {"members", "operators", "agentEgress", "fleetCheckout", "captainTools", "protectedBranches",
-               "captainMergeRepositories", "captainMergeTargets", "workflowRepositories", "captainReviewPeers"},
-    "auth": {"api", "irc", "agentDispatch", "integrations", "officerCode", "loopbackGateway"},
-    "experience": {"dashboard", "screenshots", "mockupPreviews", "impeccable", "usageGuard", "captainPeerMessages"},
-    "retention": {"agentsview", "memory", "maintenance"},
-}
-MISSING = object()
 # validate() passes incident monitoring sources through, so their fields are exported only when classified here (from
 # Stargate's incident monitoring guide). Anything else is omitted, including a trusted module's opaque options, which
 # may hold a credential that appears only in fleet.json and so cannot be matched as a secret value.
@@ -124,115 +112,6 @@ def legacy_main(tree, config, secrets):
         result, status = '{"status":"unknown"}', 1
     print(result)
     return status
-
-
-@dataclass(frozen=True)
-class Change:
-    kind: str
-    before: object = MISSING
-    after: object = MISSING
-
-
-def _at(value, path):
-    for key in path:
-        if not isinstance(value, dict) or key not in value:
-            return MISSING
-        value = value[key]
-    return value
-
-
-def _same(left, right):
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_same(left[key], right[key]) for key in left)
-    if isinstance(left, list):
-        return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-def settings_diff(before, after, inputs):
-    """Compare settings objects, not the credential length metadata."""
-    result = {}
-
-    def visit(path, old, new):
-        if _same(old, new):
-            return
-        if isinstance(old, dict) and isinstance(new, dict):
-            for key in sorted(old.keys() | new.keys()):
-                visit((*path, key), old.get(key, MISSING), new.get(key, MISSING))
-            return
-        kind = ("added" if old is MISSING else "removed" if new is MISSING else
-                "changed-default" if _at(inputs, path) is MISSING else "changed-explicit")
-        result[path] = Change(kind, old, new)
-
-    visit((), before, after)
-    return result
-
-
-def _has_redacted(value):
-    if isinstance(value, dict):
-        return any(_has_redacted(child) for child in value.values())
-    if isinstance(value, list):
-        return any(_has_redacted(child) for child in value)
-    return value == REDACTED
-
-
-def preserve_defaults(before, candidate, inputs, validate_candidate):
-    """Return input patches and the remaining diff. The callback validates one
-    input copy, returning redacted settings or None for a refused value.
-    """
-    configured = deepcopy(inputs)
-    changes = settings_diff(before, candidate, inputs)
-    preserved = {}
-    for path, change in list(changes.items()):
-        if (change.kind != "changed-default" or not path or path[0] in GENERATED_ROOTS
-                or _has_redacted(change.before) or _has_redacted(change.after)):
-            continue
-        trial = deepcopy(configured)
-        parent = trial
-        for key in path[:-1]:
-            parent = parent.setdefault(key, {}) if isinstance(parent, dict) else None
-        if not isinstance(parent, dict):
-            continue
-        parent[path[-1]] = deepcopy(change.before)
-        effective = validate_candidate(deepcopy(trial))
-        if effective is None or not _same(_at(effective, path), change.before):
-            continue
-        # All other effective values must remain identical, including earlier restorations.
-        if set(settings_diff(candidate, effective, {})) != {path}:
-            continue
-        configured, candidate = trial, effective
-        preserved[path] = deepcopy(change.before)
-    return preserved, settings_diff(before, candidate, inputs)
-
-
-@dataclass(frozen=True)
-class TestedOption:
-    id: str
-    settings: dict
-
-
-def decision_reason(options=(), *, old_behaviour_refused=False, repair_rounds=0, override_unresolved=False,
-                    tests_establish_behaviour=False, migration_irreversible=False, recovery_discards_writes=False):
-    """Return the first reason to ask, or None to continue diagnosing. Only
-    options whose pair tests passed belong in options.
-    """
-    if migration_irreversible or recovery_discards_writes:
-        return "data-recovery"
-    if repair_rounds >= 2 and override_unresolved and not tests_establish_behaviour:
-        return "unresolved-override"
-    unique = {option.id: option.settings for option in options}
-    if len(unique) < 2:
-        return None
-    if old_behaviour_refused:
-        return "old-behaviour-unavailable"
-    first, *others = unique.values()
-    for other in others:
-        for path in settings_diff(first, other, {}):
-            if path and any(path[0] in roots for roots in DECISION_ROOTS.values()):
-                return "behaviour-choice"
-    return None
 
 
 if __name__ == "__main__":

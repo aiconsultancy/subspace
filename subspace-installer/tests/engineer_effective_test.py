@@ -1,4 +1,4 @@
-"""Offline effective-config snapshots and prepare-update policy tests."""
+"""Offline effective-config snapshots."""
 
 import json
 from pathlib import Path
@@ -10,9 +10,7 @@ import unittest
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
-from engineer_effective import (  # noqa: E402
-    Change, TestedOption, decision_reason, effective_settings, preserve_defaults, settings_diff,
-)
+from engineer_effective import effective_settings  # noqa: E402
 
 
 class EffectiveSettingsTests(unittest.TestCase):
@@ -71,57 +69,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stderr, "")
                 self.assertEqual(json.loads(result.stdout), {"status": "unknown"})
-
-
-class PreservationTests(unittest.TestCase):
-    def test_reports_added_removed_implicit_and_explicit_with_typed_values(self):
-        before = {"gone": True, "implicit": 1, "nested": {"explicit": 1}}
-        after = {"added": True, "implicit": True, "nested": {"explicit": False}}
-        result = settings_diff(before, after, {"nested": {"explicit": 0}})
-        self.assertEqual({key: change.kind for key, change in result.items()},
-                         {("added",): "added", ("gone",): "removed", ("implicit",): "changed-default",
-                          ("nested", "explicit"): "changed-explicit"})
-
-    def test_preserves_defaults_only_when_every_other_effective_setting_stays_put(self):
-        before = {"dashboard": {"port": 8020}, "screenshots": False, "memory": {"reserve": 1}, "listeners": [1]}
-        after = {"dashboard": {"port": 8021}, "screenshots": True, "memory": {"reserve": 2}, "listeners": [2]}
-        inputs = {"dashboard": {}}
-
-        def candidate(raw):
-            if raw.get("memory"):
-                return None  # The old value is no longer accepted.
-            return {**after, "dashboard": {"port": raw["dashboard"].get("port", 8021)},
-                    "screenshots": raw.get("screenshots", True), "listeners": [raw.get("screenshots", 2)]}
-
-        kept, remaining = preserve_defaults(before, after, inputs, candidate)
-        self.assertEqual(kept, {("dashboard", "port"): 8020})
-        self.assertEqual(inputs, {"dashboard": {}})
-        self.assertEqual(remaining[("screenshots",)], Change("changed-default", False, True))
-        self.assertNotIn(("dashboard", "port"), remaining)
-
-    def test_does_not_restore_redacted_or_explicit_values(self):
-        def not_called(_raw):
-            self.fail("No trial should rewrite a credential or an explicit setting.")
-
-        kept, remaining = preserve_defaults({"api": {"token": "[redacted]"}, "screenshots": False},
-                                            {"api": {"token": None}, "screenshots": True},
-                                            {"screenshots": False}, not_called)
-        self.assertEqual(kept, {})
-        self.assertEqual(len(remaining), 2)
-
-    def test_asks_only_for_real_behaviour_choices_override_exhaustion_or_data_loss(self):
-        old = TestedOption("old", {"irc": {"auth": "password"}, "systemPackages": []})
-        same = TestedOption("same", {"irc": {"auth": "password"}, "systemPackages": ["test"]})
-        new = TestedOption("new", {"irc": {"auth": "certificate"}})
-        self.assertIsNone(decision_reason((old,)))
-        self.assertIsNone(decision_reason((old, same), override_unresolved=True, repair_rounds=1))
-        self.assertIsNone(decision_reason((old, same), override_unresolved=True, repair_rounds=2,
-                                          tests_establish_behaviour=True))
-        self.assertEqual(decision_reason((old, new)), "behaviour-choice")
-        self.assertEqual(decision_reason((old, new), old_behaviour_refused=True), "old-behaviour-unavailable")
-        self.assertEqual(decision_reason(override_unresolved=True, repair_rounds=2), "unresolved-override")
-        self.assertEqual(decision_reason(migration_irreversible=True), "data-recovery")
-        self.assertEqual(decision_reason(recovery_discards_writes=True), "data-recovery")
 
 
 if __name__ == "__main__":
