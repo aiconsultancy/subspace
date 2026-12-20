@@ -94,6 +94,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(enabled(model="openai-proxy/gpt-6.2-sol#high")["engineer"]["model"],
                          {"family": "codex", "model": "gpt-6.2-sol", "effort": "high"})
 
+    def test_the_engineers_model_needs_a_signed_in_account_like_an_officers(self):
+        cfg = enabled(model="openai-proxy/gpt-6.2-sol#high")
+        self.assertEqual(runtime.unserved_officers({**cfg, "engineer": None}, {"claude"}), [])
+        self.assertEqual(runtime.unserved_officers(cfg, {"claude"}), [("the Chief Engineer", "gpt-6.2-sol", "codex")])
+        self.assertEqual(runtime.unserved_officers(cfg, {"claude", "codex"}), [])
+        self.assertEqual(runtime.unserved_officers(cfg, set()), [], "nothing is checked before the first sign-in")
+        message = runtime.unserved_message(runtime.unserved_officers(cfg, {"claude"}), {"claude"})
+        self.assertIn("cannot serve gpt-6.2-sol (codex account), the model of the Chief Engineer", message)
+        line = runtime.officer_models_line(cfg)
+        self.assertIn("; the Chief Engineer on gpt-6.2-sol at high effort.", line)
+        self.assertTrue(line.endswith("The model proxy needs a claude and a codex account for them."), line)
+        self.assertNotIn("Chief Engineer", runtime.officer_models_line({**cfg, "engineer": None}))
+
     def test_request_accounts_must_be_unique_people_with_fleet_access(self):
         # Kept as given, like irc.allowedAccounts, and compared without case, as IRC compares accounts.
         self.assertEqual(enabled(requestAccounts=["Operator"])["engineer"]["requestAccounts"], ["Operator"])

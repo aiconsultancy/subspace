@@ -266,10 +266,10 @@ def irc_password(value, irc, label):
         string(value, label, 256)
 
 
-def irc_account_list(value, label, limit=50):
-    """Up to limit IRC accounts, each called label, kept as given. IRC compares accounts without case, so two that
+def irc_account_list(value, label):
+    """Up to 50 IRC accounts, each called label, kept as given. IRC compares accounts without case, so two that
     differ only in case are one account twice."""
-    require(isinstance(value, list) and len(value) <= limit, f"List up to {limit} {label}s.")
+    require(isinstance(value, list) and len(value) <= 50, f"List up to 50 {label}s.")
     for name in value:
         irc_account_name(name, label)
     require(len({name.lower() for name in value}) == len(value), f"{label[0].upper()}{label[1:]}s must be unique.")
@@ -4452,29 +4452,34 @@ def proxy_accounts():
     return types
 
 
+def model_users(cfg):
+    """(who, {family, model, effort}) for everything that calls the model proxy: each officer, by ID, and the Chief
+    Engineer when it is on."""
+    users = [(person["id"], person["harness"]) for person in cfg["members"]]
+    return users + ([("the Chief Engineer", cfg["engineer"]["model"])] if cfg.get("engineer") else [])
+
+
 def unserved_officers(cfg, accounts):
-    """Officers whose Claude or GPT model no signed-in account serves, as (officer, model, account type).
-    Nothing is checked before the first sign-in, nor a model of another provider."""
+    """Officers, and the Chief Engineer, whose Claude or GPT model no signed-in account serves, as (who, model,
+    account type). Nothing is checked before the first sign-in, nor a model of another provider."""
     if not accounts:
         return []
     unserved = []
-    for person in cfg["members"]:
-        harness = person["harness"]
-        kind, prefix = FAMILY_ACCOUNTS[harness["family"]]
-        if harness["model"].startswith(prefix) and kind not in accounts:
-            unserved.append((person["id"], harness["model"], kind))
+    for who, choice in model_users(cfg):
+        kind, prefix = FAMILY_ACCOUNTS[choice["family"]]
+        if choice["model"].startswith(prefix) and kind not in accounts:
+            unserved.append((who, choice["model"], kind))
     return unserved
 
 
 def officer_models_line(cfg):
-    """The officers' models and efforts, and the account type CLIProxyAPI needs for them."""
+    """The officers' and the Chief Engineer's models and efforts, and the account type CLIProxyAPI needs for them."""
     groups = {}
-    for person in cfg["members"]:
-        harness = person["harness"]
-        groups.setdefault((harness["model"], harness["effort"]), []).append(person["id"])
-    kinds = sorted({kind for person in cfg["members"]
-                    for kind, prefix in [FAMILY_ACCOUNTS[person["harness"]["family"]]]
-                    if person["harness"]["model"].startswith(prefix)})
+    for who, choice in model_users(cfg):
+        groups.setdefault((choice["model"], choice["effort"]), []).append(who)
+    kinds = sorted({kind for _, choice in model_users(cfg)
+                    for kind, prefix in [FAMILY_ACCOUNTS[choice["family"]]]
+                    if choice["model"].startswith(prefix)})
     parts = [f"{', '.join(ids)} on {model}" + (f" at {effort} effort" if effort else " at the provider's default effort")
              for (model, effort), ids in groups.items()]
     need = f" The model proxy needs a {' and a '.join(kinds)} account for them." if kinds else ""
@@ -4558,8 +4563,8 @@ def unserved_message(unserved, accounts):
     return (f"The model proxy is signed in to {', '.join(sorted(accounts))} accounts only, which cannot serve "
             f"{models}, the model of {officers}. Sign it in to such an account (./install.sh providers login "
             f"{logins} from your computer, or sudo subspace-setup providers login {logins} on the VM) and run "
-            "this again, or give those officers a model the signed-in accounts serve (subspace-setup "
-            "--captain-model and --rear-admiral-model, or harness in fleet.json; installer README, 'Officer models').")
+            "this again, or give them a model the signed-in accounts serve (subspace-setup --captain-model and "
+            "--rear-admiral-model, harness or engineer.model in fleet.json; installer README, 'Officer models').")
 
 
 def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
@@ -5001,8 +5006,9 @@ def engineer_units(cfg, extra, others, operators):
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), model=profile["model"],
         operators=operators, proxy_key_env=PROXY_KEY_ENV)
-    save_settings(engineer_install.SETTINGS, settings, user)
+    # The profile first, so engineer.json never names a profile that is not there yet.
     save_settings(engineer_install.PROFILE, profile, user)
+    save_settings(engineer_install.SETTINGS, settings, user)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
