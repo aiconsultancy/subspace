@@ -155,11 +155,6 @@ class Fleet:
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
         return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
-    def installer_gate(self):
-        """Only a free lock and no active reapply permit repairs; an unreadable lock stays unknown."""
-        lock = self.installer_lock()
-        return LockState.HELD if lock is LockState.FREE and self.reapply_busy() else lock
-
     def verify(self, fault, repair):
         """The pass after a repair that was carried out. Units can start before their sockets open, so an applied
         repair gets a short grace period first. A repaired unit that is up must also stay up for a while: if it does
@@ -225,6 +220,12 @@ class Fleet:
         if result.returncode:
             return Repair(RepairStatus.FAILED, "installer reapply did not complete")
         return Repair(RepairStatus.APPLIED)
+
+
+def installer_gate(fleet):
+    """Only a free lock and no active reapply permit repairs; an unreadable lock stays unknown."""
+    lock = fleet.installer_lock()
+    return LockState.HELD if lock is LockState.FREE and fleet.reapply_busy() else lock
 
 
 def backoff(fault, outcome, attempts, recovered):
@@ -311,14 +312,16 @@ class Engineer:
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, deferred
 
-    def record_pass(self, scan, *, deferred=None, held_since=None):
-        last_pass = LastPass(int(self.clock()), scan.checks(), tuple(scan.faults), deferred, held_since)
+    def record_pass(self, scan=None, *, held_since=None):
+        deferred = "installer lock held" if held_since is not None else None
+        last_pass = LastPass(int(self.clock()), scan.checks() if scan else None,
+                             tuple(scan.faults) if scan else None, deferred, held_since)
         self.journal.set_status("lastPass", last_pass.to_status())
 
-    def observe_only(self, fault, config_ok=None, *, deferred=None, held_since=None):
+    def observe_only(self, fault, config_ok=None, *, held_since=None):
         """Record fault without changing anything, report it once, and send any queued reports."""
         scan, _ = self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault}))
-        self.record_pass(scan, deferred=deferred, held_since=held_since)
+        self.record_pass(scan, held_since=held_since)
         self.flush()
 
     def flush(self):
@@ -343,17 +346,16 @@ class Engineer:
         now = int(self.clock())
         since = self.journal.status("installerHeldSince") or now
         self.journal.set_status("installerHeldSince", since)
-        deferred = "installer lock held"
         if now - since >= HELD_LIMIT:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
                           "across passes")
-            self.observe_only(fault, deferred=deferred, held_since=since)
+            self.observe_only(fault, held_since=since)
         else:
-            self.journal.set_status("lastPass", LastPass(now, deferred=deferred, held_since=since).to_status())
+            self.record_pass(held_since=since)
 
     def check(self):
-        lock = self.fleet.installer_gate()
+        lock = installer_gate(self.fleet)
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             self.observe_only(Fault(INSTALLER_CHECK, "failed", "could not check the installer locks"))

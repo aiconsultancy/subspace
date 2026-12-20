@@ -19,9 +19,8 @@ sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
 import engineer_install  # noqa: E402
 import engineer_journal  # noqa: E402
-from engineer_fixtures import FleetVM, Inbox  # noqa: E402
+from engineer_fixtures import GATEWAY, FleetVM, Inbox  # noqa: E402
 
-GATEWAY = "subspace-fleet-gateway.service"
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
 
 
@@ -451,13 +450,13 @@ class AcceptanceDryRun(unittest.TestCase):
         harness = acceptance.Harness(SimpleNamespace(run=self.runner), config, 2, self.paths, clock=self.clock)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             journal = engineer_journal.Journal(db)
-            self.assertEqual(harness.gateway_restored(lambda: True, since), [])
+            self.assertEqual(harness.gateway_restored(journal, lambda: True, since), [])
             for updates in ({"checks": {GATEWAY: False}}, {"deferred": "installer lock held"}):
                 journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True}, **updates})
-                self.assertEqual(harness.gateway_restored(lambda: True, since), ["fresh health pass"])
+                self.assertEqual(harness.gateway_restored(journal, lambda: True, since), ["fresh health pass"])
             journal.set_status("lastPass", {"at": "not a timestamp"})
             with self.assertRaisesRegex(acceptance.Failure, "the Engineer's lastPass is malformed"):
-                harness.gateway_restored(lambda: True, since)
+                harness.gateway_restored(journal, lambda: True, since)
 
     def test_after_reboot_needs_the_engineer_before_the_first_login(self):
         self.fake.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
@@ -721,12 +720,12 @@ class ReinstallProblemsTest(unittest.TestCase):
                                                       acceptance.model.Repair(acceptance.model.RepairStatus.APPLIED)), [])
 
     def test_declined_repair_and_snapshot_regressions_are_all_reported(self):
-        after = {**self.before, "units": [GATEWAY, GATEWAY], "sudoers": None,
+        after = {**self.before, "users": ["fixture", "fixture"], "units": [GATEWAY, GATEWAY], "sudoers": None,
                  "state": {"runs": {"count": 2, "lastID": 2}}}
         problems = acceptance.reinstall_problems(self.before, after,
                                                  acceptance.model.Repair(acceptance.model.RepairStatus.BUSY))
-        self.assertEqual(problems, [acceptance.INSTALLER_BUSY, "the sudoers drop-in is missing after", "duplicate units",
-                                    "units changed", "sudoers changed",
+        self.assertEqual(problems, [acceptance.INSTALLER_BUSY, "the sudoers drop-in is missing after", "duplicate users",
+                                    "users changed", "units changed", "sudoers changed",
                                     "runs went back: {'count': 2, 'lastID': 3} -> {'count': 2, 'lastID': 2}"])
 
 

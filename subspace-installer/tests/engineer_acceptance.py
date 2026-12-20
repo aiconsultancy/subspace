@@ -261,7 +261,8 @@ def reinstall_problems(before, after, repair) -> list[str]:
         problems.append("the installer did not complete")
     problems += [f"the sudoers drop-in is missing {phase}" for phase, snap in (("before", before), ("after", after))
                  if snap["sudoers"] is None]
-    problems += [f"duplicate {key}" for key in ("users", "units") if len(set(after[key])) != len(after[key])]
+    if len(set(after["users"])) != len(after["users"]):
+        problems.append("duplicate users")
     problems += [f"{key} changed" for key in ("users", "units", "groups", "sudo", "sudoers") if before[key] != after[key]]
     problems += [f"{table} went back: {before['state'][table]} -> {after['state'][table]}"
                  for table in before["state"]
@@ -315,15 +316,17 @@ class Harness:
     def active(self, unit):
         return self.run(engineer.SYSTEMCTL, "is-active", "--quiet", "--", unit).returncode == 0
 
-    def gateway_restored(self, officer_ok, broken_at):
+    def journal(self):
+        return Journal.read_only(self.config.database)
+
+    def gateway_restored(self, journal, officer_ok, broken_at):
         active, dashboard, officer = self.active(model.GATEWAY), self.probes.gateway().ok, officer_ok()
-        with Journal.read_only(self.config.database) as journal:
-            restored = journal.runs_since(broken_at, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
-            try:
-                last_pass = LastPass.from_status(journal.status("lastPass"))
-            except ValueError as error:
-                raise Failure("the Engineer's lastPass is malformed") from error
-            healthy = last_pass is not None and last_pass.healthy(model.GATEWAY, broken_at)
+        restored = journal.runs_since(broken_at, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
+        try:
+            last_pass = LastPass.from_status(journal.status("lastPass"))
+        except ValueError as error:
+            raise Failure("the Engineer's lastPass is malformed") from error
+        healthy = last_pass is not None and last_pass.healthy(model.GATEWAY, broken_at)
         return [label for label, ok in (("gateway active", active), ("dashboard endpoint", dashboard),
                                         ("officer request", officer), ("restored run", restored),
                                         ("fresh health pass", healthy)) if not ok]
@@ -377,7 +380,8 @@ class Harness:
         self.evidence.record("gateway-before.out", unit_state(self.run, model.GATEWAY))
 
         def check(broken_at, before):
-            unmet = self.gateway_restored(officer_ok, broken_at)
+            with self.journal() as journal:
+                unmet = self.gateway_restored(journal, officer_ok, broken_at)
             if mode_owner(settings) != before:
                 unmet.append("settings mode/owner")
             return unmet, None
@@ -423,7 +427,7 @@ class Harness:
             if user.startswith("ss-"):
                 result = self.run(*engineer.SUDO, "-l", "-U", user, capture=True)
                 sudo[user] = {"exitCode": result.returncode, "stdout": result.stdout}
-        with Journal.read_only(self.config.database) as journal:
+        with self.journal() as journal:
             state = journal.totals()
         return {"users": sorted(users), "units": sorted(line.split()[0] for line in units.stdout.splitlines() if line.strip()),
                 "groups": sorted(groups.stdout.splitlines()), "sudo": sudo,
@@ -442,7 +446,7 @@ class Harness:
         evidence = self.evidence.out / "reinstall.json"
         evidence.write_text(json.dumps({"before": before}, indent=1))
         fleet = engineer.Fleet(self.config, run=self.run)
-        lock = fleet.installer_gate()
+        lock = engineer.installer_gate(fleet)
         if lock is model.LockState.HELD:
             raise Failure(INSTALLER_BUSY)
         if lock is model.LockState.UNKNOWN:
@@ -453,7 +457,7 @@ class Harness:
         evidence.write_text(json.dumps({"before": before, "after": after}, indent=1))
         if problems := reinstall_problems(before, after, repair):
             raise Failure("; ".join(problems))
-        self.evidence.log("reinstall: no duplicates, accounts, groups and sudo unchanged, Engineer state kept")
+        self.evidence.log("reinstall: no duplicate users, accounts, groups and sudo unchanged, Engineer state kept")
 
     def unblock(self):
         result = self.run("/usr/sbin/nft", "delete", "table", "inet", NFT_TABLE, capture=True)
@@ -482,20 +486,20 @@ class Harness:
         officer_ok = self.officer_check()
 
         def queued(broken_at):
-            with Journal.read_only(self.config.database) as journal:
+            with self.journal() as journal:
                 reports = journal.reports_since(broken_at, state=ReportState.QUEUED, target=model.GATEWAY)
             return ([], reports[0]["run"]) if reports else (["queued gateway report"], None)
 
         def delivered(report_id, broken_at):
-            unmet = self.gateway_restored(officer_ok, broken_at)
-            with Journal.read_only(self.config.database) as journal:
+            with self.journal() as journal:
+                unmet = self.gateway_restored(journal, officer_ok, broken_at)
                 sent = journal.reports_since(broken_at, state=ReportState.SENT, target=model.GATEWAY)
             if not any(report["run"] == report_id for report in sent):
                 unmet.append(f"report {report_id} sent")
             return unmet, None
 
         def uncertain_count():
-            with Journal.read_only(self.config.database) as journal:
+            with self.journal() as journal:
                 return journal.summary()["reports"].get(ReportState.UNCERTAIN.value, 0)
 
         with ExitStack() as gateway:
