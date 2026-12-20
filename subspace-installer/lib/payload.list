@@ -26,6 +26,7 @@ lib/irc_client.py lib/irc_client.py 0755
 lib/medical.py lib/medical.py 0755
 lib/engineer.py lib/engineer.py 0755
 lib/engineer_model.py lib/engineer_model.py 0644
+lib/engineer_effective.py lib/engineer_effective.py 0644
 lib/engineer_probes.py lib/engineer_probes.py 0644
 lib/engineer_journal.py lib/engineer_journal.py 0644
 lib/engineer_report.py lib/engineer_report.py 0644

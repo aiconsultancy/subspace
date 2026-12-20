@@ -102,6 +102,30 @@ def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=
     return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
 
 
+class EffectiveConfigTests(unittest.TestCase):
+    def test_effective_config_verb_never_prints_secret_values(self):
+        config, private = example_config(), officer_secrets()
+        config["name"] = f"Fixture with duplicated {private['proxyKey']}"
+        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SAMPLE_TOKEN": "fixture-monitor-value"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            for name, value in (("fleet.json", config), ("secrets.json", private)):
+                target = path / name
+                target.write_text(json.dumps(value))
+                target.chmod(0o600)
+            argv = [sys.executable, "-B", runtime.__file__, "effective-config", "--config", str(path / "fleet.json"),
+                    "--secrets", str(path / "secrets.json")]
+            completed = subprocess.run(argv, capture_output=True, text=True, check=True)
+
+        self.assertEqual(completed.stderr, "")
+        for secret in (private["proxyKey"], *private["ircPasswords"].values(), *private["incidentMonitoringEnv"].values()):
+            self.assertNotIn(secret, completed.stdout)
+        body = json.loads(completed.stdout)
+        self.assertEqual(body["settings"]["name"], "[redacted]")
+        self.assertEqual(body["settings"]["proxy"]["key"], "[redacted]")
+        self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
+
+
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
         config = example_config()

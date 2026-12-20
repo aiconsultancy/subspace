@@ -6930,6 +6930,18 @@ def render_install(options):
            bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage)
 
 
+def print_effective_config(options):
+    # This inspection is offline and does not render or apply any configuration.
+    from engineer_effective import effective_settings
+
+    try:
+        result = effective_settings(sys.modules[__name__], options.config, options.secrets)
+    except Exception:
+        # An error from a validator may quote a rejected input. Never publish it.
+        raise Invalid("Could not validate effective configuration.") from None
+    print(result)
+
+
 def installer_actions():
     """The install-time actions, each with its own arguments."""
     # The verbs still in main's own chain move into this table over time.
@@ -6940,6 +6952,9 @@ def installer_actions():
         result.set_defaults(handler=handler)
         return result
 
+    effective = action("effective-config", print_effective_config)
+    effective.add_argument("--config", type=Path, required=True)
+    effective.add_argument("--secrets", type=Path, required=True)
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
     render.add_argument("prune", choices=("true", "false"))
