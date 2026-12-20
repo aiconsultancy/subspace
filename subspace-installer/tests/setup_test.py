@@ -65,7 +65,7 @@ def fixture_decision_dm_source(*_args, **_kwargs):
     raise runtime.Invalid("The fixture Stargate lacks signed decision outcome DMs.")
 
 
-REAL_PRIVACY_AUDIT = fleet_setup.privacy_audit  # setup_stubs replaces it for every other test.
+REAL_PRIVACY_AUDIT = host_upload.HostResults.privacy_audit  # setup_stubs replaces it for every other test.
 
 
 def setUpModule():
@@ -3442,7 +3442,7 @@ class ExternalDatabaseTests(unittest.TestCase):
                   "upload_input irc-operator-password-file",
                   r"\bupload_input ([a-z-]+) ", "cat > $upload/$option"),
                  ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX'", "Say 'Running subspace-setup --dry-run",
-                  ["} finally { Remove-VmUpload $upload }", "'rm', '-rf', '--', $Upload"],
+                  ["} finally { Finish-VmUpload $upload $keep }", "'rm', '-rf', '--', $Upload"],
                   "Send-UploadInput $Upload 'irc-operator-password-file'", r"Send-UploadInput \$Upload '([a-z-]+)'",
                   "cat > $Upload/$Option"))
         # The Windows installer has no live previews.
@@ -4666,7 +4666,7 @@ class PrivacyAuditTests(unittest.TestCase):
                 patch.object(fleet_setup.sys, "stdout", io.StringIO()) as shown, \
                 patch.object(fleet_setup, "say") as say:
             host = Mock()
-            REAL_PRIVACY_AUDIT(host, "fixture warning")
+            REAL_PRIVACY_AUDIT(host, "fixture warning", say)
         self.assertEqual([call.args for call in host.add.call_args_list],
                          [("audit.txt", "FAIL fixture finding\n\ufffd\n"), ("audit.exit", "1\n")])
         run.assert_called_once_with([str(fleet_setup.HERE / "audit.sh")], check=False, text=True, errors="replace",
@@ -4679,7 +4679,7 @@ class PostReceiptDeadlineTests(unittest.TestCase):
     """The one clock: from before lockdown.sh apply can start its rollback timer until setup writes its results,
     setup runs under the rollback deadline less the host's confirmation time (HostResults.applying)."""
 
-    def setup_run(self, body, rollback=3, confirmation=1):
+    def setup_run(self, body, rollback=3, confirmation=1, after=None):
         """Run body as setup does, in its own process group, with the window and the host's share patched small;
         returns (its result, the receipt it left)."""
         with tempfile.TemporaryDirectory() as folder:
@@ -4700,7 +4700,47 @@ class PostReceiptDeadlineTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=20,
                                     start_new_session=True)
             self.assertLess(time.monotonic() - started, 10, "the deadline ended the blocked run")
+            if after is not None:
+                after(upload)
             return result, (upload / host_upload.RECEIPT).read_text()
+
+    def test_confirm_can_take_the_lock_after_the_watchdog_kills_stalled_ingress(self):
+        source = (fleet_setup.HERE / "lockdown.sh").read_text()
+
+        def functions(*names):
+            return "\n".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in names)
+
+        common = '''
+state=$1; rules=$state/rules.nft; pending=$state/pending.nft; locked=false
+die() { echo "$*" >&2; exit 1; }
+'''
+        activation = common + "\n" + functions("lock_state", "confirmed_id", "awaiting_confirmation", "start_private_ingress") + '''
+export PATH="$state/bin:$PATH"
+private_ingress_unit=fixture.service
+start_private_ingress 0123456789abcdef
+'''
+        confirmation = common + "\n" + functions("lock_state", "confirmed_id", "awaiting_confirmation", "finish_confirmation", "confirm_id") + '''
+nft() { :; }; systemctl() { :; }
+confirm_id 0123456789abcdef
+'''
+
+        def confirm(upload):
+            self.assertTrue((upload / "setup-stopped").is_file())
+            self.assertTrue((upload / "started").is_file(), "ingress began with fd 9 closed")
+            result = subprocess.run(["bash", "-euc", confirmation, "fixture", upload], capture_output=True, timeout=3)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        result, _ = self.setup_run(f'''
+            root = host.upload
+            (root / "rules.nft").write_text("# lockdown-id 0123456789abcdef\\n")
+            (root / "bin").mkdir()
+            cmd = root / "bin/systemctl"
+            cmd.write_text("#!/bin/sh\\ntest ! -e /proc/$$/fd/9 || exit 99\\ntouch " + str(root / "started") + "\\nexec sleep 30\\n")
+            cmd.chmod(0o755)
+            host.applying()
+            subprocess.run(["bash", "-euc", {activation!r}, "fixture", root], check=True)
+            ''', after=confirm)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
 
     def test_the_host_keeps_time_for_two_fresh_connections(self):
         self.assertGreaterEqual(host_upload.CONFIRMATION_SECONDS, 2 * 35, "receipt and confirm-id")
@@ -4731,18 +4771,17 @@ class PostReceiptDeadlineTests(unittest.TestCase):
         self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
         self.assertEqual(receipt, f"{host_upload.APPLYING}\n")
 
-    def test_applied_id_failure_does_not_replace_applying_with_none(self):
+    def test_applied_id_failure_records_a_terminal_stop_on_normal_exit(self):
         result, receipt = self.setup_run("""
             import fleet_setup
             def run(*command, **kwargs):
                 if command[1] == "applied-id":
                     raise fleet_setup.SetupError("fixture applied-id failed")
-            fleet_setup.run = run
             with host:
-                fleet_setup.apply_lockdown(host, ["lockdown.sh", "apply"])
+                host.apply_lockdown(["lockdown.sh", "apply"], run)
             """)
         self.assertIn("fixture applied-id failed", result.stderr)
-        self.assertEqual(receipt, "applying\n")
+        self.assertEqual(receipt, "stopped\n")
 
     def test_apply_asks_for_the_window_and_the_receipt_records_the_deadline_it_reports(self):
         commands, armed, updates = [], [], []
@@ -4751,7 +4790,7 @@ class PostReceiptDeadlineTests(unittest.TestCase):
             commands.append([Path(str(command[0])).name, *map(str, command[1:])])
             return "0123456789abcdef 4102444800\n" if command[1:2] == ("applied-id",) else ""
 
-        def arm(deadline):
+        def arm(deadline, _upload):
             armed.append(deadline)
             read, write = os.pipe()
             self.addCleanup(os.close, read)
@@ -4765,7 +4804,7 @@ class PostReceiptDeadlineTests(unittest.TestCase):
             upload.mkdir(mode=0o700)
             with host_upload.HostResults(upload, os.getuid()) as host:
                 before = time.time()
-                self.assertEqual(fleet_setup.apply_lockdown(host, ["lockdown.sh", "apply", "--operator", "ops"]),
+                self.assertEqual(host.apply_lockdown(["lockdown.sh", "apply", "--operator", "ops"], run),
                                  "0123456789abcdef")
                 self.assertEqual((upload / host_upload.RECEIPT).read_text(), "0123456789abcdef 4102444800\n")
         self.assertEqual(commands, [["lockdown.sh", "apply", "--operator", "ops", "--timeout", "180"],
@@ -4784,6 +4823,12 @@ class PostReceiptDeadlineTests(unittest.TestCase):
             host.close()
             """)
         self.assertEqual((result.returncode, receipt), (0, "off\n"), result.stderr)
+        result, receipt = self.setup_run("""
+            host.applying()
+            host.confirmation("0123456789abcdef", None)
+            assert host.deadline is None
+            """)
+        self.assertEqual((result.returncode, receipt), (0, "0123456789abcdef\n"), result.stderr)
         # Exit preparation, even after the archive, is covered by the same watchdog.
         result, receipt = self.setup_run("""
             host.applying()
@@ -4849,7 +4894,7 @@ class IrcServerSetupTests(unittest.TestCase):
                                  return_value=contextlib.nullcontext(lambda _answers: None)), \
                     patch.object(irc_server, "render"), patch.object(irc_server, "database"), \
                     patch.object(irc_server, "say"), \
-                    patch.object(irc_server, "privacy_audit", side_effect=lambda host, _w: host.add("audit.exit", "0\n")):
+                    patch.object(host_upload.HostResults, "privacy_audit", lambda host, _w, _say: host.add("audit.exit", "0\n")):
                 with host:
                     irc_server.setup(SimpleNamespace(), host)
             self.assertIn("SUBSPACE_LOCKDOWN_ID=0123456789abcdef", (state / "summary.env").read_text())
@@ -5802,7 +5847,7 @@ class HostedApiSetupTests(unittest.TestCase):
         root = Path(fleet_setup.HERE).parents[1]
         shell, powershell = (root / "install.sh").read_text(), (root / "install.ps1").read_text()
         for text, skip, notice, forget, dry in (
-                (shell, 'if "$hosted"; then lock_routed_targets false; else lock_routed_targets true; fi',
+                (shell, 'if "$hosted"; then lock_routed_targets false true; else lock_routed_targets true true; fi',
                  'note "Leaving out the saved --api-target', 'if "$hosted"; then rm -f "$state/api-target"; fi',
                  'say "Dry run complete.'),
                 (powershell, "$api = if ($ApiTarget -or $hosted) { $ApiTarget } else { Read-SavedRoute 'api-target' }",

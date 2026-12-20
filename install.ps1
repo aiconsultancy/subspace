@@ -295,8 +295,8 @@ function Read-Vm([string[]]$Rest, [switch]$Fresh) {
     try {
         $process = Start-Process ssh.exe -ArgumentList (Format-Arguments $sshArgs) -NoNewWindow -PassThru -RedirectStandardOutput $output
         if (-not $process.WaitForExit(35000)) {
-            try { $process.Kill($true) } catch { Write-Verbose $_.Exception.Message }
-            return [pscustomobject]@{ Code = 255; Text = '' }
+            try { $process.Kill() } catch { Write-Verbose $_.Exception.Message }
+            return [pscustomobject]@{ Code = 124; Text = '' }
         }
         return [pscustomobject]@{ Code = $process.ExitCode; Text = [IO.File]::ReadAllText($output).TrimEnd([char[]]"`r`n") }
     } catch {
@@ -524,7 +524,7 @@ function Send-UploadInput([string]$Upload, [string]$Option, [string]$File) {
     $Passthrough.AddRange([string[]]@("--$Option", "$Upload/$Option"))
 }
 
-function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs) {
+function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs, [ref]$Uncertain, [scriptblock]$BeforeLaunch) {
     # Spool the payload, its source record and its receiver to the upload without a lock, then run that receiver in
     # one foreground TTY command, which publishes and runs setup (receive-payload.sh).
     Say 'Copying the installer to the VM.'
@@ -538,16 +538,12 @@ function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs) {
                 Die 'Could not spool the installer on the VM.'
             }
         }
-        if ($SetupArgs[0] -ceq 'irc-server') {
-            $summary = Join-Path $State 'summary.env'
-            if (Test-Path -LiteralPath $summary -PathType Container) { Die "Could not remove ${summary}: it is a directory." }
-            try {
-                Write-Private (Join-Path $State 'publishing') ''
-                if (Test-Path -LiteralPath $summary) { Remove-Item -LiteralPath $summary -Force -ErrorAction Stop }
-            } catch { Die "Could not mark '$Target' as being set up: $($_.Exception.Message)" }
-        }
         $quoted = ($SetupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
-        return Invoke-Vm @('sudo', '-n', 'bash', "$Upload/receiver.sh", $Upload, '--', $quoted) -Tty
+        if ($BeforeLaunch) { & $BeforeLaunch }
+        $Uncertain.Value = $true
+        $code = Invoke-Vm @('sudo', '-n', 'bash', "$Upload/receiver.sh", $Upload, '--', $quoted) -Tty
+        $Uncertain.Value = $code -ge 128
+        return $code
     } finally {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -602,15 +598,29 @@ function Invoke-Locked([string[]]$Names, [scriptblock]$Body) {
 
 function Invoke-DryRunSetup([scriptblock]$Prepare, [string[]]$SetupArgs) {
     $upload = New-VmUpload
+    $keep = $false
     try {
         & $Prepare $upload
-        if ((Invoke-SetupUpload $upload ($SetupArgs + $Passthrough)) -ne 0) {
-            Die "The dry run failed; read subspace-setup's output above."
-        }
-    } finally { Remove-VmUpload $upload }
+        $code = Invoke-SetupUpload $upload ($SetupArgs + $Passthrough) ([ref]$keep)
+        if ($keep -and (Read-SetupReceipt $upload).Stopped) { $keep = $false }
+        if ($keep) { Die 'The dry run outcome is unknown: the connection failed.' }
+        if ($code -ne 0) { Die "The dry run failed; read subspace-setup's output above." }
+    } finally { Finish-VmUpload $upload $keep }
 }
 
-function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblock]$Finish, [string]$Failure) {
+function Read-SetupReceipt([string]$Upload) {
+    $command = "cat $Upload/lockdown-confirmation && if test -f $Upload/setup-stopped; then echo watchdog-stopped; fi"
+    $read = Read-Vm @('sudo', '-n', 'timeout', '-k', '2', '5', 'sh', '-c', (Quote-Posix $command)) -Fresh
+    $stopped = $read.Code -eq 0 -and $read.Text -cmatch '\nwatchdog-stopped\z'
+    return [pscustomobject]@{ Code = $read.Code; Text = ($read.Text -creplace '\nwatchdog-stopped\z', ''); Stopped = $stopped }
+}
+
+function Finish-VmUpload([string]$Upload, [bool]$Keep) {
+    if ($Keep) { Write-Warning "Kept $Upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable and setup has stopped." }
+    else { Remove-VmUpload $Upload }
+}
+
+function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblock]$Finish, [string]$Failure, [scriptblock]$BeforeLaunch) {
     # Prepare appends uploaded options to Passthrough. Then read setup's lockdown receipt (vm/host_upload.py RECEIPT)
     # over a fresh connection, whatever setup's exit: "none" is setup's own record that it ended without a lockdown, so
     # a failure is reported as it is and the upload goes; an ID is confirmed over fresh SSH before any result is read.
@@ -623,31 +633,40 @@ function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblo
     try {
         $upload = New-VmUpload
         & $Prepare $upload
-        $code = Invoke-SetupUpload $upload ($SetupArgs + $Passthrough)
-        $keep = $code -eq 255
-        $read = Read-Vm @('sudo', '-n', 'timeout', '-k', '2', '5', 'cat', "$upload/lockdown-confirmation") -Fresh
+        $code = Invoke-SetupUpload $upload ($SetupArgs + $Passthrough) ([ref]$keep) $BeforeLaunch
+        $read = Read-SetupReceipt $upload
         $receipt = $read.Text
+        if ($read.Stopped) { $keep = $false }
         $kept = ''
-        if ($read.Code -eq 255) { $kept = "$Failure The lockdown receipt could not be read: the connection failed." }
+        if ($read.Code -in @(124, 137, 255)) { $kept = "$Failure The lockdown receipt could not be read: the connection failed or timed out; the outcome is unknown." }
         elseif ($read.Code -ne 0) { $kept = "$Failure The lockdown receipt could not be read." }
-        elseif ($receipt -ceq 'none') {
+        elseif ($receipt -cin @('none', 'stopped')) {
             if ($code -eq 0) { Die 'Setup finished without recording its lockdown.' }
+            if ($receipt -ceq 'stopped') { $keep = $false }
             if ($keep) { Die "$Failure The setup connection was lost; setup may still be starting." }
             Die $Failure
+        }
+        elseif ($read.Stopped -and $receipt -cin @('running', 'applying')) {
+            Die "$Failure Setup stopped before it could record the lockdown outcome. A pending change rolls back automatically."
         }
         elseif ($receipt -ceq 'running') { $kept = "$Failure Setup recorded no outcome, so it may still be running." }
         elseif ($receipt -ceq 'applying') { $kept = "$Failure Setup did not record an applied lockdown ID. A pending change rolls back automatically." }
         elseif ($receipt -cnotmatch '\A(off|[0-9a-f]{16}( [1-9][0-9]{0,11})?)\z') { $kept = 'Invalid lockdown confirmation receipt from the VM.' }
         if ($kept) { $keep = $true; Die $kept }
-        $id, $deadline = $receipt -split ' '
-        Confirm-Lockdown $id $deadline
-        if ($keep) { Die "$Failure The connection to setup was lost after its lockdown; it may still be finishing." }
+        $id = ($receipt -split ' ')[0]
+        $confirmed = Confirm-Lockdown $id
+        if ($confirmed -in @(124, 137, 255)) {
+            $keep = $true
+            Die 'The lockdown confirmation outcome is unknown: the connection failed or timed out.'
+        }
+        if ($confirmed -ne 0) { Die 'The lockdown change rolled back or was replaced on the VM.' }
+        if ($code -eq 255) {
+            if ($read.Stopped) { Die "$Failure The setup watchdog stopped the run." }
+            Die "$Failure The connection to setup was lost; it may still be finishing."
+        }
         if ($code -ne 0) { Die $Failure }
         $encoded = Receive-SetupResults $upload
-    } finally {
-        if ($keep) { Write-Warning "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable and setup has stopped." }
-        else { Remove-VmUpload $upload }
-    }
+    } finally { Finish-VmUpload $upload $keep }
     $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"
     try {
         Expand-SetupResults $encoded $results
@@ -694,16 +713,11 @@ function Publish-Summary([string]$Results) {
     Write-Private (Join-Path $State 'summary.env') (Read-SetupResult $Results 'summary.env')
 }
 
-function Confirm-Lockdown([string]$Expected, [string]$Deadline) {
-    if ($Expected -ceq 'off') { return }
-    if ($Deadline -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge [long]$Deadline) {
-        Die 'The lockdown confirmation deadline has passed; the change is rolling back.'
-    }
+function Confirm-Lockdown([string]$Expected) {
+    if ($Expected -ceq 'off') { return 0 }
     Say 'Confirming the lockdown over a new SSH connection.'
     $confirmation = Read-Vm @('sudo', '-n', 'timeout', '-k', '2', '15', 'subspace-setup', 'lockdown', 'confirm-id', $Expected) -Fresh
-    if ($confirmation.Code -ne 0) {
-        Die 'The lockdown was not confirmed over fresh SSH; a pending change rolls back automatically.'
-    }
+    return $confirmation.Code
 }
 
 function Require-Private([string]$Results) {
@@ -977,6 +991,23 @@ function Start-Tunnel([string]$Config) {
 
 # Commands -------------------------------------------------------------------
 
+function Test-UsesSavedIrc {
+    $explicit = @{}
+    for ($i = 0; $i -lt $Passthrough.Count; $i++) {
+        $word = $Passthrough[$i]
+        if ($word -cmatch '^--(irc|irc-host|irc-port)=(.*)$') { $explicit[$Matches[1]] = $Matches[2] }
+        elseif ($word -cmatch '^--(irc|irc-host|irc-port)$' -and $i + 1 -lt $Passthrough.Count) {
+            $i++
+            $explicit[$Matches[1]] = $Passthrough[$i]
+        }
+    }
+    if ($explicit['irc'] -ceq 'local') { return $false }
+    if (-not ($explicit['irc-host'] -or $explicit['irc-port'])) { return $true }
+    $summary = Read-Env (Join-Path $State 'summary.env')
+    return (-not $explicit['irc-host'] -or $explicit['irc-host'] -eq $summary['SUBSPACE_IRC_HOST']) -and
+           (-not $explicit['irc-port'] -or $explicit['irc-port'] -ceq $summary['SUBSPACE_IRC_PORT'])
+}
+
 function Invoke-Install {
     # The checks of this command's own arguments come first: they read nothing of the target.
     $hosted = [bool]($Passthrough | Where-Object { $_ -ceq '--api-url' -or $_ -clike '--api-url=*' })
@@ -994,6 +1025,7 @@ function Invoke-Install {
         Invoke-Locked -Names @($Target, $route.Irc, $route.Api) -Body {
             # A saved route is read only under the primary lock. If it is not the set held, reacquire it in order.
             $irc = if ($IrcTarget) { $IrcTarget } else { Read-SavedRoute 'irc-target' }
+            if ($irc -and -not $IrcTarget -and -not (Test-UsesSavedIrc)) { $irc = '' }
             $api = if ($ApiTarget -or $hosted) { $ApiTarget } else { Read-SavedRoute 'api-target' }
             if ($irc -cne $route.Irc -or $api -cne $route.Api) { $route.Irc = $irc; $route.Api = $api; $route.Retry = $true; return }
             Install-Locked -Hosted $hosted -DryRun $dryRun -ApiName $route.Api -IrcRoute $route.Irc
@@ -1141,6 +1173,7 @@ function Complete-Install {
     }
     if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }
     Write-DesktopConfig $IrcRoute (Join-Path $State 'summary.env')
+    if (-not $IrcRoute) { [IO.File]::Delete((Join-Path $State 'irc-target')) }
     Say "Done. Fleet '$($s.SUBSPACE_FLEET_NAME)' is running on a private VM."
     Note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"
     Note "   Claude: .\install.ps1 providers login claude --target $Target"
@@ -1156,6 +1189,14 @@ function Invoke-IrcServer {
         Connect-Target
         $setupArgs = @('irc-server', 'setup')
         if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
+        $before = {
+            $summary = Join-Path $State 'summary.env'
+            if (Test-Path -LiteralPath $summary -PathType Container) { Die "Could not remove ${summary}: it is a directory." }
+            try {
+                Write-Private (Join-Path $State 'publishing') ''
+                [IO.File]::Delete($summary)
+            } catch { Die "Could not mark '$Target' as being set up: $($_.Exception.Message)" }
+        }
         $finish = {
             param($Results)
             # The new CA first, then the summary, then the marker goes: the server is ready again.
@@ -1164,7 +1205,7 @@ function Invoke-IrcServer {
             try { Remove-Item -LiteralPath (Join-Path $State 'publishing') -Force -ErrorAction Stop }
             catch { Die "Could not finish publishing '$Target': $($_.Exception.Message)" }
         }
-        Invoke-SetupRun {} $setupArgs $finish 'subspace-setup irc-server failed on the VM; read its output above.'
+        Invoke-SetupRun {} $setupArgs $finish 'subspace-setup irc-server failed on the VM; read its output above.' $before
     }
     Say "Shared IRC server '$Target' is ready. Add fleets with: .\install.ps1 --irc-server $Target ..."
 }

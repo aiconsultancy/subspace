@@ -850,7 +850,7 @@ else:
                     'sshd_conf=$state/sshd.conf; backup=$state/backup; isolation=$state/isolation; boot_unit=$state/boot',
                     ': > "$isolation"',
                     'rollback_unit=test-rollback; active_rollback_unit() { echo "$rollback_unit"; }',
-                    'lock_state() { :; }; cancel_rollback() { :; }; stop_rollback_timer() { :; }; sync() { :; }',
+                    'lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { :; }; stop_rollback_timer() { :; }; sync() { :; }',
                     'say() { :; }; sshd() { return 1; }; restore_pending() { rm -- "$pending"; }',
                     'systemctl() { echo "$*"; }; nft() { echo "restore rules"; }; delete_table() { echo "remove rules"; }',
                     *(function.replace("/etc/systemd/system/", '$state/') for function in functions),
@@ -890,7 +890,7 @@ cancel_rollback() {
     def test_lockdown_starts_ingress_under_the_state_lock_only_for_the_current_change(self):
         source = (VM / "lockdown.sh").read_text()
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
-                     for name in ("lock_state", "start_private_ingress")]
+                     for name in ("lock_state", "awaiting_confirmation", "confirmed_id", "start_private_ingress")]
         for pending, confirmed, timed_out in (("new", "old", False), (None, "new", False),
                                               (None, "old", False), ("later", "new", False),
                                               ("new", "old", True)):
@@ -903,10 +903,10 @@ cancel_rollback() {
                     (root / "pending.id").write_text(f"{pending}\n")
                     (root / "pending.nft").touch()
                 result = subprocess.run(["bash", "-euc", "\n".join([
-                    'state=$1; pending=$state/pending.nft; locked=false; timed_out=$2',
+                    'state=$1; pending=$state/pending.nft; rules=$state/rules.nft; locked=false; timed_out=$2',
                     f"private_ingress_unit={private_network.UNIT.name}",
                     'die() { echo "$*" >&2; exit 1; }',
-                    'timeout() { shift 3; "$@"; }',
+                    'timeout() { [[ $1 == --foreground && ! -e /proc/$BASHPID/fd/9 ]] || exit 98; shift 4; "$@"; }',
                     'systemctl() { if flock -n "$state/lock" true; then exit 99; fi; echo "$*"; '
                     'if [[ $timed_out == yes && $1 == enable ]]; then return 124; fi; }',
                     *functions,
@@ -923,6 +923,44 @@ cancel_rollback() {
                         expected.append(f"disable --now --no-block {private_network.UNIT.name}")
                         self.assertIn("Could not start private ingress", result.stderr)
                     self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_confirmation_commit_survives_kill_before_or_after_the_single_rename(self):
+        source = (VM / "lockdown.sh").read_text()
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
+                     ("confirmed_id", "awaiting_confirmation", "finish_confirmation", "confirm", "confirm_id")]
+        ident = "fedcba9876543210"
+        for interrupted in ("before", "after"):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "rules.nft").write_text("old rules\n")
+                (root / "rules.id").write_text("0123456789abcdef\n")
+                (root / "pending.nft").write_text("new rules\n")
+                (root / "pending.id").write_text(ident + "\n")
+                (root / "backup").touch()
+                body = r'''
+state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup interruption=$2
+lock_state() { :; }; systemctl() { :; }; nft() { :; }; say() { :; }; die() { echo "$*" >&2; exit 1; }
+cancel_rollback() { :; }; sync() { :; }
+mv() {
+    if [[ ${*: -1} == "$rules" && $interruption == before ]]; then kill -KILL "$BASHPID"; fi
+    command mv "$@"
+    if [[ ${*: -1} == "$rules" && $interruption == after ]]; then kill -KILL "$BASHPID"; fi
+}
+'''
+                command = "\n".join([body, *functions, 'confirm_id "$3"'])
+                result = subprocess.run(["bash", "-euc", command, "fixture", root, interrupted, ident],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, -9, result.stderr)
+                self.assertTrue((root / "backup").is_file())
+                self.assertTrue((root / "pending.nft").is_file())
+                rules = (root / "rules.nft").read_text()
+                self.assertEqual(rules, "old rules\n" if interrupted == "before" else f"# lockdown-id {ident}\nnew rules\n")
+                result = subprocess.run(["bash", "-euc", command, "fixture", root, "retry", ident],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / "rules.nft").read_text(), f"# lockdown-id {ident}\nnew rules\n")
+                self.assertFalse((root / "pending.nft").exists())
+                self.assertFalse((root / "backup").exists())
 
     def test_lockdown_route_is_exact_and_checked_before_the_old_allows(self):
         source = (VM / "lockdown.sh").read_text()

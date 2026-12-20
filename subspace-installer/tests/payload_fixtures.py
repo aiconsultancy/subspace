@@ -220,6 +220,8 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
             receipt = os.environ['FIXTURE_LOCKDOWN_RECEIPT']
             receipt = os.environ.get('FIXTURE_RECEIPT_TEXT', receipt + ' 4102444800' if re.fullmatch('[0-9a-f]{16}', receipt) else receipt)
             Path(vm + upload + '/lockdown-confirmation').write_text(receipt + '\n')
+        if 'FIXTURE_WATCHDOG_STOPPED' in os.environ:
+            Path(vm + upload + '/setup-stopped').touch()
         if 'FIXTURE_SETUP_LOST' in os.environ:
             sys.exit(255)  # The setup connection is lost; the receipt is read over a new one.
         sys.exit(int(os.environ.get('FIXTURE_SETUP_EXIT', '0')))
@@ -231,8 +233,14 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
     result = subprocess.run(['bash', vm + receiver, vm + upload, separator, *args],
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
     sys.exit(result.returncode)
-elif remote[:3] == ['sudo', '-n', 'cat'] and remote[-1].endswith('/lockdown-confirmation') and 'FIXTURE_RECEIPT_LOST' in os.environ:
-    sys.exit(255)  # The connection is lost as the receipt is read.
+elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and 'cat ' in remote[4] and '/lockdown-confirmation' in remote[4]:
+    if 'FIXTURE_RECEIPT_LOST' in os.environ:
+        sys.exit(255)
+    vm = os.environ['FIXTURE_VM']
+    path = Path(vm + remote[4].split()[1])
+    sys.stdout.buffer.write(path.read_bytes())
+    if path.with_name('setup-stopped').exists():
+        sys.stdout.buffer.write(b'watchdog-stopped\n')
 elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith(('/result.tgz', '/lockdown-confirmation')):
     result = Path(os.environ['FIXTURE_VM'] + remote[-1]).read_bytes()
     sys.stdout.buffer.write(base64.b64encode(result) if remote[2] == 'base64' else result)

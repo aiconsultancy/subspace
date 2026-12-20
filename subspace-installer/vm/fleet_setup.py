@@ -4196,7 +4196,6 @@ def summary(answers, members, stargate_api, installed):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        "SUBSPACE_LOCKDOWN_ID": "",
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
     return values
@@ -4224,35 +4223,9 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
-def privacy_audit(host, warning):
-    """Run the privacy audit once: show its report, and add it to the host's results (HostResults)."""
-    audit = subprocess.run([str(HERE / "audit.sh")], check=False, text=True, errors="replace",
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    sys.stdout.write(audit.stdout)
-    sys.stdout.flush()
-    if audit.returncode:
-        say(warning)
-    host.add("audit.txt", audit.stdout)
-    host.add("audit.exit", f"{audit.returncode}\n")
-
-
 # How long each local demo network step may take before it is carried as an artifact error, so the lockdown still
 # follows: the install downloads Headscale, every other step is local.
 DEMO_INSTALL_SECONDS, ARTIFACT_STEP_SECONDS = 600, 60
-
-
-def apply_lockdown(host, command):
-    """Run lockdown.sh apply (command) with the host's rollback window, under its deadline from before the rollback
-    timer can start, and publish the applied ID and rollback deadline it reports as the host's receipt."""
-    host.applying()
-    run(*command, "--timeout", str(host_upload.LOCKDOWN_ROLLBACK_SECONDS))
-    reported = (run(HERE / "lockdown.sh", "applied-id", capture=True) or "").split()
-    require(len(reported) in (1, 2) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
-            and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
-            "lockdown.sh reported an invalid applied change.")
-    lockdown_id = reported[0]
-    host.confirmation(lockdown_id, int(reported[1]) if len(reported) == 2 else None)
-    return lockdown_id
 
 
 def inner_deadline(seconds):
@@ -4301,17 +4274,17 @@ def staged_configure(args):
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
-    with (setup_lock(), host_upload.HostResults.from_environment(SECRET_OWNER) as host,
-          tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch):
-        INPUTS = Path(scratch) / "inputs"
+    with setup_lock():
+        scratch = tempfile.TemporaryDirectory(prefix="subspace-setup-")
+        INPUTS = Path(scratch.name) / "inputs"
         try:
-            staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.upload is not None),
-                    "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
-            uploads = host_upload.HostInputs(host.upload, SECRET_OWNER, live, INPUTS)
-            if host.upload is not None:
+            host, uploads = host_upload.HostResults.from_environment(SECRET_OWNER, live, INPUTS)
+            with host, scratch:
+                staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
+                require(not args.demo_network_port or (args.local_demo and not args.dry_run and not isinstance(host, host_upload.NoHost)),
+                        "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
                 uploads.import_(args)
-            configure(args, None if args.dry_run else staging, host, uploads)
+                configure(args, None if args.dry_run else staging, host, uploads)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4700,13 +4673,17 @@ def configure(args, staging, host, uploads):
         say(f"forward these loopback ports to reach it: {values['SUBSPACE_PORTS']}")
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
     # (installer README, 'Memory limits and swap'). --captain-memory, --rear-admiral-memory and --swap change them.
-    for program, verb in (("runtime.py", "memory-summary"), ("providers.sh", "status")):
-        try:
-            if run(FLEET_APP / "lib" / program, verb, check=False, timeout=15, keep_stdin=False) and verb == "status":
-                say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
-                    "(INSTALL.md, 'Bring the agents online').")
-        except SetupError as error:
-            say(f"WARNING: {error}")
+    try:
+        run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False, timeout=15, keep_stdin=False)
+    except SetupError as error:
+        say(f"WARNING: {error}")
+    try:
+        if run(FLEET_APP / "lib/providers.sh", "status", check=False, timeout=15, keep_stdin=False):
+            say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
+                "(INSTALL.md, 'Bring the agents online').")
+    except SetupError as error:
+        say(f"WARNING: {error}")
+    lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
         for address in answers["sshFrom"]:
@@ -4717,16 +4694,16 @@ def configure(args, staging, host, uploads):
             lockdown.append(f"--{answers['access']}")
         if ingress:
             lockdown.extend(["--private-ingress", ingress.network.firewall_target])
-        lockdown_id = apply_lockdown(host, lockdown)
+        lockdown_id = host.apply_lockdown(lockdown, run)
         # The relay can start only once its exact firewall rules are in place.
         if ingress:
             ingress.enable(lockdown_id, write_private=write_private, run=run)
-        values["SUBSPACE_LOCKDOWN_ID"] = lockdown_id
     else:
         say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
         host.confirmation(None)
+    values["SUBSPACE_LOCKDOWN_ID"] = lockdown_id
     write_private(INPUTS / "summary.env", host_upload.summary_text(values))
-    privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
+    host.privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.", say)
     run("sync")
     host.finish(values)
 

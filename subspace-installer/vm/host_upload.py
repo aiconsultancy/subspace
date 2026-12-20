@@ -22,19 +22,29 @@ HOST_INPUTS = "host-inputs"
 ARTIFACT_ERRORS = "artifact-errors.txt"
 # The receiver starts at "none"; setup advances to "running", then "applying" before changing the firewall.
 # An unfinished apply never returns to "none". Only a known ID (with its deadline if pending) can be confirmed.
-RECEIPT, RUNNING, APPLYING, NO_LOCKDOWN = "lockdown-confirmation", "running", "applying", "none"
+RECEIPT, RUNNING, APPLYING, NO_LOCKDOWN, STOPPED = "lockdown-confirmation", "running", "applying", "none", "stopped"
 # The rollback window setup asks lockdown.sh apply for (--timeout): the host must confirm within it over fresh SSH.
 LOCKDOWN_ROLLBACK_SECONDS = 180
 # Two fresh connections (receipt and confirm-id), each bounded to 35 seconds on Windows, plus ten seconds' margin.
 CONFIRMATION_SECONDS = 80
 # The watchdog that enforces it: it kills the group at the deadline, an absolute time.time() value, unless the pipe
 # from setup closes first (setup exited). Each line setup writes replaces the deadline.
-WATCHDOG = ("import os, select, signal, sys, time\n"
+WATCHDOG = ("import os, select, signal, sys, tempfile, time\n"
             "pipe, group, deadline, pending = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), b''\n"
             "while True:\n"
             "    left = deadline - time.time()\n"
             "    if left <= 0 or not select.select([pipe], [], [], left)[0]:\n"
-            "        os.killpg(group, signal.SIGKILL)\n"
+            "        marker = None\n"
+            "        try:\n"
+            "            with tempfile.NamedTemporaryFile(dir=sys.argv[4], delete=False) as staged:\n"
+            "                marker = staged.name\n"
+            "        finally:\n"
+            "            try:\n"
+            "                os.killpg(group, signal.SIGKILL)\n"
+            "            except ProcessLookupError:\n"
+            "                pass\n"
+            "        if marker is not None:\n"
+            "            os.replace(marker, os.path.join(sys.argv[4], 'setup-stopped'))\n"
             "        break\n"
             "    data = os.read(pipe, 256)\n"
             "    if not data:\n"
@@ -95,13 +105,13 @@ def answer_strings(value):
         yield value
 
 
-def arm_deadline(deadline):
+def arm_deadline(deadline, upload):
     """Start the WATCHDOG for this process group at deadline, a time.time() value, and return the descriptor whose
     close stops it. The pipe is not inheritable, so only this process holds its write end, and the watchdog runs in
     its own session, which the kill does not reach."""
     read, write = os.pipe()
     try:
-        subprocess.Popen([sys.executable, "-c", WATCHDOG, str(read), str(os.getpgrp()), repr(deadline)], pass_fds=(read,),
+        subprocess.Popen([sys.executable, "-c", WATCHDOG, str(read), str(os.getpgrp()), repr(deadline), str(upload)], pass_fds=(read,),
                          start_new_session=True, stdin=subprocess.DEVNULL)
     except BaseException:
         os.close(write)
@@ -127,23 +137,25 @@ class HostResults:
         self.close()
 
     def close(self):
-        """Setup's exit path: record NO_LOCKDOWN if no outcome was, then end the deadline, if armed."""
+        """Record that setup ended, distinguishing no apply from an unfinished apply."""
         try:
             if self.outcome == RUNNING:
                 self.receipt(NO_LOCKDOWN)
+            elif self.outcome == APPLYING:
+                self.receipt(STOPPED)
         finally:
-            if self.deadline is not None:
-                os.close(self.deadline)
-                self.deadline = None
+            self.end_deadline()
 
     def receipt(self, value):
         write_private(self.upload / RECEIPT, f"{value}\n".encode("ascii"))
         self.outcome = value
 
     @classmethod
-    def from_environment(cls, owner):
-        upload = os.environ.pop("SUBSPACE_SETUP_UPLOAD", None)
-        return NoHost() if upload is None else cls(Path(upload), owner)
+    def from_environment(cls, owner, live, inputs):
+        value = os.environ.pop("SUBSPACE_SETUP_UPLOAD", None)
+        upload = None if value is None else Path(value)
+        staged = HostInputs(upload, owner, live, inputs)
+        return (NoHost() if upload is None else cls(upload, owner)), staged
 
     def check(self):
         """Use the upload only once the launcher and setup lock have admitted this run, and only root's own private
@@ -165,7 +177,7 @@ class HostResults:
         """Call just before lockdown.sh apply, which may start its rollback timer: from then on this process group is
         killed CONFIRMATION_SECONDS before the window can end, unless setup exits first. The
         deadline is provisional until confirmation() gives the one the lockdown reported, which is no earlier."""
-        self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS)
+        self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS, self.upload)
         self.receipt(APPLYING)
 
     def confirmation(self, lockdown_id, rollback=None):
@@ -179,7 +191,34 @@ class HostResults:
                 "Invalid lockdown rollback deadline.")
         if rollback is not None:
             os.write(self.deadline, f"{rollback - CONFIRMATION_SECONDS}\n".encode("ascii"))
+        else:
+            self.end_deadline()
         self.receipt("off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}")
+
+    def end_deadline(self):
+        if self.deadline is not None:
+            os.close(self.deadline)
+            self.deadline = None
+
+    def apply_lockdown(self, command, run):
+        self.applying()
+        run(*command, "--timeout", str(LOCKDOWN_ROLLBACK_SECONDS))
+        reported = (run(Path(__file__).with_name("lockdown.sh"), "applied-id", capture=True) or "").split()
+        require(len(reported) in (1, 2) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
+                and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
+                "lockdown.sh reported an invalid applied change.")
+        self.confirmation(reported[0], int(reported[1]) if len(reported) == 2 else None)
+        return reported[0]
+
+    def privacy_audit(self, warning, say):
+        audit = subprocess.run([str(Path(__file__).with_name("audit.sh"))], check=False, text=True, errors="replace",
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        sys.stdout.write(audit.stdout)
+        sys.stdout.flush()
+        if audit.returncode:
+            say(warning)
+        self.add("audit.txt", audit.stdout)
+        self.add("audit.exit", f"{audit.returncode}\n")
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
@@ -218,8 +257,6 @@ class HostResults:
 class NoHost:
     """A VM-local run has no upload, result files or host confirmation budget."""
 
-    upload = None
-
     def __enter__(self):
         return self
 
@@ -230,17 +267,21 @@ class NoHost:
         pass
 
     applying = confirmation = add = artifact = finish = ignore
+    # VM-local setup still applies and audits its firewall; only host reporting is a no-op.
+    apply_lockdown = HostResults.apply_lockdown
+    privacy_audit = HostResults.privacy_audit
 
 
 class HostInputs:
     """Import uploaded inputs, relocate their saved paths, and prune unreferenced live copies."""
 
     def __init__(self, upload, owner, live, inputs):
-        self.upload, self.owner = upload, owner
+        self.owner = owner
+        self.uploads = (upload,) if upload else ()
         self.live = live
         self.staged = inputs / HOST_INPUTS
         self.locations = {}  # Each persistent staged copy: where publication puts it.
-        require(upload is None or not live.resolve().is_relative_to(upload.resolve()),
+        require(not any(live.resolve().is_relative_to(folder.resolve()) for folder in self.uploads),
                 "The fleet inputs cannot be inside the upload.")
 
     def import_(self, args):
@@ -249,7 +290,7 @@ class HostInputs:
         setup lock), so the host's removal of the upload removes it however setup ends."""
         persistent_dir, run_only = None, set()
         for key, value in vars(args).items():
-            if not isinstance(value, str) or not value or (source := Path(value)).parent != self.upload:
+            if not isinstance(value, str) or not value or (source := Path(value)).parent not in self.uploads:
                 continue  # An explicit VM-local path that was not uploaded on this run.
             require(key in UPLOAD_OPTIONS, f"--{key.replace('_', '-')} does not take a file from the host upload.")
             try:
@@ -271,7 +312,7 @@ class HostInputs:
             for item in value if isinstance(value, (tuple, list)) else (value,):
                 if key not in run_only and isinstance(item, (str, Path)) and Path(item).is_absolute():
                     path = Path(item)
-                    require(not (path.is_relative_to(self.upload) or path.resolve().is_relative_to(self.upload)),
+                    require(not any(path.is_relative_to(folder) or path.resolve().is_relative_to(folder) for folder in self.uploads),
                             "An option still names a path in the host upload that could not be imported.")
 
     def relocate(self, answers):
@@ -284,7 +325,7 @@ class HostInputs:
             if isinstance(holder, dict) and holder.get(key) in self.locations:
                 holder[key] = self.locations[holder[key]]
         require(not any(Path(value).is_relative_to(folder) for value in answer_strings(result)
-                        for folder in (self.staged, self.upload) if folder is not None),
+                        for folder in (self.staged, *self.uploads)),
                 "A saved answer still names a file in this run's scratch copy of the inputs or its upload.")
         return result
 

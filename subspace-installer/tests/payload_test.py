@@ -170,6 +170,36 @@ class PayloadTests(PayloadFixture):
                     self.assertNotIn(forbidden, log.read_text())
                 self.assertFalse((self.home / "targets/example/summary.env").exists())
 
+    def test_local_demo_retry_can_resume_a_partially_published_profile(self):
+        source = (Path(__file__).resolve().parents[2] / "install.sh").read_text()
+        helpers = (source[source.index("check_local_demo_profile() {"):source.index("local_demo_forward() {")] +
+                   source[source.index("finish_local_demo() {"):source.index('\n}\n', source.index("finish_local_demo() {")) + 2])
+        state, profile = self.work / "demo-state", self.work / "demo-profile"
+        state.mkdir()
+        profile.mkdir()
+        (state / "local-demo-port").write_text("23456\n")
+        (profile / "connection.json").mkdir()  # Publication stops on its final profile write.
+        receipt = self.work / "demo-result.json"
+        receipt.write_text(json.dumps({"address": "100.64.0.1", "controlCA": "fixture", "fleetCA": "fixture"}))
+        entry = r'''
+state=$1 profile=$2 receipt=$3
+desktop_dir() { printf '%s' "$profile"; }
+have_python() { :; }; write_fleet_universe() { :; }; local_demo_forward() { :; }; say() { :; }; note() { :; }
+die() { echo "$*" >&2; exit 1; }
+'''
+        argv = ["bash", "-euc", entry + helpers + '\ncheck_local_demo_profile\nfinish_local_demo "$receipt"',
+                "fixture", state, profile, receipt]
+        failed = subprocess.run(argv, capture_output=True, timeout=5)
+        self.assertNotEqual(failed.returncode, 0, failed.stderr)
+        self.assertEqual((state / "local-demo-profile").read_text(), str(profile) + "\n")
+        self.assertTrue((state / "local-demo-publishing").exists())
+        self.assertTrue((profile / "embedded-network.json").exists())
+        (profile / "connection.json").rmdir()
+        retried = subprocess.run(argv, capture_output=True, timeout=5)
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertFalse((state / "local-demo-publishing").exists())
+        self.assertTrue((profile / "connection.json").is_file())
+
     def test_a_failure_before_the_lockdown_reports_it_and_removes_the_upload(self):
         secret = self.work / "database-url"
         secret.write_text("postgresql://fixture:secret@db.example.com/subspace\n")
@@ -180,10 +210,12 @@ class PayloadTests(PayloadFixture):
             if powershell:
                 self.powershell_host()
             # A normal failure is finished; with SSH 255, the same receipt could belong to a receiver still waiting.
-            for case, lost in (("setup failed before its lockdown", False), ("its connection was lost", True)):
+            for case, lost, receipt in (("setup failed before its lockdown", False, "none"),
+                                        ("apply failed and stopped", False, "stopped"),
+                                        ("its connection was lost", True, "none")):
                 with self.subTest(powershell=powershell, case=case):
                     extra = {"FIXTURE_SETUP_LOST": "1"} if lost else {}
-                    output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT="none", **extra)
+                    output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=receipt, **extra)
                     self.assertIn("subspace-setup failed on the VM; read its output above.", output)
                     self.assertEqual("Kept /root/" in output, lost)
                     self.assertIn("database-url-file", log, "the private input was uploaded")
@@ -254,8 +286,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                     self.assertEqual(len(uploads), 1, "only the VM can settle it")
                     shutil.rmtree(uploads[0])
             for failure in ({}, {"FIXTURE_CONFIRM_EXIT": "1"}, {"FIXTURE_CONFIRM_EXIT": "124"},
-                            {"FIXTURE_CONFIRM_EXIT": "255"}, {"FIXTURE_RECEIPT_LOST": "1"},
-                            {"FIXTURE_RECEIPT_TEXT": LOCKDOWN_ID + " 1"}):
+                            {"FIXTURE_CONFIRM_EXIT": "255"}, {"FIXTURE_RECEIPT_LOST": "1"}):
                 with self.subTest(powershell=powershell, lost=failure):
                     confirmed = self.vm / "lockdown-confirmed"
                     confirmed.unlink(missing_ok=True)
@@ -264,14 +295,49 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                     self.assertEqual(confirmed.exists(), not failure, output)
                     if not failure:
                         self.assertEqual(confirmed.read_text(), LOCKDOWN_ID)
-                    if "FIXTURE_RECEIPT_TEXT" in failure:
-                        self.assertIn("deadline has passed", output)
-                        self.assertNotIn("lockdown confirm-id", log)
                     self.assertNotIn("/result.tgz", log)
                     self.assertNotIn("rm -rf", log)
                     uploads = list((self.vm / "root").iterdir())
                     self.assertEqual(len(uploads), 1, output)
                     shutil.rmtree(uploads[0])
+            with self.subTest(powershell=powershell, case="watchdog stopped the disconnected setup"):
+                output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=LOCKDOWN_ID,
+                                                  FIXTURE_SETUP_LOST="1", FIXTURE_WATCHDOG_STOPPED="1",
+                                                  FIXTURE_RECEIPT_TEXT=LOCKDOWN_ID + " 1")
+                self.assertIn("setup watchdog stopped", output)
+                self.assertIn("lockdown confirm-id", log, "the workstation's clock does not decide")
+                self.assertIn("rm -rf", log)
+                self.assertEqual(list((self.vm / "root").iterdir()), [])
+
+    def test_dry_run_connection_loss_keeps_the_upload(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                command, env = self.archive_command(powershell=powershell)
+                env.update(FIXTURE_SETUP_LOST="1", FIXTURE_LOCKDOWN_RECEIPT="none")
+                result = subprocess.run([*command[:-3], "install", "--target", "example", "--dry-run"], cwd=self.work,
+                                        env=env, capture_output=True, text=True, timeout=60)
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("outcome is unknown", output)
+                self.assertIn("Kept /root/", output)
+                upload, = (self.vm / "root").iterdir()
+                shutil.rmtree(upload)
+
+    def test_bash_fresh_ssh_timeout_ends_a_stalled_local_process(self):
+        source = (Path(__file__).resolve().parents[2] / "install.sh").read_text()
+        wrapper = source[source.index("vm_fresh_bounded() ("):source.index("read_setup_receipt() {")]
+        fake = self.tools / "ssh"
+        fake.unlink()
+        fake.write_text("#!/bin/sh\nexec sleep 30\n")
+        fake.chmod(0o755)
+        body = 'fresh_ssh_opts() { ssh_args=(subspace-target); }\n' + wrapper.replace("sleep 35", "sleep .2")
+        result = subprocess.run(["bash", "-euc", body + "\nvm_fresh_bounded true"], capture_output=True, timeout=4,
+                                env={**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(result.returncode, 124, result.stderr)
 
     def test_a_receipt_lost_with_the_connection_keeps_the_upload(self):
         for powershell in (False, True):
@@ -545,6 +611,27 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("did not finish its last setup", result.stdout + result.stderr)
                 self.assertFalse(log.exists(), "unready route is refused before reaching SSH")
+
+    def test_moves_do_not_require_the_old_saved_irc_server_to_be_ready(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                fleet, profile = self.irc_fleet()
+                (self.home / "targets/example/publishing").touch()
+                self.results_bundle({"summary.env": (fleet / "summary.env").read_text().replace(
+                    "IRC_MODE=remote", "IRC_MODE=local").replace("irc.example.com", "127.0.0.1"),
+                    "irc.password": "fixture password\n", "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                command, env = self.archive_command(powershell=powershell)
+                env["SUBSPACE_DESKTOP_DIR"] = str(profile)
+                command = [*command[:-3], "install", "--target", "fleet"]
+                for flags in (["--dry-run", "--irc-host", "other.example.com"], ["--irc=local"]):
+                    result = subprocess.run([*command, *flags], cwd=self.work, env=env,
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual((fleet / "irc-target").exists(), "--dry-run" in flags)
 
     def test_without_limactl_on_path_the_wrapper_is_not_taken_for_lima(self):
         # The ssh() and limactl() wrappers shadow the commands; the dependency probe looks for the executable.

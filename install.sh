@@ -302,6 +302,7 @@ valid_upload() { local LC_ALL=C; [[ $1 =~ ^/root/subspace-setup-run\.[A-Za-z0-9]
 remove_upload() {
     # Remove this run's upload from the VM, once, as soon as setup's results are read and on any exit.
     valid_upload "$upload" || return 0
+    if [ "${upload_running:-false}" = true ]; then retain_upload; return 0; fi
     local path=$upload
     upload=
     vm sudo -n rm -rf -- "$path" 2>/dev/null ||
@@ -309,6 +310,7 @@ remove_upload() {
 }
 
 retain_upload() {
+    [ -n "$upload" ] || return 0
     note "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable and setup has stopped."
     upload=
 }
@@ -377,16 +379,39 @@ lock_routed_targets() {
     # run saved (irc-target, and with USE_SAVED_API api-target) is read only under the primary lock, and if it is not
     # the set held, the whole set is taken again in order and read again, before either secondary target is read or
     # anything live is done. Sets irc_route and api_target.
-    local use_saved_api=$1 irc api held_irc=$irc_target held_api=$api_target
+    local use_saved_api=$1 installing=${2:-false} irc api held_irc=$irc_target held_api=$api_target
     while :; do
         take_target_locks "$target" "$held_irc" "$held_api"
         irc=$irc_target api=$api_target
-        if [ -z "$irc" ]; then irc=$(saved_route irc-target) || exit 1; fi
+        if [ -z "$irc" ]; then
+            irc=$(saved_route irc-target) || exit 1
+            if "$installing" && [ -n "$irc" ] && ! uses_saved_irc; then irc=; fi
+        fi
         if [ -z "$api" ] && "$use_saved_api"; then api=$(saved_route api-target) || exit 1; fi
         if [ "$irc" = "$held_irc" ] && [ "$api" = "$held_api" ]; then irc_route=$irc api_target=$api; return 0; fi
         exec 6>&- 7>&- 8>&-
         held_irc=$irc held_api=$api
     done
+}
+
+uses_saved_irc() {
+    local option mode='' host='' port=''
+    # Test the explicit options against the fleet's installed endpoint, not the possibly unfinished server.
+    set -- ${passthrough[@]+"${passthrough[@]}"}
+    while [ $# -gt 0 ]; do
+        option=$1; shift
+        case $option in
+            --irc) mode=${1:-}; [ $# = 0 ] || shift ;;
+            --irc=*) mode=${option#*=} ;;
+            --irc-host) host=${1:-}; [ $# = 0 ] || shift ;;
+            --irc-host=*) host=${option#*=} ;;
+            --irc-port) port=${1:-}; [ $# = 0 ] || shift ;;
+            --irc-port=*) port=${option#*=} ;;
+        esac
+    done
+    [ "$mode" != local ] &&
+        { [ -z "$host" ] || grep -qFxi -- "SUBSPACE_IRC_HOST=$host" "$state/summary.env"; } &&
+        { [ -z "$port" ] || grep -qFx -- "SUBSPACE_IRC_PORT=$port" "$state/summary.env"; }
 }
 
 irc_server_ready() {
@@ -421,44 +446,54 @@ open_upload() {
 dry_run_setup() {
     # dry_run_setup FAILURE SETUP_ARGS...: run subspace-setup --dry-run, which changes nothing on the VM and returns no
     # results, then remove its upload.
-    local failure=$1
+    local failure=$1 status=0 receipt
     shift
-    run_setup_upload "$@" || die "$failure"
+    run_setup_upload '' "$@" || status=$?
+    if [ "$status" -ge 128 ]; then
+        receipt=$(read_setup_receipt 2>/dev/null) || receipt=''
+        case $receipt in *$'\nwatchdog-stopped') ;; *) keep_upload "$failure The setup outcome is unknown." ;; esac
+    fi
+    [ "$status" = 0 ] || die "$failure"
     remove_upload
 }
 
 finish_setup_run() {
-    # finish_setup_run FUNCTION FAILURE SETUP_ARGS...: run setup, then read its lockdown receipt (vm/host_upload.py
-    # RECEIPT) over a fresh connection, whatever setup's exit. "none" is setup's own record that it ended without a
-    # lockdown: a failure is reported as it is and the upload goes. An ID is confirmed over fresh SSH before any result
-    # is read. Every other outcome keeps the upload, for only the VM can settle it: "running" (setup recorded no
-    # outcome, and may still be running), a receipt that cannot be read or is not one, and a lost setup connection
-    # (255). FUNCTION then finishes from the validated results, publishing the summary
-    # (publish_summary) when it is ready to.
-    local finish=$1 failure=$2 status=0 code=0 receipt id deadline='' file LC_ALL=C
-    shift 2
-    run_setup_upload "$@" || status=$?
-    receipt=$(vm_fresh sudo -n timeout -k 2 5 cat "$upload/lockdown-confirmation" 2>/dev/null) || code=$?
+    # FUNCTION FAILURE BEFORE SETUP_ARGS...: confirm the VM's receipt independently of its results archive.
+    # A terminal receipt permits cleanup; an unknown outcome keeps the upload. The watchdog can independently
+    # prove setup stopped when the SSH connection was lost.
+    local finish=$1 failure=$2 before=$3 status=0 code=0 receipt id stopped=false file LC_ALL=C
+    shift 3
+    run_setup_upload "$before" "$@" || status=$?
+    receipt=$(read_setup_receipt 2>/dev/null) || code=$?
     case $code in
         0) ;;
-        255) keep_upload "$failure The lockdown receipt could not be read: the connection failed." ;;
+        124|137|255) keep_upload "$failure The lockdown receipt could not be read: the connection failed or timed out; the outcome is unknown." ;;
         *) keep_upload "$failure The lockdown receipt could not be read." ;;
     esac
+    case $receipt in *$'\nwatchdog-stopped') stopped=true; receipt=${receipt%$'\nwatchdog-stopped'} ;; esac
     case $receipt in
-        none)
-            [ "$status" != 255 ] || keep_upload "$failure The setup connection was lost; setup may still be starting."
+        none|stopped)
+            [ "$status" != 255 ] || "$stopped" || [ "$receipt" = stopped ] ||
+                keep_upload "$failure The setup connection was lost; setup may still be starting."
             [ "$status" != 0 ] || die 'Setup finished without recording its lockdown.'
             die "$failure" ;;
-        running) keep_upload "$failure Setup recorded no outcome, so it may still be running." ;;
-        applying) keep_upload "$failure Setup did not record an applied lockdown ID. A pending change rolls back automatically." ;;
+        running)
+            if "$stopped"; then die "$failure The setup watchdog stopped the run."; fi
+            keep_upload "$failure Setup recorded no outcome, so it may still be running." ;;
+        applying)
+            if "$stopped"; then die "$failure Setup stopped during lockdown; a pending change rolls back automatically."; fi
+            keep_upload "$failure Setup did not record an applied lockdown ID. A pending change rolls back automatically." ;;
         off) id=off ;;
         *)
             [[ $receipt =~ ^([0-9a-f]{16})( ([1-9][0-9]{0,11}))?$ ]] || keep_upload 'Invalid lockdown confirmation receipt from the VM.'
-            id=${BASH_REMATCH[1]} deadline=${BASH_REMATCH[3]:-} ;;
+            id=${BASH_REMATCH[1]} ;;
     esac
-    if [ "$status" = 255 ]; then retain_upload; fi
-    confirm_lockdown "$id" "$deadline"
-    [ "$status" != 255 ] || die "$failure The connection to setup was lost after its lockdown; it may still be finishing."
+    if [ "$status" = 255 ] && ! "$stopped"; then retain_upload; fi
+    confirm_lockdown "$id"
+    if [ "$status" = 255 ]; then
+        if "$stopped"; then die "$failure The setup watchdog stopped the run."; fi
+        die "$failure The connection to setup was lost; it may still be finishing."
+    fi
     [ "$status" = 0 ] || die "$failure"
     receive_setup_results
     file=$(setup_result summary.env) || exit 1
@@ -508,11 +543,44 @@ vm_tty() {
     fi
 }
 
-vm_fresh() {
-    # A new SSH connection, never a shared control master: proves new logins still work.
+fresh_ssh_opts() {
     ssh_opts
-    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 \
-        -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "${ssh_args[@]}" "$@"
+    ssh_args=(-o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10
+              -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "${ssh_args[@]}")
+}
+
+vm_fresh() {
+    fresh_ssh_opts
+    command ssh "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+}
+
+vm_fresh_bounded() (
+    # macOS has no coreutils timeout. Capture into a file so a lingering proxy cannot hold the caller's pipe open.
+    local scratch child timer code=0
+    scratch=$(mktemp -d) || return 124
+    fresh_ssh_opts
+    command ssh "${ssh_args[@]}" "$@" > "$scratch/output" 6>&- 7>&- 8>&- &
+    child=$!
+    (
+        local nap=''
+        trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+        sleep 35 & nap=$!
+        wait "$nap" || exit 0
+        : > "$scratch/expired"
+        kill -KILL "$child" 2>/dev/null || true
+    ) </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- &
+    timer=$!
+    wait "$child" 2>/dev/null || code=$?
+    kill "$timer" 2>/dev/null || true
+    wait "$timer" 2>/dev/null || true
+    if [ -f "$scratch/expired" ]; then code=124; else cat "$scratch/output"; fi
+    rm -rf -- "$scratch"
+    return "$code"
+)
+
+read_setup_receipt() {
+    vm_fresh_bounded sudo -n timeout -k 2 5 sh -c \
+        "'cat $upload/lockdown-confirmation && if test -f $upload/setup-stopped; then echo watchdog-stopped; fi'"
 }
 
 quote_args() {
@@ -726,7 +794,8 @@ run_setup_upload() {
     # Pack the payload, its source record and its receiver here and spool
     # them to this run's upload without a VM lock, each failing with its own message, then run that receiver in one
     # foreground TTY command, which publishes and runs setup (receive-payload.sh).
-    local file
+    local before=$1 file code=0
+    shift
     say "Copying the installer to the VM."
     payload_scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
     # Build the whole payload before spooling any of its files; run-only inputs may already be in the upload.
@@ -738,12 +807,11 @@ run_setup_upload() {
     done
     rm -rf -- "$payload_scratch"
     payload_scratch=
-    if [ "$1" = irc-server ]; then
-        [ ! -d "$state/summary.env" ] || die "Could not remove $state/summary.env: it is a directory."
-        : > "$state/publishing" || die "Could not mark '$target' as being set up."
-        rm -f -- "$state/summary.env" || die "Could not remove $state/summary.env."
-    fi
-    vm_tty sudo -n bash "$upload/receiver.sh" "$upload" -- "$(quote_args "$@")"
+    [ -z "$before" ] || "$before"
+    upload_running=true
+    vm_tty sudo -n bash "$upload/receiver.sh" "$upload" -- "$(quote_args "$@")" || code=$?
+    upload_running=false
+    return "$code"
 }
 
 on_target() {
@@ -780,14 +848,15 @@ publish_summary() {
 }
 
 confirm_lockdown() {
-    local id=$1 deadline=$2 now
+    local id=$1 code=0
     [ "$id" != off ] || return 0
-    now=$(date +%s) || die 'Could not read the workstation clock.'
-    [ -z "$deadline" ] || [ "$now" -lt "$deadline" ] ||
-        die 'The lockdown confirmation deadline has passed; the change is rolling back.'
     say 'Confirming the lockdown over a new SSH connection.'
-    vm_fresh sudo -n timeout -k 2 15 subspace-setup lockdown confirm-id "$id" ||
-        die 'The lockdown was not confirmed over fresh SSH; a pending change rolls back automatically.'
+    vm_fresh_bounded sudo -n timeout -k 2 15 subspace-setup lockdown confirm-id "$id" || code=$?
+    case $code in
+        0) ;;
+        124|137|255) keep_upload 'The lockdown confirmation outcome is unknown: the connection failed or timed out.' ;;
+        *) die 'The lockdown change rolled back or was replaced on the VM.' ;;
+    esac
 }
 
 require_private() {
@@ -1137,7 +1206,7 @@ do_install() {
     else
         [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
     fi
-    if "$hosted"; then lock_routed_targets false; else lock_routed_targets true; fi
+    if "$hosted"; then lock_routed_targets false true; else lock_routed_targets true true; fi
     if [ -n "$irc_route" ] && { [ -n "$irc_target" ] || [ -d "$home/targets/$irc_route" ]; }; then
         irc_server_ready "$irc_route"
     fi
@@ -1249,7 +1318,7 @@ do_install() {
         say "Running subspace-setup on the VM. This takes a while the first time."
     fi
     setup_args+=(${passthrough[@]+"${passthrough[@]}"})
-    finish_setup_run finish_install "subspace-setup failed on the VM; read its output above." "${setup_args[@]}"
+    finish_setup_run finish_install "subspace-setup failed on the VM; read its output above." '' "${setup_args[@]}"
 }
 
 finish_install() {
@@ -1295,6 +1364,7 @@ finish_install() {
     fi
     if "$hosted"; then rm -f "$state/api-target"; fi
     write_desktop_config "$irc_route" "$state/summary.env"
+    if [ -z "$irc_route" ]; then rm -f -- "$state/irc-target"; fi
     say "Done. Fleet '$SUBSPACE_FLEET_NAME' is running on a private VM."
     if [ -n "$SUBSPACE_PREVIEW_URL" ]; then
         note "Captain live previews use $SUBSPACE_PREVIEW_URL."
@@ -1322,7 +1392,13 @@ do_irc_server() {
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    finish_setup_run finish_irc_server "subspace-setup irc-server failed on the VM; read its output above." "${args[@]}"
+    finish_setup_run finish_irc_server "subspace-setup irc-server failed on the VM; read its output above." mark_irc_publishing "${args[@]}"
+}
+
+mark_irc_publishing() {
+    [ ! -d "$state/summary.env" ] || die "Could not remove $state/summary.env: it is a directory."
+    : > "$state/publishing" || die "Could not mark '$target' as being set up."
+    rm -f -- "$state/summary.env" || die "Could not remove $state/summary.env."
 }
 
 finish_irc_server() {
@@ -1366,9 +1442,13 @@ check_local_demo_profile() {
     have_python || die "Python 3 is required to save the local Headscale profile."
     local dir
     dir=$(desktop_dir)
-    if [ -f "$dir/connection.json" ] || [ -f "$dir/embedded-network.json" ]; then
+    if [ -f "$dir/connection.json" ] || [ -f "$dir/embedded-network.json" ] ||
+            [ -f "$dir/embedded-network.key" ] || [ -f "$dir/owner-invite" ]; then
         [ -f "$state/local-demo-profile" ] && [ "$(cat "$state/local-demo-profile")" = "$dir" ] ||
             die "The desktop profile is already in use. Set SUBSPACE_DESKTOP_DIR to a new folder for this demo."
+    fi
+    if [ -f "$state/local-demo-publishing" ]; then
+        [ "$(cat "$state/local-demo-profile")" = "$dir" ] || die 'Retry with the desktop profile already reserved for this demo.'
     fi
 }
 
@@ -1439,6 +1519,8 @@ def write(path, text):
     Path(output.name).replace(path)
 
 ca_pem = result["fleetCA"]
+write(state / "local-demo-profile", sys.argv[1] + "\n")
+write(state / "local-demo-publishing", "")
 write(state / "ca.crt", ca_pem)
 write(state / "control.crt", result["controlCA"])
 for key, name in (("desktop-key", "embedded-network.key"), ("owner-invite", "owner-invite")):
@@ -1459,8 +1541,8 @@ write(profile / "connection.json", json.dumps({"api_url": "https://api.subspace.
 PY
     rm -f "$state/api.crt" "$state/irc.crt"
     write_fleet_universe
-    printf '%s\n' "$dir" > "$state/local-demo-profile"
     local_demo_forward
+    rm -f -- "$state/local-demo-publishing" "$state/irc-target"
     say "The local demo is ready. Start Subspace to pair the owner and open the demo workspace."
     note "Desktop profile: $dir"
 }
@@ -1708,6 +1790,7 @@ case $command in
         lock_routed_targets false
         load_target
         if [ -f "$state/local-demo-port" ]; then
+            [ ! -f "$state/local-demo-publishing" ] || die 'Retry the local demo install to finish publishing its desktop profile.'
             [ -f "$state/local-demo-profile" ] ||
                 die "This demo needs its Desktop profile. Rerun the installer with --local-demo."
             local_demo_forward
@@ -1731,7 +1814,9 @@ case $command in
         load_target
         [ "$KIND" = lima ] || die "Only local VMs can be stopped or started here."
         limactl "$command" "$VM"
-        if [ "$command" = start ] && [ -f "$state/local-demo-port" ]; then local_demo_forward; fi ;;
+        if [ "$command" = start ] && [ -f "$state/local-demo-port" ] && [ ! -f "$state/local-demo-publishing" ]; then
+            local_demo_forward
+        fi ;;
     destroy)
         take_target_locks "$target"
         load_target

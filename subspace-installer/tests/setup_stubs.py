@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-def privacy_audit(host, _warning):
+def privacy_audit(host, _warning, _say):
     """The privacy audit as the run a test patches sees it (audit.sh); PrivacyAuditTests checks the real one."""
     fleet_setup = sys.modules["fleet_setup"]
     code = fleet_setup.run(fleet_setup.HERE / "audit.sh", check=False)
@@ -40,6 +40,9 @@ def install(fleet_setup, *names):
     unittest.addModuleCleanup(folder.cleanup)
     for attribute, value in (*((name, STUBS[name]) for name in names),
                              ("SETUP_LOCK", Path(folder.name) / "setup.lock")):
-        patcher = patch.object(fleet_setup, attribute, value)
-        patcher.start()
-        unittest.addModuleCleanup(patcher.stop)
+        targets = ((fleet_setup.host_upload.HostResults, fleet_setup.host_upload.NoHost)
+                   if attribute == "privacy_audit" else (fleet_setup,))
+        for target in targets:
+            patcher = patch.object(target, attribute, value)
+            patcher.start()
+            unittest.addModuleCleanup(patcher.stop)

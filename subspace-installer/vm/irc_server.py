@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 import fleet_setup
-from fleet_setup import (PAYLOAD, SetupError, apply_lockdown, inner_deadline, password_file, privacy_audit, read_json,
+from fleet_setup import (PAYLOAD, SetupError, inner_deadline, password_file, read_json,
                          require, run, say, setup_lock, write_json, write_private)
 from host_upload import HostResults, summary_text
 import setup_inputs
@@ -595,7 +595,7 @@ def setup(args, host):
             command += ["--ssh-from", address]
         if answers["access"] in ("tailscale", "cloudflare"):
             command.append(f"--{answers['access']}")
-        lockdown_id = apply_lockdown(host, command)
+        lockdown_id = host.apply_lockdown(command, run)
     else:
         host.confirmation(None)
     values = {
@@ -606,7 +606,7 @@ def setup(args, host):
         "SUBSPACE_LOCKDOWN": 1 if answers["lockdown"] else 0, "SUBSPACE_LOCKDOWN_ID": lockdown_id,
     }
     write_private(STATE / "summary.env", summary_text(values))
-    privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
+    host.privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.", say)
     run("sync")  # Persist the CA, summary and lockdown before the host reads them.
     host.finish(values)
 
@@ -725,7 +725,8 @@ def main(argv):
         parser.add_argument("--non-interactive", action="store_true")
         args = parser.parse_args(rest)
         with setup_lock():
-            with HostResults.from_environment(fleet_setup.SECRET_OWNER) as host:
+            host, _ = HostResults.from_environment(fleet_setup.SECRET_OWNER, STATE, STATE)
+            with host:
                 setup(args, host)
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")

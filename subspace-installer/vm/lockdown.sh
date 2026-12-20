@@ -376,15 +376,16 @@ stop_private_ingress() {
 }
 
 start_private_ingress() {
-    local expected=$1 current=$state/rules.id
+    local expected=$1 current
     # Serialise the entire activation with rollback, not just the firewall check in ExecStartPre.
     lock_state
-    if [[ -f $pending ]]; then current=$state/pending.id; fi
-    [[ -n $expected && -f $current && $(<"$current") == "$expected" ]] ||
+    if awaiting_confirmation; then current=$(cat "$state/pending.id"); else current=$(confirmed_id); fi
+    [[ -n $expected && $current == "$expected" ]] ||
         die 'The lockdown change rolled back or was replaced before private ingress could start. Run setup again.'
     # Wait for readiness, but bound the time this can hold up SSH recovery.
-    if ! timeout -k 2s 30s systemctl enable --now "$private_ingress_unit"; then
-        timeout -k 2s 5s systemctl disable --now --no-block "$private_ingress_unit" || true
+    # Keep both the timeout and its child in setup's watchdog group; only this waiting shell owns fd 9.
+    if ! timeout --foreground -k 2s 30s systemctl enable --now "$private_ingress_unit" 9>&-; then
+        timeout --foreground -k 2s 5s systemctl disable --now --no-block "$private_ingress_unit" 9>&- || true
         die 'Could not start private ingress. Check the systemd journal and run setup again.'
     fi
 }
@@ -729,6 +730,7 @@ apply() {
     id=$(change_id "$staging/rules.nft.new" "$staging/sshd.conf.new")
 
     lock_state
+    finish_confirmation
     if ! "$inbound_only" && { isolation_wanted || [[ -f $isolation ]]; }; then
         load_isolation "$staging"
     else
@@ -736,9 +738,9 @@ apply() {
     fi
     if [[ -z $private_ip ]]; then stop_private_ingress stop; fi
     if [[ ! -f $pending ]]; then
-        if cmp -s -- "$staging/rules.nft.new" "$rules" && cmp -s -- "$staging/sshd.conf.new" "$sshd_conf"; then
+        if [[ $(confirmed_id) == "$id" ]] && cmp -s -- "$staging/sshd.conf.new" "$sshd_conf" &&
+                sed '1{/^# lockdown-id /d;}' "$rules" | cmp -s -- "$staging/rules.nft.new" -; then
             nft -f "$rules"
-            printf '%s\n' "$id" > "$state/rules.id"
             printf '%s\n' "$id" > "$state/applied.id"
             rm -f -- "$state/applied.deadline"
             cancel_rollback
@@ -796,19 +798,51 @@ restore_pending() {
     rm -f -- "$pending" "$state/pending.id" "$backup"
 }
 
+confirmed_id() {
+    local header
+    if [[ -f $rules ]] && IFS= read -r header < "$rules" && [[ $header == '# lockdown-id '* ]]; then
+        printf '%s\n' "${header#\# lockdown-id }"
+    else
+        cat "$state/rules.id" 2>/dev/null || true  # A lockdown confirmed by an older installer.
+    fi
+}
+
+awaiting_confirmation() {
+    [[ -f $pending && ! $pending -ef $rules ]]
+}
+
+finish_confirmation() {
+    if [[ -f $pending && $pending -ef $rules ]]; then
+        # A previous confirmation may have stopped immediately after the rename.
+        sync -f -- "$state"
+        rm -f -- "$pending" "$state/pending.id" "$backup" "$state/rules.id"
+        sync -f -- "$state"
+    fi
+}
+
 confirm() {
-    local expected=${1:-} actual
+    local expected=${1:-} actual candidate=$state/confirm.new LC_ALL=C
     lock_state
-    [[ -f $pending ]] || die 'Nothing is pending. The change may already have rolled back. Run setup again.'
+    finish_confirmation
+    if ! awaiting_confirmation; then
+        [[ -n $expected && $(confirmed_id) == "$expected" ]] && return 0
+        die 'Nothing is pending. The change may already have rolled back. Run setup again.'
+    fi
     actual=$(cat "$state/pending.id" 2>/dev/null || true)
+    [[ $actual =~ ^[0-9a-f]{16}$ ]] || die 'The pending change has no valid ID. Run setup again.'
     if [[ -n $expected && $expected != "$actual" ]]; then
         die "The pending change is ${actual:-unknown}, not $expected, so another run replaced it. Run setup again."
     fi
-    systemctl enable --quiet subspace-lockdown.service
-    mv -f -- "$pending" "$rules"
-    mv -f -- "$state/pending.id" "$state/rules.id" 2>/dev/null || rm -f -- "$state/rules.id"
-    rm -f -- "$backup"
-    sync  # Make the confirmation durable before reporting it.
+    systemctl enable --quiet subspace-lockdown.service 9>&-
+    # Keep pending and the rollback backup authoritative until the single commit rename. A hard link lets boot,
+    # rollback or a retry recognise that exact commit even if the confirmer dies before removing either file.
+    rm -f -- "$candidate"  # An interrupted attempt may have left this name linked to pending.
+    { printf '# lockdown-id %s\n' "$actual"; sed '1{/^# lockdown-id /d;}' "$pending"; } > "$candidate"
+    mv -Tf -- "$candidate" "$pending"
+    ln -- "$pending" "$candidate"
+    sync -f -- "$state"
+    mv -Tf -- "$candidate" "$rules"
+    finish_confirmation
     cancel_rollback
     say "confirmed change ${actual:-unknown}. The firewall now loads at boot."
 }
@@ -818,8 +852,9 @@ confirm_id() {
     [[ $expected =~ ^[0-9a-f]{16}$ ]] || die 'Invalid lockdown ID.'
     lock_state
     nft list table inet subspace_lockdown >/dev/null 2>&1 || die 'The lockdown firewall is not loaded.'
-    if [[ -f $pending ]]; then confirm "$expected"; fi
-    if [[ ! -f $rules || $(cat "$state/rules.id" 2>/dev/null) != "$expected" ]] ||
+    finish_confirmation
+    if awaiting_confirmation; then confirm "$expected"; fi
+    if [[ ! -f $rules || $(confirmed_id) != "$expected" ]] ||
             ! systemctl is-enabled --quiet subspace-lockdown.service; then
         die "No confirmed lockdown with ID $expected."
     fi
@@ -827,6 +862,7 @@ confirm_id() {
 
 boot() {
     lock_state
+    finish_confirmation
     if [[ -f $isolation ]]; then nft -f "$isolation" || true; fi
     if [[ -f $pending ]]; then
         # Best effort: the confirmed rules must load even if the old sshd settings are missing.
@@ -844,6 +880,7 @@ delete_table() {
 rollback() {
     local from_timer=${1:-} unit=${2:-$rollback_unit}
     lock_state
+    finish_confirmation
     if [[ $from_timer == --from-timer ]]; then
         [[ $(active_rollback_unit) == "$unit" ]] || return 0
         stop_rollback_timer "$unit"
@@ -898,11 +935,11 @@ status() {
         say 'isolation: NOT loaded'
     fi
     if [[ -f $rules ]] && systemctl is-enabled --quiet subspace-lockdown.service 2>/dev/null; then
-        say "boot: confirmed rules load at boot (ID $(cat "$state/rules.id" 2>/dev/null || echo unknown))"
+        say "boot: confirmed rules load at boot (ID $(confirmed_id))"
     else
         say 'boot: no confirmed rules'
     fi
-    if [[ -f $pending ]]; then
+    if awaiting_confirmation; then
         say "rollback: PENDING change $(cat "$state/pending.id" 2>/dev/null || echo unknown); run confirm from a new SSH session to keep it"
     fi
     if [[ -f $sshd_conf ]]; then say "sshd: hardened ($sshd_conf)"; else say 'sshd: not hardened by lockdown'; fi
@@ -918,7 +955,7 @@ case ${1:-} in
     applied-id)
         # The last applied change's ID, then its rollback deadline (Unix time) while it is still pending.
         id=$(cat "$state/applied.id" 2>/dev/null) || exit 0
-        if [[ -f $pending && $(cat "$state/pending.id" 2>/dev/null) == "$id" && -f $state/applied.deadline ]]; then
+        if awaiting_confirmation && [[ $(cat "$state/pending.id" 2>/dev/null) == "$id" && -f $state/applied.deadline ]]; then
             printf '%s %s\n' "$id" "$(cat "$state/applied.deadline")"
         else
             printf '%s\n' "$id"
