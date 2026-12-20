@@ -470,9 +470,13 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
         Push-Location $Root
         try {
             $roots = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
-            if (Test-Path -LiteralPath '.git') {
-                # A checkout: install.sh's snapshot script, through Git's own sh, writes the archive and its record.
-                if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Die 'Could not read the installer Git checkout.' }
+            # A checkout is snapshotted by pack-payload.sh, which needs Git for Windows' sh (MinGit has none).
+            $gitShell = (Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue) -and
+                ((Invoke-Quiet { & git -c 'alias.subspace-probe=!sh -c true' subspace-probe; $LASTEXITCODE }) -contains 0)
+            if ((Test-Path -LiteralPath '.git') -and -not $gitShell) {
+                Write-Warning 'Git for Windows with its sh is needed to snapshot this checkout; sending it as a release, with an unknown source.'
+            }
+            if ($gitShell) {
                 $out = $scratch -replace '\\', '/'
                 & git -c 'alias.subspace-pack=!sh' subspace-pack subspace-installer/pack-payload.sh $out @roots
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
@@ -480,11 +484,15 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                 # A release archive: tar.exe keeps no executable bits, so the files the VM runs directly are added
                 # again with their mode from an mtree manifest; the later entry wins when the VM unpacks.
                 $manifest = Join-Path $scratch 'executables.mtree'
-                $lines = @('#mtree') + @(Get-Content -LiteralPath 'subspace-installer/vm/executables' |
-                    Where-Object { $_ -and -not $_.StartsWith('#') -and (Test-Path -LiteralPath $_ -PathType Leaf) } |
-                    ForEach-Object { "./$_ type=file mode=0755 contents=$_" })
+                $data = { param($Path) Get-Content -LiteralPath $Path | ForEach-Object { $_.TrimEnd("`r") } |
+                    Where-Object { $_ -and -not $_.StartsWith('#') } }
+                $lines = @('#mtree') + @(& $data 'subspace-installer/vm/executables' |
+                    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+                    ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
                 [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
-                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @roots "@$manifest"
+                # The same exclusions as pack-payload.sh's release path, from the shared list.
+                $excludes = @(& $data 'subspace-installer/payload-excludes' | ForEach-Object { '--exclude'; $_ })
+                & tar.exe -czf $tarball @excludes @roots "@$manifest"
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
                 [IO.File]::WriteAllText($record, "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
             }
@@ -494,7 +502,8 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
         if ($LASTEXITCODE -ne 0) { Die 'The installer archive has no payload receiver.' }
         $scriptB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $scratch $receiverFile)))
         $sourceB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($record))
-        # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive.
+        # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive. install.sh's send_payload
+        # sends the same loader.
         $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3'
         $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64)
         if ((Send-VmInput $tarball $receiver) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }

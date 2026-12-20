@@ -2,10 +2,14 @@
 # receive-payload.sh DEST RECORD: publish the payload archive on standard input at DEST, with RECORD, its Base64
 # source record, as DEST/source.json. Both host installers send this file, read from the archive they send.
 #
-# It holds subspace-setup's lock (/run/subspace-setup.lock, opened as setup_inputs.lock opens it) throughout, so
-# setup, the Engineer's reapply and other uploads never see a half-published tree. It unpacks into a fresh staging
-# directory beside DEST and checks it; then a live DEST is exchanged with it in one renameat2(RENAME_EXCHANGE), or a
-# missing one is renamed into place. A kill at any point leaves a complete tree at DEST. Modes are never widened.
+# It holds subspace-setup's lock (/run/subspace-setup.lock) throughout, so setup, the Engineer's reapply and other
+# uploads never see a half-published tree. As setup_inputs.lock does, it creates the lock 0600, refuses one that
+# another account owns and narrows a wider mode in place; it also refuses a symbolic link, and checks that the open
+# descriptor is the lock itself. It unpacks into a fresh staging directory beside DEST and checks it; then a live DEST
+# is exchanged with it in one renameat2(RENAME_EXCHANGE), or a missing one is renamed into place: a kill at any point
+# leaves a complete tree at DEST. Before setup has installed python3 (an interrupted first install), the live tree is
+# renamed aside first and restored if the second rename fails, or by the next run if it was killed between them.
+# Modes are never widened.
 #
 # Not done: immutable generations behind a symlink pointer, with setup pinning one before its lock. The protected
 # tree checks refuse a symlinked bootstrap, the Engineer copies the bootstrap under the setup lock, and uploading
@@ -18,6 +22,7 @@ lock=/run/subspace-setup.lock
 umask 077
 [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
 exec 8<>"$lock" || die "could not open $lock; run as root."
+[[ ! -e /proc/self/fd/8 || $(readlink /proc/self/fd/8) == "$lock" ]] || die "$lock changed while it was opened."
 [[ -O $lock ]] || die "$lock belongs to another account; remove it, then try again."
 chmod 600 -- "$lock"
 if ! flock -n 8; then
@@ -27,7 +32,11 @@ fi
 umask 022
 
 mkdir -p -- "${dest%/*}"
-rm -rf -- "$dest".new.*
+aside=("$dest".old.*)
+if [[ ! -e $dest && ! -L $dest && -d ${aside[0]} ]]; then
+    mv -T -- "${aside[0]}" "$dest" || die "could not restore $dest from ${aside[0]}."
+fi
+rm -rf -- "$dest.new" "$dest".new.* "$dest".old.*
 stage=$(mktemp -d -- "$dest.new.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -43,7 +52,16 @@ chmod 644 "$stage/source.json"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
 chmod 755 "$stage"
-if [[ -e $dest || -L $dest ]]; then
+if [[ -e $dest || -L $dest ]] && ! command -v python3 >/dev/null; then
+    [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
+    old=$dest.old.$$
+    mv -T -- "$dest" "$old" || die "python3 is not installed yet, and $dest could not be moved aside."
+    if ! mv -T -- "$stage" "$dest"; then
+        mv -T -- "$old" "$dest"
+        die "python3 is not installed yet, and the payload could not be moved to $dest; the previous one is back."
+    fi
+    rm -rf -- "$old"
+elif [[ -e $dest || -L $dest ]]; then
     [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
     # Afterwards the staging path holds the old tree, which the exit trap removes.
     python3 -c 'import ctypes, os, sys

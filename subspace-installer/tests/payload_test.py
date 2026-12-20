@@ -47,6 +47,7 @@ ORIGINS = (
 RECEIVER = (REPO / "subspace-installer/vm/receive-payload.sh").read_text()
 PACKER = REPO / "subspace-installer/pack-payload.sh"
 EXECUTABLES = REPO / "subspace-installer/vm/executables"
+EXCLUDES = REPO / "subspace-installer/payload-excludes"
 
 
 def supports(command, text):
@@ -55,10 +56,8 @@ def supports(command, text):
 
 GNU_TAR = next((path for path in (shutil.which("gtar"), "/usr/bin/tar", shutil.which("tar"))
                 if path and Path(path).is_file() and supports([path, "--version"], "GNU tar")), None)
-receiver_tools = unittest.skipUnless(
-    GNU_TAR and supports([shutil.which("mv"), "--help"], "-T") and shutil.which("flock"),
-    "receiver integration needs GNU tar, mv -T and flock",
-)
+RECEIVER_TOOLS = bool(GNU_TAR and supports([shutil.which("mv"), "--help"], "-T") and shutil.which("flock"))
+receiver_tools = unittest.skipUnless(RECEIVER_TOOLS, "receiver integration needs GNU tar, mv -T and flock")
 REAL_PYTHON = shutil.which("python3")
 
 
@@ -153,6 +152,7 @@ else:
         (self.root / "subspace-installer/vm/receive-payload.sh").write_text(RECEIVER)
         shutil.copyfile(PACKER, self.root / "subspace-installer/pack-payload.sh")
         shutil.copyfile(EXECUTABLES, self.root / "subspace-installer/vm/executables")
+        shutil.copyfile(EXCLUDES, self.root / "subspace-installer/payload-excludes")
 
     def git(self, *args, root=None):
         result = subprocess.run(["git", "-C", root or self.root, "-c", "user.name=Fixture",
@@ -313,7 +313,7 @@ exec {git} "$@"
         excludes = self.work / "repo excludes"
         excludes.write_text("*.fixture\n")
         self.git("config", "core.excludesFile", str(excludes))
-        # Git normally normalises or excludes this file. The payload must use disk bytes, not attributes.
+        # The file is hashed as `git add` would (eol=lf), and archived with no export-ignore or output conversion.
         (self.tracked.parent / ".gitattributes").write_text("fixture.txt text eol=lf export-ignore\n")
         self.git("add", ".")
         self.git("commit", "-qm", "Snapshot fixtures")
@@ -344,7 +344,7 @@ exec {git} "$@"
                     self.assertEqual(f"{PATHS[0]}/{spaced.name}" in payload.getnames(), change != "delete")
                     item = payload.getmember(f"{PATHS[0]}/{self.tracked.name}")
                     self.assertEqual(bool(item.mode & 0o111), change == "mode")
-                    self.assertEqual(payload.extractfile(item).read(), b"payload\r\n" if change == "CRLF" else b"payload\n")
+                    self.assertEqual(payload.extractfile(item).read(), b"payload\n", "the committed line endings")
         self.tracked.chmod(0o640)
         self.assertIn(f"Installer payload file is not world-readable: {PATHS[0]}/{self.tracked.name}", archive(fails=True))
         self.assertFalse(self.capture.exists())
@@ -648,14 +648,18 @@ exit $LASTEXITCODE
         self.assert_snapshot_cases(packaged, shim_git=False)
         self.tracked.chmod(0o644)
         self.assert_windows_checkout_modes(packaged)
-        # A release on Windows: tar.exe loses executable bits, and the files the VM runs keep theirs.
+        # A release on Windows: tar.exe loses executable bits, and the files the VM runs keep theirs. The archive is
+        # checked on the host; it is published only where the Linux receiver's tools are.
         shutil.rmtree(self.root / ".git")
         self.setup.chmod(0o644)
-        packaged(publish=True)
-        self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").stat().st_mode & 0o111)
-        self.assertFalse((self.installed / PATHS[0] / self.tracked.name).stat().st_mode & 0o111)
-        self.assertEqual(json.loads(self.record.read_text()), {"repo": None, "commit": None, "localChanges": None})
-
+        with tarfile.open(fileobj=io.BytesIO(packaged()), mode="r:gz") as payload:
+            entries = [member for member in payload.getmembers() if member.name == "subspace-installer/vm/setup.sh"]
+            self.assertTrue(entries[-1].mode & 0o111, "the last entry, which the VM keeps, is executable")
+        self.assertEqual(json.loads(self.sent_record.read_text()), {"repo": None, "commit": None, "localChanges": None})
+        if RECEIVER_TOOLS:
+            packaged(publish=True)
+            self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").stat().st_mode & 0o111)
+            self.assertFalse((self.installed / PATHS[0] / self.tracked.name).stat().st_mode & 0o111)
 
     def assert_windows_checkout_modes(self, archive):
         """Without executable bits on disk (core.fileMode false), a tracked file keeps its index mode and a new one
@@ -702,6 +706,97 @@ exit $LASTEXITCODE
         self.assertEqual(sorted(line.split("\t")[1] for line in modes if line.startswith("100755 ")), sorted(listed))
         self.assertIn("subspace-installer/vm/setup.sh", listed)
         self.assertIn("*.sh text eol=lf", (REPO / "subspace-installer/.gitattributes").read_text())
+
+
+    def test_a_pristine_crlf_checkout_records_no_local_changes_and_ships_lf(self):
+        """Git for Windows checks text out with CRLF (core.autocrlf true): hashed as `git status` would, it is the
+        committed tree, and the VM gets the committed LF bytes."""
+        commit = self.init()
+        self.git("config", "core.autocrlf", "true")
+        self.tracked.write_bytes(b"payload\r\n")
+        data = self.archive()
+        self.assertEqual(self.metadata(data), {"repo": None, "commit": commit, "localChanges": False})
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
+            self.assertEqual(payload.extractfile(f"{PATHS[0]}/{self.tracked.name}").read(), b"payload\n")
+
+    def test_without_executable_bits_on_posix_a_private_file_is_still_refused(self):
+        self.init()
+        self.git("config", "core.fileMode", "false")
+        self.tracked.chmod(0o600)
+        self.assertIn(f"Installer payload file is not world-readable: {PATHS[0]}/{self.tracked.name}",
+                      self.archive(fails=True))
+
+    def test_a_directory_replaced_by_a_symlink_is_a_leaf(self):
+        """The counterpart of a file replaced by a directory: the link is sent as a link, the tracked files under it
+        are deletions, and nothing is read through it."""
+        commit = self.init()
+        directory = self.tracked.parent / "lib"
+        target = self.work / "outside"
+        target.mkdir()
+        (target / "fixture.py").write_text("outside the checkout\n")
+        shutil.rmtree(directory)
+        directory.symlink_to(target)
+        with tarfile.open(fileobj=io.BytesIO(self.archive()), mode="r:gz") as payload:
+            member = payload.getmember(f"{PATHS[0]}/lib")
+            self.assertEqual((member.issym(), member.linkname), (True, str(target)))
+            self.assertFalse([name for name in payload.getnames() if name.startswith(f"{PATHS[0]}/lib/")])
+        self.assertEqual(self.metadata_without_fixture(), {"repo": None, "commit": commit, "localChanges": True})
+
+    def test_names_git_could_not_read_back_are_refused(self):
+        self.init()
+        # Every path starts with a payload directory's name, so none can start with the quote Git would unquote.
+        odd = self.tracked.parent / "carriage\rreturn.txt"
+        odd.write_text("odd\n")
+        self.assertIn("contains a carriage return", self.archive(fails=True))
+
+    def test_a_symlink_target_is_kept_byte_for_byte(self):
+        self.init()
+        link = self.tracked.parent / "newline-link"
+        link.symlink_to("target\n")
+        with tarfile.open(fileobj=io.BytesIO(self.archive()), mode="r:gz") as payload:
+            self.assertEqual(payload.getmember(f"{PATHS[0]}/{link.name}").linkname, "target\n")
+
+    def test_a_checkout_without_git_is_sent_as_a_release(self):
+        self.init()
+        tools = self.work / "no-git"
+        tools.mkdir()
+        for name in ("sh", "tar", "gzip", "sed", "grep", "cat", "tr", "head", "awk", "xargs", "find", "wc", "uname"):
+            if shutil.which(name):
+                (tools / name).symlink_to(shutil.which(name))
+        out = self.work / "packed"
+        out.mkdir()
+        result = subprocess.run([shutil.which("sh"), str(PACKER), str(out), *PATHS], cwd=self.root, capture_output=True,
+                                text=True, env={**os.environ, "PATH": str(tools)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Git is not installed, so the checkout is sent as a release", result.stderr)
+        self.assertEqual(json.loads((out / "source.json").read_text()),
+                         {"repo": None, "commit": None, "localChanges": None})
+
+    @receiver_tools
+    def test_a_retry_before_setup_installs_python3_swaps_by_two_renames(self):
+        self.archive(publish=True)
+        self.tracked.write_text("retried payload\n")
+        retry = self.archive()
+        minimal = self.work / "vm-minimal"
+        minimal.mkdir()
+        for name in ("bash", "mkdir", "rm", "mktemp", "tar", "gzip", "base64", "chmod", "mv", "flock", "readlink",
+                     "cat", "sleep"):
+            source = self.work / "vm-bin" / name if (self.work / "vm-bin" / name).exists() else shutil.which(name)
+            (minimal / name).symlink_to(source)
+        (minimal / "chown").symlink_to(self.work / "vm-bin/chown")
+        result = subprocess.run(self.receiver_command("retried"), input=retry, capture_output=True, timeout=5,
+                                env={**os.environ, "PATH": str(minimal)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "retried payload\n")
+        self.assertIn("/retried.git", json.loads(self.record.read_text())["repo"])
+        self.assert_no_staging()
+        # Killed between the two renames: the next run puts the previous tree back before anything else.
+        self.installed.rename(self.installed.with_name("bootstrap.old.4242"))
+        result = subprocess.run(self.receiver_command("again"), input=b"not an archive", capture_output=True,
+                                timeout=5, env={**os.environ, "PATH": str(minimal)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "retried payload\n")
+        self.assert_no_staging()
 
 
 if __name__ == "__main__":

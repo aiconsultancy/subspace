@@ -544,7 +544,8 @@ send_payload() {
         receiver=$(tar -xOzf "$scratch/payload.tgz" subspace-installer/vm/receive-payload.sh | base64 | tr -d '\n') ||
             die 'The installer archive has no payload receiver.'
         source_b64=$(base64 < "$scratch/source.json" | tr -d '\n')
-        # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive.
+        # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive. install.ps1's Send-Payload
+        # sends the same loader.
         # shellcheck disable=SC2016
         vm sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && exec bash -c \$s bash \$2 \$3'" bash "$receiver" "$destination" "$source_b64" < "$scratch/payload.tgz" ||
             die 'Could not copy the installer to the VM and unpack it.'
