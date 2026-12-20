@@ -3117,9 +3117,9 @@ or failed. It reapplies the installer, with the installed inputs, when a
 unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
-reports while IRC is down. The installer prepares the model access and
-request path described below. Model repairs, operator requests and update
-preparation come in a later release.
+reports while IRC is down. A separate model worker takes novel faults
+and admitted operator requests one at a time. Health checks do not wait
+for model calls. Preparing updates comes in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
@@ -3168,6 +3168,9 @@ proxy and no other service the fleet's firewall guards. The fleet's proxy client
 a rotated key reaches the Engineer.
 `/etc/subspace-fleet/engineer-opencode.json` holds the model, provider and repair agent, but no credentials.
 The launcher uses a systemd deadline, keeps recovery receipts and rejects managed or project configuration.
+Failures that never reached the model (`UNAVAILABLE`, `PROVIDER_UNAVAILABLE`, `SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold.
+Active attempts are recovered, not replayed. No attempt starts while the proxy is down, and no repair runs while one may be live.
+Status lists the repairs skipped for that, and why each queued job last waited.
 A retired model job leaves its escalation backoff in place. The same target can escalate again only after a healthy pass expires that retry row.
 A receipt needs a matching completion record so that a stray file cannot trigger a retry or supply an answer.
 The launcher and its repair tools share the same trusted administrator account. The completion record and

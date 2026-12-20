@@ -82,3 +82,4 @@ lib/engineer_launcher.py lib/engineer_launcher.py 0755
 lib/engineer_systemd.py lib/engineer_systemd.py 0755
 lib/engineer-shell lib/engineer-shell 0755
 lib/engineer_settlement.py lib/engineer_settlement.py 0755
+lib/engineer_jobs.py lib/engineer_jobs.py 0755

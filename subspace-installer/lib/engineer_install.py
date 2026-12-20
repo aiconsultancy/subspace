@@ -11,7 +11,7 @@ import sys
 from uuid import uuid4
 
 from engineer_model import ENGINEER_USER, ENGINEER_PATH, MODEL_AGENT, MODEL_STEPS
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO, UNITS
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, UNITS
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -262,20 +262,24 @@ def probe_sudo():
 
 
 def unit_files(home, etc, app):
-    """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
-    no sandbox that would stop sudo, so it runs whatever else has failed."""
+    """{unit: text} for the Engineer's service, model worker and daily check. Neither service depends on another fleet
+    unit or has a sandbox that would stop sudo, so they run whatever else has failed."""
     config = etc / f"{SETTINGS}.json"
+    def exec_start(verb):
+        return f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py {verb} --config {config}"
+
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
+    def service(description, verb, *extra):
+        return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
+                          "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
+                          exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
+
     return {
-        ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
-                            "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
-                            f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711",
-                            f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py run --config {config}", "",
-                            "[Install]", "WantedBy=multi-user.target", ""]),
+        ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711"),
+        MODEL_WORKER: service(" model worker", "model-worker"),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
-                                "Type=oneshot", *common,
-                                f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py check --config {config}", ""]),
+                                "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),

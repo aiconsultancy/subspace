@@ -576,7 +576,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.works.update({Action.RESTART: False, Action.REAPPLY: False})
         self.passes(1000, 1060, 1120, 1180)
         self.assertEqual(self.fleet.repairs, [(Action.RESTART, GATEWAY), (Action.REAPPLY, None)])
-        self.assertEqual([(item.key, item.action) for item in self.novel], [(GATEWAY, Action.ESCALATE)])
+        self.assertEqual(self.rows("SELECT target, state FROM model_jobs"), [(GATEWAY, "queued")])
         self.assertEqual(self.rows("SELECT cause FROM runs WHERE action='reapply'"),
                          [("restart did not restore the unit",)])
 
@@ -585,7 +585,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.works.update({Action.START: False, Action.REAPPLY: False})
         self.passes(1000, 1060, 1120)
         self.assertEqual(self.fleet.repairs, [(Action.START, TIMER), (Action.REAPPLY, None)])
-        self.assertEqual([(item.key, item.action) for item in self.novel], [(TIMER, Action.ESCALATE)])
+        self.assertEqual(self.rows("SELECT target, state FROM model_jobs"), [(TIMER, "queued")])
         self.assertEqual(self.rows("SELECT action, outcome FROM runs"),
                          [("start", "unresolved"), ("reapply", "unresolved"), ("escalate", "observed")])
 
