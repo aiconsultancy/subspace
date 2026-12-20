@@ -43,29 +43,39 @@ def ordered_tags(tags, pattern):
     return [tag for _, tag in sorted(found, reverse=True)]
 
 
-def release_candidates(cache, component, inventory, *, tag_pattern=None):
-    """Yield the verified release stream newest first. The caller chooses compatibility and the base.
+@dataclass(frozen=True)
+class Stream:
+    repo: str
+    pattern: re.Pattern
 
-    A deployment must supply its declared tag pattern. A fork follows its OSS origin, not its own branch
-    head. An OSS Stargate is selected through recommended_pair(), not independently of Subspace.
+
+def release_stream(component, provenance, upstream, tag_pattern):
+    """The Stream component's releases come from, or None when it follows another component.
+
+    provenance is the inventory's typed Provenance and upstream its (desired pin, OSS origin) fetch input, None when
+    it has none: then a known reason (provenance.why) is the error, and without one the component is derived from
+    its parent's payload, as local IRC is from Subspace's. An OSS Stargate follows the pair Subspace's installer
+    recommends (recommended_pair), and a fork follows its OSS origin, not its own branch. tag_pattern is the pin's
+    declared pattern, or STABLE[component] for an install without a deployment repository.
     """
-    model = inventory["sourceModel"]
-    if model == "payload-derived" or (model == "oss" and component == "stargate"):
-        return
-    if model == "private-fork":
-        repo = inventory.get("ossOrigin")
-    elif model in {"oss", "private-deployment"}:
-        repo = (inventory.get("desiredPin") or {}).get("repo")
-    else:
-        raise FetchError("the source model does not define a release stream")
-    if model == "private-deployment" and tag_pattern is None:
-        raise FetchError("a deployment release stream needs its declared tag pattern")
-    pattern = pattern_for(STABLE.get(component) if tag_pattern is None else tag_pattern)
-    tags = cache.remote_tags(repo)
-    for tag in ordered_tags(tags, pattern):
+    if upstream is None:
+        if provenance.why:
+            raise FetchError(provenance.why)
+        return None
+    if provenance.model == "oss" and component == "stargate":
+        return None
+    desired, oss = upstream
+    return Stream(oss if provenance.model == "private-fork" else desired.repo, pattern_for(tag_pattern))
+
+
+def release_candidates(cache, stream):
+    """Yield the stream's releases newest first, each proved at its remote. The caller chooses compatibility and
+    the base."""
+    tags = cache.remote_tags(stream.repo)
+    for tag in ordered_tags(tags, stream.pattern):
         commit = tags[tag]
-        cache.fetch_release(repo, tag, commit)
-        yield Release(repo, tag, commit)
+        cache.fetch_release(stream.repo, tag, commit)
+        yield Release(stream.repo, tag, commit)
 
 
 def read_file(objects, commit, path, limit):
