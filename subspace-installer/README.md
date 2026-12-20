@@ -3158,13 +3158,14 @@ exit
 | Scenario | What it proves |
 | --- | --- |
 | `break-gateway` | Waits for logout, checkpoints the last run ID under the health-pass lock, makes the gateway's settings unreadable and stops it. It requires a newer restored run and a healthy non-deferred pass covering that run, restored file permissions, dashboard and officer request where applicable. It checks for logins throughout recovery. On timeout it restores the file and starts the gateway itself. |
-| `after-reboot` | Run after you reboot the VM: this boot's journal shows the Engineer started before the first login, then `break-gateway` again. |
+| `boot-baseline` | Before rebooting, record the current boot privately on the disposable fixture. Requires the marker, not `--yes`. |
+| `after-reboot` | Requires a different boot from the baseline on the same fixture. This boot's journal must show the Engineer started before the first login, then the harness runs `break-gateway`. |
 | `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
 | `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
 | `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
 
-Every other scenario refuses without both `--yes` and the marker and locks
-out other destructive acceptance runs through cleanup. Recovery
+Every destructive scenario refuses without both `--yes` and the marker and
+locks out other destructive acceptance runs through cleanup. Recovery
 waits use `--minutes` (20 by default). After the run, read the outcome and
 evidence path with `sudo journalctl -u engineer-acceptance.service`. Each run
 uses the Engineer's installed modules and opens its journal read-only. The
@@ -3185,11 +3186,12 @@ Run the scenarios on one disposable VM per source configuration:
 
 Each bundle includes `source.json`: each component's origin classification
 and installed pin, without checkout paths or repository URLs. A deployment
-URL alone does not prove a private pin: the harness checks the local
-deployment checkout's committed `pins.json` against the installed refs and
-origins. An unknown origin, missing pin or unverified deployment makes the
-run ineligible for a matrix cell. This does not depend on the optional
-inventory command.
+URL alone does not prove a private pin: pass `--fixture-cell private-pin`
+only on the fixture prepared for that cell. The harness independently checks
+the deployment checkout's committed `pins.json` against the installed refs
+and origins. Unknown origins, missing pins, unverified deployment pins, and
+dirty or unknown bootstrap payloads cannot produce commit-pinned evidence.
+This does not depend on the optional inventory command.
 
 ## Crew quota
 

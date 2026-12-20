@@ -21,7 +21,6 @@ DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
-SUDOERS_FILE = USER
 VISUDO = "/usr/sbin/visudo"
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
 SETUP_INPUTS = Path("/root/fleet")
@@ -48,7 +47,7 @@ def credentials(cfg, supplied, previous, prune):
 
 def rule():
     """The rule's path, refused if a directory holds it."""
-    path = SUDOERS_D / SUDOERS_FILE
+    path = SUDOERS_D / USER
     require(path.is_symlink() or not path.is_dir(), f"{path} is a directory, not the Chief Engineer's rule.")
     return path
 

@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
@@ -34,13 +35,12 @@ class JournalTest(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             engineer_journal.prepare(db)
         with engineer_journal.Journal.read_only(path) as journal:
-            self.assertEqual(journal.totals()["runs"], {"count": 0, "lastID": 0})
+            self.assertEqual(journal.snapshot(0).run_ids, frozenset())
             with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
                 journal.set_status("fixture", True)
 
-    def test_journal_filters_runs_and_reports_and_records_totals(self):
+    def test_journal_filters_runs_and_keeps_a_consistent_read_snapshot(self):
         journal = self.journal
-        self.assertEqual(journal.totals(), dict.fromkeys(("runs", "reports"), {"count": 0, "lastID": 0}))
         earlier = journal.begin(fault())
         journal.settle(earlier, fault(), Outcome.UNRESOLVED, {}, "earlier", retry_after=60)
         self.now += 60
@@ -57,9 +57,10 @@ class JournalTest(unittest.TestCase):
             self.assertEqual((run["id"], run["verification"]), (current, verification))
             self.assertEqual(reader.runs_after(earlier, target=TIMER), [reader.summary()["lastRun"]])
             self.assertEqual(reader.runs_after(earlier, outcome=Outcome.UNRESOLVED), [])
-            self.assertEqual(reader.report_state(current), ReportState.SENT)
-            self.assertEqual(reader.run_ids(), {earlier, current, other})
-            self.assertEqual(reader.totals(), dict.fromkeys(("runs", "reports"), {"count": 3, "lastID": other}))
+            snapshot = reader.snapshot(earlier)
+            self.assertIs(snapshot.reports[current], ReportState.SENT)
+            self.assertEqual(snapshot.run_ids, {earlier, current, other})
+            self.assertEqual([run["id"] for run in snapshot.runs], [current, other])
 
     def test_journal_owns_the_typed_last_pass(self):
         from engineer_model import LastPass
@@ -71,6 +72,31 @@ class JournalTest(unittest.TestCase):
         self.journal.set_status("lastPass", {"at": "not an integer"})
         with self.assertRaises(engineer_journal.InvalidLastPass):
             self.journal.last_pass()
+        self.assertIsNone(self.journal.summary()["lastPass"])
+
+    def test_invalid_report_state_is_not_a_verdict(self):
+        with self.db:
+            self.db.execute("INSERT INTO reports VALUES (1, 'fixture', 'made-up')")
+        with self.assertRaises(engineer_journal.InvalidJournal):
+            self.journal.snapshot(0)
+        self.assertFalse(self.db.in_transaction)
+
+    def test_writer_cannot_change_report_state_halfway_through_a_snapshot(self):
+        self.db.execute("PRAGMA journal_mode=WAL")
+        run = self.journal.begin(fault())
+        self.journal.settle(run, fault(), Outcome.RESTORED, {}, "fixture", retry_after=0)
+        with engineer_journal.Journal.read_only(self.path / "engineer.sqlite3") as reader:
+            read_runs = reader.runs_after
+
+            def read_then_send(after):
+                result = read_runs(after)
+                self.journal.mark_report(run, state=ReportState.SENT)
+                return result
+
+            with patch.object(reader, "runs_after", side_effect=read_then_send):
+                snapshot = reader.snapshot(0)
+            self.assertIs(snapshot.reports[run], ReportState.QUEUED)
+            self.assertIs(reader.report_states()[run], ReportState.SENT)
 
 
 if __name__ == "__main__":

@@ -82,10 +82,6 @@ class EngineerConfig:
         return self.state_dir / "check.lock"
 
 
-def as_root(run, *args, **kwargs):
-    return run(*SUDO, *map(str, args), **kwargs)
-
-
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
 
@@ -97,7 +93,7 @@ class Fleet:
         self.sleep = sleep
 
     def root(self, *args, **kwargs):
-        return as_root(self.run, *args, **kwargs)
+        return self.run(*SUDO, *map(str, args), **kwargs)
 
     def unit_properties(self, name):
         result = self.run(SYSTEMCTL, "show", "--property=" + PROPERTIES, "--", name, capture=True)
@@ -352,8 +348,8 @@ class Engineer:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
                           "across passes")
-            self.attempt(fault, ScanResult({}, {}, None, {fault.key: fault}))
-            self.journal.set_last_pass(LastPass.held(now, since))
+            scan, _ = self.attempt(fault, ScanResult({}, {}, None, {fault.key: fault}))
+            self.journal.set_last_pass(LastPass.held(now, since, scan))
             self.flush()
         else:
             self.journal.set_last_pass(LastPass.held(now, since))

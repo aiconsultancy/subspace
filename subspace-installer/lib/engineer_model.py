@@ -13,9 +13,6 @@ import re
 ETC = Path("/etc/subspace-fleet")
 ENGINEER_CONFIG = "engineer.json"
 APP = Path("/opt/subspace-fleet")
-STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
-SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
-GATEWAY_ACCOUNT = "ss-fleet-gateway"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
@@ -44,8 +41,6 @@ IRC_CHECK = "IRC"
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
-KNOWN_UNITS = SELF | {GATEWAY, PROXY, DAILY_TIMER}
-KNOWN_CHECKS = KNOWN_UNITS | set(REPORTED_CHECKS) | {CONFIG, INSTALLER, INSTALLER_CHECK, GATEWAY_CHECK, PROXY_CHECK}
 
 
 class Action(str, Enum):
@@ -85,13 +80,6 @@ class ReportState(str, Enum):
     UNCERTAIN = "uncertain"
 
 
-class OfficerRoute(str, Enum):
-    """How a pass reaches the Subspace API as the rear admiral."""
-
-    ENROLMENT = "enrolment"
-    AGENT_URL = "agent-url"
-
-
 class Outcome(str, Enum):
     """How a run ended, as the journal stores it."""
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
@@ -126,58 +114,62 @@ class Repair:
     reason: str | None = None
 
 
-@dataclass(frozen=True)
 class LastPass:
-    """lastPass stores Unix seconds, check booleans and fault names. A deferred pass may omit observations."""
-
-    at: int
-    checks: dict[str, bool] | None = None
-    faults: tuple[str, ...] | None = None
-    deferred: str | None = None
-    held_since: int | None = None
-    run_id: int | None = None
-
-    # Attribute, wire key, accepted wire value. Faults are tuples in memory and JSON arrays on disk.
-    FIELDS = (
-        ("at", "at", lambda value: type(value) is int),
-        ("checks", "checks", lambda value: isinstance(value, dict) and all(type(v) is bool for v in value.values())),
-        ("faults", "faults", lambda value: isinstance(value, list) and all(isinstance(v, str) for v in value)),
-        ("deferred", "deferred", lambda value: isinstance(value, str)),
-        ("held_since", "heldSince", lambda value: type(value) is int),
-        ("run_id", "lastRunID", lambda value: type(value) is int and value >= 0),
-    )
+    """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
 
     @classmethod
     def completed(cls, at, scan, run_id):
-        return cls(at, scan.checks(), tuple(scan.faults), run_id=run_id)
+        return CompletedPass(at, scan.checks(), tuple(scan.faults), run_id)
 
     @classmethod
-    def held(cls, at, since):
-        return cls(at, deferred=INSTALLER_HELD, held_since=since)
-
-    def to_status(self):
-        return {key: list(value) if attr == "faults" else value for attr, key, _ in self.FIELDS
-                if (value := getattr(self, attr)) is not None}
+    def held(cls, at, since, scan=None):
+        return HeldPass(at, since, scan.checks() if scan else {}, tuple(scan.faults) if scan else ())
 
     @classmethod
     def from_status(cls, status):
         if status is None:
             return None
-        if not isinstance(status, dict) or "at" not in status:
+        if not isinstance(status, dict) or type(status.get("at")) is not int:
             raise ValueError("lastPass must be an object with an at field")
-        fields = {}
-        for attr, key, valid in cls.FIELDS:
-            if key not in status:
-                continue
-            value = status[key]
-            if not valid(value):
-                raise ValueError(f"Invalid lastPass field: {key}")
-            fields[attr] = tuple(value) if attr == "faults" else value
-        return cls(**fields)
+        at, checks, faults = status["at"], status.get("checks", {}), status.get("faults", [])
+        if not isinstance(checks, dict) or any(type(value) is not bool for value in checks.values()):
+            raise ValueError("Invalid lastPass checks")
+        if not isinstance(faults, list) or any(not isinstance(value, str) for value in faults):
+            raise ValueError("Invalid lastPass faults")
+        if "deferred" in status:
+            if status["deferred"] != INSTALLER_HELD or type(status.get("heldSince")) is not int:
+                raise ValueError("Invalid held pass")
+            return HeldPass(at, status["heldSince"], checks, tuple(faults))
+        run_id = status.get("lastRunID", 0)  # Older completed passes prove no particular run.
+        if type(run_id) is not int or run_id < 0 or "heldSince" in status:
+            raise ValueError("Invalid completed pass")
+        return CompletedPass(at, checks, tuple(faults), run_id)
+
+
+@dataclass(frozen=True)
+class CompletedPass(LastPass):
+    at: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+    run_id: int
+
+    def to_status(self):
+        return {"at": self.at, "checks": self.checks, "faults": list(self.faults), "lastRunID": self.run_id}
 
     def healthy(self, key, run_id):
-        return (self.run_id is not None and self.run_id >= run_id and self.deferred is None
-                and (self.checks or {}).get(key) is True)
+        return self.run_id >= run_id and self.checks.get(key) is True
+
+
+@dataclass(frozen=True)
+class HeldPass(LastPass):
+    at: int
+    held_since: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+
+    def to_status(self):
+        return {"at": self.at, "deferred": INSTALLER_HELD, "heldSince": self.held_since,
+                "checks": self.checks, "faults": list(self.faults)}
 
 
 @dataclass(frozen=True)

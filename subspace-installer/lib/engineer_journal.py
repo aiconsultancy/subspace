@@ -14,10 +14,9 @@
     journal.queue_report(run, message)            queue one report line
     journal.pending_reports(limit)                queued reports, oldest first, as (run, message)
     journal.mark_report(run, *, state)            sending, sent or uncertain
-    journal.totals()                              count and greatest ID (zero when empty) for runs and reports
     journal.last_run_id()                         newest run ID (zero when empty)
     journal.runs_after(run_id, *, target=None, outcome=None)   matching newer runs, oldest first
-    journal.report_state(run_id)                  delivery state of the report for that exact run, or None
+    journal.snapshot(after)                       runs, report states and last pass from one read transaction
     journal.run_ids() / journal.report_states()   IDs and delivery states for reinstall and acceptance comparisons
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
@@ -27,6 +26,7 @@ action, how often it was tried, when it may be tried again and how the last try 
 """
 
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import json
 import sqlite3
 import time
@@ -34,8 +34,20 @@ import time
 from engineer_model import Action, Fault, LastPass, Outcome, ReportState
 
 
-class InvalidLastPass(ValueError):
+class InvalidJournal(ValueError):
+    """The journal does not contain readable acceptance observations."""
+
+
+class InvalidLastPass(InvalidJournal):
     """The journal does not contain a readable last-pass observation."""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    runs: tuple[dict, ...]
+    run_ids: frozenset[int]
+    reports: dict[int, ReportState]
+    last_pass: LastPass | None
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -96,14 +108,23 @@ class Journal:
 
     def summary(self):
         rows = self._rows("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
-        last_pass = self.last_pass()
+        try:
+            last_pass = self.last_pass()
+        except InvalidLastPass:
+            last_pass = None
         return {"lastPass": last_pass.to_status() if last_pass else None, "lastRun": run_record(rows[0]) if rows else None,
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
-    def totals(self):
-        return {table: dict(zip(("count", "lastID"), self.db.execute(
-            f"SELECT COUNT(*), COALESCE(MAX({key}), 0) FROM {table}").fetchone(), strict=True))
-                for table, key in (("runs", "id"), ("reports", "run"))}
+    def snapshot(self, after):
+        self.db.execute("BEGIN")
+        try:
+            return Snapshot(tuple(self.runs_after(after)), self.run_ids(), self.report_states(), self.last_pass())
+        except (sqlite3.Error, TypeError, ValueError) as error:
+            if isinstance(error, InvalidJournal):
+                raise
+            raise InvalidJournal("could not read an acceptance journal snapshot") from error
+        finally:
+            self.db.rollback()
 
     def last_run_id(self):
         return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM runs").fetchone()[0]
@@ -114,15 +135,14 @@ class Journal:
             "SELECT * FROM runs WHERE id>? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
             (run_id, target, target, value, value))]
 
-    def report_state(self, run_id):
-        row = self.db.execute("SELECT state FROM reports WHERE run=?", (run_id,)).fetchone()
-        return ReportState(row[0]) if row else None
-
     def run_ids(self):
         return frozenset(run for run, in self.db.execute("SELECT id FROM runs"))
 
     def report_states(self):
-        return dict(self.db.execute("SELECT run, state FROM reports"))
+        try:
+            return {run: ReportState(state) for run, state in self.db.execute("SELECT run, state FROM reports")}
+        except (sqlite3.Error, ValueError) as error:
+            raise InvalidJournal("could not observe report delivery states") from error
 
     def now(self):
         return int(self.clock())
@@ -204,7 +224,7 @@ class Journal:
     def last_pass(self):
         try:
             return LastPass.from_status(self.status("lastPass"))
-        except ValueError as error:
+        except (TypeError, ValueError) as error:
             raise InvalidLastPass("the Engineer's lastPass is malformed") from error
 
     def set_last_pass(self, last_pass):

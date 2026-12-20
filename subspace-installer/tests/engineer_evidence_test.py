@@ -53,7 +53,7 @@ class EvidenceTests(unittest.TestCase):
                "verification": {"checks": checks, "credentials": private}, "cause": private}
         self.assertEqual(run_evidence(row), {"id": 5, "started": 15, "target": "<other>", "outcome": "<other>",
                                             "action": "<other>", "checks": {model.GATEWAY: True}})
-        last = model.LastPass(15, checks, (private,), run_id=5)
+        last = model.CompletedPass(15, checks, (private,), 5)
         self.assertEqual(asdict(PassObservation.from_pass(last)), {"at": 15, "lastRunID": 5, "deferred": False,
                                                                   "checks": {model.GATEWAY: True}, "faults": ("<other>",)})
 

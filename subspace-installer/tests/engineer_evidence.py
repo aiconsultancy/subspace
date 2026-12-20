@@ -12,6 +12,10 @@ import tempfile
 
 import engineer_model as model
 
+KNOWN_UNITS = model.SELF | {model.GATEWAY, model.PROXY, model.DAILY_TIMER}
+KNOWN_CHECKS = KNOWN_UNITS | set(model.REPORTED_CHECKS) | {
+    model.CONFIG, model.INSTALLER, model.INSTALLER_CHECK, model.GATEWAY_CHECK, model.PROXY_CHECK,
+}
 
 class Failure(Exception):
     """A check failed, with a harness-authored, shareable message."""
@@ -80,8 +84,11 @@ class Evidence:
             status = f"exit {result.returncode}"
             return result
         finally:
-            with (self.private / "commands.tsv").open("a") as commands:
-                commands.write(f"{' '.join(map(str, args))}\t{status}\t{int(self.clock() - started)}s\n")
+            try:
+                with (self.private / "commands.tsv").open("a") as commands:
+                    commands.write(f"{' '.join(map(str, args))}\t{status}\t{int(self.clock() - started)}s\n")
+            except OSError as error:
+                self.failure(error, "diagnostic: ")
 
     def log(self, message):
         """Only call with a harness-authored message, never raw command output."""
@@ -89,10 +96,31 @@ class Evidence:
             log.write(f"{datetime.now(timezone.utc):%H:%M:%SZ} {message}\n")
 
     def record(self, filename, result):
-        path = self.private / filename
-        path.write_text(result.stdout or "")
-        path.with_suffix(".err").write_text(result.stderr or "")
+        self.private_text(filename, result.stdout or "")
+        self.private_text(str(Path(filename).with_suffix(".err")), result.stderr or "")
         return result
+
+    def private_text(self, filename, text):
+        (self.private / filename).write_text(text)
+
+    def diagnostic(self, filename, result):
+        try:
+            self.record(filename, result)
+        except OSError as error:
+            self.failure(error, "diagnostic: ")
+
+    def read_baseline(self):
+        with os.fdopen(os.open(self.private.parent / "boot-baseline.json", os.O_RDONLY | os.O_NOFOLLOW)) as source:
+            return json.load(source)
+
+    def write_baseline(self, value):
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.private, delete=False) as staged:
+            try:
+                json.dump(value, staged)
+                staged.flush()
+                os.replace(staged.name, self.private.parent / "boot-baseline.json")
+            finally:
+                Path(staged.name).unlink(missing_ok=True)
 
     def write(self, filename, value):
         (self.out / filename).write_text(json.dumps(value, indent=1))
@@ -107,7 +135,7 @@ def enum_text(enum, value):
 
 
 def checked(checks):
-    return {key: value for key, value in checks.items() if key in model.KNOWN_CHECKS and type(value) is bool} \
+    return {key: value for key, value in checks.items() if key in KNOWN_CHECKS and type(value) is bool} \
         if isinstance(checks, dict) else {}
 
 
@@ -121,13 +149,14 @@ class PassObservation:
 
     @classmethod
     def from_pass(cls, last):
-        return cls(last.at, last.run_id, last.deferred is not None, checked(last.checks),
-                   tuple(known(key, model.KNOWN_CHECKS) for key in last.faults or ()))
+        completed = isinstance(last, model.CompletedPass)
+        return cls(last.at, last.run_id if completed else None, not completed, checked(last.checks),
+                   tuple(known(key, KNOWN_CHECKS) for key in last.faults))
 
 
 def run_evidence(row):
     verification = row["verification"]
     return {"id": row["id"], "started": row["started"] if type(row["started"]) is int else None,
             "action": enum_text(model.Action, row["action"]), "outcome": enum_text(model.Outcome, row["outcome"]),
-            "target": known(row["target"], model.KNOWN_CHECKS),
+            "target": known(row["target"], KNOWN_CHECKS),
             "checks": checked(verification.get("checks") if isinstance(verification, dict) else None)}

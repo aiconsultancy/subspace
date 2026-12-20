@@ -46,8 +46,9 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (COMMIT_SHA, GIT_URL, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
-                            fleet_slug, host, irc_account_name, port, require, secret_text)
+from fleet_validate import (COMMIT_SHA, GATEWAY_ACCOUNT, GIT_URL, PROXY_PORT, STARGATE_REPO, SUBSPACE_REPO, Invalid,
+                            absolute, channel, checked_name, fleet_member_id, fleet_slug, host, irc_account_name,
+                            port, require, same_repository, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -58,7 +59,7 @@ STATE = Path("/var/lib/subspace-fleet")
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
-GATEWAY = engineer_model.GATEWAY_ACCOUNT
+GATEWAY = GATEWAY_ACCOUNT
 PROXY = "ss-fleet-proxy"
 VIEW = "ss-fleet-view"
 VIEW_READER = "ss-fleet-view-reader"
@@ -94,7 +95,6 @@ TOOL_HOME = toolchains.SHARED
 TOOL_ENV = {"MISE_DATA_DIR": str(TOOL_HOME), "MISE_GLOBAL_CONFIG_FILE": str(ETC / "toolchains.toml"),
             "MISE_SYSTEM_CONFIG_DIR": str(TOOL_HOME / "system-config")}
 FLEET_PATH = f"{APP}/bin:{TOOL_HOME}/shims:/usr/local/bin:/usr/bin:/bin"
-STARGATE_REPO = engineer_model.STARGATE_REPO
 OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
                  "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
                  "the VM's network security group, firewall or proxy settings, then run setup again.")
@@ -122,7 +122,6 @@ ENROLMENT_TOKEN_TEXT = r"senr1\.[A-Za-z0-9_-]{64}"
 # Fleet API browser origins: macOS Spaces, and the built-in Fleet Console's WebView2 origin on
 # Windows, which Stargate stopped allowing by default in v0.41.0.
 FLEET_API_ORIGINS = ["subspace://*", "https://subspace.fleet-console"]
-SUBSPACE_REPO = engineer_model.SUBSPACE_REPO
 LOOPBACK = "127.0.0.1"
 # Host names that are this VM's loopback, wherever a URL may name one.
 LOOPBACK_HOSTS = frozenset({"localhost", LOOPBACK, "::1"})
@@ -325,11 +324,7 @@ def shared_fleet_dispatch_ref(release, ref):
 
 
 def is_public_stargate(repo):
-    if not isinstance(repo, str):
-        return False
-    scheme, _, path = repo.partition("://")
-    host, _, project = path.partition("/")
-    return f"{scheme.lower()}://{host.lower()}/{project.rstrip('/').removesuffix('.git')}.git" == STARGATE_REPO
+    return same_repository(repo, STARGATE_REPO)
 
 
 def source_repo(repo, label):
