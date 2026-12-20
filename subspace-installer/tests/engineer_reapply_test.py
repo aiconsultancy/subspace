@@ -23,8 +23,8 @@ import engineer_model as model  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_reapply as reapply  # noqa: E402
 import irc_client  # noqa: E402
-from engineer_test import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, finished, reapply_props,  # noqa: E402
-                           unit_of)
+from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, finished, reapply_props,  # noqa: E402
+                            unit_of)
 from irc_client import IrcSettings  # noqa: E402
 
 Action, Outcome = engineer.Action, engineer.Outcome
@@ -233,7 +233,8 @@ class FleetWideTest(Fixture):
     def test_a_fleet_report_names_whole_units_and_counts_the_rest(self):
         units = {f"example-{n:02}-with-a-long-name.service": Outcome.UNRESOLVED for n in range(6)}
         alert = engineer.Fault(engineer.FLEET, "6 units", "fixture cause", Action.REAPPLY)
-        message = self.job.report(9, alert, Outcome.UNRESOLVED, "0/6 restored", results=units)
+        run = model.Run(9, 1000, alert, list(units))
+        message = self.job.report(run, Outcome.UNRESOLVED, "0/6 restored", self.fleet.scan(), None, units)
         self.assertIn("0/6 units restored (not restored: example-00-with-a-long-name.service, "
                       "example-01-with-a-long-name.service +4 more)", message)
 
@@ -272,6 +273,39 @@ class PassWiringTest(Fixture):
                 patch.object(self.inbox, "announce", lambda *a: (sent.append(self.fleet.leased), announce(*a))):
             self.passes(1000)
         self.assertEqual((self.fleet.verified_leased, committed, sent), ([True], [True], [False]))
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+
+    def test_a_free_lock_ends_a_held_episode_and_contention_later_in_the_pass_starts_a_fresh_one(self):
+        self.db.execute("INSERT INTO status VALUES (?, '0'), (?, '0')", (model.HELD_SINCE, model.HELD_ALERTED))
+        self.db.commit()  # An earlier episode, already reported.
+        self.fleet.faults[GATEWAY] = fault()
+        self.fleet.status = engineer.RepairStatus.BUSY  # Free when checked, then held by the repair's time.
+        self.passes(1000)
+        self.assertEqual(self.job.journal.status(model.HELD_SINCE), 1000)
+        self.fleet.status, self.fleet.busy = None, True
+        self.passes(1000 + 31 * 60, 1000 + 32 * 60)
+        self.assertEqual(len(self.inbox.messages), 1, "the fresh episode is reported, once")
+        self.assertIn("held for 31 min", self.inbox.messages[0])
+
+    def test_invalid_input_after_a_free_lock_still_ends_the_held_episode(self):
+        self.db.execute("INSERT INTO status VALUES (?, '500')", (model.HELD_SINCE,))
+        self.db.commit()
+        with patch.object(self.fleet, "scan", side_effect=TypeError("private detail")):
+            self.passes(1000)
+        self.assertIsNone(self.job.journal.status(model.HELD_SINCE))
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer.CONFIG, "observed")])
+
+    def test_an_unavailable_lease_stops_the_settlement_without_counting_as_held(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.passes(1000)
+        self.fleet.lease_unavailable = True
+        self.passes(1060)
+        last = self.job.journal.status(model.LAST_PASS)
+        self.assertEqual((last["deferred"], last["installerLock"]), ("installer lock unavailable", "unknown"))
+        self.assertIsNone(self.job.journal.status(model.HELD_SINCE))
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
+        self.fleet.lease_unavailable = False
+        self.passes(1120)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
 
     def test_a_lock_taken_before_the_lease_defers_the_settlement(self):
@@ -324,12 +358,15 @@ class PassWiringTest(Fixture):
 
     def test_a_timer_jobs_missing_or_invalid_definition_is_repaired_and_its_failed_run_watched(self):
         job = "example-medical.service"
-        for props in ({"LoadState": "not-found", "ActiveState": "inactive"},
-                      {"LoadState": "bad-setting", "ActiveState": "inactive", "Type": "oneshot"},
-                      {"LoadState": "bad-setting", "ActiveState": "failed", "NeedDaemonReload": "yes"}):
+        # An unloaded job's definition takes the same ladder as any unit's: a reload first, when systemd asks.
+        for props, expected in (({"LoadState": "not-found", "ActiveState": "inactive"}, ("not-found", Action.REAPPLY)),
+                                ({"LoadState": "bad-setting", "ActiveState": "inactive", "Type": "oneshot"},
+                                 ("bad-setting", Action.REAPPLY)),
+                                ({"LoadState": "bad-setting", "ActiveState": "failed", "NeedDaemonReload": "yes"},
+                                 ("failed", Action.RELOAD))):
             with self.subTest(props=props):
                 item = engineer.classify(job, props, now=1000, timer_job=True)
-                self.assertEqual((item.observed, item.action), (props["LoadState"], Action.REAPPLY))
+                self.assertEqual((item.observed, item.action), expected)
         failed = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot"}
         self.assertIs(engineer.classify(job, failed, now=1000, timer_job=True).action, Action.WATCH)
         self.assertIsNone(engineer.classify(job, {**failed, "ActiveState": "active"}, now=1000, timer_job=True))
@@ -424,7 +461,52 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         self.vm.installer_locked = engineer.INSTALL_LOCK
         with self.job.fleet.lease() as held:
-            self.assertFalse(held)
+            self.assertIs(held, engineer.LockState.HELD)
+
+    def test_a_silent_lease_helper_stops_the_settlement_and_a_stuck_one_is_stopped(self):
+        self.job.check()
+        self.vm.lease_silent = True
+        with patch.object(engineer, "LEASE_TIMEOUT", 0.05):
+            self.job.check()
+        self.assertEqual(self.job.journal.status("lastPass")["deferred"], "installer lock unavailable")
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
+        self.vm.lease_silent, self.vm.lease_stuck = False, True
+        holders = []
+        spawn = self.vm.spawn
+        with patch.object(self.job.fleet, "spawn", lambda *a, **k: holders.append(spawn(*a, **k)) or holders[-1]):
+            self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+        holders[0].terminate.assert_called_once_with()
+        holders[0].kill.assert_called_once_with()
+        self.job.check()  # Supervision goes on.
+
+    def test_a_restored_timer_job_definition_is_verified_from_its_load_state(self):
+        timer, job = "example-maintenance.timer", "example-maintenance.service"
+        self.vm.files[str(engineer.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
+        self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
+        self.vm.gateway_up = self.vm.dashboard = True
+        self.vm.unit_properties[timer] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+        waiting = "LoadState=loaded\nActiveState=inactive\nType=oneshot\nUnitFileState=static\n"
+        running = "LoadState=loaded\nActiveState=activating\nType=oneshot\nUnitFileState=static\n"
+        run = self.vm.run
+
+        def reinstall(*args, **kwargs):
+            if "/usr/bin/systemd-run" in args:
+                self.vm.unit_properties[job] = after
+                self.vm.restarts_after.pop(job, None)
+                if after == running:  # It runs, then finishes during settlement.
+                    self.vm.restarts_after[job] = (1, waiting)
+            return run(*args, **kwargs)
+        self.job.fleet.run = reinstall
+        for after in (waiting, running):
+            with self.subTest(after=after):
+                self.vm.unit_properties[job] = "LoadState=not-found\nActiveState=inactive\n"
+                self.db.execute("DELETE FROM retry")
+                self.db.commit()
+                self.job.check()
+                self.job.check()
+                verification, outcome = self.rows("SELECT verification, outcome FROM runs ORDER BY id DESC")[0]
+                self.assertEqual((outcome, json.loads(verification)["units"]), ("restored", {job: "restored"}))
 
     def test_a_socket_that_opens_after_the_installer_finishes_is_not_escalated(self):
         self.job.check()
@@ -451,7 +533,7 @@ class RejectedReportTest(Fixture):
             self.job.journal.queue_report(run, f"Engineer #{run}: fixture report")
         self.db.commit()
 
-    def test_a_refused_report_waits_on_its_own_and_is_held_as_rejected_after_repeated_refusals(self):
+    def test_a_refused_report_waits_on_its_own_and_is_held_as_rejected_a_day_after_its_first_refusal(self):
         self.queue(1, 2)
 
         def refuse_first(channel, message):
@@ -466,9 +548,13 @@ class RejectedReportTest(Fixture):
             self.now = 1030
             self.job.flush()
             self.assertEqual(len(self.inbox.messages), 2, "not resent before its own retry time")
-            for self.now in (1060, 1200, 1500, 2500):
+            for self.now in (1060, 1200, 1500, 2500, 6100, 8020):
                 self.job.flush()
-        self.assertEqual(self.rows("SELECT state, refusals FROM reports WHERE run=1"), [("rejected", 5)])
+            self.assertEqual(self.rows("SELECT state, refusals, due FROM reports WHERE run=1"),
+                             [("queued", 7, 8020 + 3600)], "retried, at most hourly")
+            self.now = 1000 + engineer.REFUSAL_WINDOW
+            self.job.flush()
+        self.assertEqual(self.rows("SELECT state, refusals FROM reports WHERE run=1"), [("rejected", 8)])
         self.assertEqual(engineer.Journal.summary_at(self.path / "engineer.sqlite3")["reports"],
                          {"rejected": 1, "sent": 1})
 
@@ -570,19 +656,7 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertFalse(reapply.matches(self.installer), "the whole manifest is compared")
 
     def main(self):
-        """reapply.main, closing the lock descriptors it leaves open instead of exiting."""
-        opened, lock = [], reapply.lock
-
-        def tracked(path):
-            opened.append(lock(path))
-            return opened[-1]
-        try:
-            with patch.object(reapply, "lock", tracked):
-                return reapply.main(str(self.tree), "/etc/example/fleet.json")
-        finally:
-            for descriptor in opened:
-                if descriptor is not None:
-                    os.close(descriptor)
+        return reapply.main(str(self.tree), "/etc/example/fleet.json")
 
     @contextmanager
     def held(self, path):
@@ -590,10 +664,12 @@ class ReapplyUnitTest(unittest.TestCase):
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
 
-    def test_a_held_lock_refuses_before_checking(self):
+    def test_a_held_lock_refuses_before_checking_and_setup_contention_tries_no_further(self):
         for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
             with self.subTest(lock=lock), self.held(lock), patch.object(reapply, "protected") as checked:
                 self.assertEqual(self.main(), reapply.BUSY)
+                if lock == reapply.SETUP_LOCK:
+                    self.assertFalse(Path(reapply.INSTALL_LOCK).exists(), "the installer lock is not even opened")
             checked.assert_not_called()
 
     def test_an_upgrade_racing_the_check_waits_and_only_the_checked_copy_runs(self):
@@ -605,49 +681,47 @@ class ReapplyUnitTest(unittest.TestCase):
             raced.append(subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode)
             return real(staged)
 
-        def run(argv, pass_fds, check):
+        def run_install(argv, install):
             self.assertEqual(argv[0], reapply.BASH, "nothing is executed from the staging tree itself")
-            argv = argv[1:]
-            staged = Path(argv[0]).parent
+            staged = Path(argv[1]).parent
             still_held = subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode
-            handed = os.path.samefile(f"/proc/self/fd/{reapply.LOCK_FD}", reapply.INSTALL_LOCK)
             raced.append((staged.is_relative_to(self.tree), sorted(path.name for path in staged.rglob("*")),
-                          argv[1:], pass_fds, handed, still_held))
-            os.close(reapply.LOCK_FD)
-            return SimpleNamespace(returncode=self.child)
+                          argv[2:], os.path.samefile(f"/proc/self/fd/{install}", reapply.INSTALL_LOCK), still_held))
+            return self.child
 
         for self.child, expected in ((0, 0), (2, 2), (4, 1), (75, 1), (-9, 1)):
             raced.clear()
             with self.subTest(child=self.child), self.lstat_as_root_above(), \
                     patch.object(reapply, "matches", upgrade_during_check), \
-                    patch.object(reapply, "subprocess", SimpleNamespace(run=run)):
+                    patch.object(reapply, "run_install", run_install):
                 self.assertEqual(self.main(), expected, "an installer's own status never reads as a refusal")
                 self.assertEqual(raced, [75, (False, ["install.sh", "lib", "payload.list", "payload.py"],
                                               ["upgrade", "--no-wait", "--config", "/etc/example/fleet.json"],
-                                              (reapply.LOCK_FD,), True, 75)])
+                                              True, 75)])
         for code, check in ((reapply.UNPROTECTED, "protected"), (reapply.MISMATCH, "matches")):
             with self.subTest(code=code), self.lstat_as_root_above(), patch.object(reapply, check, return_value=False):
                 self.assertEqual(self.main(), code)
 
-    def test_a_real_child_runs_the_staged_install_sh_through_bash_holding_descriptor_9(self):
+    def test_the_helper_as_a_child_hands_install_sh_its_lock_on_descriptor_9_which_the_real_lock_function_keeps(self):
+        # The staged install.sh runs install.sh's own acquire_install_lock: given descriptor 9 already on the lock it
+        # keeps it, so it can take it at once; had it reopened the lock, the helper's hold would refuse it (75).
         (self.installer / "install.sh").write_text(
-            f'[[ /proc/self/fd/9 -ef {reapply.INSTALL_LOCK} ]] && flock -n 9 && [[ $1 == upgrade ]] && '
-            f'echo handed > "$4"\n')  # Not executable: bash runs it.
+            f'eval "$(sed -n \'/^acquire_install_lock() {{/,/^}}/p\' {INSTALLER / "install.sh"})"\n'
+            f"wait_for_install_lock=false\nacquire_install_lock {reapply.INSTALL_LOCK}\n"
+            'flock -n 9 && [[ $1 == upgrade ]] && echo handed > "$4"\n')  # Not executable: bash runs it.
         reapply.MANIFEST.write_text("".join(
             f"{hashlib.sha256((self.installer / name).read_bytes()).hexdigest()}  {name}\n"
             for name in ("install.sh", "lib/payload.list", "lib/payload.py")))
         marker = self.path / "child-saw"
-        with self.lstat_as_root_above():
-            self.assertEqual(reapply.main(str(self.tree), str(marker)), 0)
+        child = (f"import sys; sys.path.insert(0, {str(INSTALLER / 'lib')!r}); from pathlib import Path; "
+                 f"import engineer_reapply as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
+                 f"r.SETUP_LOCK, r.INSTALL_LOCK = {reapply.SETUP_LOCK!r}, {reapply.INSTALL_LOCK!r}; "
+                 f"r.STAGING = Path({str(reapply.STAGING)!r}); r.protected = lambda tree: True; "
+                 f"sys.exit(r.main({str(self.tree)!r}, {str(marker)!r}))")
+        self.assertEqual(subprocess.run([sys.executable, "-B", "-c", child]).returncode, 0)
         self.assertEqual(marker.read_text(), "handed\n")
         self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o700)
         self.assertEqual(list(reapply.STAGING.iterdir()), [], "the staging copy is removed")
-
-    def test_install_sh_keeps_a_descriptor_9_already_on_its_lock(self):
-        # What it keeps is shown with a real child above; here, that install.sh does keep it rather than reopen it.
-        self.assertIn('    if [[ ! /proc/self/fd/9 -ef $1 ]]; then\n        exec 9>"$1"\n    fi\n',
-                      (INSTALLER / "install.sh").read_text())
-
 
 if __name__ == "__main__":
     unittest.main()

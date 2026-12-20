@@ -1,20 +1,21 @@
 #!/usr/bin/python3
 """The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply.py TREE CONFIG.
 
-It takes subspace-setup's lock and the installer's own. With both held, it copies the payload TREE's list names into
-a private staging tree under a root-only directory, checks that copy against the installed payload, and runs the
-copy's install.sh with the installed bash as a child, handing it the installer lock on descriptor 9. What runs is
+It takes subspace-setup's lock, then the installer's own, giving up at the first one held. With both held, it copies
+the payload TREE's list names into a private staging tree under a root-only directory, checks that copy against the
+installed payload, and runs the copy's install.sh with the installed bash as a child, which gets the installer lock
+on descriptor 9. What runs is
 exactly what was checked, and nothing from TREE runs before: the installed payload parser reads its list as data.
 It exits BUSY if another installer held a lock and nothing was done, with a refusal in ERRORS (engineer_model.py),
 or with install.sh's own status, where any status that would read as one of those is 1."""
 
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 
@@ -27,15 +28,28 @@ BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed fr
 STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
 
 
-def lock(path):
-    """A descriptor holding path's lock, or None if another installer holds it."""
+@contextmanager
+def locked(path):
+    """A descriptor holding path's lock for the block, or None if another installer holds it."""
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            yield descriptor
+    finally:
         os.close(descriptor)
-        return None
-    return descriptor
+
+
+def run_install(argv, install):
+    """install.sh's exit status, run as argv in a child that gets the installer lock install as descriptor
+    LOCK_FD, which the child alone opens: every other descriptor of this process stays close-on-exec."""
+    if install == LOCK_FD:  # dup2 onto itself would leave it close-on-exec.
+        os.set_inheritable(install, True)
+    pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, install, LOCK_FD)])
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
 def safe(path, directory):
@@ -89,10 +103,15 @@ def matches(installer):
 
 
 def main(tree, config):
-    setup, install = lock(SETUP_LOCK), lock(INSTALL_LOCK)
-    if setup is None or install is None:
-        return BUSY
-    tree = Path(tree)
+    with locked(SETUP_LOCK) as setup:
+        if setup is None:
+            return BUSY
+        with locked(INSTALL_LOCK) as install:
+            return BUSY if install is None else reapply(Path(tree), install, config)
+
+
+def reapply(tree, install, config):
+    """With both locks held: check tree, stage its payload, check the copy and run it."""
     if not protected(tree):
         return UNPROTECTED
     STAGING.mkdir(mode=0o700, exist_ok=True)
@@ -104,9 +123,7 @@ def main(tree, config):
             return MISMATCH
         if not matches(staged):
             return MISMATCH
-        os.dup2(install, LOCK_FD)
-        code = subprocess.run([BASH, staged / "install.sh", "upgrade", "--no-wait", "--config", config],
-                              pass_fds=(LOCK_FD,), check=False).returncode
+        code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
     return 1 if code < 0 or code in {BUSY, UNPROTECTED, MISMATCH} else code
 
 

@@ -1,18 +1,16 @@
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
-from contextlib import contextmanager
-import io
 import json
-import re
 from pathlib import Path
 import sqlite3
 import subprocess
-from subprocess import CompletedProcess, check_output
+from subprocess import check_output
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
@@ -21,195 +19,9 @@ import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
+from engineer_fakes import GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, unit_of  # noqa: E402
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
-GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
-
-
-class FleetVM:
-    def __init__(self, path):
-        self.path = path
-        self.config = {
-            "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
-            "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
-            "units": [engineer.GATEWAY, engineer.PROXY],
-            "irc": {"host": "irc.example.com", "port": 6697, "tls": True,
-                    "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},
-        }
-        self.settings = {"rearAdmiral": {"id": "example-officer"},
-                         "api": {"url": "https://api.example.com/api", "enrolment": True}}
-        self.gateway_up = False
-        self.gateway_setting_broken = True
-        self.dashboard = True
-        self.gateway_properties = None
-        self.unit_properties = {}
-        self.reapply_refusal = None  # engineer_reapply.py's exit status when it refuses the tree.
-        self.proxy_up, self.api_up, self.officer_up = True, True, True
-        self.repair_works = True
-        self.reapplies = {}  # Loaded reapply units, as systemctl show gives their properties.
-        self.launch_rc = 0  # systemd-run's exit status; 125 is command()'s timeout.
-        self.launch_queues = True  # Whether systemd took the unit, whatever systemd-run returned.
-        self.reapply_show_rc, self.reapply_show_silent = 0, False  # systemctl show on a reapply unit it lacks
-        self.reapply_waits = None  # A state, such as "queued", to leave a new reapply in instead of finishing it.
-        self.installer_locked = None
-        self.lock_check_rc = None  # The lock check's own exit status, as when sudo refuses or times out.
-        self.show_rc = None  # systemctl show's exit status for fleet units, as on a D-Bus error or timeout.
-        self.reapply_contended = False
-        self.reload_repairs = True
-        self.files = {}
-        self.restarts_after = {}  # unit: properties systemctl show gives once it has been shown this many times
-        self.commands = []
-        self.leased = False  # Whether the Engineer's lease child holds both installer locks.
-
-    def spawn(self, args, **kwargs):
-        """The lease's root child (Fleet.lease): it holds both locks, if free, until it exits with the block."""
-        assert args == [*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c", engineer.LEASE], args
-        self.leased = self.installer_locked is None and self.lock_check_rc is None
-        holder = MagicMock(stdout=io.StringIO("held\n" if self.leased else ""))
-        holder.__exit__.side_effect = lambda *_: setattr(self, "leased", False)
-        return holder
-
-    def run(self, *args, **kwargs):
-        self.commands.append(args)
-        root = args[:2] == engineer.SUDO
-        if root:
-            args = args[2:]
-        exe = Path(args[0]).name
-        rc, output, error = 0, "", ""
-        if exe == "flock":
-            self.assert_root(root)
-            assert args[:len(engineer.INSTALLER_LOCKS)] == engineer.INSTALLER_LOCKS
-            locked = self.installer_locked in args or self.leased
-            args = args[len(engineer.INSTALLER_LOCKS):]
-            if args == ("/usr/bin/true",):
-                return CompletedProcess(args, self.lock_check_rc if self.lock_check_rc is not None else (75 if locked else 0), "", "")
-            if locked:
-                return CompletedProcess(args, 75, "", "")
-            if args[0] == "/bin/sh":
-                assert args[1:4] == ("-c", engineer.LOCKED_REPAIR, "engineer-unit-repair")
-                args = args[5:]
-            exe = Path(args[0]).name
-        if exe in {"cat", "test"}:
-            self.assert_root(root)
-            files = {self.config["fleetConfig"]: json.dumps(self.settings),
-                     str(engineer.ETC / "stargate.json"): json.dumps(
-                         {"dataDirectory": "/var/lib/example-gateway", "dashboard": self.dashboard}),
-                     str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
-                     **self.files}
-            path = next(arg for arg in args[1:] if arg.startswith("/"))
-            rc, output = (1, "") if path not in files else (0, files[path])
-        elif exe == "systemctl":
-            if args[1] == "show":
-                if args[-1].startswith(engineer.REAPPLY):
-                    properties = "--property=LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus"
-                    assert args[2:4] == (properties, "--")
-                    output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\n")
-                    # systemctl can exit non-zero for a unit it says is not found, or say nothing at all.
-                    rc = self.reapply_show_rc if args[-1] not in self.reapplies else 0
-                    output = "" if rc and self.reapply_show_silent else output
-                elif self.show_rc is not None:
-                    rc = self.show_rc
-                elif args[-1] == engineer.GATEWAY and self.gateway_properties:
-                    output = self.gateway_properties
-                elif args[-1] in self.unit_properties:
-                    output = self.unit_properties[args[-1]]
-                    shown, later = self.restarts_after.get(args[-1], (None, None))
-                    if shown is not None:
-                        self.restarts_after[args[-1]] = (shown - 1, later)
-                        if shown <= 0:
-                            output = later
-                else:
-                    up = self.gateway_up if args[-1] == engineer.GATEWAY else self.proxy_up
-                    output = "LoadState=loaded\nActiveState=" + ("active" if up else "failed") + "\n"
-            elif args[1] == "daemon-reload":
-                self.assert_root(root)
-                if self.reload_repairs:
-                    self.gateway_up, self.gateway_setting_broken = True, False
-                    self.gateway_properties = None
-            elif args[1] == "list-units":
-                assert args[-1] == engineer.REAPPLY + "-*.service"
-                output = "".join(f"{unit} loaded active exited Fixture\n" for unit in self.reapplies)
-            elif args[1] in ("stop", "reset-failed") and args[-1].startswith(engineer.REAPPLY):
-                self.assert_root(root)
-                self.reapplies.pop(args[-1], None)
-            elif args[1] in ("restart", "start", "reset-failed"):
-                self.assert_root(root)
-                if args[1] == "restart" and self.repair_works:
-                    if args[-1] == engineer.GATEWAY and not self.gateway_setting_broken:
-                        self.gateway_up = True
-                        self.gateway_properties = None
-                    if args[-1] == engineer.PROXY:
-                        self.proxy_up = True
-                if args[1] == "start" and self.repair_works:
-                    self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
-            else:
-                raise AssertionError(args)
-        elif exe == "systemd-run":
-            self.assert_root(root)
-            unit = args[3].removeprefix("--unit=")
-            assert args[1:3] == ("--quiet", "--no-block")
-            assert re.fullmatch(engineer.REAPPLY + r"-\d+-\d+\.service", unit)
-            assert args[4:8] == ("--service-type=oneshot", "--property=RemainAfterExit=yes",
-                                 "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal")
-            assert args[9:] == ("/usr/bin/python3", "-B", str(engineer.APP / "lib/engineer_reapply.py"),
-                                str(self.tree()), self.config["fleetConfig"]), args
-            # Queued without waiting: the unit finishes on its own and a later pass reads its result.
-            assert kwargs["timeout"] == 30 and unit not in self.reapplies
-            rc = self.launch_rc
-            code = 75 if self.reapply_contended else self.reapply_refusal or int(not self.repair_works)
-            if self.launch_queues:
-                self.reapplies[unit] = reapply_props(self.reapply_waits or code)
-            if self.launch_queues and not self.reapply_waits and code == 0:
-                self.gateway_up = True
-                self.gateway_properties = None
-                self.gateway_setting_broken = False
-                self.dashboard = True
-                self.files.pop(str(engineer.ETC / "stargate.json"), None)
-        elif exe == "curl":
-            url = args[-1]
-            if url == "http://stargate/api/fleet":
-                self.assert_root(root)
-                assert "--unix-socket" in args and "/var/lib/example-gateway/dashboard.sock" in args
-                output = "200" if self.gateway_up and not self.gateway_setting_broken and self.dashboard else "000"
-            elif url == "http://127.0.0.1:8317/v1/models":
-                assert "synthetic-model-key" not in " ".join(args)
-                assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
-                output = "200" if self.proxy_up else "000"
-            elif url == "https://api.example.com/health":
-                assert not root
-                output = "200" if self.api_up else "000"
-            elif url == "http://127.0.0.1:3001/api/v1/me":
-                assert not root and kwargs["input"] == "X-Subspace-Agent: example-officer\n"
-                output = "200" if self.officer_up else "000"
-            else:
-                raise AssertionError(url)
-        elif exe == "runuser":
-            self.assert_root(root)
-            assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args)
-            rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
-        else:
-            raise AssertionError(args)
-        return CompletedProcess(args, rc, output, error)
-
-    def tree(self):
-        return Path(self.config["components"]["subspace"]["checkout"] or engineer.BOOTSTRAP_CHECKOUT)
-
-    @staticmethod
-    def assert_root(root):
-        assert root, "expected sudo -n"
-
-    def repairs(self):
-        return [args for args in self.commands if set(args) & {"/usr/bin/systemd-run", "restart", "start", "daemon-reload"}]
-
-
-def reapply_props(state):
-    """systemctl show's properties of a reapply unit: "queued", "running", or finished with an exit status."""
-    if state == "queued":
-        return "LoadState=loaded\nActiveState=inactive\nJob=42\nExecMainCode=0\n"
-    if state == "running":
-        return "LoadState=loaded\nActiveState=activating\nJob=42\nExecMainCode=0\n"
-    return (f"LoadState=loaded\nActiveState={'active' if state == 0 else 'failed'}\nJob=\n"
-            f"Result={'success' if state == 0 else 'exit-code'}\nExecMainCode=1\nExecMainStatus={state}\n")
 
 
 class FleetIntegrationTest(unittest.TestCase):
@@ -499,117 +311,6 @@ class FleetIntegrationTest(unittest.TestCase):
         self.now += 3600
         self.job.check()
         self.assertEqual(self.rows("SELECT * FROM retry WHERE target='installer locks'"), [])
-
-
-class Inbox:
-    """The IRC side of a pass: reports announced, or the connection failing before or after a send."""
-
-    def __init__(self):
-        self.up, self.fail_to_join, self.echo_lost, self.messages = True, False, False, []
-
-    @contextmanager
-    def connect(self, config, realname):
-        assert realname == "Subspace Chief Engineer"
-        assert config.account == "example-engineer"
-        if not self.up or self.fail_to_join:
-            raise OSError("IRC unavailable")
-        yield self
-
-    def announce(self, channel, message):
-        assert channel == "#example-fleet" and "synthetic-" not in message
-        assert len(f"PRIVMSG {channel} :{message}\r\n".encode()) <= 512
-        self.messages.append(message)
-        if self.echo_lost:
-            raise OSError("Connection lost before echo")
-
-
-class FakeFleet:
-    """The Engineer's I/O boundary as plain state: the faults present, and whether each kind of repair works."""
-
-    def __init__(self, inbox):
-        self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
-        self.works = dict.fromkeys(Action, True)
-        self.status = None  # Every repair returns this status instead, for example BUSY.
-        self.busy, self.repairs = False, []
-        self.reapplies, self.hung = {}, False  # Loaded reapply units' ReapplyUnit, as Fleet gives them.
-        self.leased, self.lease_refused, self.verified_leased = False, False, []
-        self.lost = False  # Whether systemd silently drops each reapply launch.
-        self.crashes = set()  # Units that start, then crash moments later.
-        self.after_reapply = None
-
-    def scan(self):
-        units = {unit: unit not in self.faults for unit in self.units}
-        return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults))
-
-    def apply(self, action, targets):
-        self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))
-        if self.status:
-            return engineer.Repair(self.status, "installer busy" if self.status is RepairStatus.BUSY else None)
-        if not self.works[action]:
-            return engineer.Repair(RepairStatus.FAILED, "fixture failure" if action is Action.REAPPLY else None)
-        for target in targets:
-            self.faults.pop(target, None)
-        return engineer.Repair(RepairStatus.APPLIED)
-
-    def repair(self, fault):
-        # A daemon-reload reloads every unit's definition.
-        reloads = [key for key, item in self.faults.items() if item.action is Action.RELOAD]
-        return self.apply(fault.action, reloads if fault.action is Action.RELOAD else [fault.key])
-
-    def launch_reapply(self, unit):
-        """Queue the reapply, which finishes on its own (unless hung): one reinstall restores every installed unit."""
-        if self.hung or self.lost:
-            self.repairs.append((Action.REAPPLY, None))
-            if self.lost:
-                return
-            self.reapplies[unit] = engineer.ReapplyUnit(engineer.UnitState.RUNNING)
-            return
-        repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
-        if self.after_reapply:
-            self.after_reapply()
-        self.reapplies[unit] = finished(repair)
-
-    def reapply_state(self, unit):
-        return self.reapplies.get(unit, engineer.ReapplyUnit(engineer.UnitState.ABSENT))
-
-    def loaded_reapplies(self):
-        return list(self.reapplies)
-
-    @contextmanager
-    def lease(self):
-        self.leased = not (self.busy or self.lease_refused)
-        try:
-            yield self.leased
-        finally:
-            self.leased = False
-
-    def release(self, unit):
-        self.reapplies.pop(unit, None)
-
-    def verify(self, fault, repair, units):
-        self.verified_leased.append(self.leased)
-        scan = self.scan()
-        for unit in units:
-            if repair.status is RepairStatus.APPLIED and unit in self.crashes:
-                scan = scan.with_fault(engineer.Fault(unit, "restarted again", "fixture crash", fault.action))
-        return scan
-
-    def installer_lock(self):
-        return engineer.LockState.HELD if self.busy else engineer.LockState.FREE
-
-
-def unit_of(db, run):
-    """The reapply unit of the journal's run."""
-    started, = db.execute("SELECT started FROM runs WHERE id=?", (run,)).fetchone()
-    return engineer_model.reapply_unit(run, started)
-
-
-def finished(repair):
-    return engineer.ReapplyUnit(engineer.UnitState.FINISHED, repair)
-
-
-def fault(key=GATEWAY, action=Action.RESTART, observed="failed"):
-    return engineer.Fault(key, observed, "fixture cause", action)
 
 
 class EngineerTest(unittest.TestCase):

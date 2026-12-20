@@ -7,8 +7,9 @@ record, including every attempt count, backoff and due time.
     journal.blocked(target, action=None)          target is backing off (from action alone, if given)
     journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
-    journal.recover()                             the runs a crash left started, as Runs, but for a pending
-                                                  reapply, which its unit settles; unconfirmed sends become uncertain
+    journal.recover(exclude_id)                   the runs a crash left started, as Runs, but exclude_id's (the
+                                                  pending reapply, which its unit settles); unconfirmed sends become
+                                                  uncertain
     journal.settle(run, outcome, verification, report=None, climbs=(), clear=(), status=None)
                                                   end a run in one transaction: its report, ladder rows (Climb),
                                                   each Clear target's other rows dropped, and status values
@@ -16,11 +17,11 @@ record, including every attempt count, backoff and due time.
                                                   begin and settle an observed run for fault, and its report, once
                                                   per episode (kept in status slot), in one transaction
     journal.queue_report(run, message)            queue one report line
-    journal.pending_reports(limit)                due queued reports, oldest first, as (run, message, refusals)
+    journal.pending_reports(limit)                due queued reports, oldest first, as (run, message, refusals,
+                                                  first refused)
     journal.mark_report(run, state)               sending, sent or uncertain
-    journal.refuse_report(run, refusals, due, state)   IRC refused it: queued again until due, or rejected
-    journal.expire(faulty, fleet_faulty)          drop ladder rows past their backoff whose target is not in faulty;
-                                                  the fleet's only once fleet_faulty is false
+    journal.refuse_report(run, refusals, due, state, first)   IRC refused it: queued again until due, or rejected
+    journal.expire(keep)                          drop ladder rows past their backoff whose target is not in keep
     journal.status(key) / journal.set_status(key, value) / journal.set_statuses(values)
                                                   small JSON values, such as the last pass
 
@@ -46,7 +47,8 @@ CREATE TABLE IF NOT EXISTS retry (
     outcome TEXT NOT NULL, PRIMARY KEY (target, action)
 );
 CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state TEXT DEFAULT 'queued',
-                                    refusals INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0);
+                                    refusals INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
+                                    first_refused INTEGER);
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 """
 VERSION = 2
@@ -119,20 +121,23 @@ class Journal:
             (fault.key, run.started, fault.observed, fault.cause, fault.action.value, Outcome.STARTED.value,
              json.dumps(run.units))).lastrowid)
 
-    def started_runs(self, clause="", *args):
-        return [Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units))
-                for run, started, units, target, observed, cause, action in self.db.execute(
-                    "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=?" + clause,
-                    (Outcome.STARTED.value, *args))]
+    @staticmethod
+    def run_of(row):
+        run, started, units, target, observed, cause, action = row
+        return Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units))
 
     def pending(self, action):
-        runs = self.started_runs(" AND action=? AND target=? ORDER BY id DESC LIMIT 1", action.value, FLEET)
-        return runs[0] if runs else None
+        row = self.db.execute("SELECT id, started, units, target, observed, cause, action FROM runs "
+                              "WHERE outcome=? AND action=? AND target=? ORDER BY id DESC LIMIT 1",
+                              (Outcome.STARTED.value, action.value, FLEET)).fetchone()
+        return None if row is None else self.run_of(row)
 
-    def recover(self):
+    def recover(self, exclude_id=None):
         with self.db:
             self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
-        return self.started_runs(" AND NOT (target=? AND action=?)", FLEET, Action.REAPPLY.value)
+        return [self.run_of(row) for row in self.db.execute(
+            "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=? AND id IS NOT ?",
+            (Outcome.STARTED.value, exclude_id))]
 
     def settle(self, run, outcome: Outcome, verification, report=None, climbs=(), clear=(), status=None):
         with self.db:
@@ -167,8 +172,8 @@ class Journal:
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run, message))
 
     def pending_reports(self, limit=10):
-        return self.db.execute("SELECT run, message, refusals FROM reports WHERE state='queued' AND due<=? "
-                               "ORDER BY run LIMIT ?", (self.now(), limit)).fetchall()
+        return self.db.execute("SELECT run, message, refusals, first_refused FROM reports WHERE state='queued' "
+                               "AND due<=? ORDER BY run LIMIT ?", (self.now(), limit)).fetchall()
 
     def mark_report(self, run, state):
         with self.db:
@@ -177,15 +182,16 @@ class Journal:
             else:
                 self.db.execute("UPDATE reports SET state=? WHERE run=?", (state, run))
 
-    def refuse_report(self, run, refusals, due, state):
+    def refuse_report(self, run, refusals, due, state, first):
         with self.db:
-            self.db.execute("UPDATE reports SET refusals=?, due=?, state=? WHERE run=?", (refusals, due, state, run))
+            self.db.execute("UPDATE reports SET refusals=?, due=?, state=?, first_refused=? WHERE run=?",
+                            (refusals, due, state, first, run))
 
-    def expire(self, faulty, fleet_faulty):
+    def expire(self, keep):
         with self.db:
             for target, action in self.db.execute("SELECT target, action FROM retry WHERE after<=?",
                                                   (self.now(),)).fetchall():
-                if target not in faulty and not (target == FLEET and fleet_faulty):
+                if target not in keep:
                     self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (target, action))
 
     def status(self, key):

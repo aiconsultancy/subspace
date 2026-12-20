@@ -140,10 +140,12 @@ def reapply_unit(run_id, started):
 
 
 class Turn(Enum):
-    """How a pass goes on after a step: on, held off by another installer, or held by the Engineer's own reapply."""
+    """How a pass goes on after a step: on, held off by another installer, held by the Engineer's own reapply, or
+    stopped without repairing anything (the lock could not be checked, or the input was invalid)."""
     CONTINUE = "continue"
     DEFER = "defer"
     HOLD = "hold"
+    STOP = "stop"
 
 
 class RepairStatus(Enum):
@@ -174,11 +176,13 @@ Pending = namedtuple("Pending", "turn run repair", defaults=(None, None))
 
 @dataclass(frozen=True)
 class ScanResult:
-    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults."""
+    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults,
+    and the timer jobs among the units, healthy while loaded and valid and never expected to stay active."""
     units: dict
     endpoints: dict
     config_ok: bool | None
     faults: dict
+    jobs: frozenset = frozenset()
 
     def checks(self):
         return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
@@ -193,3 +197,25 @@ class ScanResult:
         if key == CONFIG:
             return self.config_ok is not None
         return key in self.units or key in self.endpoints or key in self.faults
+
+
+@dataclass(frozen=True)
+class PassResult:
+    """How a pass ended (turn), the installer lock it last saw, what it scanned and the reapply holding it."""
+    turn: Turn
+    lock: LockState
+    scan: ScanResult | None = None
+    reapply_run: Run | None = None
+
+    def to_status(self):
+        """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
+        status = {"installerLock": self.lock.value}
+        if self.scan is not None:
+            status.update(checks=self.scan.checks(), faults=list(self.scan.faults))
+        if self.reapply_run is not None:
+            status.update(deferred="installer reapply running", reapplyRun=self.reapply_run.id)
+        elif self.turn is Turn.DEFER:
+            status["deferred"] = "installer lock held"
+        elif self.turn is Turn.STOP and self.lock is LockState.UNKNOWN:
+            status["deferred"] = "installer lock unavailable"
+        return status

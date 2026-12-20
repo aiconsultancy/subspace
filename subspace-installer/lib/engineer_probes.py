@@ -43,6 +43,12 @@ def timer_jobs(units):
     return {unit.removesuffix(".timer") + ".service" for unit in units if unit.endswith(".timer")}
 
 
+def is_timer_job(props, timer_job):
+    """Whether a unit is a timer's job: an installed timer starts it, or systemd says a timer triggered it."""
+    return timer_job or props.get("Type") == "oneshot" and any(
+        unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split())
+
+
 def classify(name, props, now, timer_job=False):
     """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock
     in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not
@@ -51,18 +57,18 @@ def classify(name, props, now, timer_job=False):
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
+    if loaded and is_timer_job(props, timer_job):
+        # A timer's job is not a daemon: loaded and valid, it is healthy whether it waits for its timer, runs or has
+        # finished, and its failed runs never enter the repair ladder, as a restart would only run it once more and
+        # its timer runs it again. A stale definition is left to a reload for another unit or the next install; a
+        # missing or invalid one takes the definition ladder below, as any unit's does.
+        failed = Fault(name, state, "timer job failed; its timer runs it again", Action.WATCH)
+        return failed if state == "failed" else None
     if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot and loaded
                                 or loaded and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
-    job = timer_job or oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split())
-    if job and loaded:
-        # A timer's job is not a daemon, so its runs never enter the repair ladder: a restart would only run it once
-        # more, and its timer runs it again. A stale definition is left to a reload for another unit or the next
-        # install; a missing or invalid one takes the definition ladder below, as any unit's does.
-        failed = Fault(name, state, "timer job failed; its timer runs it again", Action.WATCH)
-        return failed if state == "failed" else None
-    if props.get("NeedDaemonReload") == "yes" and not job:
+    if props.get("NeedDaemonReload") == "yes":
         return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
     if load in INVALID_LOAD:
         return Fault(name, load, "installed unit missing or invalid", Action.REAPPLY)
