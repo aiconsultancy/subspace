@@ -15,19 +15,18 @@ import time
 from engineer_model import ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
 from fleet_proxy import PROXY_KEY_ENV
-from fleet_validate import absolute, mapping, model_reference, require
-
+from fleet_validate import absolute, mapping, require
 
 INSTALL_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_LIMIT = 512 * 1024
+OUTPUT_LIMIT, RECEIPT_LIMIT = 512 * 1024, 4096
 EXPORT_LIMIT = (MODEL_STEPS + 1) * OUTPUT_LIMIT  # Run stream plus the stored native steps and metadata.
-RECEIPT_LIMIT = 4096
-# Even printable quotes and backslashes can take two bytes each after JSON escaping.
-ANSWER_BYTES = (RECEIPT_LIMIT - len(b'{"status":"verified","answer":""}')) // 2
+ANSWER_BYTES = (RECEIPT_LIMIT - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
 RUNTIME_SECONDS = 300
-DRAFT_MAX_AGE_SECONDS = 300
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
+MANAGED_CONFIG = Path("/etc/opencode")
+
+
 MODEL_PART = re.compile(r"[^/\s#\x00-\x1f\x7f]+")
 
 
@@ -40,7 +39,6 @@ def check_model_settings(settings):
     parts = (session.get("providerID"), session.get("id"), session.get("variant", "default"))
     require(all(isinstance(value, str) and MODEL_PART.fullmatch(value) for value in parts),
             "sessionModel must identify a provider and model, with an optional variant")
-    require(data.get("model") == model_reference(*parts[:2], session.get("variant")), "model must match sessionModel")
 
 
 @dataclass(frozen=True)
@@ -104,13 +102,17 @@ def classify(output, code) -> ModelStatus | Completed:
 
 def project_config_conflict(home):
     """Refuse project or managed config, including paths the child cannot inspect."""
+    home = home.resolve()
+    for path in (parent / name for parent in (home, *home.parents) for name in PROJECT_FILES):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        return True
     try:
-        for parent in (home, *home.parents):
-            for name in PROJECT_FILES:
-                with suppress(FileNotFoundError):
-                    (parent / name).lstat()
-                    return True
-        return any(Path("/etc/opencode").iterdir())
+        return any(MANAGED_CONFIG.iterdir())
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
@@ -200,14 +202,16 @@ def write_receipt(private, result):
         os.link(receipt.name, private / "result.json")
 
 
+def sweep_drafts(attempts):
+    for stale in attempts.glob(".*-*"):
+        with suppress(FileNotFoundError):
+            if time.time() - stale.lstat().st_mtime > RUNTIME_SECONDS:
+                shutil.rmtree(stale, ignore_errors=True)
+
+
 def publish_attempt(private, context):
     if private.exists():
         return False
-    # Leave recent drafts alone in case another publisher is still writing one.
-    for stale in private.parent.glob(f".{private.name}-*"):
-        with suppress(FileNotFoundError):
-            if time.time() - stale.lstat().st_mtime > DRAFT_MAX_AGE_SECONDS:
-                shutil.rmtree(stale, ignore_errors=True)
     with TemporaryDirectory(prefix=f".{private.name}-", dir=private.parent) as stage:
         draft = Path(stage)
         (draft / "home").mkdir(mode=0o700)
@@ -249,12 +253,12 @@ def recover_attempt(state_dir, job_id, *, run=command, sleep=time.sleep):
 
 
 def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=time.sleep):
-    """Launch once; on a repeat call wait for the existing unit and recover its receipt. The worker retires the directory."""
     private = attempt_path(state_dir.resolve(), job_id)
     private.parent.mkdir(mode=0o700, exist_ok=True)
+    sweep_drafts(private.parent)
     unit = unit_name(job_id)
     if publish_attempt(private, context):
-        transient(root, unit, (sys.executable, __file__, str(private), str(settings)),
+        transient(root, unit, (sys.executable, str(Path(__file__).resolve()), str(private), str(settings.resolve())),
                   f"User={ENGINEER_USER}", "UMask=0077", f"RuntimeMaxSec={RUNTIME_SECONDS}",
                   "TimeoutStopSec=5", "StandardOutput=null")
     wait_for_unit(unit, run, sleep)
@@ -262,12 +266,11 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
 
 
 def main(directory, settings):
-    if not claim(directory):
-        return
-    try:
-        write_receipt(directory, attempt(directory, settings))
-    except OSError as error:
-        print(f"Engineer model receipt could not be written ({type(error).__name__}).", file=sys.stderr)
+    if claim(directory):
+        try:
+            write_receipt(directory, attempt(directory, settings))
+        except OSError as error:
+            print(f"Engineer model receipt could not be written ({type(error).__name__}).", file=sys.stderr)
 
 
 if __name__ == "__main__":

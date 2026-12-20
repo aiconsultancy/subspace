@@ -17,8 +17,8 @@ import time
 import engineer_jobs as jobs
 from engineer_journal import Journal
 from engineer_launcher import check_model_settings
-from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
+from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY,
+                            INSTALLER, INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
                             REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
                             RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
@@ -163,15 +163,20 @@ class Fleet:
             self.sleep(2)
         scan = self.scan()
         target = fault.key
-        if applied and scan.units.get(target) and target not in scan.faults and not self.stays_up(target):
-            scan = scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair",
-                                         fault.action))
+        if applied and target in scan.units and (scan.units[target] or target in DEPENDENT_CHECKS):
+            if self.stays_up(target):
+                if target in DEPENDENT_CHECKS:
+                    return self.scan()  # Its socket may have opened during the settle window.
+            elif scan.units[target]:
+                return scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair", fault.action))
         return scan
 
     def stays_up(self, unit):
         """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
         keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
         before = self.unit_properties(unit)
+        if before.get("ActiveState") != "active":
+            return False
         self.sleep(SETTLE_SECONDS)
         after = self.unit_properties(unit)
         return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)

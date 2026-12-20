@@ -3,7 +3,7 @@
 import subprocess
 
 SYSTEMCTL = "/usr/bin/systemctl"
-ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading"}
+ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
 STOPPED_UNIT_STATES = {"inactive", "failed"}
 
 

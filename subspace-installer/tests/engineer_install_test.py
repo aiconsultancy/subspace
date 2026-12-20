@@ -107,6 +107,26 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(names=names), self.assertRaisesRegex(Invalid, message):
                 enabled(requestAccounts=names)
 
+        for name in ("ircop", "example-medical"):
+            with self.subTest(reserved=name), self.assertRaisesRegex(Invalid, "must name people"):
+                config = example_config()
+                config["irc"] = LOCAL_IRC
+                config["medical"]["enabled"] = True
+                config["engineer"] = {"enabled": True, "account": "example-engineer", "requestAccounts": [name]}
+                validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
+                         check_files=False)
+
+        with self.subTest(permissions="subspace"):
+            config = example_config()
+            config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
+            config["stargate"] = {"ref": runtime.SUBSPACE_AGENTS_COMMIT}
+            config["irc"].update(mode="remote", host="irc.example.test", permissionSource="subspace")
+            config["irc"].pop("allowedAccounts")
+            config["irc"].pop("compose", None)
+            config["engineer"] = {"enabled": True, "account": "example-engineer", "requestAccounts": ["unlisted"]}
+            cfg = validate(config, officer_secrets(), check_files=False)
+            self.assertEqual(cfg["engineer"]["requestAccounts"], ["unlisted"])
+
 
 class CredentialTests(unittest.TestCase):
     def setUp(self):
@@ -314,7 +334,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(list(etc.glob("engineer*.json")), [])
                 account.assert_not_called()
 
-    def test_operators_are_looked_up_once_before_anything_is_written(self):
+    def test_operators_are_looked_up_before_anything_is_written(self):
         with patch.object(runtime, "check_crew_ids"), patch.object(runtime, "write") as write, \
                 patch.object(runtime, "provision_accounts") as provision, \
                 patch.object(runtime, "operator_uids", side_effect=Invalid("fixture operators")):
@@ -525,6 +545,9 @@ class PrepareTests(unittest.TestCase):
                     runtime.main(plan)
                     self.assertIn(f"Chief Engineer: {'on' if on else 'off'}", output.getvalue())
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
+                    if on:
+                        self.assertLess(output.getvalue().index("Chief Engineer: on"),
+                                        output.getvalue().index("stock %sudo/%admin rules"))
                     if on:
                         sudoers.touch()
                         for argv in (prepare, plan):

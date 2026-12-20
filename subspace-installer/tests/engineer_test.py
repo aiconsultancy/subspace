@@ -17,6 +17,9 @@ import engineer_journal  # noqa: E402
 import engineer_report  # noqa: E402
 from engineer_model import MODEL_WORKER, REPORT_NEXT_STEP  # noqa: E402
 import fleet_validate  # noqa: E402
+from engineer_launcher import ModelResult  # noqa: E402
+from engineer_model import JobState, ModelStatus, Outcome  # noqa: E402
+from engineer_settlement import retirement, settle  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
@@ -353,6 +356,60 @@ class FleetIntegrationTest(unittest.TestCase):
                 scan = self.job.fleet.scan()
                 self.assertFalse(scan.config_ok)
                 self.assertIn(Path(path).name, scan.faults[engineer.CONFIG].cause)
+
+    def test_proxy_health_is_unknown_when_fleet_input_cannot_be_read(self):
+        self.vm.files[self.vm.config["fleetConfig"]] = "[]"
+        scan = self.job.fleet.scan()
+        self.assertIsNone(scan.endpoints["model proxy"])
+        self.assertNotIn(engineer.PROXY, scan.faults)
+        self.assertFalse(scan.restored(engineer.PROXY))
+
+    def test_unreadable_fleet_file_leaves_a_proxy_fault_job_open(self):
+        target = self.vm.config["fleetConfig"]
+        fleet = self.job.fleet
+        run = fleet.run
+
+        def unreadable(*args, **kwargs):
+            if args[-2:] == ("/usr/bin/cat", target):
+                return CompletedProcess(args, 1, "")
+            return run(*args, **kwargs)
+
+        journal = self.job.journal
+        escalation = engineer.Fault(engineer.PROXY, "unreachable", "fixture proxy fault", Action.ESCALATE)
+        escalated = journal.begin_escalation(escalation)
+        journal.settle(escalated, escalation, Outcome.OBSERVED, {}, retry_after=None)
+        fleet.run = unreadable
+        scan = fleet.scan()
+        self.assertIsNone(scan.endpoints["model proxy"])
+        queued = journal.due_job()
+        self.assertIsNone(retirement(queued, scan))
+        running = journal.claim(queued)
+        self.assertTrue(journal.settle_job(running, settle(running, ModelResult(ModelStatus.VERIFIED), scan), {}))
+        held, = journal.open_jobs()
+        self.assertIs(held.state, JobState.HELD)
+        self.assertIsNone(retirement(held, scan))
+
+    def test_gateway_socket_that_opens_during_settle_counts_as_restored(self):
+        self.vm.gateway_up = self.vm.gateway_setting_broken = False
+        sleeps, probes = [], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+
+        def run(*args, **kwargs):
+            result = self.vm.run(*args, **kwargs)
+            if args[-1] == "http://stargate/api/fleet":
+                if sleeps == [2]:
+                    result.stdout = "000"
+                probes.append((sum(sleeps), result.stdout))
+            return result
+
+        self.job.fleet.run, self.job.fleet.sleep = run, sleep
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(GATEWAY, "restart", "restored")])
+        self.assertEqual(sleeps, [2, engineer.SETTLE_SECONDS])
+        self.assertIn((2, "000"), probes)
+        self.assertIn((2 + engineer.SETTLE_SECONDS, "200"), probes)
 
     def test_live_unit_list_wins_over_the_snapshot(self):
         unit = "example-added.timer"
