@@ -719,12 +719,20 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 binding.write_text("example\n")
                 server = self.home / "targets/example/summary.env"
                 server.write_text("SUBSPACE_IRC_HOST=moved.example.com\nSUBSPACE_IRC_PORT=6697\n")
-                refused = self.desktop(powershell, profile)
-                output = "".join(refused.communicate(timeout=30))
+                command, env = self.archive_command(powershell=powershell)
+                refused = subprocess.run([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                         env=env, capture_output=True, text=True, timeout=30)
+                output = refused.stdout + refused.stderr
                 self.assertNotEqual(refused.returncode, 0, output)
                 self.assertIn("legacy IRC server has moved", output)
                 self.assertEqual(binding.read_text(), "example\n")
-                self.assertFalse(profile.exists())
+                desktop = self.desktop(powershell, profile)
+                output = "".join(desktop.communicate(timeout=30))
+                self.assertEqual(desktop.returncode, 0, output)
+                self.assertIn("desktop will not use the saved binding", output)
+                self.assertFalse(binding.exists())
+                self.assertFalse((profile / "irc/config.json").exists())
+                binding.write_text("example\n")
                 server.write_text("SUBSPACE_IRC_HOST=IRC.Example.COM\nSUBSPACE_IRC_PORT=06697\n")
                 upgraded = self.desktop(powershell, profile)
                 output = "".join(upgraded.communicate(timeout=30))
@@ -913,6 +921,50 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 self.assertIn("different IRC endpoint from the given server", result.stdout + result.stderr)
                 self.assertNotIn("irc-server add", log.read_text())
                 self.assertEqual((fleet / "irc-target").read_text(), binding)
+
+    def test_invalid_result_members_are_rejected_before_forwarding_the_irc_bundle(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for kind in ("link", "duplicate", "unexpected", "oversized"):
+                with self.subTest(powershell=powershell, kind=kind):
+                    fleet, _ = self.irc_fleet()
+                    server = self.home / "targets/example/summary.env"
+                    server.write_text("SUBSPACE_IRC_HOST=irc.example.com\nSUBSPACE_IRC_PORT=6697\n")
+                    summary = (fleet / "summary.env").read_bytes()
+                    with tarfile.open(self.results, "w:gz") as result:
+                        member = tarfile.TarInfo("summary.env")
+                        member.size = len(summary)
+                        result.addfile(member, io.BytesIO(summary))
+                        entry = tarfile.TarInfo("irc-bundle.json")
+                        if kind == "link":
+                            entry.type, entry.linkname = tarfile.SYMTYPE, "summary.env"
+                            result.addfile(entry)
+                        elif kind == "duplicate":
+                            result.addfile(entry)
+                            result.addfile(entry)
+                        elif kind == "unexpected":
+                            result.addfile(tarfile.TarInfo("other.txt"))
+                        else:
+                            entry.size = 4 * 1024 * 1024 + 1
+                            result.addfile(entry, io.BytesIO(bytes(entry.size)))
+                    command, env = self.archive_command(powershell=powershell)
+                    log = self.work / "invalid-results.ssh"
+                    log.unlink(missing_ok=True)
+                    env["FIXTURE_SSH_LOG"] = str(log)
+                    command = [*command[:-3], "install", "--target", "fleet", "--irc-server", "example"]
+                    run = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                    output = run.stdout + run.stderr
+                    self.assertNotEqual(run.returncode, 0, output)
+                    self.assertIn("Invalid setup results archive", output)
+                    calls = log.read_text()
+                    self.assertIn("/result.tgz", calls)
+                    self.assertNotIn("irc-server add", calls)
+                    self.assertNotIn("irc-server secret", calls)
+                    self.assertNotIn("irc-server hq", calls)
+                    self.assertEqual((fleet / "summary.env").read_bytes(), summary)
 
     def test_noncanonical_dry_run_is_refused_before_any_ssh(self):
         for powershell in (False, True):

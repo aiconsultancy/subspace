@@ -738,13 +738,53 @@ function Receive-SetupResults([string]$Upload) {
 }
 
 function Expand-SetupResults([string]$Encoded, [string]$Results) {
-    # Extract this run's results once into its own private folder.
+    # Match the allow-list and 4 MiB per-file limit in install.sh. Validate the entire listing before reading data.
     New-Item -ItemType Directory -Path $Results | Out-Null
     Protect-File $Results
     $archive = Join-Path $Results 'result.tgz'
     [IO.File]::WriteAllBytes($archive, [Convert]::FromBase64String($Encoded))
-    & tar.exe -xzf $archive -C $Results
-    if ($LASTEXITCODE -ne 0) { Die 'Could not extract the setup results.' }
+    $listing = @(& tar.exe -tvzf $archive --numeric-owner)
+    if ($LASTEXITCODE -ne 0) { Die 'Invalid setup results archive.' }
+    $allowed = 'summary.env', 'audit.txt', 'audit.exit', 'artifact-errors.txt', 'ca.pem', 'irc.password',
+               'irc-bundle.json', 'stargate-api.token', 'fleet-registration.json', 'local-demo.json'
+    $members = @{}
+    foreach ($line in $listing) {
+        # bsdtar: mode, link count, UID, GID, size, three date fields, name.
+        $fields = $line -split '\s+'
+        [int]$size = 0
+        if ($fields.Count -ne 9 -or $fields[0] -cnotmatch '\A-[rwxstST-]{9}\z' -or
+            $fields[8] -cnotin $allowed -or $members.ContainsKey($fields[8]) -or
+            $fields[4] -cnotmatch '\A[0-9]+\z' -or -not [int]::TryParse($fields[4], [ref]$size) -or $size -gt 4194304) {
+            Die 'Invalid setup results archive.'
+        }
+        $members.Add($fields[8], $size)
+    }
+    if (-not $members.ContainsKey('summary.env')) { Die 'Invalid setup results archive.' }
+    $tar = (Get-Command tar.exe -CommandType Application).Path
+    foreach ($name in $members.Keys) {
+        # Keep the native stdout bytes on Windows PowerShell 5.1 too; it cannot redirect them verbatim.
+        $start = [Diagnostics.ProcessStartInfo]::new($tar, ((Format-Arguments @('-xOzf', $archive, '--', $name)) -join ' '))
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            $data = [byte[]]::new($members[$name])
+            $stream = $process.StandardOutput.BaseStream
+            $offset = 0
+            while ($offset -lt $data.Length) {
+                $count = $stream.Read($data, $offset, $data.Length - $offset)
+                if ($count -eq 0) { Die 'Invalid setup result size.' }
+                $offset += $count
+            }
+            if ($stream.ReadByte() -ne -1) { Die 'Invalid setup result size.' }
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { Die 'Could not read setup result data.' }
+            [IO.File]::WriteAllBytes((Join-Path $Results $name), $data)
+        } finally {
+            if (-not $process.HasExited) { try { $process.Kill() } catch { Write-Verbose $_.Exception.Message } }
+            $process.Dispose()
+        }
+    }
 }
 
 function Read-SetupResult([string]$Results, [string]$Name) {
@@ -958,7 +998,10 @@ function Resolve-IrcRoute($Binding, [bool]$Installing) {
     if ($null -eq $endpoint) { Die 'The shared IRC summary has no valid endpoint.' }
     if ($route.Source -eq 'saved' -and ($route.HostName -cne $endpoint.HostName -or
                                       $route.Port -cne $endpoint.Port)) {
-        if ($route.Legacy) { Die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.' }
+        if ($route.Legacy) {
+            if ($Installing) { Die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.' }
+            Note 'The legacy IRC server has moved; the desktop will not use the saved binding.'
+        }
         return $route
     }
     $route.HostName = $endpoint.HostName

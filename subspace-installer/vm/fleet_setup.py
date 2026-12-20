@@ -4294,6 +4294,7 @@ def host_artifacts(host, args, answers, stargate_api):
     network installs here, so setup can report a failed install without abandoning lockdown."""
     if args.demo_network_port:
         host.artifact("local-demo.json", lambda: install_demo_network(args, host))
+        return
     if answers["irc"] == "local":
         host.artifact("irc.password", lambda: irc_secret("irc-admin") + "\n")
     if stargate_api:

@@ -491,7 +491,10 @@ resolve_irc_route() {
         die 'The shared IRC summary has no valid endpoint.'
     server_host=${endpoint% *} server_port=${endpoint#* }
     if [ "$source" = saved ] && [ "$host $port" != "$endpoint" ]; then
-        if "$legacy"; then die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.'; fi
+        if "$legacy"; then
+            if "$installing"; then die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.'; fi
+            note 'The legacy IRC server has moved; the desktop will not use the saved binding.'
+        fi
         return 0
     fi
     if [ "$source" = given ] && ! "$installing" &&
@@ -974,9 +977,30 @@ write_private() {
 
 receive_setup_results() {
     # This run's results, kept private to it; then the VM's copy of its upload goes.
+    local archive members name size file
     setup_results=$(mktemp -d) || die 'Could not create a private results directory.'
-    write_private "$setup_results/result.tgz" 0600 vm sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
-    tar -xzf "$setup_results/result.tgz" -C "$setup_results" || die 'Could not extract the setup results.'
+    archive=$setup_results/result.tgz
+    write_private "$archive" 0600 vm sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
+    # GNU tar and bsdtar show the byte count in different columns (use numeric owners). Reject the whole
+    # archive before reading any member unless every entry is a unique, expected regular file of at most 4 MiB.
+    members=$(LC_ALL=C tar -tvzf "$archive" --numeric-owner | LC_ALL=C awk '
+        length($1) != 10 || $1 !~ /^-[rwxstST-]+$/ { exit 1 }
+        NF == 6 && $2 ~ /^[0-9]+\/[0-9]+$/ { n = $3 }
+        NF == 9 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ { n = $5 }
+        {
+            if ($NF !~ /^(summary\.env|audit\.txt|audit\.exit|artifact-errors\.txt|ca\.pem|irc\.password|irc-bundle\.json|stargate-api\.token|fleet-registration\.json|local-demo\.json)$/ ||
+                seen[$NF]++ || n !~ /^[0-9]+$/ || n > 4194304) exit 1
+            printf "%s %d\n", $NF, n
+            n = ""
+        }
+        END { if (!seen["summary.env"]) exit 1 }
+    ') || die 'Invalid setup results archive.'
+    # Stream bytes to files we create ourselves; never let tar create paths, links or metadata.
+    while read -r name size; do
+        file=$setup_results/$name
+        tar -xOzf "$archive" -- "$name" | head -c "$((size + 1))" > "$file" || die 'Could not read setup result data.'
+        [[ $(wc -c < "$file") -eq $size ]] || die 'Invalid setup result size.'
+    done <<< "$members"
     remove_upload
 }
 

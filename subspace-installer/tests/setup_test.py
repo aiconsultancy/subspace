@@ -4650,6 +4650,8 @@ class HostUploadSetupTests(unittest.TestCase):
             "address": "100.64.0.1", "controlCA": "fixture control CA\n", "fleetCA": "fixture fleet CA\n",
             "owner-invite": "fixture owner-invite\n"})
         self.assertEqual((results["audit.txt"], results["audit.exit"]), ("PASS fixture audit\n", "0\n"))
+        self.assertNotIn("irc.password", results)
+        self.assertNotIn("stargate-api.token", results)
         self.assertEqual(fleet_setup.read_json(live / "answers.json")["name"], "Example Fleet")
         self.assertEqual(results["irc-bundle.json"], (live / "irc-bundle.json").read_text(), "where it was written")
         self.assertEqual(summary, (live / "summary.env").read_text())

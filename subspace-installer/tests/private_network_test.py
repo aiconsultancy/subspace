@@ -957,6 +957,26 @@ die() { echo "$*" >&2; exit 1; }
             self.assertEqual((root / "sshd.conf").read_text(), "pending SSH settings")
             self.assertTrue((root / "recovering").exists())
 
+    def test_boot_loads_isolation_and_runs_recovery_when_confirmed_rules_fail(self):
+        source = (VM / "lockdown.sh").read_text()
+        boot = re.search(r"^boot\(\) \{.*?^\}$", source, re.M | re.S).group()
+        program = r'''
+rules=$1/rules; pending=$1/pending; isolation=$1/isolation
+lock_state() { :; }
+nft() { [[ $1 == -f ]] || exit 99; echo "load ${2##*/}"; [[ $2 != "$rules" ]]; }
+finish_confirmation() { echo 'finish confirmation'; }
+restore_pending() { echo 'restore pending'; }
+finish_recovery() { echo 'finish recovery'; }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("rules", "pending", "isolation"):
+                (Path(directory) / name).touch()
+            result = subprocess.run(["bash", "-euc", "\n".join((program, boot, "boot")), "fixture", directory],
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["load isolation", "load rules", "finish confirmation",
+                                                     "restore pending", "finish recovery"])
+
     def test_an_interrupted_rollback_retry_keeps_at_least_one_armed_timer(self):
         source = (VM / "lockdown.sh").read_text()
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()

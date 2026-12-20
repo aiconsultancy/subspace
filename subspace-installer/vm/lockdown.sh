@@ -19,7 +19,7 @@
 #   lockdown.sh pending-id     the ID of the change awaiting confirmation, if any
 #   lockdown.sh rollback [--from-timer]
 #   lockdown.sh status
-#   lockdown.sh boot           load agent isolation, undo any pending change, load the confirmed rules
+#   lockdown.sh boot           load agent isolation and confirmed inbound rules, then recover any pending change
 #
 # Agent isolation (`isolate`, table inet subspace_isolation) only limits what
 # users other than root and the operators can connect to, so it cannot lock
@@ -917,14 +917,16 @@ confirm_id() (
 )
 
 boot() {
+    local rules_ok=true
     lock_state
-    # The boot unit failing does not stop networking. Load the confirmed firewall even if the SSH recovery below
-    # cannot write its record or restore the backup.
-    if [[ -f $rules ]]; then nft -f "$rules"; fi
-    finish_confirmation
     if [[ -f $isolation ]]; then nft -f "$isolation" || true; fi
+    # The boot unit failing does not stop networking. Load the confirmed firewall even if the SSH recovery below
+    # cannot write its record or restore the backup. A failed load must not prevent that recovery either.
+    if [[ -f $rules ]]; then nft -f "$rules" || rules_ok=false; fi
+    finish_confirmation
     if [[ -f $pending ]]; then restore_pending; fi
     finish_recovery
+    "$rules_ok"
 }
 
 delete_table() {
