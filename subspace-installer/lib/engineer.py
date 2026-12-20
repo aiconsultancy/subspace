@@ -20,6 +20,7 @@ import re
 import engineer_jobs as jobs
 from engineer_launcher import check_model_settings
 import engineer_config
+import engineer_survey as survey
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
@@ -761,6 +762,10 @@ class Engineer:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             return self.observe_only(Fault(INSTALLER_CHECK, "check failed", "could not check the installer locks"), checked,
                                      checked)
+        # A held lock is also a successful probe, even if this pass cannot scan or repair the fleet.
+        if (self.journal.attempts(INSTALLER_CHECK, Action.OBSERVE.value)
+                and not self.journal.blocked(INSTALLER_CHECK, Action.OBSERVE.value)):
+            self.journal.drop([(INSTALLER_CHECK, Action.OBSERVE)])
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
         # The poll only decides whether to try settlement; settle_reapply resolves the run again under its lease.
         match self.reapplies.poll():
@@ -841,7 +846,7 @@ class Engineer:
     def ended(target, scan):
         """Whether target's ladder row ends with scan: only on what scan positively saw, never on what it missed. The
         fleet's ends once its inputs, the unit list included, were read and all remaining units are restored; the
-        installer locks' once a pass got through; any other when its target was restored or positively ended."""
+        installer's once a pass got through; any other when its target was restored or positively ended."""
         if target == FLEET:
             return scan.fleet_restored()
         if target in (INSTALLER, PASS_CHECK):
@@ -905,6 +910,7 @@ def status(args):
                       summaryError="Engineer journal summary unavailable without a valid configuration")
     else:
         result["skippedUnits"] = list(config.skipped_units)
+        result["inventory"] = survey.latest(config.state_dir)  # The survey unit's latest stored summary.
         try:
             summary = jobs.summary_at(config.database)
             json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.

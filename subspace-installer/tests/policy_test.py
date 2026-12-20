@@ -27,7 +27,7 @@ import stargate_source_fixture as stargate_fixture  # noqa: E402
 from stargate_source_fixture import (feature, require_feature, stargate_features, stargate_generation,  # noqa: E402
                                      stargate_path)
 import people
-from fixture import example_config, firewall_names, firewall_users, passwd  # noqa: E402
+from fixture import example_config, firewall_names, firewall_users, officer_secrets, passwd  # noqa: E402
 import fleet_records  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
@@ -95,13 +95,6 @@ def stargate_team_problems(team):
 def api_secrets():
     """The example's officer secrets plus the fixture API token that an API configuration needs."""
     return {**officer_secrets(), "apiToken": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.admin"}
-
-
-def officer_secrets(*extra):
-    """Passwords for the example's rear admiral and captain, plus any extra accounts."""
-    return {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
-        account: "fixture-password" for account in ("example-atlas", "example-ouzel", *extra)
-    }}
 
 
 def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
@@ -2680,14 +2673,15 @@ class AgentDispatchTests(unittest.TestCase):
                 schema.write_text("  morningSummary: Schema.optional(morningSummarySchema),\n")
                 self.assertTrue(stargate_features(cfg).has("morning_summary"))
 
-    def test_issue_reply_wakes_require_assignment_requests_and_fleet_audit(self):
+    def test_issue_reply_wakes_need_assignment_requests_but_can_run_without_fleet_audit(self):
         self.enable(commentReplyWake=True, assignmentRequests=False)
         with self.assertRaisesRegex(Invalid, "Reply dispatch needs agentDispatch.assignmentRequests"):
             validate(self.config, self.secrets)
         self.enable(commentReplyWake=True)
         self.config["irc"]["fleetAudit"] = False
-        with self.assertRaisesRegex(Invalid, "Reply dispatch needs a Fleet Audit channel"):
-            validate(self.config, self.secrets)
+        cfg = validate(self.config, self.secrets)
+        self.assertIsNone(cfg["irc"]["auditChannel"])
+        self.assertTrue(cfg["agentDispatch"]["commentReplyWake"])
         self.config["irc"]["fleetAudit"] = True
         self.config["captains"].append({
             "id": "vireo", "name": "Vireo", "account": "example-vireo",
@@ -3830,7 +3824,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         git.assert_not_called()
 
     def test_issue_reply_dispatch_requires_the_selected_gateway_capability(self):
-        cfg = {"agentDispatch": {"enabled": True, "commentReplyWake": True},
+        cfg = {"irc": {"auditChannel": "#example-audit"}, "agentDispatch": {"enabled": True, "commentReplyWake": True},
                "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
         with patch.object(runtime, "APP", self.work / "app"):
             contract = stargate_path(cfg) / "scripts/officer-tools-contract.json"
@@ -3839,6 +3833,11 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
                 officer_tools(cfg)
             contract.write_text(json.dumps({"commentReplyDispatch": 1}))
+            officer_tools(cfg)
+            cfg["irc"]["auditChannel"] = None
+            with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
+                officer_tools(cfg)
+            contract.write_text(json.dumps({"commentReplyDispatch": 1, "commentReplyOptionalAudit": 1}))
             officer_tools(cfg)
 
     def test_explicit_http_previews_require_the_http_publisher_contract(self):
@@ -4398,6 +4397,27 @@ payload.main(sys.argv[2:])' "$@"
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_the_engineer_survey_starts_after_the_cutover_and_never_fails_the_install(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        start = script.index('\n    start_services\n    if "$no_systemd"; then')
+        end = script.index("\n    fi\n", script.index("subspace-fleet-engineer-survey.service", start)) + 8
+        for rc, enabled in ((0, True), (1, True), (0, False)):
+            with self.subTest(rc=rc, enabled=enabled), tempfile.TemporaryDirectory() as folder:
+                if enabled:
+                    (Path(folder) / "engineer-enabled").touch()
+                program = (f"set -euo pipefail\nscratch={folder} app={folder} inputs={folder} no_systemd=false\n"
+                           "prune_secrets=false activated=false collector_retirement_failed=false\n"
+                           "die() { echo \"$*\" >&2; exit 1; }; python3() { :; }; remove_unstaged_credentials() { :; }\n"
+                           "start_services() { echo cutover; }\n"
+                           f"systemctl() {{ echo \"systemctl $*\"; return {rc}; }}\n"
+                           + script[start:end] + "echo installed\n")
+                result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = ["cutover", *(["systemctl --no-block start subspace-fleet-engineer-survey.service"] if enabled else []),
+                            "installed"]
+                self.assertEqual(result.stdout.splitlines(), expected)
+                self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
+
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
@@ -4408,11 +4428,12 @@ class PayloadInstallTests(unittest.TestCase):
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('python3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
-        # The real rendered inventory: the service and timer start; the daily check has no [Install].
+        # The real rendered inventory: the service and timer start; the daily check and survey have no [Install].
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                     Path("/etc/subspace-fleet/engineer.json"),
                                                     Path("/opt/subspace-fleet"))
-        service, worker, daily, timer = units = list(files)
+        service, worker, daily, timer, survey = units = list(files)
+        self.maxDiff = None
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
 here=$3 python=$4 installer_lib=$3/lib inputs=$1
@@ -4456,8 +4477,9 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
 }
 """ + '{functions}\nload_engineer_units "$installer_lib"\n' + activate + '\n'
         active = [f"{unit} loaded active running" for unit in units]
-        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}",
-                      f"disable --no-reload -- {service} {worker} {daily} {timer}", "daemon-reload"]
+        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey}", "daemon-reload"]
+        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {service}", *disable_all]
+        retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]  # The survey unloaded.
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
@@ -4477,7 +4499,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:3], f"{timer} not-found inactive dead"],
-                expected=["render", f"stop -- {daily} {worker} {service}", f"disable --no-reload -- {service} {worker} {daily}",
+                expected=["render", f"stop -- {daily} {worker} {service}",
+                          f"disable --no-reload -- {service} {worker} {daily} {survey}",
                           "daemon-reload", "fleet-check"], gone_after=units),
             # A VM that never had the Engineer, with a changed fleet unit (the install is pending) and a failing fleet
             # check: nothing reloads before the check, so the fleet's change is loaded only by start_services.
@@ -4495,14 +4518,14 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                         f"{timer} loaded active waiting"],
                 fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start", f"{worker} loaded active running",
                        f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
-                expected=["render", *retire_all, "fleet-check"], gone_after=units),
+                expected=["render", *retire_fired, "fleet-check"], gone_after=units),
             "off: a queued start completes between the second pair of reads": dict(
                 loaded=[f"{service} loaded inactive dead", f"{daily} loaded inactive dead",
                         f"{timer} loaded active waiting"],
                 fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start", f"{worker} loaded active running",
                        f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
                 complete=[f"{service} loaded active running", f"{daily} loaded activating start", f"{worker} loaded active running"],
-                expected=["render", *retire_all, "fleet-check"], gone_after=units),
+                expected=["render", *retire_fired, "fleet-check"], gone_after=units),
             "off: a failed reload leaves the obligation on disk": dict(
                 loaded=active, fail_reload=True, expected=["render", *retire_all], code=42, gone_after=units, marker=True),
             # The retry after that failed reload: the Engineer's settings are still there, so its reload is finished
@@ -5339,7 +5362,7 @@ prepare_request_grant() { echo narrow; }
         package = Path(__file__).resolve().parents[1]
         self.assertIn('python3 "$here/lib/payload.py" --snapshot "$scratch" "$app"',
                       (package / "install.sh").read_text())
-        text = ("# A comment\n\n    # an indented comment\nlib/payload.list - -\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
+        text = ("# A comment\r\n\nlib/payload.list - -\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder) / "installer"
@@ -5354,7 +5377,7 @@ prepare_request_grant() { echo narrow; }
             stage.mkdir()
 
             def read_rows(text):
-                listing.write_text(text)
+                listing.write_bytes(text.encode())
                 return subprocess.run(["bash", "-c", RUN_PAYLOAD + 'run_payload "$@"', "payload",
                                        str(here / "lib/payload.py"), "--snapshot", stage, here.parent / "app"],
                                       capture_output=True, text=True)
@@ -5376,7 +5399,7 @@ prepare_request_grant() { echo narrow; }
             self.assertEqual(list(read_payload(here, optional=True)), [row[0] for row in present])
             self.assertEqual(list(read_payload(here, optional=False)), [row[0] for row in required])
             for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
-                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra"):
+                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra", "  # comment"):
                 with self.subTest(line=line):
                     result = read_rows(line + "\n")
                     self.assertNotEqual(result.returncode, 0)

@@ -7,7 +7,8 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
-from engineer_model import CompletedPass, GATEWAY, HeldPass, INSTALLER_HELD, LastPass, ScanResult  # noqa: E402
+from engineer_model import (CompletedPass, GATEWAY, GATEWAY_CHECK, HeldPass, INSTALLER_HELD,  # noqa: E402
+                            IRC_CHECK, LastPass, PROXY, ScanResult)
 
 
 class LastPassTest(unittest.TestCase):
@@ -23,6 +24,17 @@ class LastPassTest(unittest.TestCase):
         self.assertFalse(completed.healthy(GATEWAY, 9))
         self.assertIsInstance(deferred, HeldPass)
         self.assertFalse(CompletedPass(101, {GATEWAY: True}, (), 0).healthy(GATEWAY, 8))
+
+    def test_an_unavailable_check_round_trips_and_never_counts_as_healthy(self):
+        # An outage pass: the gateway endpoint confirmed failed, IRC unreadable (None), the proxy up.
+        scan = ScanResult({PROXY: True}, {GATEWAY_CHECK: False}, None, {}, sampled_at=None,
+                          unavailable={IRC_CHECK: "down"})
+        self.assertEqual(scan.checks(), {PROXY: True, GATEWAY_CHECK: False, IRC_CHECK: None})
+        for last in (LastPass.completed(100, scan, 3), LastPass.held(100, 90, scan)):
+            with self.subTest(last=type(last).__name__):
+                self.assertEqual(LastPass.from_status(last.to_status()), last)
+        completed = LastPass.from_status(LastPass.completed(100, scan, 3).to_status())
+        self.assertEqual([completed.healthy(key, 3) for key in (GATEWAY_CHECK, PROXY, IRC_CHECK)], [False, True, False])
 
     def test_malformed_status_does_not_prove_health(self):
         self.assertIsNone(LastPass.from_status(None))

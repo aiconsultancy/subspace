@@ -19,6 +19,9 @@ from systemd_show import queued_job
 SUDO = ("/usr/bin/sudo", "-n")
 ETC = fleet_validate.ETC
 APP = Path("/opt/subspace-fleet")
+# The local IRC service's container: runtime.py's compose project subspace-fleet-irc pins it to its default name,
+# and its image carries the IRC checkout's revision (render_irc), which the Engineer's survey observes.
+IRC_CONTAINER = "subspace-fleet-irc-irc-1"
 ENGINEER_CONFIG = ETC / "engineer.json"
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -39,10 +42,12 @@ ATTEMPT_RECEIPT_BYTES = 4096
 ANSWER_BYTES = (ATTEMPT_RECEIPT_BYTES - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
 CAUSE_BYTES = 256  # A model job's stored cause, so that any valid receipt fits one local request frame.
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
+# The source survey (engineer_survey.py), apart from repairs: at activation and with each daily check.
+SURVEY = "subspace-fleet-engineer-survey.service"
 BAD_INPUT = (KeyError, TypeError, ValueError)
-UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY)
 RUNUSER = "/usr/sbin/runuser"
-SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
+SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY}
 INSTALLER_CHECK = "installer lock check"
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
@@ -857,6 +862,12 @@ class ReportState(str, Enum):
     UNCERTAIN = "uncertain"
 
 
+def check_state(value):
+    """Whether value is a check's recorded state (ScanResult.checks): True, False, or None for unavailable, which
+    never counts as healthy (CompletedPass.healthy)."""
+    return value is None or type(value) is bool
+
+
 class LastPass:
     """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
 
@@ -875,7 +886,7 @@ class LastPass:
         if not isinstance(status, dict) or type(status.get("at")) is not int:
             raise ValueError("lastPass must be an object with an at field")
         at, checks, faults = status["at"], status.get("checks", {}), status.get("faults", [])
-        if not isinstance(checks, dict) or any(type(value) is not bool for value in checks.values()):
+        if not isinstance(checks, dict) or not all(map(check_state, checks.values())):
             raise ValueError("Invalid lastPass checks")
         if not isinstance(faults, list) or any(not isinstance(value, str) for value in faults):
             raise ValueError("Invalid lastPass faults")
@@ -892,7 +903,7 @@ class LastPass:
 @dataclass(frozen=True)
 class CompletedPass(LastPass):
     at: int
-    checks: dict[str, bool]
+    checks: dict[str, bool | None]
     faults: tuple[str, ...]
     run_id: int
 
@@ -907,7 +918,7 @@ class CompletedPass(LastPass):
 class HeldPass(LastPass):
     at: int
     held_since: int
-    checks: dict[str, bool]
+    checks: dict[str, bool | None]
     faults: tuple[str, ...]
 
     reason: str = LOCK_HELD

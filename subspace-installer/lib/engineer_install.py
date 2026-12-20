@@ -11,8 +11,9 @@ import sys
 from uuid import uuid4
 
 from engineer_grant import LOCK_GROUP
-from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, MODEL_AGENT, MODEL_STEPS
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, UNITS
+from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS
+from engineer_trust import walk
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -34,6 +35,7 @@ MODEL_POLICY = ("Restore the current service on this fleet VM only. Diagnose wit
 MODEL_PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"}, *(
     {"action": name, "resource": "*", "effect": "allow"}
     for name in ("shell", "read", "glob", "grep", "edit", "external_directory"))]
+# The existing root-equivalent grant also lets the survey sample an installer gateway's process as root.
 SUDO_RULE = f"{ENGINEER_USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
@@ -270,6 +272,25 @@ def unit_files(home, etc, app):
 
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
+    # Only the survey loads the optional Git credential, with an empty fallback (SetCredential) for one removed after
+    # render. One it may not use is left out with a warning: the survey then runs without it, and the render goes on.
+    survey = []
+    credential = etc / "engineer/git-credentials"
+    if os.path.lexists(credential):
+        fd, why = walk(credential, {0, installer_io.ROOT_UID})
+        if fd is not None:
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+            if info.st_uid != installer_io.ROOT_UID or info.st_mode & 0o077:
+                why = "it must be root's own, with mode 0600 or stricter"
+        if why or fd is None:
+            print(f"subspace-fleet: warning: the Chief Engineer's survey runs without its Git credential {credential}: "
+                  f"{why or 'it disappeared'}.", file=sys.stderr)
+        else:
+            survey += [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+
     def service(description, verb, *extra):
         return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
                           "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
@@ -279,11 +300,17 @@ def unit_files(home, etc, app):
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
                                   "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
-        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
-                                "Type=oneshot", *common, exec_start("check"), ""]),
+        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}", "",
+                                "[Service]", "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),
+        # Never enabled, so activation leaves it alone: install.sh starts it, best effort, after the fleet cutover,
+        # and the daily check wants it. Retirement still lists it (UNITS).
+        SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey",
+                           "Wants=network-online.target", "After=network-online.target docker.service",
+                           "", "[Service]", "Type=exec", *common, *survey,
+                           f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
     }
 
 
@@ -348,14 +375,14 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
     if cfg["irc"]["mode"] == "local":
         compose = cfg["irc"]["compose"]
         components["irc"] = {"checkout": str(app / "src" / f"irc-{compose['ref']}"), "repo": compose["repo"],
-                             "ref": compose["ref"]}
+                             "ref": compose["ref"], "containers": [IRC_CONTAINER]}
     repository = engineer["deploymentRepository"]
     return {
         "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(etc / "fleet.json"),
         # Guided setup's answers, there only on a fleet it set up.
         "setupInputs": str(installer_io.SETUP_INPUTS),
-        # The Engineer clones the deployment repository here itself.
-        "deploymentRepository": str(home / "deployment") if repository else None,
+        # A private bare repository the Engineer refreshes itself.
+        "deploymentRepository": str(home / "deployment.git") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],

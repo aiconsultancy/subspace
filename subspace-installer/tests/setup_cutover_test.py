@@ -283,19 +283,26 @@ class SetupCutoverTest(SourcePreflightCase):
             return ""
 
         answers = {"api": True, "irc": "local", "toolchains": "keep", "lockdown": True, "operator": "operator",
-                   "sshFrom": [], "allowPorts": [], "access": "ssh"}
-        applied = setup.Applied(SimpleNamespace(initiative=None, verify_toolchains=False), answers, [], {}, None,
-                                None, None, "", False, {"slug": "as-applied"})
+                   "sshFrom": [], "allowPorts": [], "access": "ssh", "agentDispatch": False}
+        applied = setup.Applied(SimpleNamespace(initiative=None, verify_toolchains=False, demo_network_port=None,
+                                                shared_api_target=None),
+                                answers, [], {}, None, None, None, "", False, {"slug": "as-applied"},
+                                setup.host_upload.SetupResults())
+        values = {"SUBSPACE_CHANNELS": "#starbase #command #ship", "SUBSPACE_FLEET_NAME": "Example Fleet",
+                  "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": ""}
         # The steps go by the apply's own fleet.json, never the live file reopened.
         runtime.write_private(setup.FLEET_ETC / "fleet.json", b'{"slug": "changed since"}')
         stderr = io.StringIO()
         with patch.object(setup, "run", side_effect=run), patch.object(setup, "ownership_check") as ownership, \
+                patch.object(setup, "summary", return_value=values), patch.object(setup, "irc_secret"), \
+                patch.object(setup.private_network, "retire_account"), \
                 patch.object(setup, "main", side_effect=lambda _: setup.finish_applied(applied)), \
                 contextlib.redirect_stderr(stderr):
             self.assertEqual(setup.cli([]), runtime.POST_ACTIVATION_EXIT)
         self.assertIn("The new Stargate gateway is active, but a step after the fleet installer failed: lockdown.sh "
                       "apply failed", stderr.getvalue())
-        self.assertEqual([command[1] for command in commands], ["apply"], "no stop and no metadata restore")
+        # The summary's own reports, then the lockdown; no stop and no metadata restore.
+        self.assertEqual([command[1] for command in commands], ["memory-summary", "status", "apply"])
         self.assertEqual(ownership.call_args.args[2], {"slug": "as-applied"})
         with patch.object(setup, "main", side_effect=setup.SetupError("refused")), \
                 contextlib.redirect_stderr(io.StringIO()):

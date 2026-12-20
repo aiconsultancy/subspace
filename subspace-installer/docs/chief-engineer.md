@@ -1,0 +1,471 @@
+# Chief Engineer guide
+
+This guide takes a fleet operator through turning on the Chief Engineer,
+checking that it works, and turning it off again. The installer README's
+[Chief Engineer](../README.md#chief-engineer) section is the reference for
+each setting. Run the commands here on the fleet VM.
+
+## What the Engineer is
+
+The Chief Engineer is a service that keeps one fleet VM working while
+nobody is watching it. It runs as its own Linux account, `ss-fleet-engineer`,
+starts at boot and depends on no other fleet service, so it keeps working
+when Stargate, IRC, the Subspace API or the model provider is down.
+
+Every few minutes it checks the fleet's units and endpoints: the gateway, a
+real officer request, the model proxy, the Subspace API and IRC. When
+something has stopped it acts in order, and moves to the next step only
+when the last one did not restore the service:
+
+1. It restarts the service, starts the timer or reloads systemd.
+2. It reapplies the installer with the installed inputs.
+3. It records a novel fault, reports it and queues it for a model repair.
+
+It reports repairs to its IRC channel. It can also take an inventory of
+where Subspace, Stargate and local IRC come from and what runs: see
+[Source inventory](#source-inventory).
+
+The model worker takes queued repairs and local requests through the fleet's
+model proxy. Check the job counts and reasons for waiting in `status`.
+
+**The Engineer is root-equivalent on its VM.** Its account has general,
+passwordless sudo through its own rule, `/etc/sudoers.d/ss-fleet-engineer`,
+so it can run any command as root. Turn it on only on a VM where that is
+acceptable. Turning it on gives no officer or crew member sudo. The
+[privacy audit](../../INSTALL.md#check-that-the-fleet-is-private) checks
+the rule.
+
+## Before you start
+
+You need:
+
+- a fleet installed with this installer, or a fresh VM you are about to
+  install ([installer README](../README.md));
+- `sudo` and `visudo` on the VM, and `/etc/sudoers` including
+  `/etc/sudoers.d`, as Ubuntu's and Debian's do. The installer installs the
+  `sudo` package if it is missing;
+- a protected, root-owned bootstrap at `/opt/subspace/bootstrap` that
+  matches the payload being installed, file for file. Guided setup provides
+  it; for a standalone install, supply a matching bootstrap copy before
+  enabling the Engineer;
+- no existing `ss-fleet-engineer` account or group that this fleet did not
+  create. The installer refuses an account that is not this fleet's, or
+  whose primary group is not its own dedicated `ss-fleet-engineer` group;
+- a dedicated IRC account for the Engineer, such as `example-engineer`. On
+  local Ergo the installer creates it. On a remote server, register it, let
+  it join the channel it reports to, and keep its password to hand;
+- an account signed in to the fleet's model proxy that can serve the
+  Engineer's model: a Claude account for a `claude-*` model, a Codex account
+  for a `gpt-*` one.
+
+Check sudo's include line:
+
+```sh
+sudo grep -E '^[[:space:]]*[@#]includedir[[:space:]]+/etc/sudoers[.]d([[:space:]]|$)' /etc/sudoers
+```
+
+It prints the include line. If it prints nothing, see
+[Troubleshooting](#troubleshooting).
+
+## Turn it on
+
+Add an `engineer` section to `fleet.json`. The smallest one names the IRC
+account:
+
+```json
+"engineer": {
+  "enabled": true,
+  "account": "example-engineer"
+}
+```
+
+Optional settings:
+
+- `channel`: where it reports, the fleet's Starbase channel by default;
+- `checkIntervalSeconds`: 60 to 86,400, default 300;
+- `model`: `claude-proxy/claude-opus-5-5#xhigh` by default, or another
+  `claude-proxy/` or `openai-proxy/` model with an optional `#effort`;
+- `deploymentRepository`: see
+  [A private deployment repository](#a-private-deployment-repository);
+- `requestUsers`: a list of existing Linux usernames, empty by default.
+  Only root and these users can submit local requests.
+- `requestAccounts`: see [On IRC](#on-irc).
+
+### IRC credentials
+
+On local Ergo, do **not** supply an IRC password file, even with the
+Engineer off. The installer generates and keeps one password per account;
+pruning, switching accounts or switching to remote IRC never removes it.
+To change the local password, choose a new `engineer.account`. The
+installer refuses a new account name that another account of the installed
+fleet holds, or that it has seeded on local IRC since it began recording
+them. It does not ask Ergo, so a name seeded before that record existed, or
+registered outside the installer, is not caught. Choose a name you know is
+unused. If the credential cache was lost and the new password cannot sign
+in to the old account, choose a new account.
+
+On remote IRC, save the registered account's password in
+`<secrets-dir>/fleet-engineer/irc-password`, mode `0600`. A normal upgrade
+can reuse the cached password for the same server and account. Supply it
+again when pruning, and supply a distinct password for a different server
+or account. The installer refuses a password used for a local Engineer
+account, and refuses reusing the last remote password for a different
+server or account, even after pruning.
+
+### At first setup
+
+Install as usual, with the section already in `fleet.json`:
+
+```sh
+sudo ./install.sh --config ~/fleet.json --secrets-dir ~/fleet.secrets --dry-run
+sudo ./install.sh --config ~/fleet.json --secrets-dir ~/fleet.secrets
+```
+
+The dry run lists what it would check. A dry run without root leaves the
+account and sudo checks it cannot read to the real run, and says so.
+
+### On a running fleet
+
+The Engineer joins a running fleet without a rebuild. Add the section, then
+run the installer's upgrade, or guided setup again if it manages the fleet:
+
+```sh
+sudo ./install.sh upgrade --config ~/fleet.json --secrets-dir ~/fleet.secrets --dry-run
+sudo ./install.sh upgrade --config ~/fleet.json --secrets-dir ~/fleet.secrets
+```
+
+With guided setup, edit its copy of `fleet.json` under its lock, then run it:
+
+```sh
+sudo subspace-setup edit
+sudo subspace-setup
+```
+
+Do not use `--no-systemd` with the Engineer: the installer refuses it while
+the Engineer is installed or enabled.
+
+### What the installer does
+
+- It checks the account, the sudo policy and its include line, and the
+  bootstrap, before changing anything.
+- It writes the Engineer's settings to `/etc/subspace-fleet/engineer.json`,
+  which only root and the Engineer's group can read.
+- It installs the `visudo`-checked rule (mode `0440`), checks the whole sudo
+  policy, and checks that the Engineer can run `sudo -n /bin/true` without a
+  password or a terminal. If that check fails, the rule stays and the
+  install stops, so you can fix the policy and run it again.
+- It starts the Engineer's service and daily timer right after checking
+  sudo, before it checks or activates the rest of the fleet.
+
+A real run that cannot verify the Engineer's account removes its sudo rule
+before it stops. A rule that was granted survives a later failure of the
+same install, so the Engineer can repair it.
+
+## Check that it works
+
+The service and the daily timer should be active:
+
+```sh
+systemctl status subspace-fleet-engineer.service
+systemctl list-timers subspace-fleet-engineer-daily.timer
+```
+
+The service shows `active (running)`, and the timer lists its next run.
+
+Its status:
+
+```sh
+sudo -u ss-fleet-engineer /opt/subspace-fleet/lib/engineer.py status
+```
+
+It prints one line of JSON:
+
+- `lastPass`: the latest check: when it ran (`at`), each check's result
+  (`checks`), the `faults` it found, and why it stopped early (`deferred`),
+  if it did;
+- `lastRun`: the latest repair, with its units and verification;
+- `reports`: report counts by state (`queued`, `sending`, `sent`,
+  `uncertain`, `rejected`);
+- `ircRejected`: why IRC last refused a report, if it did;
+- `localIntake`: the effective `grant`, listener state and access errors;
+- `modelJobs`: model job counts by state;
+- `skippedUnits`: the positions of configured units it cannot watch.
+
+Its log:
+
+```sh
+sudo journalctl -u subspace-fleet-engineer.service --since today
+```
+
+Its state lives in `/var/lib/subspace-fleet/engineer`. `engineer.sqlite3`
+holds its journal of repairs, reports and status. The installer generates
+`/etc/subspace-fleet/engineer.json`; change `fleet.json` and reinstall
+rather than editing generated settings or the journal.
+
+To see a repair end to end on a test VM, stop the gateway and wait for the
+next check:
+
+```sh
+sudo systemctl stop subspace-fleet-gateway.service
+```
+
+The next eligible check restarts it. An installer lock or a live model
+attempt can defer the restart. `lastRun` in
+`status` shows the restart and its verification, and the IRC channel gets
+the repair report.
+
+### Acceptance on a disposable VM
+
+Use a disposable fleet with synthetic data. Never inject faults into a working
+fleet. Follow the [acceptance instructions](../README.md#chief-engineer-acceptance)
+to mark the VM, run `break-gateway` after logout, record `boot-baseline`,
+reboot and run `after-reboot`. Then check `reinstall`, `queued-report` and
+`inventory`. Share only the redacted bundles under `/root/engineer-acceptance/`.
+Keep the private diagnostics on the VM.
+
+## Source inventory
+
+The inventory reports, for Subspace, Stargate and local IRC, the pin it
+should run, the checkout on disk, the deployed Subspace payload and what
+actually runs. Run it as the Engineer:
+
+```sh
+sudo -u ss-fleet-engineer /opt/subspace-fleet/lib/engineer_inventory.py --no-fetch
+```
+
+It prints JSON with a `status` for each component: `match`, `drift` or
+`unknown`, with the `evidence` behind it. Without `--no-fetch` it also
+fetches the open-source remotes, anonymously over HTTPS, to find the last
+upstream commit each pin contains (`incorporatedUpstream`). Each fetch has
+a 120-second deadline. With `--no-fetch` that stays unknown.
+
+A checkout's HEAD alone does not prove what runs. For a live gateway, the
+inventory uses the launch record the installer writes when the gateway
+starts, in `/run/subspace-fleet/launch/<unit>.json`: the record must belong
+to the running invocation, and say that the checkout was clean at launch.
+That does not prove what a module loaded later read. For local IRC, the
+running containers' image revision labels are the evidence. When evidence
+is missing, find out why rather than treating a checkout revision as what
+is deployed.
+
+If two components in `engineer.json` name the same container, the
+inventory refuses both, never inspects that container, and still reports
+the other components.
+
+Use the deployed payload record for Subspace. If the record is missing,
+check which installer published the files before drawing conclusions about
+their revision.
+
+### Standard open-source install
+
+Nothing to do. The inventory compares what runs with the installer's pins
+and the public repositories.
+
+### A private deployment repository
+
+If your fleet's pins live in a
+[deployment repository](../../docs/deployment-repository.md) of your own,
+name its HTTPS URL:
+
+```json
+"engineer": {
+  "enabled": true,
+  "account": "example-engineer",
+  "deploymentRepository": "https://git.example.com/example-org/fleet-deployment.git"
+}
+```
+
+The inventory reads `pins.json` from the committed HEAD of
+`/var/lib/subspace-fleet/engineer/deployment`, never from edits in the
+working tree. Until that checkout exists, the inventory reports the pins as
+unknown.
+
+Check the recorded repository and commit before investigating drift.
+
+### A fork with private commits
+
+When you run your own fork of Stargate, point guided setup at it, with the
+commit to pin:
+
+```sh
+sudo subspace-setup --stargate-repo https://git.example.com/example-org/stargate.git \
+    --stargate-ref 0123456789abcdef0123456789abcdef01234567
+```
+
+A repository other than public Stargate needs a full commit SHA in
+`--stargate-ref`.
+
+Verify the repository URL and pinned revision before running setup.
+
+A pin in the deployment repository can also name a fork on
+GitHub: give its `owner/repository` as `repository` beside the `commit`.
+A pin with a `url` is refused. The inventory looks for a private commit
+only at the remote its pin names, and never falls back to the public
+repository: a failed fetch leaves upstream ancestry unknown, with the
+reason in the evidence.
+
+### A mixed fleet
+
+Each component is resolved on its own, so a private Subspace with a public
+Stargate needs nothing more than the settings above for the private one.
+
+### Credentials for private HTTPS remotes
+
+Never put credentials in the repository URL. An anonymous fetch cannot
+verify a private remote. Treat an inaccessible revision as unknown.
+
+## When things are down
+
+The Engineer's own checks and repairs need only the VM itself.
+
+- **IRC down.** Repairs go on. Reports wait in its journal and are sent, in
+  order, once IRC is back. A send cut off before IRC confirmed it is held as
+  `uncertain` rather than sent twice. A report IRC keeps refusing is retried
+  at most hourly for a day, then held as `rejected`. `reports` in `status`
+  counts each state.
+- **Stargate or the Subspace API down.** The Engineer restarts the gateway,
+  or reapplies the installer, and counts it restored only once its checks
+  pass, including the officer request when one applies.
+- **An installer or maintenance running.** The Engineer changes nothing
+  while an installer lock is held. If a lock stays held for 30 minutes, it
+  reports that once.
+  If the lock check itself fails, the Engineer leaves the fleet alone
+  and records the failed check. Repeated failures are reported.
+- **Its own reapply running or unconfirmed.** The Engineer waits for its
+  reapply to finish and judges it by the receipt the reapply writes as the
+  installer starts, not by the launch or exit alone. It settles the outcome
+  only while it holds both installer locks, and otherwise waits for the next
+  check. A reapply that systemd shows ending before the installer started is
+  recorded as unconfirmed rather than failed; three in a row are reported.
+- **A reboot during a repair.** A repair started before a reboot cannot be
+  verified on the new boot, so it is recorded as interrupted. Checks and
+  their deadlines are timed on the boot clock, so a change to the wall clock
+  does not cut one short.
+- **A repair that does not hold.** A unit that crashes again moments after a
+  restart is not counted as restored: the Engineer needs two settled samples
+  before it marks a recovery. A unit confirmed removed from the installed
+  units is recorded as removed, not recovered or failed; missing
+  observations alone do not prove removal.
+- **A timer's scheduled run fails.** The Engineer reports the failure once
+  per episode. An observed success or confirmed removal ends the episode;
+  another failure after a success starts a new one.
+- **Repeated failures.** Each failed step backs off, from one minute up to
+  an hour, so a broken unit is not restarted in a loop.
+- **A fault that comes back.** Once a model job for a target is closed, the
+  target is not queued for the model again until its backoff has run out
+  and a check has found it healthy.
+- **The model proxy or provider down.** Local repairs carry on without the
+  model. Each model attempt runs in its own transient unit, for at most 8
+  steps and 5 minutes.
+
+While a model attempt may still be active, local repairs wait. The Engineer
+checks the existing attempt after a restart. Failures before inference
+back off for 5, 15 and 60 minutes, then the job is held. Inspect the reason
+in `status` before taking action.
+
+## Ask it to do something
+
+### On the VM
+
+Run the client as root or as a Linux account listed in `engineer.requestUsers`.
+The socket works while IRC, Stargate and the API are down.
+
+```sh
+sudo /opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'
+sudo /opt/subspace-fleet/lib/engineer_requests.py request-status 1
+```
+
+Replace `1` with the returned job number. Use the same account to check
+the result. Even root sees only its own jobs. If submission is uncertain,
+repeat the same text with the printed `--request-id`. Keep secrets out of
+requests. Grant access only to people trusted to direct a repair with sudo.
+
+### On IRC
+
+IRC reports do not provide an interactive command interface. Use the local
+client for requests.
+
+The reserved allow-list has no effect yet. It is empty by default:
+
+```json
+"engineer": {
+  "enabled": true,
+  "account": "example-engineer",
+  "requestAccounts": ["example-operator"]
+}
+```
+
+It cannot name an officer, the medical ship, the Engineer or the local IRC
+operator. On a fleet using standalone IRC permissions, each account must
+also be in `irc.allowedAccounts`. Account names are compared without case.
+
+## Turn it off or uninstall
+
+Set `"enabled": false`, or remove the `engineer` section, and run the
+installer again:
+
+```sh
+sudo ./install.sh upgrade --config ~/fleet.json --secrets-dir ~/fleet.secrets
+```
+
+As soon as the inputs are accepted, before it installs packages or fetches
+checkouts, the installer removes the sudo rule. It then stops, disables and
+removes the Engineer's units. Its Linux account and its state in
+`/var/lib/subspace-fleet/engineer` stay, so turning it back on later keeps
+its history.
+
+`sudo ./install.sh uninstall` takes the whole fleet off the VM, not just the
+Engineer. It removes the sudo rule first, then the Engineer's settings.
+Confirm the rule is gone:
+
+```sh
+sudo sh -ec 'cd /etc/sudoers.d && test ! -e ss-fleet-engineer && test ! -L ss-fleet-engineer && echo removed'
+```
+
+Check for `removed` and a successful exit. Disabling the service closes
+the request socket. To withdraw one person's access while keeping the
+Engineer, remove that account from `engineer.requestUsers` and apply again.
+Verify the effective grant in `status`.
+
+## Troubleshooting
+
+**"The Chief Engineer needs sudo: /usr/bin/sudo is not executable."**
+Install the `sudo` package, or check that `/usr/bin/sudo` and
+`/usr/sbin/visudo` exist and are executable.
+
+**"The Chief Engineer needs /etc/sudoers to include /etc/sudoers.d."** Add
+`@includedir /etc/sudoers.d` to `/etc/sudoers` with `sudo visudo`.
+
+**"The Chief Engineer needs the directory /etc/sudoers.d."** Create it with
+`sudo install -d -m 0750 /etc/sudoers.d`.
+
+**"visudo refused the Chief Engineer's sudoers rule."** Run
+`sudo visudo -c` to find the file that breaks the sudo policy.
+
+**"ss-fleet-engineer cannot run sudo -n /bin/true without a password or a
+terminal".** The rule stays. Run `sudo visudo -c`, look for a later rule
+that asks for a password or a terminal, then run the installer again.
+
+**"Linux user ss-fleet-engineer is outside this fleet" or "Linux group
+ss-fleet-engineer must be the primary group of its registered user".** The
+account or group is not the one this fleet created. Check that the account
+has not been replaced, resolve the collision, and never grant a replacement
+sudo by hand.
+
+**"Supply fleet-engineer/irc-password for this IRC endpoint and account."**
+On remote IRC, supply the distinct password for that registered account.
+On local IRC, remove the supplied file instead.
+
+**The privacy audit fails on the Engineer's rule.** Run
+`sudo subspace-setup audit`. Check for a rule left behind while the Engineer
+is off, a rule whose contents, mode or owner differ from the installer's,
+or a missing sudoers include. Fix the policy and run the installer again to
+reconcile the rule.
+
+**No reports on IRC.** Check that the Engineer's account can sign in and
+join its channel, and look at `reports` and `ircRejected` in `status`.
+Reports queue until IRC accepts them.
+
+**Drift reported after an upgrade.** The inventory compares what runs with
+what is pinned. Run the inventory command and read each component's
+`evidence`, and check the committed pins in the deployment repository.

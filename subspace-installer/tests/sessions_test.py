@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from threading import Thread
 import unittest
 from types import SimpleNamespace
@@ -1017,6 +1018,10 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
                  "engineer": engineer_cache(cfg)}
+        credential = self.etc / "engineer/git-credentials"
+        credential.parent.mkdir(mode=0o700)
+        credential.write_text("https://fixture:synthetic-token@git.example.com\n")
+        credential.chmod(0o600)
         self.events.clear()
         render_fixture(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
@@ -1026,6 +1031,22 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
+        # Only the survey loads the credential, with an empty fallback: a credential removed after render (to revoke a
+        # token) starts the survey with none instead of failing it with 243/CREDENTIALS, and repairs never load it.
+        for name in runtime.engineer_install.UNITS:
+            unit = (self.systemd / name).read_text()
+            self.assertNotIn("synthetic-token", unit)
+            loads = [line for line in unit.splitlines() if line.startswith(("LoadCredential=", "SetCredential="))]
+            self.assertEqual(loads, [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+                             if name == runtime.engineer_model.SURVEY else [], name)
+        # A credential the survey may not use (readable by others) is left out with a warning; the render goes on.
+        credential.chmod(0o644)
+        with contextlib.redirect_stderr(io.StringIO()) as warned:
+            runtime.render(cfg, extra)
+        self.assertIn("survey runs without its Git credential", warned.getvalue())
+        self.assertNotIn("Credential=", (self.systemd / runtime.engineer_model.SURVEY).read_text())
+        credential.chmod(0o600)
+        self.assertNotIn("synthetic-token", (self.etc / "engineer.json").read_text())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
@@ -1850,6 +1871,69 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
         self.assertFalse(key_file.exists())
         self.assertFalse(collector.exists())
+
+    def test_a_legacy_partial_cutover_stays_staged_for_activation(self):
+        # main's earlier activate_proxy left no marker: it removed the collector's files, then stopped before it
+        # replaced proxy.json, which still holds the snapshot key. Moving to direct polling keeps the replacement
+        # staged through an activation that fails before activate-proxy (enable or daemon-reload) and its retry.
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY.copy()}
+        cfg = runtime.validate(config, private)
+        stage, proxy = self.etc / "staged-proxy", self.etc / "proxy.json"
+        legacy = '{"management": {"secret-key": "ss.' + "a" * 64 + '"}}\n'
+        runtime.write(proxy, legacy)
+        self.start(patch.object(runtime, "stop_units", return_value=True))
+        with patch.object(runtime, "collects_usage", return_value=False):
+            for _ in range(2):  # The first activation failed before activate-proxy; the retry renders again.
+                runtime.render(cfg, extra)
+                self.assertEqual(proxy.read_text(), legacy, "never written ahead of the activation checks")
+                self.assertTrue((stage / "proxy.json").exists())
+        runtime.main(["activate-proxy"])
+        self.assertFalse(stage.exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], MANAGEMENT_KEY["proxy-management-key"])
+
+    def test_the_cutover_publishes_the_collector_files_durably_before_the_proxy_config(self):
+        stage = self.etc / "staged-proxy"
+        stage.mkdir()
+        for name in ("proxy.json", *runtime.USAGE_COLLECTOR_FILES):
+            (stage / name).write_text("{}\n")
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime, "stop_units", return_value=True))
+        events, own_file, write = [], runtime.own_file, runtime.write
+        with patch.object(runtime, "own_file", side_effect=lambda path, *a, **k: (
+                    own_file(path, *a, **k), events.append((path.name, k.get("durable"))))), \
+                patch.object(runtime, "write", side_effect=lambda path, *a, **k: (
+                    events.append(path.name), write(path, *a, **k))):
+            runtime.main(["activate-proxy"])
+        files = [event for event in events if isinstance(event, tuple)]
+        self.assertEqual(files, [(name, True) for name in runtime.USAGE_COLLECTOR_FILES])
+        self.assertLess(max(events.index(event) for event in files), events.index("proxy.json"))
+        self.assertFalse(stage.exists())
+        path = self.etc / "fixture"
+        # A durable file is synced before publishing, even if an earlier installer left matching contents unsynced.
+        for content, durable, expected in (("False\n", False, ["replace"]), ("True\n", True, ["fsync", "replace"]),
+                                           ("True\n", False, []), ("True\n", True, ["fsync", "replace"])):
+            operations = []
+            replace = runtime.os.replace
+
+            def record_replace(source, dest):
+                operations.append("replace")
+                replace(source, dest)
+
+            with patch.object(runtime.os, "fsync", side_effect=lambda _: operations.append("fsync")), \
+                    patch.object(runtime.os, "replace", side_effect=record_replace):
+                own_file(path, content, "root", durable=durable)
+            self.assertEqual(operations, expected)
+            self.assertEqual(path.read_text(), content)
+
+    def test_legacy_cutover_detection_never_blocks_on_the_live_proxy_path(self):
+        os.mkfifo(self.etc / "proxy.json")
+        found = []
+        probe = threading.Thread(target=lambda: found.append(runtime.legacy_cutover()), daemon=True)
+        probe.start()
+        probe.join(5)
+        self.assertEqual(found, [False], "a FIFO is no legacy cutover, and reading it must not hang")
 
     def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
         config, private = crew_fleet("ouzel")

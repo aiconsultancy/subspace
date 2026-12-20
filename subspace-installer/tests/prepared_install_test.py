@@ -590,7 +590,7 @@ class PreparedInstallTest(SourcePreflightCase):
                 (etc / "render-files/kept").write_text("staged\n")
                 (inputs / "render-files/kept").write_text("staged\n")
                 program = (f"etc={etc} inputs={inputs} app={self.root} scratch={self.root} prune_secrets=false "
-                           f"no_systemd={no_systemd} activated=false\n{families}\n{function}"
+                           f"no_systemd={no_systemd} activated=false collector_retirement_failed=false\n{families}\n{function}"
                            "start_services() { :; }\npython3() { :; }\n" + activation)
                 subprocess.run(["bash", "-euc", program], check=True, capture_output=True)
                 self.assertEqual(sorted(path.name for path in (etc / "render-files").iterdir()), kept)

@@ -207,8 +207,9 @@ else
     ruleset=
     fail 'Lockdown firewall is not loaded. Run: sudo subspace-setup lockdown apply --operator <your-login>'
 fi
-if [[ -f /etc/subspace-lockdown/pending.nft ]]; then
-    warn "Lockdown change $(cat /etc/subspace-lockdown/pending.id 2>/dev/null) is pending. Confirm it from a new SSH session: sudo subspace-setup lockdown confirm"
+if pending_id=$("$here/lockdown.sh" pending-id) && [[ -n $pending_id ]]; then
+    warn "Lockdown change $pending_id is pending." \
+        'Confirm it from a new SSH session: sudo subspace-setup lockdown confirm'
 fi
 if [[ ! -f /etc/subspace-lockdown/rules.nft ]] || ! systemctl is-enabled --quiet subspace-lockdown.service 2>/dev/null; then
     warn 'Lockdown is not confirmed, so the firewall is not loaded at boot.'

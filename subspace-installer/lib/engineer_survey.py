@@ -1,0 +1,134 @@
+"""Survey source revisions without holding the Chief Engineer's repair lock."""
+
+from contextlib import closing, suppress
+import fcntl
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import time
+
+from engineer_config import read_inventory_config
+from engineer_git import run
+import engineer_inventory as inventory
+from engineer_journal import Journal
+from engineer_model import Action, Fault, observed_settlement
+from engineer_source_cache import FetchError, credential_config
+from fleet_validate import channel
+from irc_client import LINE_LIMIT
+
+STORE = "inventory.json"
+SIGNATURE = "inventorySignature"
+
+
+def store(directory, result):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=directory, prefix=".inventory.", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(result, stream, indent=1)
+        temporary.replace(directory / STORE)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def latest(directory):
+    """The latest stored summary, or None without a readable survey."""
+    try:
+        result = json.loads((directory / STORE).read_text())
+        return {"at": result["at"], "deploymentRepository": result.get("deploymentRepositoryFetch"),
+                "components": {name: report["status"] for name, report in result["components"].items()}}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def findings(result):
+    """{key: (target, observed, cause)}, one per component and kind of finding, so drift already reported never hides
+    a new unknown (the inventory's status still puts drift first)."""
+    found = {}
+    if result.get("deploymentRepositoryFetch"):
+        found["deployment repository"] = ("deployment repository", "not fetched", result["deploymentRepositoryFetch"])
+    for name, report in result["components"].items():
+        for kind in ("drift", "unknown"):
+            if report["findings"][kind]:
+                found[f"{name} source {kind}"] = (f"{name} source", kind, "; ".join(report["findings"][kind]))
+    return found
+
+
+def report_changes(journal, room, found, *, partial=False):
+    """Commit each changed finding and its report together, without charging a repair attempt. A partial set (a
+    failed survey's) adds to the findings already reported instead of replacing them, so the next complete survey
+    does not announce them again."""
+    suffix = "; next: inspect the stored inventory."
+    limit = LINE_LIMIT - len(f"PRIVMSG {room} :\r\n{suffix}".encode())
+    with journal.transaction():
+        previous = journal.status(SIGNATURE) or {}
+        for key, (target, observed, cause) in found.items():
+            if previous.get(key) == [observed, cause]:
+                continue
+            fault = Fault(target, observed, cause, Action.OBSERVE)
+            run = journal.insert_run(fault, [])
+            line = f"Engineer #{run.id}: {target} {observed}; {cause}"
+            clean = "".join(char if char.isprintable() else " " for char in line)
+            message = clean.encode()[:limit].decode(errors="ignore") + suffix
+            journal.write_settlement(run.id, observed_settlement(run, observed, {}, message))
+        journal.put_status(SIGNATURE, {**(previous if partial else {}),
+                                       **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
+
+
+def collect(config, host, now):
+    failure = None
+    if repo := config.get("deploymentRepositoryUrl"):
+        config = {**config, "deploymentRepository": str(Path(config["stateDir"]) / "deployment.git")}
+        try:
+            if host.cache is None:
+                raise FetchError("the deployment repository cache is unavailable")
+            host.cache.refresh_deployment(repo)
+        except FetchError as error:
+            failure = inventory.redact(str(error))
+    result = inventory.inventory(config, host, deployment_failure=failure)
+    return {**result, "at": now(), "deploymentRepositoryFetch": failure}
+
+
+BUSY = "busy"  # Another survey holds the lock: nothing to do.
+
+
+def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=("https",)):
+    """Refresh the inventory once, with its own lock and journal connection, which it creates if the first repair
+    pass has not yet (Journal's idempotent initialiser). The result, BUSY, or None if it failed. Failures never stop
+    repairs."""
+    try:
+        config = read_inventory_config(config_path)
+        directory = Path(config["stateDir"])
+        room = channel(config["irc"]["channel"], "engineer IRC channel")
+        with (directory / "survey.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return BUSY
+            with closing(sqlite3.connect(directory / "engineer.sqlite3")) as db:
+                journal = Journal(db, clock)
+                try:
+                    host = inventory.host_for(config, runner, schemes=schemes,
+                                              credentials=credential_config() if credentials is None else credentials)
+                    result = collect(config, host, journal.now)
+                    store(directory, result)
+                    # Without the deployment pins, what was reported before stays reported, not announced again.
+                    report_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]))
+                    return result
+                except Exception as error:
+                    with suppress(Exception):
+                        report_changes(journal, room, {"inventory": ("inventory", "failed", type(error).__name__)},
+                                       partial=True)
+                    raise
+    except Exception as error:  # noqa: BLE001 - this is a best-effort survey, not a repair.
+        print(f"Engineer survey failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        return None
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    sys.exit(1 if survey(Path(sys.argv[1])) is None else 0)

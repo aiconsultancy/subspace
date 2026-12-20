@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -108,6 +109,14 @@ class OfflineStargateTest(unittest.TestCase):
             return super().run(result)
 
 
+def privacy_audit(host, _warning, _say):
+    """The privacy audit as the run a test patches sees it (audit.sh); PrivacyAuditTests checks the real one."""
+    fleet_setup = sys.modules["fleet_setup"]
+    code = fleet_setup.run(fleet_setup.HERE / "audit.sh", check=False)
+    host.add("audit.txt", "PASS fixture audit\n")
+    host.add("audit.exit", f"{code if isinstance(code, int) else 0}\n")
+
+
 STUBS = {
     # Setup's outbound check; OutboundTests checks the real one.
     "check_outbound": lambda answers: None,
@@ -115,6 +124,7 @@ STUBS = {
     "agent_reader": lambda answers, members, config: (None, "the tests reach no Subspace API"),
     # Stargate's newest release: a run without --stargate-ref installs this one.
     "latest_stargate": lambda: ("v0.0.0", "d" * 40),
+    "privacy_audit": privacy_audit,
 }
 
 
@@ -232,9 +242,13 @@ def patch_installer(fleet_setup, observer=None, *, side_effect=None):
 
 @contextmanager
 def host_commands(fleet_setup, *, side_effect=None, return_value=""):
-    """Stub the other host commands without intercepting the install.sh boundary."""
+    """Stub the other host commands without intercepting the install.sh boundary. Without a side_effect, the
+    lockdown reports an applied change (applied-id) as host_upload.HostResults.apply_lockdown needs one."""
     original = fleet_setup.run
-    host = Mock(side_effect=side_effect, return_value=return_value)
+    if side_effect is None:
+        def side_effect(*command, **_options):
+            return "0123456789abcdef" if command[1:2] == ("applied-id",) else return_value
+    host = Mock(side_effect=side_effect)
 
     def run(*command, **kwargs):
         if is_installer(fleet_setup, command):
@@ -263,7 +277,10 @@ def install(fleet_setup, *names):
                                      (fleet_setup, "run_to_completion",
                                       lambda *command, **kwargs: fleet_setup.run(*command, check=False, **kwargs)),
                                      (runtime, "stargate_features", fixture_features),
-                                     *((fleet_setup, name, STUBS[name]) for name in names),
+                                     *((target, name, STUBS[name]) for name in names
+                                       for target in ((fleet_setup.host_upload.HostResults,
+                                                       fleet_setup.host_upload.SetupResults)
+                                                      if name == "privacy_audit" else (fleet_setup,))),
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),
                                      (fleet_setup, "INSTALLER_LOCK", Path(folder.name) / "installer.lock"),
                                      (runtime, "INSTALL_LOCK", Path(folder.name) / "installer.lock"),

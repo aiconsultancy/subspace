@@ -106,8 +106,6 @@ umask 077
 
 root=$(cd "$(dirname "$0")" && pwd)
 home=${SUBSPACE_HOME:-$HOME/.subspace}
-payload_dir=/opt/subspace/bootstrap
-setup_cmd=/opt/subspace/bootstrap/subspace-installer/vm/setup.sh
 
 command=install
 mode=
@@ -137,8 +135,15 @@ agentsview_clear_key=0
 assume_yes=false
 background=false
 local_demo=false
+hosted=false  # The fleet's Subspace API is on another host (--api-url), not a saved shared target (do_install).
+# The resolved IRC binding, with its source and disposition. Only a used route has its readiness checked.
+irc_route=()
+readonly irc_name=0 irc_host=1 irc_port=2 irc_source=3 irc_use=4 irc_seeds=5 irc_self_signed=6 irc_legacy=7
 passthrough=()
-transient=()
+upload=  # This run's private upload directory on the VM (open_upload), removed when the run ends.
+keep_upload=false  # Retain the upload until the outcome table authorises deletion.
+payload_scratch=  # The payload as packed here for this run (run_setup_upload), removed once spooled or when the run ends.
+setup_results=  # This run's private copy of setup's results here (receive_setup_results).
 
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
@@ -273,22 +278,383 @@ ssh_opts() {
     fi
 }
 
-run_only_file() {
-    # The local file for one of the run-only options, by the option's name without --...-file.
-    case $1 in
-        irc-operator-password) printf '%s' "$irc_operator_password_file" ;;
-        irc-operator-account-password) printf '%s' "$irc_operator_account_password_file" ;;
-        api-enrolment-token) printf '%s' "$api_enrolment_token_file" ;;
+file_mode() {
+    # file_mode FILE: its permission bits, in octal.
+    if [ "$os" = Darwin ]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi
+}
+
+upload_input() {
+    # upload_input OPTION FILE: spool FILE, readable and private to you (a CA certificate need not be), over SSH's
+    # standard input to this run's upload as $upload/OPTION, and pass setup --OPTION with that copy. Setup imports
+    # only the options in UPLOAD_OPTIONS (subspace-installer/vm/host_upload.py).
+    local option=$1 file=$2
+    [ -f "$file" ] && [ -r "$file" ] || die "Cannot read --$option $file."
+    case $option in
+        irc-ca|database-ca-file) ;;
+        *) case $(file_mode "$file") in
+               [0-7]00) ;;
+               *) die "--$option $file must be private to you: chmod 600 it." ;;
+           esac ;;
+    esac
+    vm sudo -n sh -c "'umask 077; cat > $upload/$option'" < "$file" || die "Could not copy --$option to the VM."
+    passthrough+=("--$option" "$upload/$option")
+}
+
+valid_upload() { local LC_ALL=C; [[ $1 =~ ^/root/subspace-setup-run\.[A-Za-z0-9]{8}$ ]]; }
+
+remove_upload() {
+    # Remove this run's upload from the VM, once, as soon as setup's results are read and on any exit.
+    valid_upload "$upload" || return 0
+    if "$keep_upload"; then retain_upload; return 0; fi
+    local path=$upload
+    upload=
+    vm sudo -n rm -rf -- "$path" 2>/dev/null ||
+        note "Remove $path on the VM by hand: it holds this run's copies, such as the IRC operator's password."
+}
+
+retain_upload() {
+    [ -n "$upload" ] || return 0
+    note "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable and setup has stopped."
+    upload=
+}
+
+cleanup_setup_run() {
+    remove_upload
+    if [ -n "$payload_scratch" ]; then rm -rf -- "$payload_scratch"; fi
+    if [ -n "$setup_results" ]; then rm -rf -- "$setup_results"; fi
+}
+
+lock_target() {
+    # lock_target FD [-n]: both flock variants lock the open description held by this shell.
+    local fd=$1
+    shift
+    if command -v flock >/dev/null 2>&1; then
+        flock "$@" "$fd"
+    else
+        perl -MFcntl=:flock -e 'open(my $f, ">&=", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | ($ARGV[1] ? LOCK_NB : 0)) ? 0 : 1)' \
+            "$fd" "${1:+1}"
+    fi
+}
+
+take_target_locks() {
+    # take_target_locks NAME...: the run's targets (primary, shared IRC, shared API, at most three), each locked in
+    # name order on descriptors 8, 7 and 6 until this installer exits. Each lock lives in ~/.subspace/locks, outside
+    # the target's own folder, which destroy deletes, and taking one creates no target folder.
+    local name lock ordered fd=8
+    for name; do case $name in *[!a-z0-9-]*|-*) die 'Invalid saved target name.' ;; esac; done
+    ordered=$(printf '%s\n' "$@" | LC_ALL=C sort -u) || die 'Could not order the setup target locks.'
+    { mkdir -p "$home/locks" && chmod 700 "$home" "$home/locks"; } || die "Could not create $home/locks."
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        lock=$home/locks/$name.lock
+        case $fd in
+            8) exec 8>>"$lock" ;;
+            7) exec 7>>"$lock" ;;
+            6) exec 6>>"$lock" ;;
+            *) die 'Too many targets for one setup run.' ;;
+        esac || die "Could not open $lock."
+        if ! lock_target "$fd" -n; then
+            say "Waiting for another installer run against target '$name' to finish."
+            lock_target "$fd" || die "Could not lock target '$name'."
+        fi
+        fd=$((fd - 1))
+    done <<< "$ordered"
+}
+
+# No process that may outlive this installer (an ssh control master, Lima's host agent) is given a target lock.
+ssh() { command ssh "$@" 6>&- 7>&- 8>&-; }
+limactl() { command limactl "$@" 6>&- 7>&- 8>&-; }
+
+saved_route() {
+    # saved_route FILE: a target saved as a name only (api-target), or nothing.
+    [ -f "$state/$1" ] || return 0
+    cat -- "$state/$1" || die "Could not read $state/$1."
+}
+
+lock_routed_targets() {
+    # lock_routed_targets [saved-api] [installing]: lock this target and its routes, the shared IRC server and Subspace
+    # API targets, in name order (take_target_locks). A route given on the command line is used as it is; one an
+    # earlier run saved (irc-target, and with saved-api api-target) is read only under the primary lock, and if it is
+    # not the set held, the whole set is taken again in order and read again, before either secondary target is read
+    # or anything live is done. installing resolves the IRC route for an install (resolve_irc_route). Sets irc_route
+    # and api_target.
+    local use_saved_api=false installing=false mode name host port extra endpoint api held_irc=$irc_target held_api=$api_target
+    for mode; do
+        case $mode in
+            saved-api) use_saved_api=true ;;
+            installing) installing=true ;;
+            *) die "Invalid route lock mode $mode." ;;
+        esac
+    done
+    while :; do
+        take_target_locks "$target" "$held_irc" "$held_api"
+        name=$irc_target host='' port='' api=$api_target
+        if [ -z "$name" ] && [ -f "$state/irc-target" ]; then
+            {
+                IFS= read -r name || die 'Could not read the saved IRC binding.'
+                if IFS= read -r host; then
+                    IFS= read -r port || die 'Invalid saved IRC binding.'
+                    if IFS= read -r extra || [ -n "$extra" ]; then die 'Invalid saved IRC binding.'; fi
+                    endpoint=$(irc_endpoint "$host" "$port") || die 'Invalid saved IRC endpoint.'
+                    host=${endpoint% *} port=${endpoint#* }
+                elif [ -n "$host" ]; then
+                    die 'Invalid saved IRC binding.'  # Not a complete third line, nor a legacy name only.
+                fi
+            } < "$state/irc-target" || die 'Could not read the saved IRC binding.'
+            [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die 'Invalid saved IRC target.'
+        fi
+        if [ -z "$api" ] && "$use_saved_api"; then api=$(saved_route api-target) || exit 1; fi
+        if [ "$name" = "$held_irc" ] && [ "$api" = "$held_api" ]; then
+            api_target=$api
+            resolve_irc_route "$installing" "$name" "$host" "$port"
+            return
+        fi
+        exec 6>&- 7>&- 8>&-
+        held_irc=$name held_api=$api
+    done
+}
+
+irc_endpoint() {
+    # irc_endpoint HOST PORT: "HOST PORT" as setup accepts them (fleet_setup.py): the DNS name in lower case, the port
+    # as an integer (06697 is 6697). Fails for a spelling setup would refuse.
+    local host port=$2
+    host=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $host == *.* && $port =~ ^[0-9]+$ ]] || return 1
+    port=${port#"${port%%[!0]*}"}
+    [[ -n $port && ${#port} -le 5 ]] && (( port <= 65535 )) || return 1
+    printf '%s %s\n' "$host" "$port"
+}
+
+summary_irc_endpoint() {
+    grep -qsFx 'SUBSPACE_IRC_MODE=remote' "$1" || return 1
+    irc_endpoint "$(sed -n 's/^SUBSPACE_IRC_HOST=//p' "$1")" "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' "$1")"
+}
+
+irc_endpoint_in() {
+    local endpoint
+    endpoint=$(summary_irc_endpoint "$1") && [ "$endpoint" = "$2 $3" ]
+}
+
+uses_saved_irc() {
+    local saved_host=$1 saved_port=$2 option mode='' host='' port='' endpoint
+    if "$local_demo"; then return 1; fi
+    # Test explicit options against the binding, not a separately published fleet summary.
+    set -- ${passthrough[@]+"${passthrough[@]}"}
+    while [ $# -gt 0 ]; do
+        option=$1; shift
+        case $option in
+            --irc) mode=${1:-}; [ $# = 0 ] || shift ;;
+            --irc=*) mode=${option#*=} ;;
+            --irc-host) host=${1:-}; [ $# = 0 ] || shift ;;
+            --irc-host=*) host=${option#*=} ;;
+            --irc-port) port=${1:-}; [ $# = 0 ] || shift ;;
+            --irc-port=*) port=${option#*=} ;;
+        esac
+    done
+    [ "$mode" != local ] || return 1
+    # Compare as setup reads them; a spelling setup would refuse is refused here first.
+    endpoint=$(irc_endpoint "${host:-$saved_host}" "${port:-$saved_port}") || die 'Invalid --irc-host or --irc-port.'
+    [ "$endpoint" = "$saved_host $saved_port" ]
+}
+
+irc_server_ready() {
+    # irc_server_ready NAME: under NAME's lock, stop unless the shared IRC server NAME has a published summary. Its
+    # publishing marker means its last setup did not finish (do_irc_server), never that the server moved.
+    local dir=$home/targets/$1
+    [ ! -e "$dir/publishing" ] ||
+        die "The shared IRC server '$1' did not finish its last setup. Run ./install.sh irc-server --target $1 again."
+    [ -f "$dir/summary.env" ] || die "No shared IRC server '$1'. Run ./install.sh irc-server first."
+}
+
+resolve_irc_route() {
+    local installing=$1 name=$2 host=$3 port=$4 source=saved legacy=false server summary endpoint server_host server_port
+    if [ -n "$irc_target" ]; then source=given; fi
+    irc_route=("$name" "$host" "$port" "$source" superseded '' '' false)
+    [ -n "$name" ] || return 0
+    server=$home/targets/$name
+    if [ "$source" = saved ]; then
+        [ -d "$server" ] || return 0
+        if [ -z "$host" ]; then
+            if "$local_demo"; then return 0; fi
+            # Main saved only the target's name. Recover its old endpoint from this fleet, not the named server.
+            endpoint=$(summary_irc_endpoint "$state/summary.env") || return 0
+            host=${endpoint% *} port=${endpoint#* } legacy=true
+        fi
+        if "$installing"; then uses_saved_irc "$host" "$port" || return 0
+        elif ! irc_endpoint_in "$state/summary.env" "$host" "$port"; then return 0
+        fi
+    fi
+    irc_server_ready "$name"
+    summary=$(cat -- "$server/summary.env") || die 'Could not read the shared IRC summary.'
+    endpoint=$(irc_endpoint "$(sed -n 's/^SUBSPACE_IRC_HOST=//p' <<< "$summary")" \
+                            "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' <<< "$summary")") ||
+        die 'The shared IRC summary has no valid endpoint.'
+    server_host=${endpoint% *} server_port=${endpoint#* }
+    if [ "$source" = saved ] && [ "$host $port" != "$endpoint" ]; then
+        if "$legacy"; then
+            if "$installing"; then die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.'; fi
+            note 'The legacy IRC server has moved; the desktop will not use the saved binding.'
+        fi
+        return 0
+    fi
+    if [ "$source" = given ] && ! "$installing" &&
+        ! irc_endpoint_in "$state/summary.env" "$server_host" "$server_port"; then return 0; fi
+    irc_route=("$name" "$server_host" "$server_port" "$source" used
+               "$(sed -n 's/^SUBSPACE_IRC_CERTIFICATE_SEEDS=//p' <<< "$summary")"
+               "$(sed -n 's/^SUBSPACE_IRC_SELF_SIGNED=//p' <<< "$summary")" "$legacy")
+}
+
+check_irc_route() {
+    # Right after publish_summary, before the shared server, the bundle or the API registration: the endpoint setup
+    # published must be the route's. A given server's mismatch stops; a saved binding it no longer uses is superseded.
+    if [ "${irc_route[irc_use]}" = used ] &&
+        ! irc_endpoint_in "$state/summary.env" "${irc_route[irc_host]}" "${irc_route[irc_port]}"; then
+        [ "${irc_route[irc_source]}" = saved ] || die 'The setup used a different IRC endpoint from the given server.'
+        irc_route[irc_use]=superseded
+    fi
+}
+
+commit_irc_route() {
+    # commit_irc_route install|desktop: save or forget the resolved IRC binding (check_irc_route).
+    if [ "${irc_route[irc_use]}" = used ]; then
+        if [ "$1" = install ] || "${irc_route[irc_legacy]}"; then
+            save_irc_binding "${irc_route[@]:0:3}"
+        fi
+    elif [ "$1" = install ] || [ "${irc_route[irc_source]}" = saved ]; then
+        rm -f -- "$state/irc-target" || die 'Could not forget the saved IRC binding.'
+    fi
+}
+
+save_irc_binding() {
+    write_private "$state/irc-target" 0600 printf '%s\n' "$@" || die 'Could not save the IRC binding.'
+}
+
+freeze_legacy_irc_binding() {
+    # A name-only file inherits the old summary's endpoint. Pin that meaning before replacing the summary, even
+    # for a superseded route: a later workstation failure must not make a retry interpret it as the new endpoint.
+    local name extra endpoint binding=$state/irc-target
+    [ -f "$binding" ] || return 0
+    {
+        IFS= read -r name || return 0
+        if IFS= read -r extra || [ -n "$extra" ]; then return 0; fi
+    } < "$binding" || die 'Could not read the saved IRC binding.'
+    [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || return 0
+    if endpoint=$(summary_irc_endpoint "$state/summary.env"); then
+        save_irc_binding "$name" "${endpoint% *}" "${endpoint#* }"
+    else
+        # It was already unused. Do not let the new summary give it an endpoint it never had.
+        rm -f -- "$binding" || die 'Could not forget the saved IRC binding.'
+    fi
+}
+
+open_upload() {
+    # This run's upload on the VM, removed once setup's results are read, or however the run ends (cleanup_setup_run).
+    local candidate
+    trap cleanup_setup_run EXIT
+    candidate=$(vm sudo -n mktemp -d /root/subspace-setup-run.XXXXXXXX && printf '.') ||
+        die "Could not create this run's upload on the VM."
+    candidate=${candidate%$'\n.'}
+    valid_upload "$candidate" || die 'Invalid upload directory from the VM.'
+    upload=$candidate
+}
+
+dry_run_setup() {
+    # dry_run_setup FAILURE SETUP_ARGS...: run subspace-setup --dry-run, which changes nothing on the VM and returns no
+    # results, then remove its upload.
+    local failure=$1 status=0 setup_action setup_message setup_id setup_keep
+    shift
+    run_setup_upload dry-run '' "$@" || status=$?
+    setup_outcome dry-run "$failure" "$status"
+    complete_upload_outcome
+}
+
+# Decide the result and retention once. Do not clear the launch guard while reading the receipt or confirming.
+setup_outcome() {
+    local mode=$1 failure=$2 status=$3 receipt=${4:-} code=${5:-0} stopped=false uncertain=false LC_ALL=C
+    setup_action=fail setup_message=$failure setup_id='' setup_keep=true
+    if [ "$status" -ge 128 ]; then uncertain=true; fi
+    if [ "$mode" = dry-run ]; then
+        setup_keep=$uncertain
+        if "$uncertain"; then setup_message="$failure The setup outcome is unknown."; fi
+        if [ "$status" = 0 ]; then setup_action='done'; fi
+        return
+    fi
+    if [ "$code" != 0 ]; then
+        setup_message="$failure The lockdown receipt could not be read; the outcome is unknown."
+        return
+    fi
+    case $receipt in watchdog-stopped$'\n'*) stopped=true; receipt=${receipt#watchdog-stopped$'\n'} ;; esac
+    case $receipt in
+        none|stopped)
+            if [ "$receipt" = stopped ] || "$stopped" || ! "$uncertain"; then setup_keep=false
+            else setup_message="$failure The setup outcome is unknown; setup may still be starting."; fi
+            if [ "$status" = 0 ]; then setup_message='Setup finished without recording its lockdown.'; fi
+            return ;;
+        running|applying)
+            if "$stopped"; then
+                setup_keep=false
+                setup_message="$failure The setup watchdog stopped the run."
+            else
+                setup_message="$failure Setup recorded no outcome ($receipt); the outcome is unknown."
+            fi
+            return ;;
+        off) setup_id=off ;;
+        *)
+            if [[ ! $receipt =~ ^([0-9a-f]{16})( ([1-9][0-9]{0,11}))?$ ]]; then
+                setup_message='Invalid lockdown confirmation receipt from the VM.'
+                return
+            fi
+            setup_id=${BASH_REMATCH[1]} ;;
+    esac
+    code=0
+    confirm_lockdown "$setup_id" || code=$?
+    if "$stopped" || ! "$uncertain"; then setup_keep=false; fi
+    case $code in
+        0) ;;
+        42) setup_message='The lockdown change rolled back or was replaced on the VM.'; return ;;
+        *) setup_keep=true; setup_message='The lockdown confirmation outcome is unknown.'; return ;;
+    esac
+    if "$stopped"; then setup_message="$failure The setup watchdog stopped the run."
+    elif "$uncertain"; then setup_message="$failure The setup outcome is unknown; it may still be finishing."
+    elif [ "$status" = 0 ]; then setup_action=results; fi
+}
+
+complete_upload_outcome() {
+    keep_upload=$setup_keep
+    case $setup_action in
+        fail) die "$setup_message" ;;
+        done) remove_upload ;;
+        results) receive_setup_results ;;
     esac
 }
 
-remove_transient() {
-    # The EXIT trap's cleanup: remove this run's own copies from the VM, once.
-    (( ${#transient[@]} )) || return 0
-    local -a dirs=("${transient[@]}")
-    transient=()
-    vm sudo -n rm -rf "${dirs[@]}" 2>/dev/null ||
-        note "Remove ${dirs[*]} on the VM by hand: they hold this run's copies, such as the IRC operator's password."
+finish_setup_run() {
+    local finish=$1 failure=$2 before=$3 status=0 code=0 receipt file setup_action setup_message setup_id setup_keep
+    shift 3
+    run_setup_upload install "$before" "$@" || status=$?
+    receipt=$(read_setup_receipt 2>/dev/null) || code=$?
+    setup_outcome install "$failure" "$status" "$receipt" "$code"
+    complete_upload_outcome
+    file=$(setup_result summary.env) || exit 1
+    read_summary "$file"
+    if [ "$setup_id" = off ]; then
+        [ "$SUBSPACE_LOCKDOWN" = 0 ] || die 'Setup summary disagrees with the lockdown receipt.'
+    else
+        [ "$SUBSPACE_LOCKDOWN" = 1 ] && [ "$SUBSPACE_LOCKDOWN_ID" = "$setup_id" ] ||
+            die 'Setup summary disagrees with the lockdown receipt.'
+    fi
+    require_private
+    if [ -f "$setup_results/artifact-errors.txt" ]; then
+        sed 's/^/    /' "$setup_results/artifact-errors.txt" >&2
+        die "Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again."
+    fi
+    "$finish"
+}
+
+setup_result() {
+    # setup_result NAME: the path of this run's result NAME, which setup must have returned.
+    [ -f "$setup_results/$1" ] || die "The setup result is missing $1."
+    printf '%s\n' "$setup_results/$1"
 }
 
 do_ssh() {
@@ -316,10 +682,49 @@ vm_tty() {
     fi
 }
 
-vm_fresh() {
-    # A new SSH connection, never a shared control master: proves new logins still work.
+fresh_ssh_opts() {
     ssh_opts
-    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 "${ssh_args[@]}" "$@"
+    ssh_args=(-o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10
+              -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "${ssh_args[@]}")
+}
+
+vm_fresh() {
+    fresh_ssh_opts
+    # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
+    ssh "${ssh_args[@]}" "$@"
+}
+
+vm_fresh_bounded() (
+    # macOS has no coreutils timeout. Capture into a file so a lingering proxy cannot hold the caller's pipe open.
+    local scratch child timer code=0
+    scratch=$(mktemp -d) || return 124
+    fresh_ssh_opts
+    # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
+    (exec ssh "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-) > "$scratch/output" &
+    child=$!
+    (
+        local nap=''
+        trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM
+        sleep 35 & nap=$!  # Two 35 s calls fit the VM's 80 s budget (remote: receipt 5 s, confirm-id 15 s).
+        wait "$nap" || exit 0
+        : > "$scratch/expired"
+        kill -KILL "$child" 2>/dev/null || true
+    ) </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- &
+    timer=$!
+    wait "$child" 2>/dev/null || code=$?
+    kill "$timer" 2>/dev/null || true
+    wait "$timer" 2>/dev/null || true
+    if [ -f "$scratch/expired" ]; then code=124; else cat "$scratch/output"; fi
+    rm -rf -- "$scratch"
+    return "$code"
+)
+
+read_setup_receipt() {
+    # 5 s remotely, within the 35 s connection cap; the 80 s VM budget also covers confirm-id (15 s remotely). The
+    # watchdog writes its marker only once the receipt's writer has exited, so the receipt is read after the marker:
+    # an ID written just before the kill is confirmed, never discarded.
+    vm_fresh_bounded sudo -n timeout -k 2 5 sh -c \
+        "'if test -f $upload/setup-stopped; then echo watchdog-stopped; fi && cat $upload/lockdown-confirmation'"
 }
 
 quote_args() {
@@ -331,7 +736,7 @@ quote_args() {
 # Local VM (Lima) ------------------------------------------------------------
 
 lima_install() {
-    command -v limactl >/dev/null 2>&1 && return 0
+    type -P limactl >/dev/null && return 0  # The executable: limactl is also this script's wrapper function.
     say "Lima is not installed. It runs the fleet VM with Apple's Virtualization framework (macOS) or QEMU/KVM (Linux)."
     note "Project: https://lima-vm.io (Apache-2.0, a CNCF project)."
     if command -v brew >/dev/null 2>&1; then
@@ -468,6 +873,10 @@ remote_connect() {
     [ -z "$identity" ] || [ -f "$identity" ] || die "No SSH key at $identity."
     mkdir -p "$state" "$home/cm"
     chmod 700 "$home" "$home/targets" "$state" "$home/cm"
+    # A socket path has 103 usable bytes, and ssh adds a 17-byte suffix to %C's 40 while it sets one up: with a
+    # SUBSPACE_HOME too long for that, the saved configuration shares no connections.
+    local multiplex=true
+    if (( $(printf %s "$home/cm" | LC_ALL=C wc -c) > 45 )); then multiplex=false; fi
     {
         printf 'Host subspace-target\n'
         printf '  HostName %s\n  User %s\n  Port %s\n' "$host" "$user" "$ssh_port"
@@ -476,8 +885,13 @@ remote_connect() {
         printf '  UserKnownHostsFile "%s"\n  GlobalKnownHostsFile none\n' "$state/known_hosts"
         printf '  StrictHostKeyChecking yes\n  ForwardAgent no\n  ForwardX11 no\n'
         printf '  ServerAliveInterval 30\n  ServerAliveCountMax 3\n'
-        printf '  ControlMaster auto\n  ControlPath "%s/cm/%%C"\n  ControlPersist 60\n' "$home"
-    } > "$state/ssh_config"
+        if "$multiplex"; then
+            printf '  ControlMaster auto\n  ControlPath "%s/cm/%%C"\n  ControlPersist 60\n' "$home"
+        else
+            printf '  ControlMaster no\n  ControlPath none\n'
+        fi
+    } > "$state/ssh_config.new" || die 'Could not stage the SSH configuration.'
+    mv -f -- "$state/ssh_config.new" "$state/ssh_config" || die 'Could not save the SSH configuration.'
     if [ -s "$state/known_hosts" ] && [ -n "$host_key" ]; then
         # An explicit fingerprint always wins: keep only that key, or check the host again
         # (for example after the VM was rebuilt).
@@ -528,58 +942,27 @@ remote_connect() {
 
 # Payload --------------------------------------------------------------------
 
-payload_source() {
-    local LC_ALL=C
-    local commit=$1 commit_json=null origin repo=null dirty=null changes
-    shift
-    if [ -n "$commit" ]; then
-        commit_json=$(json_string "$commit")
-        # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
-        IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
-        # Only visible ASCII after the host: a non-ASCII origin is recorded as unknown, as install.ps1 does.
-        local https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
-        if [[ $origin != *[[:cntrl:]]* && ${origin%%[?#]*} =~ $https ]]; then
-            repo=$(json_string "https://${BASH_REMATCH[2]}")
-        fi
-        if changes=$(git --no-optional-locks status --porcelain --untracked-files=normal -- "$@" 2>/dev/null); then
-            if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
-        fi
-    fi
-    printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit_json" "$dirty"
-}
-
-send_payload() {
-    # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
-    local destination=${1:-$payload_dir}
-    local -a paths=(subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills)
-    say "Copying the installer to $destination on the VM."
-    local -a tar_opts=()
-    if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
-    if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
-    (
-        local checkout=false commit='' source_b64
-        cd "$root"
-        # A release archive can sit inside somebody else's checkout.
-        if [ -e .git ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
-            checkout=true
-            commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || commit=
-        fi
-        # Base64 keeps the JSON a single shell-safe word across SSH and sh -c: its alphabet needs no quoting.
-        source_b64=$(payload_source "$commit" "${paths[@]}" | base64 | tr -d '\n')
-        {
-            if "$checkout"; then
-                git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
-                    COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
-            else
-                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
-                    --exclude subspace-web/dist -czf - "${paths[@]}"
-            fi
-        } | vm sudo -n sh -c "'rm -rf $destination.new && mkdir -p $destination.new && \
-tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $destination.new && \
-printf %s $source_b64 | base64 -d > $destination.new/source.json && chmod 644 $destination.new/source.json && \
-chown -R root:root $destination.new && chmod -R go-w $destination.new && \
-rm -rf $destination && mv $destination.new $destination'"
-    )
+run_setup_upload() {
+    # Pack the payload, its source record and its receiver here and spool
+    # them to this run's upload without a VM lock, each failing with its own message, then run that receiver in one
+    # foreground TTY command, which publishes and runs setup (receive-payload.sh).
+    local mode=$1 before=$2 file code=0
+    shift 2
+    say "Copying the installer to the VM."
+    payload_scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
+    # Build the whole payload before spooling any of its files; run-only inputs may already be in the upload.
+    (cd "$root" && sh "$root/subspace-installer/pack-payload.sh" "$payload_scratch" "$root") ||
+        die 'Could not pack the installer; read the message above.'
+    for file in payload.tgz source.json receiver.sh; do
+        vm sudo -n sh -c "'umask 077; cat > $upload/$file'" < "$payload_scratch/$file" ||
+            die 'Could not spool the installer on the VM.'
+    done
+    rm -rf -- "$payload_scratch"
+    payload_scratch=
+    [ -z "$before" ] || "$before"
+    keep_upload=true
+    vm_tty sudo -n bash "$upload/receiver.sh" "$upload" "$mode" -- "$(quote_args "$@")" || code=$?
+    return "$code"
 }
 
 on_target() {
@@ -588,62 +971,82 @@ on_target() {
     ( state=$home/targets/$1; shift; load_target; "$@" )
 }
 
-fetch_private() {
-    # fetch_private FILE command...: save a remote command's output as an owner-only file.
-    local file=$1
-    shift
-    ( umask 077; vm "$@" > "$file.new" ) && mv -f "$file.new" "$file" && chmod 600 "$file"
+write_private() {
+    # write_private FILE MODE WRITER...: publish the writer's output whole, only once it succeeds.
+    local file=$1 mode=$2 temp
+    shift 2
+    [ ! -d "$file" ] || { note "Could not save $file: it is a directory."; return 1; }
+    temp=$(mktemp "${file%/*}/.${file##*/}.XXXXXXXX") || return
+    if ! "$@" > "$temp" || ! chmod "$mode" "$temp" || ! mv -f -- "$temp" "$file"; then
+        rm -f -- "$temp"
+        return 1
+    fi
+}
+
+receive_setup_results() {
+    # This run's results, kept private to it; then the VM's copy of its upload goes.
+    local archive members name size file
+    setup_results=$(mktemp -d) || die 'Could not create a private results directory.'
+    archive=$setup_results/result.tgz
+    write_private "$archive" 0600 vm sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
+    # GNU tar and bsdtar show the byte count in different columns (use numeric owners). Reject the whole
+    # archive before reading any member unless every entry is a unique, expected regular file of at most 4 MiB.
+    members=$(LC_ALL=C tar -tvzf "$archive" --numeric-owner | LC_ALL=C awk '
+        length($1) != 10 || $1 !~ /^-[rwxstST-]+$/ { exit 1 }
+        NF == 6 && $2 ~ /^[0-9]+\/[0-9]+$/ { n = $3 }
+        NF == 9 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ { n = $5 }
+        {
+            if ($NF !~ /^(summary\.env|audit\.txt|audit\.exit|artifact-errors\.txt|ca\.pem|irc\.password|irc-bundle\.json|stargate-api\.token|fleet-registration\.json|local-demo\.json)$/ ||
+                seen[$NF]++ || n !~ /^[0-9]+$/ || n > 4194304) exit 1
+            printf "%s %d\n", $NF, n
+            n = ""
+        }
+        END { if (!seen["summary.env"]) exit 1 }
+    ') || die 'Invalid setup results archive.'
+    # Stream bytes to files we create ourselves; never let tar create paths, links or metadata.
+    while read -r name size; do
+        file=$setup_results/$name
+        tar -xOzf "$archive" -- "$name" | head -c "$((size + 1))" > "$file" || die 'Could not read setup result data.'
+        [[ $(wc -c < "$file") -eq $size ]] || die 'Invalid setup result size.'
+    done <<< "$members"
+    remove_upload
+}
+
+publish_summary() {
+    # The target's saved summary, which later commands (tunnel, desktop) and other fleets read, replaced whole.
+    local file
+    file=$(setup_result summary.env) || exit 1
+    write_private "$state/summary.env" 0600 cat -- "$file" || die "Could not save $state/summary.env."
 }
 
 confirm_lockdown() {
-    say "Confirming the lockdown over a new SSH connection."
-    if vm_fresh sudo -n subspace-setup lockdown confirm "${SUBSPACE_LOCKDOWN_ID:-}"; then
-        return 0
-    fi
-    note "A new SSH connection failed, so the change rolls back automatically within 3 minutes."
-    note "Check the VM's firewall and SSH settings (INSTALL.md, 'If you get locked out'), then rerun."
-    return 1
+    local id=$1
+    [ "$id" != off ] || return 0
+    say 'Confirming the lockdown over a new SSH connection.'
+    # 15 s remotely, within the 35 s connection cap; the 80 s VM budget also covers the receipt (5 s remotely).
+    vm_fresh_bounded sudo -n timeout -k 2 15 subspace-setup lockdown confirm-id "$id"
 }
 
 require_private() {
-    # Keep the lockdown only once a fresh SSH connection works, then require a passing audit.
-    local status report
+    # The receipt has already confirmed the lockdown, independently of this archive.
+    local audit audit_exit
+    audit=$(setup_result audit.txt) || exit 1
+    audit_exit=$(setup_result audit.exit) || exit 1
     if [ "${SUBSPACE_LOCKDOWN:-1}" = 0 ]; then
         say "WARNING: setup ran with --no-lockdown, so this VM has no lockdown firewall or SSH hardening."
-        report=$(vm sudo -n subspace-setup audit 2>&1) || printf '%s\n' "$report" | grep '^FAIL' >&2 || true
+        grep '^FAIL' "$audit" >&2 || true
         return 0
     fi
-    status=$(vm sudo -n subspace-setup lockdown status 2>&1) || die "Could not read the lockdown status on the VM."
-    case $status in
-        *PENDING*) confirm_lockdown || die "The lockdown was not confirmed, so setup is not finished." ;;
-    esac
-    status=$(vm sudo -n subspace-setup lockdown status 2>&1) || die "Could not read the lockdown status on the VM."
-    case $status in
-        *PENDING*|*'firewall: NOT loaded'*) die "The lockdown is not in place: $status" ;;
-    esac
-    case $status in
-        *'firewall: loaded'*) ;;
-        *) die "The lockdown firewall is not loaded on the VM." ;;
-    esac
-    case $status in
-        *'boot: confirmed'*) ;;
-        *) die "The lockdown is not confirmed, so the VM would boot without it." ;;
-    esac
-    if [ -n "${SUBSPACE_LOCKDOWN_ID:-}" ]; then
-        case $status in
-            *"(ID $SUBSPACE_LOCKDOWN_ID)"*) ;;
-            *) die "The lockdown change $SUBSPACE_LOCKDOWN_ID rolled back before it was confirmed. Run the installer again." ;;
-        esac
-    fi
-    if ! report=$(vm sudo -n subspace-setup audit 2>&1); then
-        printf '%s\n' "$report" | grep '^FAIL' >&2 || true
+    if [ "$(cat "$audit_exit")" != 0 ]; then
+        grep '^FAIL' "$audit" >&2 || true
         die "Setup finished, but the privacy audit failed. Fix the FAIL lines, then run the installer again."
     fi
     say "The lockdown is confirmed and the privacy audit passed."
 }
 
 read_summary() {
-    [ -f "$state/summary.env" ] || die "No fleet summary yet; run the install first."
+    local file=${1:-$state/summary.env}
+    [ -f "$file" ] || die "No fleet summary yet; run the install first."
     SUBSPACE_PORTS='' SUBSPACE_IRC_MODE='' SUBSPACE_STARGATE_API='' SUBSPACE_FLEET_NAME='' SUBSPACE_FLEET_SLUG=''
     SUBSPACE_ADMIN_ACCOUNT='' SUBSPACE_CHANNELS='' SUBSPACE_IRC_HOST='' SUBSPACE_IRC_PORT=''
     SUBSPACE_AGENTSVIEW='' SUBSPACE_AGENTSVIEW_PORT='' SUBSPACE_PREVIEW_URL=''
@@ -654,7 +1057,7 @@ read_summary() {
             *[!A-Z_]*|'') continue ;;
             SUBSPACE_*) eval "$key=\$value" ;;
         esac
-    done < "$state/summary.env"
+    done < "$file"
 }
 
 # Desktop ----------------------------------------------------------------------
@@ -674,15 +1077,16 @@ json_string() {
 }
 
 network_entry() {
-    local id name host port tls password ca channels='' channel
+    # network_entry ROUTE: the desktop's IRC network for this fleet, through the shared IRC server ROUTE, if any.
+    local route=$1 id name host port tls password ca channels='' channel
     for channel in $SUBSPACE_CHANNELS; do channels="$channels${channels:+, }$(json_string "$channel")"; done
-    if [ -n "$IRC_TARGET" ] && [ -f "$home/targets/$IRC_TARGET/hq-$SUBSPACE_ADMIN_ACCOUNT" ]; then
+    if [ -n "$route" ] && [ -f "$home/targets/$route/hq-$SUBSPACE_ADMIN_ACCOUNT" ]; then
         channels="$channels${channels:+, }$(json_string '#org-hq')"
     fi
     if [ "$SUBSPACE_IRC_MODE" = remote ]; then
-        id=$IRC_TARGET name="Shared IRC ($SUBSPACE_IRC_HOST)" host=$SUBSPACE_IRC_HOST port=$SUBSPACE_IRC_PORT tls=true
-        password=$home/targets/$IRC_TARGET/$SUBSPACE_ADMIN_ACCOUNT.password
-        ca=$home/targets/$IRC_TARGET/ca.pem
+        id=$route name="Shared IRC ($SUBSPACE_IRC_HOST)" host=$SUBSPACE_IRC_HOST port=$SUBSPACE_IRC_PORT tls=true
+        password=$home/targets/$route/$SUBSPACE_ADMIN_ACCOUNT.password
+        ca=$home/targets/$route/ca.pem
     else
         id=$SUBSPACE_FLEET_SLUG name="$SUBSPACE_FLEET_NAME (fleet VM)" host=127.0.0.1 port=6667 tls=false
         password=$state/irc.password
@@ -699,18 +1103,12 @@ network_entry() {
 }
 
 write_desktop_config() {
+    local route=''
     read_summary
+    if [ "${irc_route[irc_use]}" = used ] && [ "$SUBSPACE_IRC_MODE" = remote ]; then route=${irc_route[irc_name]}; fi
     write_fleet_universe
     write_agentsview_visibility
-    IRC_TARGET=${IRC_TARGET:-}
-    if [ "$SUBSPACE_IRC_MODE" = remote ] && [ -z "$IRC_TARGET" ]; then
-        [ -f "$state/irc-target" ] && IRC_TARGET=$(cat "$state/irc-target")
-    fi
-    if [ -n "$IRC_TARGET" ] && ! grep -qsFx "SUBSPACE_IRC_HOST=$SUBSPACE_IRC_HOST" "$home/targets/$IRC_TARGET/summary.env"; then
-        IRC_TARGET=  # The fleet moved to another IRC server: its saved password and CA no longer apply.
-        rm -f "$state/irc-target"
-    fi
-    if [ "$SUBSPACE_IRC_MODE" = remote ] && [ -z "$IRC_TARGET" ]; then
+    if [ "$SUBSPACE_IRC_MODE" = remote ] && [ -z "$route" ]; then
         say "This fleet uses an IRC server this installer does not manage ($SUBSPACE_IRC_HOST:$SUBSPACE_IRC_PORT)."
         note "In the desktop, add it under Settings > Channels > Add network: that host and port with TLS,"
         note "your IRC account '$SUBSPACE_ADMIN_ACCOUNT' and the password that server's operator gave you."
@@ -720,7 +1118,7 @@ write_desktop_config() {
     local dir file entry
     dir=$(desktop_dir)/irc
     file=$dir/config.json
-    entry=$(network_entry)
+    entry=$(network_entry "$route")
     mkdir -p "$dir"
     chmod 700 "$dir"
     if [ ! -s "$file" ]; then
@@ -951,10 +1349,43 @@ PY
 
 # Commands -------------------------------------------------------------------
 
+setup_publication_mode() {
+    local mode=install arg
+    # Not ${arg,,}: macOS ships Bash 3.2. This helper runs in a substitution; only option classification ignores case.
+    shopt -s nocasematch
+    for arg in ${passthrough[@]+"${passthrough[@]}"}; do
+        case ${arg%%=*} in
+            --d|--dr|--dry|--dry-|--dry-r|--dry-ru|--dry-run)
+                [ "$arg" = --dry-run ] || die 'Spell --dry-run in full, without a value.'
+                mode=dry-run ;;
+        esac
+    done
+    printf '%s\n' "$mode"
+}
+
 do_install() {
+    # The checks of this command's own arguments come first: they read nothing of the target.
+    local publication dry_run=false arg
+    publication=$(setup_publication_mode) || exit 1
+    if [ "$publication" = dry-run ]; then dry_run=true; fi
+    for arg in ${passthrough[@]+"${passthrough[@]}"}; do
+        case $arg in --api-url|--api-url=*) hosted=true ;; esac
+    done
+    if "$local_demo" && { [ "$mode" = remote ] || [ -n "$irc_target$api_target$database_url_file" ] || "$hosted"; }; then
+        die "--local-demo requires a local VM with its own API, database and IRC."
+    fi
+    # A Subspace API on another host (--api-url, passed to setup) excludes another fleet's API and a database here.
+    if "$hosted"; then
+        [ -z "$api_target" ] || die "--api-url names the fleet's API, so --api-target does not apply."
+        [ -z "$database_url_file" ] || die "--api-url uses an API on another host, which keeps its own database: leave out --database-url-file."
+    else
+        [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
+    fi
+    if "$hosted"; then lock_routed_targets installing; else lock_routed_targets saved-api installing; fi
+    [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
+        die "--database-url-file runs this VM's own Subspace API, which --api-target (given, or saved by an earlier run) leaves out."
     if "$local_demo"; then
-        [ "$mode" != remote ] && [ -z "$irc_target$api_target$database_url_file" ] ||
-            die "--local-demo requires a local VM with its own API, database and IRC."
+        [ -z "$api_target" ] || die "--local-demo requires this VM's own API, not the saved --api-target."
         if [ -f "$state/target.env" ]; then
             load_target
             [ "$KIND" = lima ] || die "This target is a remote VM. Choose a new --target for the local demo."
@@ -988,16 +1419,10 @@ do_install() {
     # shellcheck disable=SC2153
     if [ "$KIND" = ssh ]; then passthrough+=(--vm-host "${HOST#*@}"); fi
 
-    # A Subspace API on another host (--api-url, passed to setup) replaces another fleet's API, so a saved
-    # --api-target from an earlier run is set aside, and forgotten once a real run succeeds.
-    local hosted=false arg
-    for arg in ${passthrough[@]+"${passthrough[@]}"}; do case $arg in --api-url|--api-url=*) hosted=true ;; esac; done
-    if [ -z "$api_target" ] && [ -f "$state/api-target" ]; then
-        if "$hosted"; then
-            note "Leaving out the saved --api-target $(cat "$state/api-target"): --api-url names this fleet's API now."
-        else
-            api_target=$(cat "$state/api-target")
-        fi
+    # A Subspace API on another host replaces another fleet's API, so a saved --api-target from an earlier run is set
+    # aside, and forgotten once a real run succeeds.
+    if "$hosted" && [ -f "$state/api-target" ]; then
+        note "Leaving out the saved --api-target $(cat "$state/api-target"): --api-url names this fleet's API now."
     fi
     if [ -n "$api_target" ]; then
         [ "$api_target" != "$target" ] || die "--api-target must name another fleet."
@@ -1007,195 +1432,78 @@ do_install() {
             die "The Subspace API on '$api_target' cannot register this fleet; nothing was changed."
         passthrough+=(--shared-api-target)
     fi
-    # subspace-setup --dry-run changes nothing on the VM: the files it is given go to a scratch directory that
-    # is removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
-    local dry_run=false inputs=/root/fleet
-    for arg in ${passthrough[@]+"${passthrough[@]}"}; do
-        if [ "$arg" = --dry-run ]; then dry_run=true; inputs=/root/subspace-setup-dry-run; fi
-    done
     if "$local_demo"; then
-        if [ "$KIND" != lima ] || "$hosted"; then
-            die "--local-demo requires a local VM with its own API."
-        fi
+        [ "$KIND" = lima ] || die "--local-demo requires a local VM with its own API."
         passthrough+=(--local-demo)
         if ! "$dry_run"; then check_local_demo_profile; fi
     elif [ -f "$state/local-demo-port" ]; then
         die "Rerun this target with --local-demo."
     fi
-    # Directories on the VM that hold this run's own copies (a dry run's files, the IRC operator's passwords),
-    # removed when the run ends, however it ends.
-    transient=()
-    trap remove_transient EXIT
-    "$dry_run" && transient+=("$inputs")
-    # A Subspace API on another host excludes another fleet's API and a database here.
-    if "$hosted"; then
-        [ -z "$api_target" ] || die "--api-url names the fleet's API, so --api-target does not apply."
-        [ -z "$database_url_file" ] || die "--api-url uses an API on another host, which keeps its own database: leave out --database-url-file."
-    else
-        [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
-    fi
-    if [ -n "$irc_target" ]; then
-        [ -f "$home/targets/$irc_target/summary.env" ] || die "No shared IRC server '$irc_target'. Run ./install.sh irc-server first."
-        local irc_host irc_port self_signed ca_source ca_digest ca_target
-        irc_host=$(sed -n 's/^SUBSPACE_IRC_HOST=//p' "$home/targets/$irc_target/summary.env")
-        irc_port=$(sed -n 's/^SUBSPACE_IRC_PORT=//p' "$home/targets/$irc_target/summary.env")
-        self_signed=$(sed -n 's/^SUBSPACE_IRC_SELF_SIGNED=//p' "$home/targets/$irc_target/summary.env")
-        passthrough+=(--irc remote --irc-host "$irc_host" --irc-port "$irc_port")
-        if grep -qs '^SUBSPACE_IRC_CERTIFICATE_SEEDS=1$' "$home/targets/$irc_target/summary.env"; then
+    # subspace-setup --dry-run changes nothing on the VM: the files it is given go to this run's upload, which is
+    # removed afterwards, never over the inputs (such as the database URL) that the next real run uses. A real run's
+    # own copies (the IRC operator's passwords) go there too.
+    open_upload
+    if [ "${irc_route[irc_use]}" = used ] && [ "${irc_route[irc_source]}" = given ]; then
+        passthrough+=(--irc remote --irc-host "${irc_route[irc_host]}" --irc-port "${irc_route[irc_port]}")
+        if [ "${irc_route[irc_seeds]}" = 1 ]; then
             passthrough+=(--managed-shared-irc)
         else
             passthrough+=(--irc-auth password)
         fi
-        if [ "$self_signed" = 1 ]; then
-            ca_source=$home/targets/$irc_target/ca.pem
-            if [ "$os" = Darwin ]; then ca_digest=$(shasum -a 256 < "$ca_source"); else ca_digest=$(sha256sum < "$ca_source"); fi
-            ca_digest=${ca_digest%% *}
-            ca_target=$inputs/irc-ca-$ca_digest.pem
-            # A rejected setup must leave the previous IRC endpoint's trust anchor intact.
-            vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $ca_target.new && mv -f $ca_target.new $ca_target'" < "$ca_source" ||
-                die "Could not copy the IRC certificate to the VM."
-            passthrough+=(--irc-ca "$ca_target")
+        if [ "${irc_route[irc_self_signed]}" = 1 ]; then
+            upload_input irc-ca "$home/targets/${irc_route[irc_name]}/ca.pem"
         else
             passthrough+=(--irc-ca '')
         fi
     fi
 
-    if [ -n "$database_url_file" ]; then
-        # The URL holds the database's password: it travels over SSH on stdin, never in a command line.
-        [ -f "$database_url_file" ] && [ -r "$database_url_file" ] || die "Cannot read --database-url-file $database_url_file."
-        local perms
-        if [ "$os" = Darwin ]; then perms=$(stat -f %Lp "$database_url_file"); else perms=$(stat -c %a "$database_url_file"); fi
-        case $perms in [0-7]00) ;; *) die "--database-url-file $database_url_file must be private to you: chmod 600 it." ;; esac
-        [ -z "$api_target" ] || die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
-        vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/database-url.new && mv -f $inputs/database-url.new $inputs/database-url'" < "$database_url_file" ||
-            die "Could not copy the database URL to the VM."
-        passthrough+=(--database-url-file "$inputs/database-url")
-    fi
-    if [ -n "${preview_cloudflare_credentials_file:-}" ]; then
-        local preview_perms preview_remote
-        [ -f "$preview_cloudflare_credentials_file" ] && [ -r "$preview_cloudflare_credentials_file" ] ||
-            die "Cannot read --preview-cloudflare-credentials-file."
-        if [ "$os" = Darwin ]; then
-            preview_perms=$(stat -f %Lp "$preview_cloudflare_credentials_file")
-        else
-            preview_perms=$(stat -c %a "$preview_cloudflare_credentials_file")
-        fi
-        case $preview_perms in [0-7]00) ;; *) die "Set the Cloudflare publisher credentials file to mode 0600." ;; esac
-        preview_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/preview-cloudflare.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$preview_cloudflare_credentials_file") ||
-            die "Could not copy the Cloudflare publisher credentials to the VM."
-        passthrough+=(--preview-cloudflare-credentials-file "$preview_remote")
-    fi
-    local view_option view_file view_name view_perms view_remote
-    for view_option in database reader; do
-        if [ "$view_option" = database ]; then
-            view_file=$agentsview_database_url_file
-        else
-            view_file=$agentsview_reader_url_file
-        fi
-        [ -n "$view_file" ] || continue
-        view_name=agentsview-$view_option-url
-        [ -f "$view_file" ] && [ -r "$view_file" ] || die "Cannot read --$view_name-file $view_file."
-        if [ "$os" = Darwin ]; then
-            view_perms=$(stat -f %Lp "$view_file")
-        else
-            view_perms=$(stat -c %a "$view_file")
-        fi
-        case $view_perms in [0-7]00) ;; *) die "Set the AgentsView URL file to mode 0600." ;; esac
-        view_remote=$(vm sudo -n sh -c "'umask 077; mkdir -p $inputs; f=\$(mktemp $inputs/$view_name.XXXXXXXX) && if cat > \"\$f\"; then printf \"%s\\n\" \"\$f\"; else rm -f \"\$f\"; exit 1; fi'" < "$view_file") ||
-            die "Could not copy the AgentsView $view_option URL to the VM."
-        passthrough+=("--$view_name-file" "$view_remote")
-    done
-    if [ -n "$database_ca_file" ]; then
-        [ -f "$database_ca_file" ] || die "Cannot read --database-ca-file $database_ca_file."
-        vm sudo -n sh -c "'umask 077; mkdir -p $inputs; cat > $inputs/database-ca.pem.new && mv -f $inputs/database-ca.pem.new $inputs/database-ca.pem'" < "$database_ca_file" ||
-            die "Could not copy the database CA certificate to the VM."
-        passthrough+=(--database-ca-file "$inputs/database-ca.pem")
-    fi
-    # The IRC operator's passwords and the hosted API's enrolment token are for this run only: checked here,
-    # copied to the VM only after the installer, never into the fleet's inputs (setup keeps what it needs), and
-    # removed when the run ends.
-    local operator_dir=/root/subspace-setup-operator option file name operator_perms
-    "$dry_run" && operator_dir=$inputs
-    for option in irc-operator-password irc-operator-account-password api-enrolment-token; do
-        file=$(run_only_file "$option")
-        [ -n "$file" ] || continue
-        [ -f "$file" ] && [ -r "$file" ] || die "Cannot read --$option-file $file."
-        if [ "$os" = Darwin ]; then operator_perms=$(stat -f %Lp "$file"); else operator_perms=$(stat -c %a "$file"); fi
-        case $operator_perms in [0-7]00) ;; *) die "--$option-file $file must be private to you: chmod 600 it." ;; esac
-    done
-
-    # The dry run's installer copy goes beside its files and is removed with them, so the installed
-    # /opt/subspace/bootstrap and the subspace-setup command stay as the last real run left them.
-    if "$dry_run"; then send_payload "$inputs/bootstrap"; else send_payload; fi
-    for option in irc-operator-password irc-operator-account-password api-enrolment-token; do
-        file=$(run_only_file "$option")
-        [ -n "$file" ] || continue
-        name=$operator_dir/$option
-        transient+=("$operator_dir")
-        vm sudo -n sh -c "'umask 077; mkdir -p $operator_dir; cat > $name'" < "$file" ||
-            die "Could not copy the --$option-file to the VM."
-        passthrough+=("--$option-file" "$name")
-    done
+    # Each file travels over SSH on standard input, never in a command line: the database URL holds its password.
+    [ -z "$database_url_file" ] || upload_input database-url-file "$database_url_file"
+    [ -z "${preview_cloudflare_credentials_file:-}" ] ||
+        upload_input preview-cloudflare-credentials-file "$preview_cloudflare_credentials_file"
+    [ -z "$agentsview_database_url_file" ] || upload_input agentsview-database-url-file "$agentsview_database_url_file"
+    [ -z "$agentsview_reader_url_file" ] || upload_input agentsview-reader-url-file "$agentsview_reader_url_file"
+    [ -z "$database_ca_file" ] || upload_input database-ca-file "$database_ca_file"
+    # Run-only credentials stay in this upload (setup keeps only what it needs).
+    [ -z "$irc_operator_password_file" ] || upload_input irc-operator-password-file "$irc_operator_password_file"
+    [ -z "$irc_operator_account_password_file" ] ||
+        upload_input irc-operator-account-password-file "$irc_operator_account_password_file"
+    [ -z "$api_enrolment_token_file" ] || upload_input api-enrolment-token-file "$api_enrolment_token_file"
 
     local -a setup_args=(setup)
     interactive || setup_args+=(--non-interactive)
-    setup_args+=(${passthrough[@]+"${passthrough[@]}"})
-    local setup_status=0
     if "$dry_run"; then
-        say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-        vm_tty sudo "$inputs/bootstrap/subspace-installer/vm/setup.sh" "$(quote_args "${setup_args[@]}")" || setup_status=$?
-        remove_transient
-        [ "$setup_status" = 0 ] || die "The dry run failed; read subspace-setup's output above."
+        setup_args+=(${passthrough[@]+"${passthrough[@]}"})
+        say "Running subspace-setup --dry-run on the VM from $upload, which is removed afterwards."
+        dry_run_setup "The dry run failed; read subspace-setup's output above." "${setup_args[@]}"
         say "Dry run complete. Run the same command without --dry-run to install."
         return
     fi
-    say "Running subspace-setup on the VM. This takes a while the first time."
-    vm_tty sudo "$setup_cmd" "$(quote_args "${setup_args[@]}")" || setup_status=$?
-    remove_transient
-    [ "$setup_status" = 0 ] || die "subspace-setup failed on the VM; read its output above."
-
-    fetch_private "$state/summary.env" sudo -n cat /root/fleet/summary.env
-    read_summary
-    require_private
     if "$local_demo"; then
-        finish_local_demo
-        return
+        prepare_local_demo
+        say "Running subspace-setup on the VM, with loopback Headscale and the paired demo workspace."
+    else
+        say "Running subspace-setup on the VM. This takes a while the first time."
     fi
-    if [ "$SUBSPACE_IRC_MODE" = local ]; then
-        fetch_private "$state/irc.password" sudo -n subspace-setup secret irc-admin
-    elif [ -n "$irc_target" ]; then
-        local bundle
-        bundle=$(mktemp)
-        fetch_private "$bundle" sudo -n subspace-setup irc-bundle
-        say "Adding the fleet's accounts and channels to the shared IRC server '$irc_target'."
-        on_target "$irc_target" vm sudo -n subspace-setup irc-server add - < "$bundle"
-        rm -f "$bundle"
-        on_target "$irc_target" fetch_private "$home/targets/$irc_target/$SUBSPACE_ADMIN_ACCOUNT.password" \
-            sudo -n subspace-setup irc-server secret "$SUBSPACE_ADMIN_ACCOUNT"
-        local hq hq_file=$home/targets/$irc_target/hq-$SUBSPACE_ADMIN_ACCOUNT
-        if hq=$(on_target "$irc_target" vm sudo -n subspace-setup irc-server hq "$SUBSPACE_ADMIN_ACCOUNT" 2>/dev/null); then
-            if [ "$hq" = '#org-hq' ]; then
-                printf '%s\n' "$hq" > "$hq_file"
-            else
-                rm -f "$hq_file"
-            fi
-        fi
-        printf '%s\n' "$irc_target" > "$state/irc-target"
+    setup_args+=(${passthrough[@]+"${passthrough[@]}"})
+    finish_setup_run finish_install "subspace-setup failed on the VM; read its output above." '' "${setup_args[@]}"
+}
+
+finish_install() {
+    local file
+    freeze_legacy_irc_binding
+    publish_summary
+    check_irc_route
+    if "$local_demo"; then
+        file=$(setup_result local-demo.json) || exit 1
+        finish_local_demo "$file"
+    else
+        finish_fleet_results
     fi
-    if [ "$SUBSPACE_STARGATE_API" = 1 ]; then
-        fetch_private "$state/stargate-api.token" sudo -n subspace-setup stargate-token
-    fi
-    if [ -n "$api_target" ]; then
-        local registration
-        registration=$(mktemp)
-        vm sudo -n subspace-setup fleet-registration > "$registration"
-        say "Registering fleet '$SUBSPACE_FLEET_NAME' and its initiative with the Subspace API on '$api_target'."
-        on_target "$api_target" vm sudo -n subspace-setup register-fleet - < "$registration"
-        rm -f "$registration"
-        printf '%s\n' "$api_target" > "$state/api-target"
-    fi
-    if "$hosted"; then rm -f "$state/api-target"; fi
-    IRC_TARGET=$irc_target write_desktop_config
+    # Only once everything else is in place: a retry keeps the binding it started from.
+    commit_irc_route install
+    if "$local_demo"; then return; fi
+    write_desktop_config
     say "Done. Fleet '$SUBSPACE_FLEET_NAME' is running on a private VM."
     if [ -n "$SUBSPACE_PREVIEW_URL" ]; then
         note "Captain live previews use $SUBSPACE_PREVIEW_URL."
@@ -1212,22 +1520,72 @@ do_install() {
     note "4. Check privacy:      ./install.sh audit --target $target"
 }
 
+finish_fleet_results() {
+    # Keep this run's results on this computer and on the targets it shares.
+    local file name=${irc_route[irc_name]}
+    if [ "$SUBSPACE_IRC_MODE" = local ]; then
+        file=$(setup_result irc.password) || exit 1
+        write_private "$state/irc.password" 0600 cat -- "$file" || die "Could not save $state/irc.password."
+    elif [ "${irc_route[irc_use]}" = used ] && [ "${irc_route[irc_source]}" = given ]; then
+        local bundle
+        bundle=$(setup_result irc-bundle.json) || exit 1
+        say "Adding the fleet's accounts and channels to the shared IRC server '$name'."
+        on_target "$name" vm sudo -n subspace-setup irc-server add - < "$bundle"
+        on_target "$name" write_private "$home/targets/$name/$SUBSPACE_ADMIN_ACCOUNT.password" 0600 vm \
+            sudo -n subspace-setup irc-server secret "$SUBSPACE_ADMIN_ACCOUNT"
+        local hq hq_file=$home/targets/$name/hq-$SUBSPACE_ADMIN_ACCOUNT
+        if hq=$(on_target "$name" vm sudo -n subspace-setup irc-server hq "$SUBSPACE_ADMIN_ACCOUNT" 2>/dev/null); then
+            if [ "$hq" = '#org-hq' ]; then
+                printf '%s\n' "$hq" > "$hq_file"
+            else
+                rm -f "$hq_file"
+            fi
+        fi
+    fi
+    if [ "$SUBSPACE_STARGATE_API" = 1 ]; then
+        file=$(setup_result stargate-api.token) || exit 1
+        write_private "$state/stargate-api.token" 0600 cat -- "$file" || die "Could not save $state/stargate-api.token."
+    fi
+    if [ -n "$api_target" ]; then
+        local registration
+        registration=$(setup_result fleet-registration.json) || exit 1
+        say "Registering fleet '$SUBSPACE_FLEET_NAME' and its initiative with the Subspace API on '$api_target'."
+        on_target "$api_target" vm sudo -n subspace-setup register-fleet - < "$registration"
+        printf '%s\n' "$api_target" > "$state/api-target"
+    fi
+    if "$hosted"; then rm -f "$state/api-target"; fi
+}
+
 do_irc_server() {
+    local publication
+    publication=$(setup_publication_mode) || exit 1
+    [ "$publication" = install ] || die 'The shared IRC server does not support --dry-run.'
+    take_target_locks "$target"
     case $mode in
         local) lima_create; load_target ;;
         remote) remote_connect ;;
         '') load_target ;;
     esac
-    send_payload
+    open_upload
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    vm_tty sudo "$setup_cmd" "$(quote_args "${args[@]}")"
-    fetch_private "$state/summary.env" sudo -n cat /root/irc/summary.env
-    read_summary
-    require_private
-    vm sudo -n subspace-setup irc-server ca > "$state/ca.pem"
-    chmod 644 "$state/ca.pem"
+    finish_setup_run finish_irc_server "subspace-setup irc-server failed on the VM; read its output above." mark_irc_publishing "${args[@]}"
+}
+
+mark_irc_publishing() {
+    [ ! -d "$state/summary.env" ] || die "Could not remove $state/summary.env: it is a directory."
+    : > "$state/publishing" || die "Could not mark '$target' as being set up."
+    rm -f -- "$state/summary.env" || die "Could not remove $state/summary.env."
+}
+
+finish_irc_server() {
+    # The new CA first, then the summary, then the marker goes: the server is ready again.
+    local file
+    file=$(setup_result ca.pem) || exit 1
+    write_private "$state/ca.pem" 0644 cat -- "$file" || die 'Could not save the IRC CA.'
+    publish_summary
+    rm -f -- "$state/publishing" || die "Could not remove $state/publishing."
     say "Shared IRC server '$target' is ready. Add fleets with: ./install.sh --irc-server $target ..."
 }
 
@@ -1258,13 +1616,33 @@ do_tunnel() {
         -o ServerAliveInterval=30 "${forwards[@]}" "${ssh_args[@]}"
 }
 
+read_local_demo_profile() {
+    demo_state='' demo_profile=''
+    [ -f "$state/local-demo-profile" ] || return 0
+    local record
+    record=$(cat -- "$state/local-demo-profile") || die 'Could not read the local demo profile record.'
+    case $record in
+        publishing$'\n'*|ready$'\n'*) demo_state=${record%%$'\n'*}; demo_profile=${record#*$'\n'} ;;
+        *$'\n'*|'') die 'Invalid local demo profile record.' ;;
+        *)
+            demo_profile=$record
+            demo_state=publishing
+            if [ -f "$record/connection.json" ] && [ -f "$record/embedded-network.json" ]; then demo_state=ready; fi ;;
+    esac
+}
+
 check_local_demo_profile() {
     have_python || die "Python 3 is required to save the local Headscale profile."
     local dir
     dir=$(desktop_dir)
-    if [ -f "$dir/connection.json" ] || [ -f "$dir/embedded-network.json" ]; then
-        [ -f "$state/local-demo-profile" ] && [ "$(cat "$state/local-demo-profile")" = "$dir" ] ||
+    read_local_demo_profile
+    if [ -f "$dir/connection.json" ] || [ -f "$dir/embedded-network.json" ] ||
+            [ -f "$dir/embedded-network.key" ] || [ -f "$dir/owner-invite" ]; then
+        [ "$demo_profile" = "$dir" ] ||
             die "The desktop profile is already in use. Set SUBSPACE_DESKTOP_DIR to a new folder for this demo."
+    fi
+    if [ "$demo_state" = publishing ]; then
+        [ "$demo_profile" = "$dir" ] || die 'Retry with the desktop profile already reserved for this demo.'
     fi
 }
 
@@ -1283,13 +1661,14 @@ local_demo_forward() {
         "https://127.0.0.1:$port/health" >/dev/null
 }
 
-finish_local_demo() {
-    local dir port address setup
+prepare_local_demo() {
+    # Add setup's options for the local demo's network to passthrough: its saved port, and the desktop key and owner
+    # invite this desktop profile still needs.
+    local dir
     dir=$(desktop_dir)
     install -d -m 0700 "$dir"
-    write_fleet_universe
     if [ ! -f "$state/local-demo-port" ]; then
-        python3 - "$state/local-demo-port" <<'PY'
+        python3 - "$state/local-demo-port" <<'PY' || die 'Could not choose a port for the local demo.'
 import socket
 import sys
 
@@ -1303,43 +1682,47 @@ while True:
             break
 PY
     fi
-    port=$(cat "$state/local-demo-port")
-    setup=$payload_dir/subspace-installer/vm/local-demo-network.sh
-    say "Setting up loopback Headscale and seeding the paired demo workspace."
-    vm sudo -n bash "$setup" install "$port"
-    fetch_private "$state/control.crt" sudo -n cat /etc/subspace-local-network/control.crt
-    fetch_private "$state/ca.crt" sudo -n cat /root/fleet/fleet.secrets/local-demo-ca.crt
-    rm -f "$state/api.crt" "$state/irc.crt"
-    address=$(vm sudo -n bash "$setup" address "$port")
-    local_demo_forward
+    passthrough+=(--demo-network-port "$(cat "$state/local-demo-port")")
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then
-        fetch_private "$dir/embedded-network.key" sudo -n bash "$setup" desktop-key "$port"
+        passthrough+=(--demo-desktop-key)
     fi
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/owner-invite" ]; then
-        fetch_private "$dir/owner-invite" sudo -n bash "$setup" owner-invite "$port"
+        passthrough+=(--demo-owner-invite)
     fi
-    printf '%s\n' "$dir" > "$state/local-demo-profile"
-    python3 - "$dir" "$state" "$port" "$address" <<'PY'
+}
+
+finish_local_demo() {
+    local dir port
+    dir=$(desktop_dir)
+    port=$(cat "$state/local-demo-port")
+    write_private "$state/local-demo-profile" 0600 printf '%s\n' publishing "$dir" ||
+        die 'Could not reserve the desktop profile for the local demo.'
+    python3 - "$dir" "$state" "$port" "$1" <<'PY'
 import ipaddress
 import json
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-profile, state, port, raw_address = sys.argv[1:]
+profile, state, port, receipt = sys.argv[1:]
 profile, state = Path(profile), Path(state)
-address = str(ipaddress.IPv4Address(raw_address))
+result = json.loads(Path(receipt).read_text(encoding="utf-8"))
+address = str(ipaddress.IPv4Address(result["address"]))
 
-def write(name, payload):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=profile, delete=False) as output:
-        json.dump(payload, output, indent=2)
-        output.write("\n")
-    Path(output.name).replace(profile / name)
+def write(path, text):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+        output.write(text)
+    Path(output.name).replace(path)
 
-ca_pem = (state / "ca.crt").read_text(encoding="utf-8")
-write("embedded-network.json", {
+ca_pem = result["fleetCA"]
+write(state / "ca.crt", ca_pem)
+write(state / "control.crt", result["controlCA"])
+for key, name in (("desktop-key", "embedded-network.key"), ("owner-invite", "owner-invite")):
+    if key in result:
+        write(profile / name, result[key])
+write(profile / "embedded-network.json", json.dumps({
     "control_url": f"https://127.0.0.1:{port}",
-    "control_ca_pem": (state / "control.crt").read_text(encoding="utf-8"),
+    "control_ca_pem": result["controlCA"],
     "api_ca_pem": ca_pem,
     "irc_ca_pem": ca_pem,
     "api_address": address,
@@ -1347,9 +1730,13 @@ write("embedded-network.json", {
     "irc_port": 6697,
     "irc_address": address,
     "owner_invite_file": "owner-invite",
-})
-write("connection.json", {"api_url": "https://api.subspace.test", "identity_provider": "pairing"})
+}, indent=2) + "\n")
+write(profile / "connection.json", json.dumps({"api_url": "https://api.subspace.test", "identity_provider": "pairing"}) + "\n")
 PY
+    rm -f "$state/api.crt" "$state/irc.crt"
+    write_fleet_universe
+    local_demo_forward
+    write_private "$state/local-demo-profile" 0600 printf '%s\n' ready "$dir" || die 'Could not mark the local demo ready.'
     say "The local demo is ready. Start Subspace to pair the owner and open the demo workspace."
     note "Desktop profile: $dir"
 }
@@ -1593,32 +1980,42 @@ case $command in
         if [ -n "$agentsview_url" ] && [ -z "$requested_target" ]; then
             write_agentsview; exit 0
         fi
+        # The saved IRC route is read under this target's lock, then held with the IRC server's (lock_routed_targets).
+        lock_routed_targets
         load_target
         if [ -f "$state/local-demo-port" ]; then
-            [ -f "$state/local-demo-profile" ] ||
+            read_local_demo_profile
+            [ "$demo_state" != publishing ] || die 'Retry the local demo install to finish publishing its desktop profile.'
+            [ "$demo_state" = ready ] ||
                 die "This demo needs its Desktop profile. Rerun the installer with --local-demo."
             local_demo_forward
-            note "Paired Desktop profile: $(cat "$state/local-demo-profile")"
+            note "Paired Desktop profile: $demo_profile"
             exit 0
         fi
         if [ -n "$agentsview_url" ]; then read_summary; write_agentsview; fi
         if grep -q '^SUBSPACE_STARGATE_API=1' "$state/summary.env" 2>/dev/null && vm true 2>/dev/null; then
-            fetch_private "$state/stargate-api.token" sudo -n subspace-setup stargate-token || true
+            write_private "$state/stargate-api.token" 0600 vm sudo -n subspace-setup stargate-token || true
         fi
-        IRC_TARGET=$irc_target write_desktop_config ;;
+        commit_irc_route desktop
+        write_desktop_config ;;
     ssh) load_target; ssh_opts; do_ssh ${passthrough[@]+"${passthrough[@]}"} ;;
-    audit) load_target; vm sudo -n subspace-setup audit ;;
+    audit) load_target; vm_fresh sudo -n subspace-setup audit ;;
     status)
         load_target
         cat "$state/target.env"
-        [ "$KIND" = lima ] && limactl list "$VM"
-        vm sudo -n subspace-setup status ;;
+        if [ "$KIND" = lima ]; then limactl list "$VM"; fi
+        vm_fresh sudo -n subspace-setup status ;;
     stop|start)
+        take_target_locks "$target"
         load_target
         [ "$KIND" = lima ] || die "Only local VMs can be stopped or started here."
         limactl "$command" "$VM"
-        if [ "$command" = start ] && [ -f "$state/local-demo-port" ]; then local_demo_forward; fi ;;
+        if [ "$command" = start ] && [ -f "$state/local-demo-port" ]; then
+            read_local_demo_profile
+            if [ "$demo_state" = ready ]; then local_demo_forward; fi
+        fi ;;
     destroy)
+        take_target_locks "$target"
         load_target
         [ "$KIND" = lima ] || die "Delete remote VMs with your cloud provider. This only removes local VMs."
         interactive || die "destroy asks for confirmation; run it in a terminal."

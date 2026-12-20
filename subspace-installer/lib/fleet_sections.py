@@ -503,6 +503,11 @@ def launch_record_command(app, checkout):
             "launch-record", "%n", str(checkout)]
 
 
+def next_launch_path(settings):
+    """The public next entrypoint beside a gateway's private settings."""
+    return Path(settings).with_suffix(".next-launch.json")
+
+
 def gateway_operands(entrypoint, verb, config):
     """The operands the installer's Bun runs a gateway with: the checkout's entrypoint, verb and its configuration."""
     return [str(entrypoint), *verb, "--config", str(config)]

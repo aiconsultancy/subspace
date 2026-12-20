@@ -939,6 +939,9 @@ publish_staged_source() {
 service_units=()
 service_publisher=
 after_cutover=()
+# Whether the retired usage collector could not be retired after the cutover (prepare_fleet_cutover): reported once
+# the gateways are ready, never through pre-activation cleanup.
+collector_retirement_failed=false
 start_engineer() {
     if "$no_systemd"; then return; fi
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
@@ -965,7 +968,13 @@ start_engineer() {
 prepare_fleet_cutover() {
     # Restore the table even if another firewall reload removed it while the unit stayed active.
     if [[ ! -e $state/pending ]]; then systemctl reload-or-restart subspace-fleet-firewall.service || return; fi
-    if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy; fi
+    if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy || return; fi
+    # A retired collector (start_services' after_cutover) goes as soon as the cutover has quiesced it, before
+    # anything else starts, so an unrelated failure cannot leave its timer enabled against a config that is gone.
+    if (( ${#after_cutover[@]} )) && ! retire_unit_files "${after_cutover[@]}"; then
+        printf 'subspace-fleet: Could not retire the usage collector after cutover; activating the fleet before retrying retirement on the next install.\n' >&2
+        collector_retirement_failed=true
+    fi
 }
 
 start_services() {
@@ -982,7 +991,7 @@ start_services() {
 prepare_services() {
     local unit listing
     local -a units=() retired=() removing=() collector_units=()
-    after_cutover=()
+    after_cutover=() collector_retirement_failed=false
     if [[ -f $etc/retired-units ]]; then
         mapfile -t retired < "$etc/retired-units"
         validate_unit_names "${retired[@]}"
@@ -1030,10 +1039,7 @@ submit_services() {
         fi
     fi
     # The retired list stays until this has worked, so the next install retries the removal.
-    if (( ${#after_cutover[@]} )); then
-        retire_unit_files "${after_cutover[@]}" || return
-    fi
-    rm -f -- "$etc/retired-units"
+    "$collector_retirement_failed" || rm -f -- "$etc/retired-units"
 }
 
 ensure_base_packages() {
@@ -1209,6 +1215,14 @@ install_fleet() {
         python3 "$app/lib/runtime.py" prune-stargate "$inputs"
         # Credentials no longer staged go once the units that loaded them are replaced or retired (start_services).
         remove_unstaged_credentials "$inputs"
+        # After the commit point: the fleet runs, and the next install retries the retirement (exit 76).
+        if "$collector_retirement_failed"; then die 'Could not retire the usage collector; run the installer again.'; fi
+    fi
+    if ! "$no_systemd" && [[ -e $scratch/engineer-enabled ]]; then
+        # The Chief Engineer's source survey (engineer_model.SURVEY), best effort once the fleet has cut over: never
+        # part of the install, which goes on if it cannot start.
+        systemctl --no-block start subspace-fleet-engineer-survey.service || printf '%s\n' \
+            'subspace-fleet: warning: the Chief Engineer survey did not start; its daily check starts it again.' >&2
     fi
     if "$prune_secrets"; then
         python3 "$app/lib/runtime.py" prune-app-keys
@@ -1234,7 +1248,8 @@ install_fleet() {
         if "$reapply"; then grant_options+=(--reapply); fi
         finalise_install "$inputs" "${grant_options[@]}"
     fi
-    printf 'Fleet installation complete.\n'
+    # Admission has committed; a closed output pipe must not turn a successful install into a failure.
+    printf 'Fleet installation complete.\n' || true
 }
 
 # All installer helpers run from the checked payload until it has been published.

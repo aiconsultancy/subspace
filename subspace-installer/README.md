@@ -124,6 +124,30 @@ certificate, key and API hook token) into the run's private stage. Only an
 apply installs them into `/etc/subspace-fleet/irc-files/`, which the installed `fleet.json` names. With
 `stargate.api` set, the selected Stargate must have its Fleet API.
 
+### `subspace-setup` commands
+
+The launcher takes the setup lock before opening bootstrap. These commands do
+not open bootstrap and do not need that lock:
+
+- `help`, `providers`, `status` and `stargate-token` use the launcher or
+  installed services and files. Before the fleet is installed, `providers`
+  runs the payload's helper under the lock.
+- `lockdown confirm`, `lockdown rollback` and `lockdown status` use
+  `/usr/local/sbin/subspace-lockdown` and report if lockdown has never been applied.
+
+The host uploads into a private directory before taking the setup lock. Payload
+publication, setup and the private result bundle share one lock. Even `secret`
+and `token` can wait behind that locked work or a reapply, but not a slow upload.
+The Chief Engineer defers reapply while setup holds the lock, including during
+an installer dry run. If a payload upload was killed and left only the old tree
+aside, rerun the upload to restore it before running setup.
+
+On the workstation, `install.sh` and `install.ps1` run against one target at a
+time: a second run against the same target waits for the first to finish, so an
+older run cannot overwrite a newer run's saved summary or credentials. Running
+the installer against one target from two different workstations at once is not
+supported.
+
 ### Model provider sign-in
 
 Select exact CLIProxyAPI model IDs. OpenCode routes the `codex` family to
@@ -2573,10 +2597,12 @@ command-channel notices.
 
 Use `subspace-setup --agent-dispatch --comment-reply-wake` or set `agentDispatch.commentReplyWake`
 to `true` in `fleet.json` to wake the assigned captain when a human replies to
-an issue comment. The rear admiral records confirmed delivery in Fleet Audit.
+an issue comment. The rear admiral records delivery in its private ledger.
+Fleets with Fleet Audit enabled also receive a receipt there.
 This setting defaults to off and needs agent dispatch, assignment requests,
-a Fleet Audit channel, and versions of Subspace API and Stargate that support
-reply dispatch. Use `--no-comment-reply-wake` to disable these wakes.
+and versions of Subspace API and Stargate that support
+reply dispatch. Without Fleet Audit the selected Stargate revision must advertise
+`commentReplyOptionalAudit`. Use `--no-comment-reply-wake` to disable these wakes.
 See the [installer change record](docs/changes/comment-reply-wake/README.md).
 
 Use `--no-ready-for-agents-offers` to run assigned work requests alone.
@@ -3118,6 +3144,9 @@ to inspect the result.
 
 ## Chief Engineer
 
+The [Chief Engineer guide](docs/chief-engineer.md) walks through turning it
+on, checking it, the source inventory, turning it off and troubleshooting.
+
 The Chief Engineer is a supervised service that keeps its fleet VM running,
 including when Stargate, IRC or the API is down. It is off by default.
 Every `checkIntervalSeconds` it checks the fleet's units and endpoints. It
@@ -3138,6 +3167,24 @@ with an optional `#effort`. Like an officer's, it needs a signed-in account
 of its family ([officer models](#officer-models)). `deploymentRepository` optionally names the
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
+
+Its own unit, `subspace-fleet-engineer-survey.service`, surveys the installed
+sources when the installer activates the Engineer and with each daily repair
+check, apart from repairs: nothing it does or fails to do stops them. It stores
+`inventory.json` in its state directory and reports new or changed findings to
+IRC. The inventory distinguishes the running gateway from its next launch. It
+reads the root-only fleet inputs (the installed `fleet.json` and guided setup's
+inputs) and inspects the local IRC container through the Engineer's sudo grant,
+read-only. Run the installed `engineer_inventory.py --no-fetch` for local
+evidence only.
+
+For private HTTPS repositories, provision a root-owned `0600` Git credential
+store at `/etc/subspace-fleet/engineer/git-credentials` and rerun the
+installer. Use read-only credentials, one line per repository with its path,
+for example `https://user:TOKEN@github.com/example-org/example-repo.git`:
+Git matches each entry by repository, not host. systemd supplies the file to
+the survey alone; removing it later runs the survey without credentials. The
+installer does not copy it into fleet configuration.
 
 Local Ergo seeds the account and channel with an installer-generated password.
 The installer keeps one local password per account, even when pruning, changing

@@ -1391,6 +1391,8 @@ def require_officer_tool_sources(cfg, source):
         capabilities["teamsAttachmentFiles"] = 1
     if reply_dispatch_enabled(cfg.get("agentDispatch")):
         capabilities["commentReplyDispatch"] = 1
+        if not cfg["irc"].get("auditChannel"):
+            capabilities["commentReplyOptionalAudit"] = 1
     if not capabilities:
         return
     ref = cfg["stargate"]["ref"]
@@ -1537,12 +1539,10 @@ def reply_dispatch_enabled(dispatch):
     return bool(dispatch and dispatch.get("enabled") and dispatch.get("commentReplyWake"))
 
 
-def require_reply_dispatch(dispatch, audit_channel):
+def require_reply_dispatch(dispatch):
     if reply_dispatch_enabled(dispatch):
         require(dispatch.get("assignmentRequests", True),
                 "Reply dispatch needs agentDispatch.assignmentRequests. Enable it or turn off agentDispatch.commentReplyWake.")
-        require(audit_channel,
-                "Reply dispatch needs a Fleet Audit channel. Enable irc.fleetAudit or turn off agentDispatch.commentReplyWake.")
 
 
 def api_bearer(value, label):
@@ -1786,7 +1786,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     dispatch = agent_dispatch_config(dispatch_options, api, agents)
     if status := (api or {}).get("channelStatus"):
         status.setdefault("fleet", dispatch_options.get("fleet", slug))
-    require_reply_dispatch(dispatch, irc["auditChannel"])
+    require_reply_dispatch(dispatch)
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
@@ -3489,14 +3489,16 @@ def new_irc_bundle(account):
         return certificate.read_text() + key.read_text()
 
 
-def own_file(path, content, user):
-    """Atomically install a regular, user-owned file with mode 0600."""
+def own_file(path, content, user, *, durable=False):
+    """Atomically install a regular, user-owned file with mode 0600; with durable, its contents are synced before it
+    is published (the caller syncs the directory), even when the file already matches, which an earlier writer may
+    have left unsynced."""
     uid, gid = owner_ids(user)
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
-    if (info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
+    if (not durable and info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
             and stat.S_IMODE(info.st_mode) == 0o600):
         try:
             if private_file(path) == content.encode("ascii"):
@@ -3510,6 +3512,9 @@ def own_file(path, content, user):
             os.fchmod(stream.fileno(), 0o600)
             os.fchown(stream.fileno(), uid, gid)
             stream.write(content)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
             stream.close()
             os.replace(temp, path)
         finally:
@@ -3776,10 +3781,12 @@ def activate_proxy():
     # Quiesce collection before changing the key. The installer restarts the proxy and timer together.
     service, timer = USAGE_COLLECTOR_UNITS
     require(stop_units([timer]) and stop_units([service]), "Could not stop the usage collector.")
+    # Both collector files are durable before the live proxy config, and the marker goes only once the complete live
+    # set, removals included, is durable (the directory sync after the proxy config).
     for name in USAGE_COLLECTOR_FILES:
         source = stage / name
         if source.exists():
-            own_file(ETC / name, source.read_text(), PROXY)
+            own_file(ETC / name, source.read_text(), PROXY, durable=True)
         else:
             (ETC / name).unlink(missing_ok=True)
     write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY, durable=True)
@@ -3789,6 +3796,17 @@ def activate_proxy():
         (stage / name).unlink(missing_ok=True)
     cutover.unlink()
     stage.rmdir()
+
+
+def legacy_cutover():
+    """Whether the live proxy config still holds an installer-generated snapshot key (ss., render), asked only once
+    the collector's config is gone: a cutover main's earlier activate_proxy, which left no marker, stopped after
+    removing the collector's files and before replacing the proxy config. Read without blocking (read_json)."""
+    try:
+        key = read_json(ETC / "proxy.json")["management"]["secret-key"]
+    except (Invalid, KeyError, TypeError):
+        return False
+    return isinstance(key, str) and key.startswith("ss.")
 
 
 def loopback_api(api):
@@ -4818,6 +4836,29 @@ def record_provisioned_accounts(extra, names):
     write(ETC / "extra-secrets.json", json_text(extra), 0o600, pending=False, durable=True)
 
 
+def irc_build_verified(checkout, ref):
+    """Whether the IRC source at checkout builds its irc service (a build: key in that service of
+    subspace-irc/compose.yaml) from a work tree clean at ref, so a revision label states its build input."""
+    try:
+        lines = (checkout / "subspace-irc/compose.yaml").read_text().splitlines()
+    except OSError:
+        return False
+    # Only attest the bundled Compose layout. Other build contexts and additional build inputs are unknown.
+    try:
+        index = lines.index("services:")
+    except ValueError:
+        return False
+    if lines[index + 1:index + 4] != ["  irc:", "    build:", "      context: ."]:
+        return False
+    if any(line.startswith("      ") for line in lines[index + 4:index + 5]):
+        return False
+    git = ["git", "-C", str(checkout)]
+    head = subprocess.run([*git, "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True, text=True)
+    status = subprocess.run([*git, "status", "--porcelain", "--untracked-files=normal", "--ignored"],
+                            capture_output=True, text=True)
+    return head.returncode == status.returncode == 0 and head.stdout.strip() == ref and not status.stdout
+
+
 def render_irc(cfg, service_passwords, extra):
     local = cfg["irc"]["compose"]
     config_dir = ETC / "irc"
@@ -4872,6 +4913,12 @@ def render_irc(cfg, service_passwords, extra):
             service_env[var] = f"/run/subspace/{filename}"
     history = local["history"]
     service = {"environment": service_env, "volumes": volumes}
+    if cfg["engineer"]:
+        # The Engineer's survey observes the container by this name, and its image's revision only when it is verified
+        # build input: a build the source defines, from a checkout clean at the pin. Else the revision stays unknown.
+        service["container_name"] = engineer_model.IRC_CONTAINER
+        if irc_build_verified(source_checkout(APP, "irc", local["ref"]), local["ref"]):
+            service["build"] = {"labels": {"org.opencontainers.image.revision": local["ref"]}}
     override = {"services": {"irc": service}}
     service_env["IRC_HISTORY_DATABASE"] = history["database"]
     history_path = config_dir / "history-password"
@@ -5363,11 +5410,12 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg, source) else None
         stage = ETC / "staged-proxy"
         # Only activation starts a cutover. It may have removed the collector files even if a failed restage
-        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker.
-        outstanding = (stage / PROXY_CUTOVER).exists()
+        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker. One
+        # main's earlier activation left without a marker is recognised too (legacy_cutover), the cheap checks first.
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
-        staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()
+        staged = (snapshot_key is not None or (stage / PROXY_CUTOVER).exists()
+                  or (ETC / USAGE_COLLECTOR_CONFIG).exists() or legacy_cutover())
         if staged:
             directory(stage, 0o700)
         proxy, proxy_uid = render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"),
@@ -5597,6 +5645,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             "entrypoint": str(source.entry),
             "bun": str(source.bun),
         }, user)
+        write(fleet_sections.next_launch_path(runtime_path), json_text({"entrypoint": str(source.entry)}), 0o644)
         units.append(serve_unit(
             group, "Stargate fleet gateway", " ".join(gateway_unit_argv(APP, runtime_path)), user, after,
             pre_start=" ".join(launch_record_command(APP, checkout)),

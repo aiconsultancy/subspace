@@ -3,6 +3,7 @@
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import sys
 
@@ -19,6 +20,18 @@ ROWS = "payload.rows"
 INSTALLER_DIRECTORIES = ("bin", "src", "lib", "share")
 
 
+def list_lines(text):
+    """The host payload list grammar: LF, one optional trailing CR, no controls, and column-zero comments."""
+    if text.startswith("\ufeff"):
+        raise ValueError("Byte-order mark in payload list")
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.removesuffix("\r")
+        if re.search(r"[\x00-\x1f\x7f-\x9f]", line):
+            raise ValueError(f"line {number}: control character in payload list")
+        if line and not line.startswith("#"):
+            yield number, line
+
+
 def normal(path, *, sibling=False):
     """Whether path is relative and already normalised (os.path.normpath gives it back), with one leading ../ allowed
     for a sibling source (sibling), such as ../agent-skills/: then nothing it names leaves its tree or the
@@ -31,11 +44,10 @@ def parse(text):
     """(source, installed path, mode, optional) for each entry, skipping blank lines and comments as install.sh's
     read would. Every path is normal(), a source sibling or not."""
     entries = []
-    for number, line in enumerate(text.splitlines(), 1):
-        words = line.split()
-        if not words or words[0].startswith("#"):
-            continue
-        if (len(words) not in (3, 4) or words[2] not in PAYLOAD_MODES or (words[1] == "-") != (words[2] == "-")
+    for number, line in list_lines(text):
+        words = re.findall(r"[^ ]+", line)
+        if (len(words) not in (3, 4) or words[2] not in PAYLOAD_MODES
+                or (words[1] == "-") != (words[2] == "-")
                 or words[3:] not in ([], ["optional"])):
             raise ValueError(f"lib/payload.list line {number}: expected <source> <installed path> <mode> [optional], "
                              "with a mode of 0644 or 0755, or - - for a file the installer reads where it is.")

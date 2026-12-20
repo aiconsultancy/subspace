@@ -408,7 +408,8 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
-                                      "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service"})
+                                      "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
+                                      "subspace-fleet-engineer-survey.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -418,9 +419,12 @@ class SettingsTests(unittest.TestCase):
                      "StartLimitIntervalSec=0", f"WorkingDirectory={home}"):
             self.assertIn(line, service.splitlines())
         worker = files["subspace-fleet-engineer-model.service"]
+        survey = files["subspace-fleet-engineer-survey.service"]
         for unit in (service, daily, worker):
-            # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo.
-            self.assertNotRegex(unit, r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
+            # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo; the
+            # daily check only asks for the survey, which runs on its own.
+            self.assertNotRegex(unit.replace("Wants=subspace-fleet-engineer-survey.service\n", ""),
+                                r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
             self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
                                       r"PrivateDevices|SystemCallFilter|LogNamespace")
             self.assertNotIn("LoadCredential", unit)
@@ -430,6 +434,15 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("Restart=always", worker.splitlines())
         self.assertIn("engineer.py model-worker --config /srv/example/etc/engineer.json", worker)
         self.assertIn("engineer.py check --config", daily)
+        self.assertIn("Wants=subspace-fleet-engineer-survey.service", daily.splitlines())
+        self.assertIn("ExecStart=/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_survey.py "
+                      "/srv/example/etc/engineer.json", survey.splitlines())
+        # The optional survey is never enabled, so activation leaves it to install.sh's start after the cutover.
+        self.assertTrue({"Type=exec", "Wants=network-online.target",
+                         "After=network-online.target docker.service"} <= set(survey.splitlines()))
+        self.assertNotIn("[Install]", survey)
+        self.assertNotIn("Restart=always", survey)
+        self.assertNotRegex(survey, r"NoNewPrivileges|ProtectSystem|LoadCredential")
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
 
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
@@ -459,9 +472,10 @@ class SettingsTests(unittest.TestCase):
                         self.assertEqual(engineer_install.payload_source(Path(folder)), origin)
                     self.assertEqual(len(errors.getvalue().splitlines()), int(warned))
         self.assertEqual(settings["components"]["irc"], {
-            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40})
+            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO,
+            "ref": "1" * 40, "containers": ["subspace-fleet-irc-irc-1"]})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
-                         (str(home / "deployment"), url))
+                         (str(home / "deployment.git"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),
                          (300, ["subspace-fleet-gateway.service"]))
         self.assertFalse({"localRequestUids", "requestOperatorUids"} & settings.keys(), "the grant has its own file")
@@ -1008,6 +1022,58 @@ systemctl() {
         config["engineer"]["channel"] = cfg["irc"]["auditChannel"]
         with self.assertRaisesRegex(Invalid, "cannot be the private Fleet Audit channel"):
             validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"}, check_files=False)
+
+    def test_local_irc_states_its_revision_only_for_a_verified_build(self):
+        # A build the source defines, from a checkout clean at the pin, gets the revision label; a dirty checkout or an
+        # image-only service gets none (the revision stays unknown), and with the Engineer off nothing changes.
+        def render(enabled, compose, dirty=False):
+            with tempfile.TemporaryDirectory() as folder:
+                app = Path(folder)
+                checkout = runtime.source_checkout(app, "irc", "0" * 40)
+                (checkout / "subspace-irc").mkdir(parents=True)
+                (checkout / "subspace-irc/compose.yaml").write_text(compose)
+                git = ["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"]
+                subprocess.run([*git, "init", "-q"], check=True)
+                subprocess.run([*git, "add", "-A"], check=True)
+                subprocess.run([*git, "commit", "-qm", "fixture"], check=True)
+                ref = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                     text=True).stdout.strip()
+                if dirty == "ignored":
+                    (checkout / ".git/info/exclude").write_text("extra.txt\n")
+                    (checkout / "subspace-irc/extra.txt").write_text("local input")
+                elif dirty:
+                    (checkout / "subspace-irc/compose.yaml").write_text(compose + "# local change\n")
+                checkout.rename(runtime.source_checkout(app, "irc", ref))
+                config = example_config()
+                if enabled:
+                    config["engineer"] = {"enabled": True, "account": "example-engineer"}
+                config["irc"] = {**LOCAL_IRC, "compose": {"operator": "ircop", "ref": ref}}
+                cfg = validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
+                               check_files=False)
+                written = {}
+                def write(path, text, *_args, **_options):
+                    written[path.name] = text
+
+                with patch.object(runtime, "APP", app), patch.object(runtime, "directory"), \
+                        patch.object(runtime, "write", write):
+                    runtime.render_irc(cfg, {"example-engineer": "fixture-password"}, {})
+                return json.loads(written["override.json"])["services"]["irc"], ref
+
+        built = "services:\n  irc:\n    build:\n      context: .\nvolumes:\n  irc-data:\n"
+        image = "services:\n  irc:\n    image: example.com/ergo:latest\n  other:\n    build: .\n"
+        service, ref = render(True, built)
+        self.assertEqual((service["container_name"], service["build"]),
+                         ("subspace-fleet-irc-irc-1", {"labels": {"org.opencontainers.image.revision": ref}}))
+        external = built.replace("context: .", "context: ../outside")
+        extension = image + built.replace("services:", "x-example:")
+        for enabled, compose, dirty in ((True, built, "ignored"), (True, external, False),
+                                        (True, extension, False),
+                                        (True, built, True), (True, image, False), (False, image, False),
+                                        (False, built, False)):
+            with self.subTest(enabled=enabled, compose=compose, dirty=dirty):
+                service, _ = render(enabled, compose, dirty)
+                self.assertNotIn("build", service)
+                self.assertEqual("container_name" in service, enabled)
 
     def test_irc_up_after_a_failed_upgrade_uses_only_the_rendered_irc_inputs(self):
         with tempfile.TemporaryDirectory() as folder:
