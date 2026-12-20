@@ -420,6 +420,14 @@ class AcceptanceDryRun(unittest.TestCase):
                             {"checks": {GATEWAY: False, acceptance.model.GATEWAY_CHECK: True}}, {"deferred": "installer lock held", "heldSince": since}):
                 journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True, acceptance.model.GATEWAY_CHECK: True}, "lastRunID": newest, **updates})
                 self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], ["fresh health pass"])
+            # An outage pass records an unavailable check as None: readable, but never a healthy gateway.
+            unavailable = {GATEWAY: None, acceptance.model.GATEWAY_CHECK: None}
+            journal.set_status("lastPass", {"at": since, "checks": unavailable, "faults": [], "lastRunID": newest})
+            self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], ["fresh health pass"])
+            # The next pass sees the gateway back: the recovery is accepted after the outage pass.
+            healthy = {GATEWAY: True, acceptance.model.GATEWAY_CHECK: True}
+            journal.set_status("lastPass", {"at": since + 1, "checks": healthy, "faults": [], "lastRunID": newest})
+            self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], [])
             journal.set_status("lastPass", {"at": "not a timestamp"})
             with self.assertRaisesRegex(acceptance.Failure, "the Engineer's lastPass is malformed"):
                 harness.journal_snapshot(0)
