@@ -4936,53 +4936,26 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def local_ergo_account_absent(account):
-    """Prove absence in the Compose volume, even if an interrupted startup left Ergo offline."""
-    project = "subspace-fleet-irc"
-    volume = project + "_irc-data"
-    docker = ("/usr/bin/docker", "--host", "unix:///var/run/docker.sock")
-    listed = installer_io.run(*docker, "volume", "ls", "--filter", f"name={volume}", "--format", "{{.Name}}",
-                              capture=True)
-    if listed.returncode:
-        return False
-    if volume not in listed.stdout.splitlines():
-        return True
-    observed = installer_io.run(*docker, "volume", "inspect", volume, capture=True)
-    if observed.returncode:
-        return False
-    try:
-        record, = json.loads(observed.stdout)
-        labels = record.get("Labels") or {}
-        if (record["Name"], record["Driver"], labels.get("com.docker.compose.project"),
-                labels.get("com.docker.compose.volume")) != (volume, "local", project, "irc-data") or record.get("Options"):
-            return False
-        mount = Path(absolute(record["Mountpoint"], "Ergo volume mountpoint"))
-        try:
-            return not irc_accounts.ergo_account_present(mount / "ircd.db", account)
-        except FileNotFoundError:
-            return mount.is_dir()
-    except (OSError, KeyError, TypeError, ValueError):
-        return False
-
-
 def local_seed_probe(installed, room):
     """Build the real-run probe from validated installed settings, never the incoming endpoint."""
     def probe(account, password):
-        if (password is not None and installed and installed["irc"]["mode"] == "local"
-                and not installer_io.run("/usr/bin/systemctl", "is-active", "--quiet",
-                                         f"{PREFIX}irc.service").returncode):
-            settings = irc_client.IrcSettings.from_mapping(service_irc(installed, account, room, password))
-            try:
-                with irc_client.server_socket(settings) as sock:
-                    client = irc_client.IRC(sock)
-                    with client.stream:
-                        client.authenticate(account, password, "Chief Engineer password check",
-                                            nick="ss-check-" + secrets.token_hex(4))
-                return engineer_install.LocalSeed.MATCH
-            except (OSError, irc_client.IrcError):
-                pass
-        return (engineer_install.LocalSeed.ABSENT if local_ergo_account_absent(account)
-                else engineer_install.LocalSeed.UNVERIFIED)
+        if (not installed or installed["irc"]["mode"] != "local"
+                or installer_io.run("/usr/bin/systemctl", "is-active", "--quiet", f"{PREFIX}irc.service").returncode):
+            return engineer_install.LocalSeed.OFFLINE
+        if password is None:
+            return engineer_install.LocalSeed.UNVERIFIED
+        settings = irc_client.IrcSettings.from_mapping(service_irc(installed, account, room, password))
+        try:
+            with irc_client.server_socket(settings) as sock:
+                client = irc_client.IRC(sock)
+                with client.stream:
+                    client.authenticate(account, password, "Chief Engineer password check",
+                                        nick="ss-check-" + secrets.token_hex(4))
+        except ConnectionRefusedError:
+            return engineer_install.LocalSeed.OFFLINE
+        except (OSError, irc_client.IrcError):
+            return engineer_install.LocalSeed.UNVERIFIED
+        return engineer_install.LocalSeed.MATCH
     return probe
 
 

@@ -242,13 +242,13 @@ class CredentialTests(unittest.TestCase):
             engineer_install.confirm_seed(pending, lambda *_: engineer_install.LocalSeed.UNVERIFIED)
         self.assertEqual(json.dumps(pending), before)
         self.supply("fixture-replacement-password")
-        with self.assertRaisesRegex(Invalid, "Change the password in Ergo.*choose a new engineer.account"):
-            self.snapshot(self.local, pending, directory=self.secrets,
-                          login_works=lambda *_: engineer_install.LocalSeed.UNVERIFIED)
-        absent = self.snapshot(self.local, pending, directory=self.secrets,
-                               login_works=lambda *_: engineer_install.LocalSeed.ABSENT)
-        self.assertEqual(absent["local"]["irc-password"], "fixture-replacement-password")
-        self.assertNotIn("seededLocalAccounts", absent)
+        for status in (engineer_install.LocalSeed.UNVERIFIED, engineer_install.LocalSeed.OFFLINE):
+            with self.subTest(status=status), self.assertRaises(Invalid) as refused:
+                self.snapshot(self.local, pending, directory=self.secrets, login_works=lambda *_: status)
+            message = str(refused.exception)
+            for remedy in ("Change the password in Ergo", "choose a new engineer.account", "supply its previous password"):
+                self.assertIn(remedy, message)
+            self.assertEqual("Start IRC, then re-run" in message, status is engineer_install.LocalSeed.OFFLINE)
         plan = io.StringIO()
         with contextlib.redirect_stdout(plan):
             self.assertEqual(self.snapshot(self.local, pending, directory=self.secrets, planning=True), {})
@@ -282,8 +282,7 @@ class CredentialTests(unittest.TestCase):
 
     def test_password_probe_uses_the_installed_loopback_endpoint_and_does_not_join(self):
         live = enabled({**LOCAL_IRC, "port": 6700})
-        with patch.object(runtime.installer_io, "run", return_value=subprocess.CompletedProcess([], 0)), \
-                patch.object(runtime, "local_ergo_account_absent", return_value=False), \
+        with patch.object(runtime.installer_io, "run", return_value=subprocess.CompletedProcess([], 0)) as systemctl, \
                 patch.object(runtime.irc_client, "server_socket") as transport, patch.object(runtime.irc_client, "IRC") as client:
             probe = runtime.local_seed_probe(live, "#example-fleet-repairs")
             self.assertIs(probe("example-engineer", "fixture-rotated"), engineer_install.LocalSeed.MATCH)
@@ -292,36 +291,14 @@ class CredentialTests(unittest.TestCase):
             self.assertEqual(client.return_value.authenticate.call_args.args[:2], ("example-engineer", "fixture-rotated"))
             client.return_value.register.assert_not_called()
             client.return_value.send.assert_not_called()
-            probe = runtime.local_seed_probe(self.remote, "#example-fleet-repairs")
-            self.assertIs(probe("example-engineer", "fixture-rotated"), engineer_install.LocalSeed.UNVERIFIED)
+            remote = runtime.local_seed_probe(self.remote, "#example-fleet-repairs")
+            self.assertIs(remote("example-engineer", "fixture-rotated"), engineer_install.LocalSeed.OFFLINE)
+            systemctl.return_value = subprocess.CompletedProcess([], 3)
+            self.assertIs(probe("example-engineer", "fixture-rotated"), engineer_install.LocalSeed.OFFLINE)
             transport.assert_called_once()
-
-    def test_interrupted_irc_checks_even_a_stopped_ergo_volume(self):
-        volume = "subspace-fleet-irc_irc-data"
-        with tempfile.TemporaryDirectory() as folder:
-            record = {"Name": volume, "Driver": "local", "Mountpoint": folder,
-                      "Labels": {"com.docker.compose.project": "subspace-fleet-irc", "com.docker.compose.volume": "irc-data"}}
-            database = Path(folder) / "ircd.db"
-
-            def absent():
-                answers = [subprocess.CompletedProcess([], 0, volume + "\n"),
-                           subprocess.CompletedProcess([], 0, json.dumps([record]))]
-                with patch.object(runtime.installer_io, "run", side_effect=answers):
-                    return runtime.local_ergo_account_absent("example-engineer")
-
-            self.assertTrue(absent(), "the volume has never initialised a database")
-
-            def command(*parts):
-                return f"*{len(parts)}\r\n" + "".join(f"${len(part)}\r\n{part}\r\n" for part in parts)
-
-            key = "account.credentials example-engineer"
-            seeded = command("set", key, "{}")
-            database.write_bytes(seeded.encode())
-            self.assertFalse(absent(), "the account was seeded before the service failed")
-            database.write_bytes((seeded + command("del", key)).encode())
-            self.assertTrue(absent())
-            database.write_bytes(seeded.encode()[:-1])
-            self.assertFalse(absent(), "a partial write cannot prove absence")
+            systemctl.return_value = subprocess.CompletedProcess([], 0)
+            transport.side_effect = ConnectionRefusedError
+            self.assertIs(probe("example-engineer", "fixture-rotated"), engineer_install.LocalSeed.OFFLINE)
 
     def test_nonroot_plan_distinguishes_an_unreadable_cache_from_no_cache(self):
         with tempfile.TemporaryDirectory() as folder:

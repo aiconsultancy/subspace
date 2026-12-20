@@ -103,8 +103,8 @@ class History:
 
 class LocalSeed(Enum):
     MATCH = auto()
-    ABSENT = auto()
-    UNVERIFIED = auto()  # Present without a proved login, or unavailable; neither authorises replacement.
+    UNVERIFIED = auto()
+    OFFLINE = auto()
 
 
 SeedProbe = Callable[[str, str | None], LocalSeed]
@@ -124,17 +124,17 @@ def choose_local(identity: Identity, supplied: str | None, slot: Slot | None, hi
         require(history.last_remote is None or digest != history.last_remote[1],
                 "The supplied Chief Engineer password belongs to remote IRC. "
                 f"Remove or replace {'/'.join(IRC_PASSWORD)} to use local IRC again.")
-        if (digest in (history.seeded.get(account), history.offered.get(account))
-                or kept and password_hash(slot.password) == digest):
+        if digest in (history.seeded.get(account), history.offered.get(account)):
             return Slot(identity, supplied)
     if account in history.seeded or account in history.offered:
         if login_works is None:
             raise Deferred("The real run reconciles the Chief Engineer's local password with Ergo.")
         status = login_works(account, supplied)
-        require(status is LocalSeed.MATCH or status is LocalSeed.ABSENT and account not in history.seeded,
+        hint = " Start IRC, then re-run." if status is LocalSeed.OFFLINE else ""
+        require(status is LocalSeed.MATCH,
                 "Cannot verify a replacement for the Chief Engineer's local IRC account. Change the password in "
                 "Ergo first so a login succeeds, or choose a new engineer.account. To retry an interrupted "
-                f"activation, supply its previous password in {'/'.join(IRC_PASSWORD)}.")
+                f"activation, supply its previous password in {'/'.join(IRC_PASSWORD)}.{hint}")
     return Slot(identity, supplied) if supplied is not None else Slot(identity, secrets.token_urlsafe(32), True)
 
 

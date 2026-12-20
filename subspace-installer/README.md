@@ -3127,12 +3127,12 @@ server's credential. The installer refuses a supplied password that matches the
 one saved for the previous endpoint or account. It keeps local and remote
 credentials separately, so switching to remote IRC does not lose the local
 credential. When switching back, remove a leftover remote password file.
-For an already seeded local account, a different supplied password must first
-work in Ergo. Preparing or rendering a password, including with `--no-systemd`,
-does not seed it. The installer records when Ergo is asked to use the password
-and confirms the seed after activation with a local SASL login. After an
-interrupted start, it checks Ergo before allowing a different password for that
-account. Pruning keeps generated credentials and the credential history.
+Once activation tries to seed a local account, a different password must pass a
+local SASL login, even if the activation was interrupted. If IRC is down, start
+it and re-run, retry the previous password, or choose a new `engineer.account`.
+Preparing or rendering a password, including with `--no-systemd`, does not count
+as an activation attempt. Pruning keeps generated credentials and the
+credential history.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

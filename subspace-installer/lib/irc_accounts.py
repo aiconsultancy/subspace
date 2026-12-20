@@ -6,61 +6,14 @@ The operator's password goes only to the server, over TLS, and appears in no mes
 """
 
 import base64
-import os
 import re
 import secrets
 import socket
 import ssl
-import stat
 
 TIMEOUT = 20
 # NickServ's reply when SAREGISTER created the account (Ergo: "Successfully registered account NAME").
 CREATED = re.compile(r"successfully registered", re.I)
-
-
-def ergo_account_present(database, account):
-    """Read only whether a credential record exists in Ergo's BuntDB log; never decode or return credentials."""
-    key = b"account.credentials " + account.encode()
-    present = False
-    fd = os.open(database, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise ValueError("Not an Ergo database.")
-        while prefix := stream.read(1):
-            if prefix == b"\0":  # BuntDB preallocation padding.
-                continue
-            count = stream.readline(16).removesuffix(b"\r\n")
-            if prefix != b"*" or count not in (b"1", b"2", b"3", b"5"):
-                raise ValueError("Unexpected Ergo database record.")
-            parts = []
-            for _ in range(int(count)):
-                size = stream.readline(24)
-                if not size.startswith(b"$") or not size.endswith(b"\r\n") or not size[1:-2].isdigit():
-                    raise ValueError("Unexpected Ergo database field.")
-                length = int(size[1:-2])
-                if length > before.st_size - stream.tell() - 2:
-                    raise ValueError("Incomplete Ergo database field.")
-                parts.append(stream.read(length))
-                if stream.read(2) != b"\r\n":
-                    raise ValueError("Incomplete Ergo database field.")
-            match parts[0].lower(), parts[1:]:
-                case b"flushdb", []:
-                    present = False
-                case b"set", [name, _, *rest] if len(rest) in (0, 2):
-                    if name == key:
-                        if rest:
-                            raise ValueError("Unexpected expiring Ergo account.")
-                        present = True
-                case b"del", [name]:
-                    if name == key:
-                        present = False
-                case _:
-                    raise ValueError("Unexpected Ergo database operation.")
-        after = os.fstat(stream.fileno())
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-            raise ValueError("Ergo's database changed during inspection.")
-    return present
 
 
 class IrcError(Exception):
