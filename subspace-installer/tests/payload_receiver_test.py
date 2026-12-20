@@ -341,6 +341,19 @@ fi''')
                     path.chmod(original)
 
     @receiver_tools
+    def test_the_launcher_s_entry_point_is_required_even_without_its_manifest_row(self):
+        self.archive(publish=True)
+        before, launcher = self.installed_files(), self.installed.with_suffix(".setup").read_bytes()
+        run_by_path = self.root / "subspace-installer/host-payload/run-by-path"
+        run_by_path.write_text("".join(line for line in run_by_path.read_text().splitlines(keepends=True)
+                                       if line.strip() != "subspace-installer/vm/setup.sh"))
+        self.setup.unlink()
+        self.assertIn("The payload has no subspace-installer/vm/setup.sh.", self.archive(publish=True, fails=True))
+        self.assertEqual(self.installed_files(), before)
+        self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
+        self.assert_no_staging()
+
+    @receiver_tools
     def test_receiver_requires_a_regular_launcher_even_though_it_does_not_run_it(self):
         self.archive(publish=True)
         installed = self.installed_files()

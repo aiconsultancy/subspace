@@ -636,11 +636,13 @@ function Invoke-DryRunSetup([scriptblock]$Prepare, [string[]]$SetupArgs) {
 }
 
 function Read-SetupReceipt([string]$Upload) {
-    # 5 s remotely, within the 35 s connection cap; the 80 s VM budget also covers confirm-id (15 s remotely).
-    $command = "cat $Upload/lockdown-confirmation && if test -f $Upload/setup-stopped; then echo watchdog-stopped; fi"
+    # 5 s remotely, within the 35 s connection cap; the 80 s VM budget also covers confirm-id (15 s remotely). The
+    # watchdog writes its marker only once the receipt's writer has exited, so the receipt is read after the marker:
+    # an ID written just before the kill is confirmed, never discarded.
+    $command = "if test -f $Upload/setup-stopped; then echo watchdog-stopped; fi && cat $Upload/lockdown-confirmation"
     $read = Read-Vm @('sudo', '-n', 'timeout', '-k', '2', '5', 'sh', '-c', (Quote-Posix $command)) -Fresh
-    $stopped = $read.Code -eq 0 -and $read.Text -cmatch '\nwatchdog-stopped\z'
-    return [pscustomobject]@{ Code = $read.Code; Text = ($read.Text -creplace '\nwatchdog-stopped\z', ''); Stopped = $stopped }
+    $stopped = $read.Code -eq 0 -and $read.Text -cmatch '\Awatchdog-stopped\r?\n'
+    return [pscustomobject]@{ Code = $read.Code; Text = ($read.Text -creplace '\Awatchdog-stopped\r?\n', ''); Stopped = $stopped }
 }
 
 function Finish-VmUpload([string]$Upload, [bool]$Keep) {
@@ -895,24 +897,33 @@ function Assert-IrcServerReady([string]$Name) {
     }
 }
 
+function Get-IrcEndpoint([string]$HostName, [string]$Port) {
+    # The endpoint as setup accepts it (fleet_setup.py): the DNS name in lower case, the port as an integer (06697 is
+    # 6697); $null for a spelling setup would refuse. install.sh's irc_endpoint.
+    $name = $HostName.ToLowerInvariant()
+    if ($name -cnotmatch '\A[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z' -or -not $name.Contains('.') -or $Port -cnotmatch '\A[0-9]+\z') {
+        return $null
+    }
+    $digits = $Port.TrimStart('0')
+    if (-not $digits -or $digits.Length -gt 5 -or [int]$digits -gt 65535) { return $null }
+    return [pscustomobject]@{ HostName = $name; Port = $digits }
+}
+
 function Test-IrcEndpoint($Summary, $Route) {
-    return $Summary['SUBSPACE_IRC_MODE'] -ceq 'remote' -and $Summary['SUBSPACE_IRC_HOST'] -eq $Route.HostName -and
-           $Summary['SUBSPACE_IRC_PORT'] -ceq $Route.Port
+    # Whether the summary names remote IRC at the route's endpoint, as setup reads both. install.sh's irc_endpoint_in.
+    if ($Summary['SUBSPACE_IRC_MODE'] -cne 'remote') { return $false }
+    $endpoint = Get-IrcEndpoint $Summary['SUBSPACE_IRC_HOST'] $Summary['SUBSPACE_IRC_PORT']
+    return $null -ne $endpoint -and $endpoint.HostName -ceq $Route.HostName -and $endpoint.Port -ceq $Route.Port
 }
 
 function Read-IrcBinding {
     if ($IrcTarget) { return [pscustomobject]@{ Name = $IrcTarget; HostName = ''; Port = ''; Source = 'given' } }
     $file = Join-Path $State 'irc-target'
-    $lines = @()
-    if (Test-Path -LiteralPath $file) {
-        $lines = [IO.File]::ReadAllLines($file)
-        if ($lines.Count -notin @(1, 3) -or $lines[0] -cnotmatch '\A[a-z0-9][a-z0-9-]*\z' -or
-            ($lines.Count -eq 3 -and (-not $lines[1] -or $lines[2] -cnotmatch '\A[0-9]+\z'))) {
-            Die 'Invalid saved IRC binding.'
-        }
-    }
-    $name, $endpoint, $port = $lines + @('', '', '') | Select-Object -First 3
-    return [pscustomobject]@{ Name = $name; HostName = $endpoint; Port = $port; Source = 'saved' }
+    if (-not (Test-Path -LiteralPath $file)) { return [pscustomobject]@{ Name = ''; HostName = ''; Port = ''; Source = 'saved' } }
+    $lines = [IO.File]::ReadAllLines($file)
+    $endpoint = if ($lines.Count -eq 3) { Get-IrcEndpoint $lines[1] $lines[2] } else { $null }
+    if ($lines[0] -cnotmatch '\A[a-z0-9][a-z0-9-]*\z' -or $null -eq $endpoint) { Die 'Invalid saved IRC binding.' }
+    return [pscustomobject]@{ Name = $lines[0]; HostName = $endpoint.HostName; Port = $endpoint.Port; Source = 'saved' }
 }
 
 function Resolve-IrcRoute($Binding, [bool]$Installing) {
@@ -920,26 +931,19 @@ function Resolve-IrcRoute($Binding, [bool]$Installing) {
         Source = $Binding.Source; Used = $false; Seeds = $false; SelfSigned = $false }
     if (-not $route.Name) { return $route }
     $folder = Join-Path (Join-Path $SubspaceHome 'targets') $route.Name
-    $server = $null
     if ($route.Source -eq 'saved') {
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return $route }
-        # A legacy name-only binding can recover its endpoint from the named IRC target, never from this fleet.
-        if (-not ($route.HostName -or $route.Port)) {
-            $server = Read-Env (Join-Path $folder 'summary.env')
-            $route.HostName = $server['SUBSPACE_IRC_HOST']
-            $route.Port = $server['SUBSPACE_IRC_PORT']
-        }
         if ($Installing) { if (-not (Test-UsesSavedIrc $route)) { return $route } }
-        elseif (($route.HostName -or $route.Port) -and
-                -not (Test-IrcEndpoint (Read-Env (Join-Path $State 'summary.env')) $route)) { return $route }
+        elseif (-not (Test-IrcEndpoint (Read-Env (Join-Path $State 'summary.env')) $route)) { return $route }
     }
     Assert-IrcServerReady $route.Name
-    if ($null -eq $server) { $server = Read-Env (Join-Path $folder 'summary.env') }
-    if (-not ($server['SUBSPACE_IRC_HOST'] -and $server['SUBSPACE_IRC_PORT'])) { Die 'The shared IRC summary has no endpoint.' }
-    if ($route.Source -eq 'saved' -and ($route.HostName -ne $server['SUBSPACE_IRC_HOST'] -or
-                                      $route.Port -cne $server['SUBSPACE_IRC_PORT'])) { return $route }
-    $route.HostName = $server['SUBSPACE_IRC_HOST']
-    $route.Port = $server['SUBSPACE_IRC_PORT']
+    $server = Read-Env (Join-Path $folder 'summary.env')
+    $endpoint = Get-IrcEndpoint $server['SUBSPACE_IRC_HOST'] $server['SUBSPACE_IRC_PORT']
+    if ($null -eq $endpoint) { Die 'The shared IRC summary has no valid endpoint.' }
+    if ($route.Source -eq 'saved' -and ($route.HostName -cne $endpoint.HostName -or
+                                      $route.Port -cne $endpoint.Port)) { return $route }
+    $route.HostName = $endpoint.HostName
+    $route.Port = $endpoint.Port
     if ($route.Source -eq 'given' -and -not $Installing -and
         -not (Test-IrcEndpoint (Read-Env (Join-Path $State 'summary.env')) $route)) { return $route }
     $route.Seeds = $server['SUBSPACE_IRC_CERTIFICATE_SEEDS'] -ceq '1'
@@ -948,7 +952,13 @@ function Resolve-IrcRoute($Binding, [bool]$Installing) {
     return $route
 }
 
-function Commit-IrcRoute($Route, [bool]$Installing) {
+function Commit-IrcRoute($Route, [bool]$Installing, $Summary) {
+    # Save or forget the IRC binding. An install first checks it against the summary it published (Summary): setup on
+    # another endpoint than a given server's stops; a saved binding it no longer uses goes.
+    if ($Installing -and $Route.Used -and -not (Test-IrcEndpoint $Summary $Route)) {
+        if ($Route.Source -eq 'given') { Die 'The setup used a different IRC endpoint from the given server.' }
+        $Route.Used = $false
+    }
     $path = Join-Path $State 'irc-target'
     if ($Route.Used) {
         if ($Installing) { Write-Private $path "$($Route.Name)`n$($Route.HostName)`n$($Route.Port)`n" }
@@ -1088,8 +1098,12 @@ function Test-UsesSavedIrc($Route) {
         }
     }
     if ($explicit['irc'] -ceq 'local') { return $false }
-    return (-not $explicit['irc-host'] -or $explicit['irc-host'] -eq $Route.HostName) -and
-           (-not $explicit['irc-port'] -or $explicit['irc-port'] -ceq $Route.Port)
+    # Compare as setup reads them; a spelling setup would refuse is refused here first.
+    $hostName = if ($explicit['irc-host']) { $explicit['irc-host'] } else { $Route.HostName }
+    $port = if ($explicit['irc-port']) { $explicit['irc-port'] } else { $Route.Port }
+    $endpoint = Get-IrcEndpoint $hostName $port
+    if ($null -eq $endpoint) { Die 'Invalid --irc-host or --irc-port.' }
+    return $endpoint.HostName -ceq $Route.HostName -and $endpoint.Port -ceq $Route.Port
 }
 
 function Invoke-RoutedLocked([bool]$Installing, [bool]$UseSavedApi, [scriptblock]$OnRoute) {
@@ -1218,10 +1232,6 @@ function Complete-Install {
     param([string]$Results, [bool]$Hosted, [string]$ApiName, $Route)
     Publish-Summary $Results
     $s = Read-Env (Join-Path $State 'summary.env')
-    if ($Route.Used -and -not (Test-IrcEndpoint $s $Route)) {
-        if ($Route.Source -eq 'given') { Die 'The setup used a different IRC endpoint from the given server.' }
-        $Route.Used = $false
-    }
     $apiFile = Join-Path $State 'api-target'
     if ($s.SUBSPACE_IRC_MODE -eq 'local') {
         Write-Private (Join-Path $State 'irc.password') (Read-SetupResult $Results 'irc.password')
@@ -1260,7 +1270,8 @@ function Complete-Install {
         Write-Private $apiFile "$ApiName`n"
     }
     if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }
-    Commit-IrcRoute $Route $true
+    # Only once everything else is in place: a retry keeps the binding it started from.
+    Commit-IrcRoute $Route $true $s
     Write-DesktopConfig $Route
     Say "Done. Fleet '$($s.SUBSPACE_FLEET_NAME)' is running on a private VM."
     Note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"

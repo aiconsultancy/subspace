@@ -372,22 +372,29 @@ saved_route() {
 }
 
 lock_routed_targets() {
-    # lock_routed_targets USE_SAVED_API: lock this target and its routes, the shared IRC server and Subspace API
-    # targets, in name order (take_target_locks). A route given on the command line is used as it is; one an earlier
-    # run saved (irc-target, and with USE_SAVED_API api-target) is read only under the primary lock, and if it is not
-    # the set held, the whole set is taken again in order and read again, before either secondary target is read or
-    # anything live is done. Sets irc_route and api_target.
-    local use_saved_api=$1 installing=${2:-false} name host port api held_irc=$irc_target held_api=$api_target
+    # lock_routed_targets [saved-api] [installing]: lock this target and its routes, the shared IRC server and Subspace
+    # API targets, in name order (take_target_locks). A route given on the command line is used as it is; one an
+    # earlier run saved (irc-target, and with saved-api api-target) is read only under the primary lock, and if it is
+    # not the set held, the whole set is taken again in order and read again, before either secondary target is read
+    # or anything live is done. installing resolves the IRC route for an install (resolve_irc_route). Sets irc_route
+    # and api_target.
+    local use_saved_api=false installing=false mode name host port endpoint api held_irc=$irc_target held_api=$api_target
+    for mode; do
+        case $mode in
+            saved-api) use_saved_api=true ;;
+            installing) installing=true ;;
+            *) die "Invalid route lock mode $mode." ;;
+        esac
+    done
     while :; do
         take_target_locks "$target" "$held_irc" "$held_api"
         name=$irc_target host='' port='' api=$api_target
         if [ -z "$name" ] && [ -f "$state/irc-target" ]; then
-            { IFS= read -r name; IFS= read -r host || true; IFS= read -r port || true; } < "$state/irc-target" ||
+            { IFS= read -r name && IFS= read -r host && IFS= read -r port; } < "$state/irc-target" ||
                 die 'Could not read the saved IRC binding.'
             [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die 'Invalid saved IRC target.'
-            if [ -n "$host$port" ]; then
-                [[ -n $host && $port =~ ^[0-9]+$ ]] || die 'Invalid saved IRC endpoint.'
-            fi
+            endpoint=$(irc_endpoint "$host" "$port") || die 'Invalid saved IRC endpoint.'
+            host=${endpoint% *} port=${endpoint#* }
         fi
         if [ -z "$api" ] && "$use_saved_api"; then api=$(saved_route api-target) || exit 1; fi
         if [ "$name" = "$held_irc" ] && [ "$api" = "$held_api" ]; then
@@ -400,8 +407,28 @@ lock_routed_targets() {
     done
 }
 
+irc_endpoint() {
+    # irc_endpoint HOST PORT: "HOST PORT" as setup accepts them (fleet_setup.py): the DNS name in lower case, the port
+    # as an integer (06697 is 6697). Fails for a spelling setup would refuse.
+    local host port=$2
+    host=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+    [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $host == *.* && $port =~ ^[0-9]+$ ]] || return 1
+    port=${port#"${port%%[!0]*}"}
+    [[ -n $port && ${#port} -le 5 ]] && (( port <= 65535 )) || return 1
+    printf '%s %s\n' "$host" "$port"
+}
+
+irc_endpoint_in() {
+    # irc_endpoint_in SUMMARY HOST PORT: whether the summary file names remote IRC at HOST PORT (irc_endpoint's), as
+    # install.ps1's Test-IrcEndpoint checks.
+    local endpoint
+    grep -qsFx 'SUBSPACE_IRC_MODE=remote' "$1" || return 1
+    endpoint=$(irc_endpoint "$(sed -n 's/^SUBSPACE_IRC_HOST=//p' "$1")" "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' "$1")") &&
+        [ "$endpoint" = "$2 $3" ]
+}
+
 uses_saved_irc() {
-    local saved_host=$1 saved_port=$2 option mode='' host='' port=''
+    local saved_host=$1 saved_port=$2 option mode='' host='' port='' endpoint
     if "$local_demo"; then return 1; fi
     # Test explicit options against the binding, not a separately published fleet summary.
     set -- ${passthrough[@]+"${passthrough[@]}"}
@@ -416,9 +443,10 @@ uses_saved_irc() {
             --irc-port=*) port=${option#*=} ;;
         esac
     done
-    [ "$mode" != local ] &&
-        { [ -z "$host" ] || [ "$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')" = "$saved_host" ]; } &&
-        { [ -z "$port" ] || [ "$port" = "$saved_port" ]; }
+    [ "$mode" != local ] || return 1
+    # Compare as setup reads them; a spelling setup would refuse is refused here first.
+    endpoint=$(irc_endpoint "${host:-$saved_host}" "${port:-$saved_port}") || die 'Invalid --irc-host or --irc-port.'
+    [ "$endpoint" = "$saved_host $saved_port" ]
 }
 
 irc_server_ready() {
@@ -431,42 +459,39 @@ irc_server_ready() {
 }
 
 resolve_irc_route() {
-    local installing=$1 name=$2 host=$3 port=$4 source=saved server summary='' loaded=false server_host server_port
+    local installing=$1 name=$2 host=$3 port=$4 source=saved server summary endpoint server_host server_port
     if [ -n "$irc_target" ]; then source=given; fi
     irc_route=("$name" "$host" "$port" "$source" superseded '' '')
     [ -n "$name" ] || return 0
     server=$home/targets/$name
     if [ "$source" = saved ]; then
         [ -d "$server" ] || return 0
-        # A legacy name-only binding can recover its endpoint from the named IRC target, never from this fleet.
-        if [ -z "$host$port" ] && [ -f "$server/summary.env" ]; then
-            summary=$(cat -- "$server/summary.env") || die 'Could not read the shared IRC summary.'
-            loaded=true
-            host=$(sed -n 's/^SUBSPACE_IRC_HOST=//p' <<< "$summary")
-            port=$(sed -n 's/^SUBSPACE_IRC_PORT=//p' <<< "$summary")
-        fi
-        host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
         if "$installing"; then uses_saved_irc "$host" "$port" || return 0
-        elif [ -n "$host$port" ] && { ! grep -qsFx 'SUBSPACE_IRC_MODE=remote' "$state/summary.env" ||
-                ! grep -qsFxi "SUBSPACE_IRC_HOST=$host" "$state/summary.env" ||
-                ! grep -qsFx "SUBSPACE_IRC_PORT=$port" "$state/summary.env"; }; then return 0
+        elif ! irc_endpoint_in "$state/summary.env" "$host" "$port"; then return 0
         fi
     fi
     irc_server_ready "$name"
-    if ! "$loaded"; then summary=$(cat -- "$server/summary.env") || die 'Could not read the shared IRC summary.'; fi
-    server_host=$(sed -n 's/^SUBSPACE_IRC_HOST=//p' <<< "$summary" | tr '[:upper:]' '[:lower:]')
-    server_port=$(sed -n 's/^SUBSPACE_IRC_PORT=//p' <<< "$summary")
-    [ -n "$server_host" ] && [ -n "$server_port" ] || die 'The shared IRC summary has no endpoint.'
-    if [ "$source" = saved ] && { [ "$host" != "$server_host" ] || [ "$port" != "$server_port" ]; }; then return 0; fi
-    if [ "$source" = given ] && ! "$installing" && { ! grep -qsFx 'SUBSPACE_IRC_MODE=remote' "$state/summary.env" ||
-                           ! grep -qsFxi "SUBSPACE_IRC_HOST=$server_host" "$state/summary.env" ||
-                           ! grep -qsFx "SUBSPACE_IRC_PORT=$server_port" "$state/summary.env"; }; then return 0; fi
+    summary=$(cat -- "$server/summary.env") || die 'Could not read the shared IRC summary.'
+    endpoint=$(irc_endpoint "$(sed -n 's/^SUBSPACE_IRC_HOST=//p' <<< "$summary")" \
+                            "$(sed -n 's/^SUBSPACE_IRC_PORT=//p' <<< "$summary")") ||
+        die 'The shared IRC summary has no valid endpoint.'
+    server_host=${endpoint% *} server_port=${endpoint#* }
+    if [ "$source" = saved ] && [ "$host $port" != "$endpoint" ]; then return 0; fi
+    if [ "$source" = given ] && ! "$installing" &&
+        ! irc_endpoint_in "$state/summary.env" "$server_host" "$server_port"; then return 0; fi
     irc_route=("$name" "$server_host" "$server_port" "$source" used
                "$(sed -n 's/^SUBSPACE_IRC_CERTIFICATE_SEEDS=//p' <<< "$summary")"
                "$(sed -n 's/^SUBSPACE_IRC_SELF_SIGNED=//p' <<< "$summary")")
 }
 
 commit_irc_route() {
+    # commit_irc_route install|desktop: save or forget the IRC binding. An install first checks it against the summary
+    # it published: setup on another endpoint than a given server's stops; a saved binding it no longer uses goes.
+    if [ "$1" = install ] && [ "${irc_route[irc_use]}" = used ] &&
+        ! irc_endpoint_in "$state/summary.env" "${irc_route[irc_host]}" "${irc_route[irc_port]}"; then
+        [ "${irc_route[irc_source]}" = saved ] || die 'The setup used a different IRC endpoint from the given server.'
+        irc_route[irc_use]=superseded
+    fi
     if [ "${irc_route[irc_use]}" = used ]; then
         if [ "$1" = install ]; then
             write_private "$state/irc-target" 0600 printf '%s\n' "${irc_route[@]:0:3}" || die 'Could not save the IRC binding.'
@@ -512,7 +537,7 @@ setup_outcome() {
         setup_message="$failure The lockdown receipt could not be read; the outcome is unknown."
         return
     fi
-    case $receipt in *$'\nwatchdog-stopped') stopped=true; receipt=${receipt%$'\nwatchdog-stopped'} ;; esac
+    case $receipt in watchdog-stopped$'\n'*) stopped=true; receipt=${receipt#watchdog-stopped$'\n'} ;; esac
     case $receipt in
         none|stopped)
             if [ "$receipt" = stopped ] || "$stopped" || ! "$uncertain"; then setup_keep=false
@@ -647,9 +672,11 @@ vm_fresh_bounded() (
 )
 
 read_setup_receipt() {
-    # 5 s remotely, within the 35 s connection cap; the 80 s VM budget also covers confirm-id (15 s remotely).
+    # 5 s remotely, within the 35 s connection cap; the 80 s VM budget also covers confirm-id (15 s remotely). The
+    # watchdog writes its marker only once the receipt's writer has exited, so the receipt is read after the marker:
+    # an ID written just before the kill is confirmed, never discarded.
     vm_fresh_bounded sudo -n timeout -k 2 5 sh -c \
-        "'cat $upload/lockdown-confirmation && if test -f $upload/setup-stopped; then echo watchdog-stopped; fi'"
+        "'if test -f $upload/setup-stopped; then echo watchdog-stopped; fi && cat $upload/lockdown-confirmation'"
 }
 
 quote_args() {
@@ -1247,7 +1274,8 @@ PY
 
 setup_publication_mode() {
     local mode=install arg
-    shopt -s nocasematch  # This helper runs in a substitution; only option classification ignores case.
+    # Not ${arg,,}: macOS ships Bash 3.2. This helper runs in a substitution; only option classification ignores case.
+    shopt -s nocasematch
     for arg in ${passthrough[@]+"${passthrough[@]}"}; do
         case ${arg%%=*} in
             --d|--dr|--dry|--dry-|--dry-r|--dry-ru|--dry-run)
@@ -1276,7 +1304,7 @@ do_install() {
     else
         [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
     fi
-    if "$hosted"; then lock_routed_targets false true; else lock_routed_targets true true; fi
+    if "$hosted"; then lock_routed_targets installing; else lock_routed_targets saved-api installing; fi
     [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
         die "--database-url-file runs this VM's own Subspace API, which --api-target (given, or saved by an earlier run) leaves out."
     if "$local_demo"; then
@@ -1390,15 +1418,32 @@ finish_install() {
     if "$local_demo"; then
         file=$(setup_result local-demo.json) || exit 1
         finish_local_demo "$file"
-        commit_irc_route install
-        return
+    else
+        finish_fleet_results "$name"
     fi
-    if [ "${irc_route[irc_use]}" = used ] && { [ "$SUBSPACE_IRC_MODE" != remote ] ||
-            [ "$(printf '%s' "$SUBSPACE_IRC_HOST" | tr '[:upper:]' '[:lower:]')" != "${irc_route[irc_host]}" ] ||
-            [ "$SUBSPACE_IRC_PORT" != "${irc_route[irc_port]}" ]; }; then
-        [ "${irc_route[irc_source]}" = saved ] || die 'The setup used a different IRC endpoint from the given server.'
-        irc_route[irc_use]=superseded
+    # Only once everything else is in place: a retry keeps the binding it started from.
+    commit_irc_route install
+    if "$local_demo"; then return; fi
+    write_desktop_config
+    say "Done. Fleet '$SUBSPACE_FLEET_NAME' is running on a private VM."
+    if [ -n "$SUBSPACE_PREVIEW_URL" ]; then
+        note "Captain live previews use $SUBSPACE_PREVIEW_URL."
+        case $SUBSPACE_PREVIEW_URL in
+            http://127.0.0.1:*) note "Open previews on the workstation running ./install.sh tunnel --target $target --background." ;;
+        esac
     fi
+    note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"
+    note "   Claude: ./install.sh providers login claude --target $target"
+    note "   Codex:  ./install.sh providers login codex-device --target $target"
+    note "   Check existing accounts with ./install.sh providers --target $target."
+    note "2. Start the tunnel:   ./install.sh tunnel --target $target --background"
+    note "3. Run the desktop:    make run    (it signs in to 127.0.0.1:3000 as the admin)"
+    note "4. Check privacy:      ./install.sh audit --target $target"
+}
+
+finish_fleet_results() {
+    # finish_fleet_results IRC_NAME: keep this run's results on this computer and on the targets it shares.
+    local file name=$1
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
         file=$(setup_result irc.password) || exit 1
         write_private "$state/irc.password" 0600 cat -- "$file" || die "Could not save $state/irc.password."
@@ -1430,22 +1475,6 @@ finish_install() {
         printf '%s\n' "$api_target" > "$state/api-target"
     fi
     if "$hosted"; then rm -f "$state/api-target"; fi
-    commit_irc_route install
-    write_desktop_config
-    say "Done. Fleet '$SUBSPACE_FLEET_NAME' is running on a private VM."
-    if [ -n "$SUBSPACE_PREVIEW_URL" ]; then
-        note "Captain live previews use $SUBSPACE_PREVIEW_URL."
-        case $SUBSPACE_PREVIEW_URL in
-            http://127.0.0.1:*) note "Open previews on the workstation running ./install.sh tunnel --target $target --background." ;;
-        esac
-    fi
-    note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"
-    note "   Claude: ./install.sh providers login claude --target $target"
-    note "   Codex:  ./install.sh providers login codex-device --target $target"
-    note "   Check existing accounts with ./install.sh providers --target $target."
-    note "2. Start the tunnel:   ./install.sh tunnel --target $target --background"
-    note "3. Run the desktop:    make run    (it signs in to 127.0.0.1:3000 as the admin)"
-    note "4. Check privacy:      ./install.sh audit --target $target"
 }
 
 do_irc_server() {
@@ -1515,10 +1544,7 @@ read_local_demo_profile() {
     record=$(cat -- "$state/local-demo-profile") || die 'Could not read the local demo profile record.'
     case $record in
         publishing$'\n'*|ready$'\n'*) demo_state=${record%%$'\n'*}; demo_profile=${record#*$'\n'} ;;
-        *) # Legacy profile ownership and its separate pending marker.
-            demo_profile=$record
-            demo_state=ready
-            if [ -f "$state/local-demo-publishing" ]; then demo_state=publishing; fi ;;
+        *) die 'Invalid local demo profile record.' ;;
     esac
 }
 
@@ -1586,6 +1612,8 @@ finish_local_demo() {
     local dir port
     dir=$(desktop_dir)
     port=$(cat "$state/local-demo-port")
+    write_private "$state/local-demo-profile" 0600 printf '%s\n' publishing "$dir" ||
+        die 'Could not reserve the desktop profile for the local demo.'
     python3 - "$dir" "$state" "$port" "$1" <<'PY'
 import ipaddress
 import json
@@ -1604,7 +1632,6 @@ def write(path, text):
     Path(output.name).replace(path)
 
 ca_pem = result["fleetCA"]
-write(state / "local-demo-profile", "publishing\n" + sys.argv[1] + "\n")
 write(state / "ca.crt", ca_pem)
 write(state / "control.crt", result["controlCA"])
 for key, name in (("desktop-key", "embedded-network.key"), ("owner-invite", "owner-invite")):
@@ -1627,7 +1654,6 @@ PY
     write_fleet_universe
     local_demo_forward
     write_private "$state/local-demo-profile" 0600 printf '%s\n' ready "$dir" || die 'Could not mark the local demo ready.'
-    rm -f -- "$state/local-demo-publishing"
     say "The local demo is ready. Start Subspace to pair the owner and open the demo workspace."
     note "Desktop profile: $dir"
 }
@@ -1872,7 +1898,7 @@ case $command in
             write_agentsview; exit 0
         fi
         # The saved IRC route is read under this target's lock, then held with the IRC server's (lock_routed_targets).
-        lock_routed_targets false
+        lock_routed_targets
         load_target
         if [ -f "$state/local-demo-port" ]; then
             read_local_demo_profile

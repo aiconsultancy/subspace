@@ -354,7 +354,10 @@ arm_rollback() {
     previous=$(active_rollback_unit) || return
     if [[ $previous == "$rollback_unit" ]]; then next=$rollback_unit-next; else next=$rollback_unit; fi
     cancel_rollback "$next"  # An interrupted retry can leave this unused slot occupied.
-    deadline=$(( $(date +%s) + timeout ))
+    # The deadline in Unix time (the host's receipt) and on the timer's own clock, CLOCK_MONOTONIC, which setup's
+    # watchdog keeps to, so a wall-clock step cannot move it. Taken before the timer starts: never later than its.
+    deadline=$(python3 -B -c 'import sys, time; t = int(sys.argv[1]); print(int(time.time()) + t, int(time.monotonic()) + t)' \
+        "$timeout") || return
     systemd-run --quiet --unit "$next" --on-active="${timeout}s" --timer-property=AccuracySec=1s \
         "$stable" rollback --from-timer "$next" || return
     # The old change still has its timer until the replacement is armed and becomes authoritative.
@@ -965,7 +968,8 @@ case ${1:-} in
     status) status ;;
     boot) boot ;;
     applied-id)
-        # The last applied change's ID, then its rollback deadline (Unix time) while it is still pending.
+        # The last applied change's ID, then while it is still pending its rollback deadline, in Unix time and on
+        # CLOCK_MONOTONIC (arm_rollback).
         id=$(cat "$state/applied.id" 2>/dev/null) || exit 0
         if awaiting_confirmation && [[ $(cat "$state/pending.id" 2>/dev/null) == "$id" && -f $state/applied.deadline ]]; then
             printf '%s %s\n' "$id" "$(cat "$state/applied.deadline")"

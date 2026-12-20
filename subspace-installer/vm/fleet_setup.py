@@ -4257,7 +4257,8 @@ def demo_network_result(args):
 
 def host_artifacts(host, args, answers, stargate_api):
     """The files a host finishes with, gathered after activation and before the lockdown's rollback timer starts,
-    each with a time limit; one that cannot be made is carried as an error (HostResults.artifact)."""
+    each with a time limit; one that cannot be made is carried as an error (HostResults.artifact). The local demo's
+    network also installs here (demo_network_result), so its result is gathered with the rest."""
     if args.demo_network_port:
         host.artifact("local-demo.json", lambda: demo_network_result(args))
     if answers["irc"] == "local":
@@ -4275,19 +4276,18 @@ def staged_configure(args):
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
-    with setup_lock():
-        scratch = tempfile.TemporaryDirectory(prefix="subspace-setup-")
-        INPUTS = Path(scratch.name) / "inputs"
+    # Each resource is entered as it is made, so one refused later (HostInputs) still closes the receipt.
+    with setup_lock(), contextlib.ExitStack() as stack:
         try:
+            INPUTS = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-setup-"))) / "inputs"
             upload = host_upload.take_upload()
-            host = host_upload.setup_results(upload, SECRET_OWNER)
+            host = stack.enter_context(host_upload.setup_results(upload, SECRET_OWNER))
             uploads = host_upload.HostInputs(upload, SECRET_OWNER, live, INPUTS)
-            with host, scratch:
-                staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-                require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.from_host),
-                        "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
-                uploads.import_(args)
-                configure(args, None if args.dry_run else staging, host, uploads)
+            staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
+            require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.from_host),
+                    "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
+            uploads.import_(args)
+            configure(args, None if args.dry_run else staging, host, uploads)
         finally:
             INPUTS, GUARD = live, None
 

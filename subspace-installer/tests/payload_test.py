@@ -314,6 +314,17 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                 self.assertIn("lockdown confirm-id", log, "the workstation's clock does not decide")
                 self.assertIn("rm -rf", log)
                 self.assertEqual(list((self.vm / "root").iterdir()), [])
+            with self.subTest(powershell=powershell, case="the receipt changed between the marker and its read"):
+                # The writer recorded its ID just before the kill: read after the marker, it is confirmed.
+                (self.vm / "lockdown-confirmed").unlink(missing_ok=True)
+                output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=LOCKDOWN_ID,
+                                                  FIXTURE_SETUP_LOST="1", FIXTURE_WATCHDOG_STOPPED="1",
+                                                  FIXTURE_RECEIPT_TEXT="applying",
+                                                  FIXTURE_RECEIPT_RACE=LOCKDOWN_ID + " 4102444800")
+                self.assertIn("setup watchdog stopped", output)
+                self.assertNotIn("Setup recorded no outcome", output)
+                self.assertEqual((self.vm / "lockdown-confirmed").read_text(), LOCKDOWN_ID)
+                self.assertEqual(list((self.vm / "root").iterdir()), [])
             for code, keep in ((1, True), (42, False)):
                 with self.subTest(powershell=powershell, confirmation=code):
                     output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=LOCKDOWN_ID,
@@ -692,12 +703,6 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                     self.assertEqual((fleet / "irc-target").exists(), "--dry-run" in flags)
 
     def test_move_retry_uses_the_old_binding_not_the_already_published_summary(self):
-        self.assert_irc_move_retry(legacy=False)
-
-    def test_move_retry_also_works_with_a_legacy_name_only_binding(self):
-        self.assert_irc_move_retry(legacy=True)
-
-    def assert_irc_move_retry(self, *, legacy):
         for powershell in (False, True):
             if powershell and not (shutil.which("pwsh") and BSDTAR):
                 continue
@@ -705,8 +710,6 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 if powershell:
                     self.powershell_host()
                 fleet, profile = self.irc_fleet()
-                if legacy:
-                    (fleet / "irc-target").write_text("example\n")
                 binding = (fleet / "irc-target").read_text()
                 (self.home / "targets/example/publishing").touch()
                 summary = (fleet / "summary.env").read_text().replace("irc.example.com", "new.example.com").replace(
@@ -725,6 +728,35 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertFalse((fleet / "irc-target").exists())
+
+    def test_an_equivalent_irc_endpoint_spelling_keeps_the_saved_route(self):
+        # Setup reads --irc-port as an integer and the host name in any case: 06697 and IRC.Example.com name the saved
+        # server, which is not ready, so the install stops on it; another port is a move; a spelling setup would
+        # refuse is refused before any SSH.
+        self.irc_fleet()
+        (self.home / "targets/example/publishing").touch()
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            command, env = self.archive_command(powershell=powershell)
+            command = [*command[:-3], "install", "--target", "fleet", "--dry-run"]
+            for flags, message in ((["--irc-port", "06697"], "did not finish its last setup"),
+                                   (["--irc-host", "IRC.Example.com", "--irc-port=6697"], "did not finish its last setup"),
+                                   (["--irc-port", "6x97"], "Invalid --irc-host or --irc-port."),
+                                   (["--irc-port", "6698"], None)):
+                with self.subTest(powershell=powershell, flags=flags):
+                    result = subprocess.run([*command, *flags], cwd=self.work, env=env, capture_output=True, text=True,
+                                            timeout=60)
+                    output = result.stdout + result.stderr
+                    if message is None:
+                        self.assertEqual(result.returncode, 0, output)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, output)
+                        self.assertIn(message, output)
+                    for upload in (self.vm / "root").glob("*"):
+                        shutil.rmtree(upload)
 
     def test_given_irc_server_publishes_the_new_binding_as_one_record(self):
         for powershell in (False, True):
@@ -788,7 +820,7 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
         host_home, profile = self.work / "host-home", self.work / "profile"
         state = self.home / "targets/demo"
         state.mkdir()
-        (state / "irc-target").write_text("example\n")
+        (state / "irc-target").write_text("example\nirc.example.com\n6697\n")
         (self.home / "targets/example/publishing").touch()
         (host_home / ".lima/demo").mkdir(parents=True)
         (host_home / ".lima/demo/ssh.config").write_text("")

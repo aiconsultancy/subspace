@@ -11,7 +11,7 @@ import time
 def watch(pipe, group, deadline, upload):
     pending = b""
     while True:
-        left = deadline - time.time()
+        left = deadline - time.monotonic()  # The rollback timer's clock (host_upload.arm_deadline).
         if left <= 0 or not select.select([pipe], [], [], left)[0]:
             marker = None
             try:

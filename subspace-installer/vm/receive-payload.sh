@@ -150,6 +150,9 @@ listed_paths() {
 
 check_payload() {
     local root=subspace-installer lists=subspace-installer/host-payload rows required run_by_path path
+    # The launcher's own minimum, whatever the lists say: it runs vm/setup.sh (setup-launcher.sh).
+    require_file "$root/vm/setup.sh"
+    [[ -x $stage/$root/vm/setup.sh ]] || die "The payload's setup.sh is not executable."
     require_file "$lists/lines.awk"
     require_file "$root/lib/payload.list"
     require_file "$lists/required"

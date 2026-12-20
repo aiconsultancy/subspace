@@ -82,7 +82,8 @@ def answer_strings(value):
 
 
 def arm_deadline(deadline, upload):
-    """Start the watchdog for this process group at deadline, a time.time() value, and return the descriptor whose
+    """Start the watchdog for this process group at deadline, a time.monotonic() value (the clock of the lockdown's
+    rollback timer, which a wall-clock step does not move), and return the descriptor whose
     close stops it. The pipe is not inheritable, so only this process holds its write end, and the watchdog runs in
     its own session, which the kill does not reach."""
     read, write = os.pipe()
@@ -127,10 +128,10 @@ class SetupResults:
         self.applying()
         run(*command, "--timeout", str(LOCKDOWN_ROLLBACK_SECONDS))
         reported = (run(Path(__file__).with_name("lockdown.sh"), "applied-id", capture=True) or "").split()
-        require(len(reported) in (1, 2) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
+        require(len(reported) in (1, 3) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
                 and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
                 "lockdown.sh reported an invalid applied change.")
-        self.confirmation(reported[0], int(reported[1]) if len(reported) == 2 else None)
+        self.confirmation(reported[0], *map(int, reported[1:]))
         return reported[0]
 
     def privacy_audit(self, warning, say):
@@ -194,21 +195,23 @@ class HostResults(SetupResults):
         deadline is provisional until confirmation() gives the one the lockdown reported, which is no earlier."""
         global deadline_armed
         require(not deadline_armed, "The lockdown deadline is already armed.")
-        self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS, self.upload)
+        self.deadline = arm_deadline(time.monotonic() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS, self.upload)
         deadline_armed = True
         self.receipt(APPLYING)
 
-    def confirmation(self, lockdown_id, rollback=None):
-        """Publish the applied ID with its rollback deadline (rollback, a time.time() value, or None when no rollback
-        is pending) before any result work can fail, or explicitly record that lockdown was off. The rest of the run
-        then ends CONFIRMATION_SECONDS before that deadline, or this process group is killed: the host still reads
-        the receipt and confirms in time."""
+    def confirmation(self, lockdown_id, rollback=None, monotonic=None):
+        """Publish the applied ID with its rollback deadline (rollback, Unix time for the host's receipt, and the same
+        deadline on the timer's clock, monotonic, or None for both when no rollback is pending) before any result work
+        can fail, or explicitly record that lockdown was off. The rest of the run then ends CONFIRMATION_SECONDS
+        before that deadline on the timer's clock, or this process group is killed: the host still reads the receipt
+        and confirms in time."""
         self.check()
         require(lockdown_id is None or re.fullmatch(r"[0-9a-f]{16}", lockdown_id), "Invalid applied lockdown ID.")
-        require(rollback is None or lockdown_id is not None and isinstance(rollback, int) and rollback > 0,
+        require((rollback is None) == (monotonic is None) and (rollback is None or lockdown_id is not None and all(
+                isinstance(value, int) and value > 0 for value in (rollback, monotonic))),
                 "Invalid lockdown rollback deadline.")
         if rollback is not None:
-            os.write(self.deadline, f"{rollback - CONFIRMATION_SECONDS}\n".encode("ascii"))
+            os.write(self.deadline, f"{monotonic - CONFIRMATION_SECONDS}\n".encode("ascii"))
         else:
             self.end_deadline()
         self.receipt("off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}")

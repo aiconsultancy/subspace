@@ -265,6 +265,23 @@ class StagingTests(unittest.TestCase):
                 fleet_setup.staged_configure(args)
             configure.assert_not_called()
 
+    def test_refused_host_inputs_still_close_the_receipt(self):
+        with tempfile.TemporaryDirectory() as root:
+            live, upload = Path(root) / "live", Path(root) / "upload"
+            live.mkdir()
+            upload.mkdir(mode=0o700)
+            args = fleet_setup.parse_args(["--non-interactive", "--inputs", str(live)])
+            refused = setup_inputs.Refused("The fleet inputs cannot be inside the upload.")
+            with patch.object(fleet_setup, "INPUTS", live), patch.object(fleet_setup, "configure") as configure, \
+                    patch.object(fleet_setup, "SECRET_OWNER", os.getuid()), \
+                    patch.object(setup_inputs, "INHERITED_LOCK", 8), \
+                    patch.dict(os.environ, {"SUBSPACE_SETUP_UPLOAD": str(upload)}), \
+                    patch.object(host_upload, "HostInputs", side_effect=refused), \
+                    self.assertRaisesRegex(setup_inputs.Refused, "inside the upload"):
+                fleet_setup.staged_configure(args)
+            configure.assert_not_called()
+            self.assertEqual((upload / host_upload.RECEIPT).read_text(), f"{host_upload.NO_LOCKDOWN}\n")
+
     def test_a_publish_cut_short_changes_nothing_and_the_next_run_clears_what_it_left(self):
         for first in (False, True):
             with self.subTest(first_run=first), tempfile.TemporaryDirectory() as root:
@@ -4759,7 +4776,7 @@ confirm_id 0123456789abcdef
         result, receipt = self.setup_run("""
             host.applying()
             deadline = int(time.time()) + 3
-            host.confirmation("0123456789abcdef", deadline)
+            host.confirmation("0123456789abcdef", deadline, int(time.monotonic()) + 3)
             print(deadline, flush=True)
             subprocess.run(["sleep", "30"])
             """, rollback=60)
@@ -4795,7 +4812,15 @@ confirm_id 0123456789abcdef
 
         def run(*command, **_options):
             commands.append([Path(str(command[0])).name, *map(str, command[1:])])
-            return "0123456789abcdef 4102444800\n" if command[1:2] == ("applied-id",) else ""
+            # Reported after a wall-clock step: the monotonic deadline (the timer's clock) is the one kept.
+            stepped.append(True)
+            return "0123456789abcdef 4102444800 5000\n" if command[1:2] == ("applied-id",) else ""
+
+        stepped = []
+        real_time = time.time
+
+        def wall_clock():
+            return real_time() + (86400 if stepped else 0)
 
         def arm(deadline, _upload):
             armed.append(deadline)
@@ -4806,19 +4831,39 @@ confirm_id 0123456789abcdef
         with tempfile.TemporaryDirectory() as folder, patch.object(fleet_setup.setup_inputs, "INHERITED_LOCK", 8), \
                 patch.object(host_upload, "arm_deadline", side_effect=arm), \
                 patch.object(fleet_setup, "run", side_effect=run), \
+                patch.object(host_upload.time, "time", side_effect=wall_clock), \
                 patch.object(host_upload.os, "write", side_effect=lambda fd, data: updates.append(data) or len(data)):
             upload = Path(folder) / "upload"
             upload.mkdir(mode=0o700)
             with host_upload.HostResults(upload, os.getuid()) as host:
-                before = time.time()
+                before = time.monotonic()
                 self.assertEqual(host.apply_lockdown(["lockdown.sh", "apply", "--operator", "ops"], run),
                                  "0123456789abcdef")
                 self.assertEqual((upload / host_upload.RECEIPT).read_text(), "0123456789abcdef 4102444800\n")
         self.assertEqual(commands, [["lockdown.sh", "apply", "--operator", "ops", "--timeout", "180"],
                                     ["lockdown.sh", "applied-id"]])
-        # Armed before apply, provisionally, then moved to the deadline the lockdown reported.
+        # Armed before apply, provisionally, on the monotonic clock, then moved to the deadline the lockdown reported
+        # on the timer's clock; the Unix deadline is only the receipt's.
         self.assertAlmostEqual(armed[0], before + 180 - host_upload.CONFIRMATION_SECONDS, delta=5)
-        self.assertEqual(updates, [f"{4102444800 - host_upload.CONFIRMATION_SECONDS}\n".encode()])
+        self.assertEqual(updates, [f"{5000 - host_upload.CONFIRMATION_SECONDS}\n".encode()])
+
+    def test_the_watchdog_keeps_the_rollback_timer_s_clock_through_a_wall_clock_step(self):
+        import lockdown_watchdog
+        for step in (-86400, 86400):
+            with self.subTest(step=step), tempfile.TemporaryDirectory() as folder:
+                read, write = os.pipe()
+                self.addCleanup(os.close, write)
+                real_time, killed = time.time, []
+                started = time.monotonic()
+                with patch.object(lockdown_watchdog.time, "time", side_effect=lambda: real_time() + step), \
+                        patch.object(lockdown_watchdog.os, "killpg", side_effect=lambda *args: killed.append(args)):
+                    lockdown_watchdog.watch(read, 4242, started + 0.5, folder)
+                os.close(read)
+                elapsed = time.monotonic() - started
+                self.assertEqual(killed, [(4242, signal.SIGKILL)])
+                self.assertGreaterEqual(elapsed, 0.45, "a forward step does not fire it early")
+                self.assertLess(elapsed, 5, "nor does a backward step hold it")
+                self.assertTrue((Path(folder) / "setup-stopped").is_file())
 
     def test_setup_s_exit_path_records_its_one_outcome(self):
         result, receipt = self.setup_run("""
@@ -4839,7 +4884,7 @@ confirm_id 0123456789abcdef
         # Exit preparation, even after the archive, is covered by the same watchdog.
         result, receipt = self.setup_run("""
             host.applying()
-            host.confirmation("0123456789abcdef", int(time.time()) + 3)
+            host.confirmation("0123456789abcdef", int(time.time()) + 3, int(time.monotonic()) + 3)
             host.finish({"SUBSPACE_LOCKDOWN": "1"})
             assert host.deadline is not None
             time.sleep(4)
@@ -5854,7 +5899,7 @@ class HostedApiSetupTests(unittest.TestCase):
         root = Path(fleet_setup.HERE).parents[1]
         shell, powershell = (root / "install.sh").read_text(), (root / "install.ps1").read_text()
         for text, skip, notice, forget, dry in (
-                (shell, 'if "$hosted"; then lock_routed_targets false true; else lock_routed_targets true true; fi',
+                (shell, 'if "$hosted"; then lock_routed_targets installing; else lock_routed_targets saved-api installing; fi',
                  'note "Leaving out the saved --api-target', 'if "$hosted"; then rm -f "$state/api-target"; fi',
                  'say "Dry run complete.'),
                 (powershell, 'Invoke-RoutedLocked $true (-not $hosted)',

@@ -250,10 +250,25 @@ elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and 'cat ' in remote[4] and '/lock
     if 'FIXTURE_RECEIPT_LOST' in os.environ:
         fixture_exit(os.environ['FIXTURE_RECEIPT_LOST'])
     vm = os.environ['FIXTURE_VM']
-    path = Path(vm + remote[4].split()[1])
-    sys.stdout.buffer.write(path.read_bytes())
-    if path.with_name('setup-stopped').exists():
-        sys.stdout.buffer.write(b'watchdog-stopped\n')
+    path = Path(vm + re.search(r'cat (\S+/lockdown-confirmation)', remote[4])[1])
+    marker = path.with_name('setup-stopped')
+
+    def race():
+        # The receipt's writer finishes between the host's two reads (FIXTURE_RECEIPT_RACE).
+        if text := os.environ.get('FIXTURE_RECEIPT_RACE'):
+            path.write_text(text + '\n')
+
+    # Follow the host's own order of the two reads.
+    if remote[4].startswith('if test -f '):
+        if marker.exists():
+            sys.stdout.buffer.write(b'watchdog-stopped\n')
+        race()
+        sys.stdout.buffer.write(path.read_bytes())
+    else:
+        sys.stdout.buffer.write(path.read_bytes())
+        race()
+        if marker.exists():
+            sys.stdout.buffer.write(b'watchdog-stopped\n')
 elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith(('/result.tgz', '/lockdown-confirmation')):
     result = Path(os.environ['FIXTURE_VM'] + remote[-1]).read_bytes()
     sys.stdout.buffer.write(base64.b64encode(result) if remote[2] == 'base64' else result)
