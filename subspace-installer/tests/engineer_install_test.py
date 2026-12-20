@@ -375,7 +375,7 @@ class SettingsTests(unittest.TestCase):
                         self.assertEqual(engineer_install.payload_source(Path(folder)), origin)
                     self.assertEqual(len(errors.getvalue().splitlines()), int(warned))
         self.assertEqual(settings["components"]["irc"], {
-            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
+            "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
                          (str(home / "deployment"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["model"], settings["units"]),
@@ -384,7 +384,7 @@ class SettingsTests(unittest.TestCase):
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps(settings))
             loaded = engineer.load_config(path)
-        self.assertEqual((loaded.interval, loaded.irc.account, loaded.checkout),
+        self.assertEqual((loaded.interval, loaded.irc.account, engineer.reapply_paths(settings).checkout),
                          (300, "example-engineer", Path(settings["components"]["subspace"]["checkout"])))
         # The Engineer watches its daily timer, but never repairs its own service or the check the timer starts.
         own = engineer_install.unit_files(home, Path("/etc/subspace-fleet/engineer.json"), runtime.APP)
@@ -448,11 +448,12 @@ class SettingsTests(unittest.TestCase):
             kept = ["subspace-fleet-gateway.service"]
             units = ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.timer"]
             with patch.object(runtime, "ETC", root), patch.object(runtime, "STATE", root), \
+                    patch.object(runtime, "UNITS", root / "units"), patch.object(runtime, "RETIRED_UNITS", root / "retired-units"), \
                     patch.object(runtime.os, "fchown", lambda *_args: None), \
                     patch.object(runtime.grp, "getgrnam", lambda _name: SimpleNamespace(gr_gid=os.getgid())):
-                runtime.record_units([*kept, *units], root / "units", [], [])
+                runtime.record_units([*kept, *units], [], [])
                 (root / "pending").unlink()
-                runtime.record_units(kept, root / "units", [*kept, *units], [])
+                runtime.record_units(kept, [*kept, *units], [])
             self.assertEqual((root / "retired-units").read_text().split(), sorted(units))
             self.assertTrue((root / "pending").exists())
 

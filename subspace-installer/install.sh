@@ -92,7 +92,9 @@ fi
 # exit 75 when another fleet installer holds it. The Engineer and guided setup use the same path.
 acquire_install_lock() {
     local code
-    exec 9>"$1"
+    if [[ ! /proc/self/fd/9 -ef $1 ]]; then
+        exec 9>"$1"
+    fi
     if "$wait_for_install_lock"; then
         flock 9
     elif flock -n -E 75 9; then

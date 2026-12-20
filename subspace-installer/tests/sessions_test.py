@@ -405,7 +405,8 @@ class InstalledFleet(unittest.TestCase):
             real_durable(path, text)
 
         for name, value in (("ETC", self.etc), ("STATE", self.state), ("SYSTEMD", self.systemd),
-                            ("SESSIONS", self.etc / "sessions")):
+                            ("SESSIONS", self.etc / "sessions"), ("UNITS", self.etc / "units"),
+                            ("RETIRED_UNITS", self.etc / "retired-units")):
             self.start(patch.object(runtime, name, value))
         self.start(patch.object(runtime.engineer_install, "SUDOERS_D", root / "sudoers.d"))
         self.start(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
@@ -415,6 +416,7 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime, "APP", root / "app"))
         self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
         self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))
+        self.start(patch.object(runtime, "RUN_TMPFILES", root / "tmpfiles.d" / runtime.RUN_TMPFILES.name))
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
@@ -634,6 +636,33 @@ class InstalledFleet(unittest.TestCase):
         self.render(config, secrets)
         self.assertEqual(set(current.read_text().splitlines()), all_units)
         self.assertFalse(retired.exists())
+
+    def test_interrupted_roster_publication_never_loses_a_gateway(self):
+        current, retired = self.etc / "units", self.etc / "retired-units"
+        old, readded = "subspace-fleet-gateway-opencode.service", "subspace-fleet-gateway.service"
+        write = runtime.write.side_effect
+        for interruption in (1, 2):
+            with self.subTest(interruption=interruption):
+                current.write_text(f"{old}\n")
+                retired.write_text(f"{readded}\n")
+                writes = []
+
+                def interrupted(path, content, **kwargs):
+                    self.assertTrue(kwargs["durable"])
+                    write(path, content, **kwargs)
+                    writes.append(path)
+                    self.assertEqual(set(current.read_text().splitlines()) | set(retired.read_text().splitlines()),
+                                     {old, readded}, "a gateway fell out of both lists")
+                    if len(writes) == interruption:
+                        raise OSError("fixture interruption")
+
+                with patch.object(runtime, "write", side_effect=interrupted), self.assertRaisesRegex(OSError, "interruption"):
+                    runtime.record_units([readded], [old], [])
+                self.assertEqual(writes, [retired, current][:interruption])
+                self.assertEqual(set(retired.read_text().splitlines()), {old, readded})
+                runtime.record_units([readded], current.read_text().splitlines(), [])
+                self.assertEqual(current.read_text().splitlines(), [readded])
+                self.assertEqual(retired.read_text().splitlines(), [old])
 
     def test_postgres_history_is_installed_for_both_officers_and_removed_when_disabled(self):
         config, secrets = crew_fleet("ouzel")
@@ -1797,6 +1826,28 @@ class InstalledFleet(unittest.TestCase):
             again = runtime.extra_snapshot(cfg, None, first, prune, installed=None, deferred=False)
             self.assertEqual(again["tokens"]["proxy-management-key"] == key, kept)
 
+    def test_rendered_gateway_units_are_inventory_targets(self):
+        config, secrets = crew_fleet("ouzel", "vireo")
+        config["captains"][1].update(harness={"type": "claude-sdk", "family": "claude"},
+                                     crew={"claude": {"count": 0}, "codex": {"count": 0}})
+        self.render(config, secrets)
+        gateways = set()
+        for path in self.systemd.glob("*.service"):
+            for line in path.read_text().splitlines():
+                if line.startswith("ExecStart=") and runtime.fleet_sections.parse_gateway_unit_argv(
+                        runtime.APP, line.removeprefix("ExecStart=").split()):
+                    self.assertIsNotNone(runtime.GATEWAY_UNIT.fullmatch(path.name))
+                    gateways.add(path.name)
+        self.assertEqual(gateways, {"subspace-fleet-gateway.service", "subspace-fleet-gateway-agent-vireo.service"})
+        sections = runtime.fleet_sections
+        self.assertEqual(runtime.RUN_TMPFILES.read_text().splitlines(),
+                         [f"d {sections.RUN_ROOT} 0711 root root -", f"d {sections.LAUNCH_RECORDS} 0755 root root -"])
+        runtime.directory.assert_any_call(sections.LAUNCH_RECORDS, 0o755)
+        self.assertEqual({path.parent for path in (runtime.AGENT_SOCKETS, sections.LAUNCH_RECORDS)},
+                         {sections.RUN_ROOT})
+        self.assertEqual(sum(f"d {sections.RUN_ROOT} " in path.read_text() for path in self.etc.parent.glob(
+            "tmpfiles.d/*")), 1, "one tmpfiles.d line remakes RUN_ROOT")
+
     def test_memory_limits_reach_every_unit_and_hand_made_ones_stay_and_are_reported(self):
         config, secrets = crew_fleet("ouzel", "vireo")
         config["captains"][1].update(harness={"type": "claude-sdk", "family": "claude"},
@@ -2044,6 +2095,101 @@ class InstalledFleet(unittest.TestCase):
                          json.loads((self.etc / "sessions/atlas.json").read_text())["sessionID"])
         self.assertEqual(bots["fleet-slack-atlas"]["backend"], irc["atlas"]["backend"])
 
+
+class LaunchRecordTests(unittest.TestCase):
+    """runtime.py launch-record, a gateway unit's ExecStartPre: it removes the old record, then writes what
+    fleet_sections.measure_launch measured (engineer_inventory_git_test.py tests the measurement)."""
+
+    UNIT = "subspace-fleet-gateway.service"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.records = Path(temp.name) / "launch"
+        self.records.mkdir()
+        self.record = self.records / f"{self.UNIT}.json"
+        self.record.write_text("an earlier start's record\n")
+        self.launch = runtime.fleet_sections.Launch("a" * 32, f"/opt/subspace-fleet/src/stargate-{'b' * 40}", "b" * 40,
+                                                    True, runtime.fleet_sections.Identity(1, 2, 3, 4))
+
+    def test_the_execstartpre_is_root_bounded_and_never_fails_the_start(self):
+        checkout = Path(f"/opt/subspace-fleet/src/stargate-{'b' * 40}")
+        self.assertEqual(runtime.fleet_sections.launch_record_command(Path("/opt/subspace-fleet"), checkout),
+                         ["-+/usr/bin/timeout", "--signal=KILL", "10s", "/opt/subspace-fleet/lib/runtime.py",
+                          "launch-record", "%n", str(checkout)])
+
+    def test_it_writes_only_its_own_units_measured_record(self):
+        seen = []
+
+        def measure(*args, scratch):
+            seen.append(args)
+            self.assertEqual((scratch, stat.S_IMODE(scratch.stat().st_mode)),
+                             (runtime.fleet_sections.launch_scratch(self.UNIT), 0o700))
+            (scratch / "git").mkdir()  # What Git leaves there, which the recorder removes.
+            return self.launch
+
+        with patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.records), \
+                patch.object(runtime.fleet_sections, "measure_launch", side_effect=measure), \
+                patch.object(runtime.os, "fchown"), patch.dict(os.environ, {"INVOCATION_ID": "a" * 32}):
+            runtime.record_launch(self.UNIT, self.launch.path)
+            with self.assertRaisesRegex(runtime.Invalid, "installer's gateway units"):
+                runtime.record_launch("../escape", self.launch.path)
+        self.assertEqual(runtime.fleet_sections.decode_launch(self.record.read_text()), self.launch)
+        self.assertEqual(stat.S_IMODE(self.record.stat().st_mode), 0o644)
+        self.assertEqual(seen, [(self.launch.path, "a" * 32, runtime.APP)])
+        self.assertEqual(sorted(path.name for path in self.records.iterdir()), [self.record.name])
+
+    def test_a_refused_or_killed_measurement_leaves_no_record(self):
+        with patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.records), \
+                patch.object(runtime.fleet_sections, "measure_launch", side_effect=runtime.Invalid("refused")), \
+                self.assertRaisesRegex(runtime.Invalid, "refused"):
+            runtime.record_launch(self.UNIT, self.launch.path)
+        self.assertFalse(self.record.exists())
+        # timeout --signal=KILL, the one deadline, kills a measurement that hangs after the old record is gone, or
+        # the publication of its record: the staged record is in the scratch directory, never beside the record.
+        launch = "Launch('a' * 32, LAUNCH_PATH, 'b' * 40, True, runtime.fleet_sections.Identity(1, 2, 3, 4))"
+        hangs = {"measurement": "def measure(*args, scratch):\n"
+                                "    (scratch / 'git').mkdir()  # Git's isolated repository, made before it hangs.\n"
+                                "    time.sleep(30)\n",
+                 "publication": "def measure(*args, scratch):\n"
+                                "    (scratch / 'git').mkdir()\n"
+                                f"    return runtime.fleet_sections.{launch}\n"
+                                "def replace(*args):\n"
+                                "    time.sleep(30)  # Killed with the record staged, before its rename.\n"
+                                "runtime.os.replace = replace\n"
+                                "runtime.os.fchown = lambda *args: None\n"}
+        for stage, hang in hangs.items():
+            self.record.write_text("an earlier start's record\n")
+            script = f"""
+import sys, time
+sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
+import runtime
+from pathlib import Path
+runtime.fleet_sections.LAUNCH_RECORDS = Path({str(self.records)!r})
+LAUNCH_PATH = {self.launch.path!r}
+{hang}
+runtime.fleet_sections.measure_launch = measure
+runtime.record_launch({self.UNIT!r}, LAUNCH_PATH)
+"""
+            killed = subprocess.run(["timeout", "--signal=KILL", "2s", sys.executable, "-B", "-c", script],
+                                    capture_output=True, timeout=30)
+            scratch = self.records / runtime.fleet_sections.launch_scratch(self.UNIT).name
+            with self.subTest(killed=stage):
+                self.assertIn(killed.returncode, (-9, 128 + 9), killed.stderr)  # timeout signals its own group too
+                self.assertEqual(list(self.records.iterdir()), [scratch], "only the unit's stranded scratch")
+                self.assertTrue((scratch / "git").is_dir())
+                staged = [path.name for path in scratch.iterdir() if path.name != "git"]
+                self.assertEqual(staged, [f"{self.record.name}.staged"] if stage == "publication" else [])
+            # The unit's next launch reclaims it, refused or recorded, so stranded scratch never piles up.
+            for measured in (runtime.Invalid("refused"), self.launch):
+                with self.subTest(killed=stage, measured=measured), \
+                        patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.records), \
+                        patch.object(runtime.fleet_sections, "measure_launch", side_effect=[measured]), \
+                        patch.object(runtime.os, "fchown"), contextlib.suppress(runtime.Invalid):
+                    (scratch / "git").mkdir(parents=True, exist_ok=True)
+                    runtime.record_launch(self.UNIT, self.launch.path)
+                self.assertFalse(os.path.lexists(scratch))
+            self.assertEqual(runtime.fleet_sections.decode_launch(self.record.read_text()), self.launch)
 
 if __name__ == "__main__":
     unittest.main()

@@ -99,19 +99,26 @@ def snapshot(base=PACKAGE, *, tree):
     """(The payload plan, its manifest), staging exactly the checked bytes the installer will run and publish."""
     sources = read_payload(base, optional=True)
     entries = parse(sources["lib/payload.list"].decode())
+    for source, data in sources.items():
+        if data is None:
+            continue
+        staged = Path(os.path.normpath(tree / source))
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(data)
+    rows = [(source, path, mode, "absent" if sources[source] is None else "present")
+            for source, path, mode, _ in entries]
+    return rows, manifest_text(sources)
+
+
+def manifest_text(sources):
+    """The installer and the reapply helper compare the same ordered record, including absent sources."""
     lines = [MANIFEST_HEADER + "\n"]
     for source, data in sources.items():
         if data is None:
             lines.append(f"{ABSENT_PREFIX}{source}\n")
-            continue
-        # A sibling source (parse allows one leading ../) is staged beside the tree, as it lies beside the installer.
-        staged = Path(os.path.normpath(tree / source))
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        staged.write_bytes(data)
-        lines.append(f"{hashlib.sha256(data).hexdigest()}  {source}\n")
-    rows = [(source, path, mode, "absent" if sources[source] is None else "present")
-            for source, path, mode, _ in entries]
-    return rows, "".join(lines)
+        else:
+            lines.append(f"{hashlib.sha256(data).hexdigest()}  {source}\n")
+    return "".join(lines)
 
 
 def protected_directory(path, *, missing_ok=False):

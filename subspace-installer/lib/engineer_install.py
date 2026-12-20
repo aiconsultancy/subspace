@@ -11,7 +11,7 @@ import sys
 from uuid import uuid4
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO, UNITS
-from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, boolean, mapping, require
+from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
@@ -297,7 +297,7 @@ def payload_source(bootstrap):
         record = None
     invalid = []
     if isinstance(record, dict):
-        for key, column, expression in (("repo", "repo", GIT_URL), ("ref", "commit", COMMIT_SHA)):
+        for key, column, expression in (("repo", "repo", HTTPS_GIT_URL), ("ref", "commit", COMMIT_SHA)):
             value = record.get(column)
             if isinstance(value, str) and expression.fullmatch(value):
                 origin[key] = value

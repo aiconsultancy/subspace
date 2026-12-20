@@ -23,7 +23,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
+from fixture import example_config, officer_secrets  # noqa: E402
 import fleet_records  # noqa: E402
+import fleet_sections  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
 import installer_io
@@ -70,16 +72,6 @@ def stargate_team_problems(team):
         if name and owners.setdefault(name, index) != index:
             problems.append(member.get("name"))
     return problems
-
-
-def example_config():
-    # Most of these tests name the officers' accounts as a fleet installed before plain names did; PlainNamesTests
-    # covers plain names, the example's own.
-    config = fixture.legacy_names(json.loads((Path(__file__).resolve().parents[1] / "fleet.example.json").read_text()))
-    # These tests sign officers in with passwords; IrcCertificateTests covers the default, certificates.
-    config["irc"]["auth"] = "password"
-    config.update(mockupPreviews={"enabled": False}, impeccable=False)
-    return config
 
 
 def api_secrets():
@@ -3864,7 +3856,7 @@ class RepositoryAccessTests(unittest.TestCase):
 
     def test_usage_guard_shortcut_depends_only_on_the_published_pin(self):
         cfg = {"usageGuard": {"enabled": True},
-               "stargate": {"repo": runtime.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
+               "stargate": {"repo": fleet_sections.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
         with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime.subprocess, "run") as git:
             runtime.require_usage_guard_source(cfg)
             git.assert_not_called()
@@ -3872,7 +3864,7 @@ class RepositoryAccessTests(unittest.TestCase):
             runtime.require_usage_guard_source(cfg)
             git.assert_not_called()
             ref = cfg["stargate"]["ref"] = "b" * 40
-            for url, hint in ((repo, "Check the VM's Git access"), (runtime.STARGATE_REPO, "Open outbound HTTPS")):
+            for url, hint in ((repo, "Check the VM's Git access"), (fleet_sections.STARGATE_REPO, "Open outbound HTTPS")):
                 with self.subTest(repo=url):
                     cfg["stargate"]["repo"] = url
                     git.reset_mock()
@@ -4669,7 +4661,7 @@ python3() {
             # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             self.assertEqual((app / "lib/runtime.py").read_bytes(), (here / "lib/runtime.py").read_bytes())
-            self.assertFalse((app / "lib/payload.py").exists())
+            self.assertTrue((app / "lib/payload.py").exists())
             self.assertFalse((app / "lib/payload.list").exists())
             subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import runtime, fleetctl"],
                            cwd=app / "lib", check=True, capture_output=True, text=True)
