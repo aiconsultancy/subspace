@@ -526,7 +526,8 @@ class MigrationTests(unittest.TestCase):
 
 class ActivationTests(unittest.TestCase):
     def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, reload_pending=False,
-                 engineer_off=False, assert_intact=False, direct=False, links=False, lost_link=False, retry=False):
+                 engineer_off=False, assert_intact=False, direct=False, links=False, lost_link=False, retry=False,
+                 unit_read=0):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -604,7 +605,7 @@ python3() {{
         return {share}
     fi
 }}
-grep() {{ return 0; }}
+grep() {{ if [[ $3 == */subspace-fleet-web.service ]]; then return {unit_read}; fi; return 0; }}
 {functions.replace('/etc/systemd/system', str(root / 'systemd'))}
 {'start_engineer' if engineer_off else ':'}
 start_services
@@ -630,6 +631,9 @@ echo activated
             if direct:
                 result.collector_files = [(root / "systemd" / unit).exists() for unit in collector_units]
                 result.retired_list = (root / "etc/retired-units").exists()
+            if engineer_off and no_systemd:
+                self.assertTrue((unit_dir / engineer_unit).is_file())
+                self.assertTrue((root / "etc/engineer.json").is_file())
             return result
 
     def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
@@ -655,6 +659,22 @@ echo activated
         self.assertEqual(result.stdout.count("daemon-reload"), 1)
         self.assertIn("systemctl disable --no-reload -- subspace-fleet-engineer.service", result.stdout)
         self.assertIn("systemctl restart -- subspace-fleet-firewall.service subspace-fleet-web.service", result.stdout)
+
+    def test_offline_render_leaves_engineer_retirement_to_the_next_systemd_run(self):
+        result = self.activate(no_systemd=True, engineer_off=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("systemctl", result.stdout)
+
+    def test_only_a_readable_unit_without_install_metadata_can_be_skipped(self):
+        missing_section = self.activate(share=0, snapshot=True, unit_read=1)
+        self.assertEqual(missing_section.returncode, 0, missing_section.stderr)
+        self.assertNotIn("subspace-fleet-web.service", missing_section.stdout)
+        self.assertIn("activate-proxy", missing_section.stdout)
+        unreadable = self.activate(share=0, snapshot=True, unit_read=2, assert_intact=True)
+        self.assertNotEqual(unreadable.returncode, 0)
+        self.assertRegex(unreadable.stderr, r"Could not read unit file .*/systemd/subspace-fleet-web\.service\.")
+        self.assertNotIn("activate-proxy", unreadable.stdout)
+        self.assertNotIn("systemctl enable", unreadable.stdout)
 
     def test_a_pending_install_without_the_marker_reloads_once_before_it_restarts(self):
         # An upgrade from a pending install that failed before the marker existed: a changed timer is already on

@@ -696,6 +696,7 @@ systemctl() {
 }
 '''
         active, retired = "subspace-fleet-example.service", "subspace-fleet-old.service"
+        engineer = engineer_install.ENGINEER_SERVICE
         for live, failure in ((False, None), (True, None), (False, "unreadable"), (False, "invalid"), (True, "reload"),
                               (True, "main")):
             with self.subTest(live=live, failure=failure), tempfile.TemporaryDirectory() as folder:
@@ -708,7 +709,7 @@ systemctl() {
                                       ("engineer.json", "{}"),
                                       ("sudo-rule", "fixture")):
                     (root / name).write_text(content)  # Deliberately omit the final newline in each list.
-                for unit in (active, retired):
+                for unit in (active, retired, engineer):
                     if failure != "main":  # main's uninstall removed them, then stopped before its daemon-reload.
                         (systemd / unit).touch()
                         (links / unit).symlink_to(systemd / unit)
@@ -759,11 +760,11 @@ systemctl() {
                 if live:
                     self.assertFalse(any(links.iterdir()))
                 else:
-                    # As on main, --no-systemd removes an ordinary unit's file only: its links stay and no reload is
+                    # As on main, --no-systemd removes a unit's file only: its links stay and no reload is
                     # owed, so an offline reinstall that writes the file again keeps the previous enablement.
-                    self.assertEqual(sorted(path.name for path in links.iterdir()), sorted((active, retired)))
+                    self.assertEqual(sorted(path.name for path in links.iterdir()), sorted((active, retired, engineer)))
                     self.assertFalse((root / "pending-unit-reload").exists())
-                    for unit in (active, retired):
+                    for unit in (active, retired, engineer):
                         (systemd / unit).write_text("[Install]\n")
                         self.assertTrue((links / unit).exists(), "enabled again with its file")
                 self.assertFalse((root / "units").exists())

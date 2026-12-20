@@ -19,11 +19,6 @@ ROWS = "payload.rows"
 INSTALLER_DIRECTORIES = ("bin", "src", "lib", "share")
 
 
-def payload_text(text, base):
-    """The payload list: text if given, otherwise base's lib/payload.list."""
-    return (base / "lib/payload.list").read_text() if text is None else text
-
-
 def normal(path, *, sibling=False):
     """Whether path is relative and already normalised (os.path.normpath gives it back), with one leading ../ allowed
     for a sibling source (sibling), such as ../agent-skills/: then nothing it names leaves its tree or the
@@ -65,24 +60,10 @@ def managed_paths(entries):
     return paths
 
 
-def payload_entries(text=None, *, optional=True, base=PACKAGE):
-    """(source, installed path, mode) rows to install: every required entry, refused if it is not a file under base,
-    and with optional, each optional one present."""
-    return present_entries(parse(payload_text(text, base)), optional, base)
-
-
-def present_entries(entries, optional, base):
-    missing = [source for source, _, _, maybe in entries if not maybe and not (base / source).is_file()]
-    if missing:
-        raise ValueError(f"The installer payload is incomplete: {', '.join(missing)} missing from {base}.")
-    return [(source, path, mode) for source, path, mode, maybe in entries
-            if not maybe or optional and (base / source).is_file()]
-
-
 def read_source(path):
     """path's bytes, or None when it is absent: through one descriptor opened without blocking and checked with fstat
     as a regular file, so a FIFO or directory there is refused before a byte is read. The one reader of payload.list
-    and each payload source (snapshot), whose absence is decided by this open alone."""
+    and each payload source, whose absence is decided by this open alone."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -93,21 +74,31 @@ def read_source(path):
         return stream.read()
 
 
-def snapshot(base=PACKAGE, *, tree):
-    """(the payload plan, its manifest): each distinct source read once (read_source), then, only once every required
-    one is there, staged into tree with exactly the bytes hashed. The installer runs, checks and publishes the staged
-    tree alone. The plan's managed paths (managed_paths) are checked before anything is read or staged."""
-    listing = read_source(base / "lib/payload.list")
+def read_payload(base, *, optional):
+    """Check the plan and return each distinct source's bytes, or None for an absent optional source.
+
+    With optional=False, omit optional-only sources, as the SSH bundle does for the externally installed skills.
+    """
+    name = "lib/payload.list"
+    listing = read_source(base / name)
     if listing is None:
-        raise ValueError(f"The installer payload is incomplete: lib/payload.list missing from {base}.")
+        raise ValueError(f"The installer payload is incomplete: {name} missing from {base}.")
     entries = parse(listing.decode())
     managed_paths(entries)
-    sources = {source: listing if source == "lib/payload.list" else read_source(base / source)
-               for source in dict.fromkeys(source for source, *_ in entries)}
-    if missing := [source for source, _, _, optional in entries if not optional and sources[source] is None]:
-        raise ValueError(f"The installer payload is incomplete: {', '.join(missing)} missing from {base}.")
-    if "lib/payload.list" not in sources:
+    if not any(source == name and not maybe for source, _, _, maybe in entries):
         raise ValueError("The installer payload list must list itself.")
+    required = dict.fromkeys(source for source, _, _, maybe in entries if not maybe)
+    selected = dict.fromkeys(source for source, _, _, _ in entries if optional or source in required)
+    sources = {source: listing if source == name else read_source(base / source) for source in selected}
+    if missing := [source for source in required if sources[source] is None]:
+        raise ValueError(f"The installer payload is incomplete: {', '.join(missing)} missing from {base}.")
+    return sources
+
+
+def snapshot(base=PACKAGE, *, tree):
+    """(The payload plan, its manifest), staging exactly the checked bytes the installer will run and publish."""
+    sources = read_payload(base, optional=True)
+    entries = parse(sources["lib/payload.list"].decode())
     lines = [MANIFEST_HEADER + "\n"]
     for source, data in sources.items():
         if data is None:
@@ -172,15 +163,6 @@ def check_destination(rows, destination):
             raise ValueError(f"A directory is in the way of an installer payload file: {installed}.")
 
 
-def preflight_destination(rows, destination):
-    """check_destination, where a dry run without root leaves a path it cannot read to the real run."""
-    try:
-        check_destination(rows, destination)
-    except PermissionError as error:
-        raise installer_io.unreadable("Cannot check the installer payload destination: cannot read "
-                                      f"{error.filename}.") from None
-
-
 def verify_installed(stage, destination):
     hashes, absent = parse_manifest((stage / MANIFEST).read_text())
     for source, path, mode, present in staged_rows(stage):
@@ -209,7 +191,11 @@ def main(argv):
             rows, manifest = snapshot(tree=stage / "payload/subspace-installer")
             (stage / ROWS).write_text("".join(" ".join(row) + "\n" for row in rows))
             (stage / MANIFEST).write_text(manifest)
-            preflight_destination(rows, Path(argv[2]))
+            try:
+                check_destination(rows, Path(argv[2]))
+            except PermissionError as error:
+                raise installer_io.unreadable("Cannot check the installer payload destination: cannot read "
+                                              f"{error.filename}.") from None
         elif len(argv) == 3 and argv[0] == "--verify-installed":
             verify_installed(Path(argv[1]), Path(argv[2]))
         else:

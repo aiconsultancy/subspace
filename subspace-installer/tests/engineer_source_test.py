@@ -12,7 +12,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_source  # noqa: E402
 import installer_io  # noqa: E402
-from payload import PACKAGE, payload_entries, snapshot  # noqa: E402
+from payload import PACKAGE, read_payload, snapshot  # noqa: E402
 
 
 def as_root(base, run=installer_io.run):
@@ -34,7 +34,9 @@ def as_root(base, run=installer_io.run):
 
 def copy_payload(tree):
     """tree/subspace-installer: the installer's required payload, as guided setup copies it to the bootstrap."""
-    for source, _, _ in payload_entries():
+    for source, data in read_payload(PACKAGE, optional=True).items():
+        if data is None:
+            continue
         target = tree / "subspace-installer" / source
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PACKAGE / source, target)

@@ -1226,7 +1226,7 @@ engineer.main(sys.argv[1:], state=state)
                 files = sorted(path.name for path in root.rglob("*") if path.is_file())
                 if no_systemd == "true":
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(files, ["90-other", "pending-unit-reload", "python3"])
+                    self.assertEqual(files, ["90-other", "python3"], "offline uninstall owes no reload")
                 else:
                     # The sudo rule is revoked first; the settings stay with the units that still read them.
                     self.assertNotEqual(result.returncode, 0)

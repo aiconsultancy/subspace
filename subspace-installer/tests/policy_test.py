@@ -30,7 +30,7 @@ import installer_io
 from network import ip_address, rules
 import officer_code
 import payload
-from payload import parse, payload_entries, payload_text
+from payload import parse, read_payload
 import roles
 from roles import default_permissions
 import runtime
@@ -497,9 +497,9 @@ class AgentEgressTests(unittest.TestCase):
 def copy_installer_payload(copy):
     """The installer's required payload, as dispatch.py ships it, whose runtime.py a dry run validates with."""
     package = Path(__file__).resolve().parents[1]
-    for name, _, _ in payload_entries(optional=False):
+    for name, data in read_payload(package, optional=False).items():
         (copy / name).parent.mkdir(parents=True, exist_ok=True)
-        (copy / name).write_bytes((package / name).read_bytes())
+        (copy / name).write_bytes(data)
 
 
 class FleetPolicyTests(unittest.TestCase):
@@ -1462,8 +1462,8 @@ class FleetPolicyTests(unittest.TestCase):
             embedded = copy / "lib/agent-skills/subspace-tracker/SKILL.md"
             embedded.parent.mkdir(parents=True)
             embedded.write_text("embedded skill\n")
-            self.assertNotIn("lib/agent-skills/subspace-tracker/SKILL.md",
-                             [path for _, path, _ in payload_entries(base=copy)])
+            checked = read_payload(copy, optional=True)
+            self.assertIsNone(checked[roles.API_SKILL_SOURCE])
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
                                     capture_output=True, text=True)
             self.assertEqual((result.returncode != 0, result.stderr.strip()),
@@ -1471,7 +1471,7 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertFalse((copy / roles.API_SKILL_SOURCE).is_file())
             # The incoming source is the payload's own row for that path.
             installer = Path(__file__).resolve().parents[1]
-            row, = [source for source, target, _, _ in parse(payload_text(None, installer))
+            row, = [source for source, target, _, _ in parse((installer / "lib/payload.list").read_text())
                     if target == roles.API_SKILL_INSTALLED]
             self.assertEqual((installer / row).resolve(), (installer / roles.API_SKILL_SOURCE).resolve())
             # Without the agent listener, the missing skill is not needed.
@@ -4319,6 +4319,27 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertEqual(member.mode, 0o600)
             self.assertEqual(archive.extractfile(member).read().decode(), supplied)
 
+    def test_dispatch_bundles_the_checked_bytes_even_if_the_source_changes(self):
+        import dispatch
+        package = self.work / "payload"
+        copy_installer_payload(package)
+        (self.work / "fleet.json").write_text(json.dumps(self.config))
+        secrets = self.work / "fleet.secrets.json"
+        secrets.write_text(json.dumps(self.SECRETS))
+        secrets.chmod(0o600)
+        source = package / "lib/web.py"
+        before = source.read_bytes()
+
+        def checked(base, *, optional):
+            data = read_payload(base, optional=optional)
+            source.write_bytes(b"not the bytes that were checked")
+            return data
+
+        with patch.object(dispatch, "PACKAGE", package), patch.object(dispatch, "read_payload", side_effect=checked):
+            archive_bytes = dispatch.bundle({"config": "fleet.json", "secrets": "fleet.secrets.json"}, self.work)
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes)) as archive:
+            self.assertEqual(archive.extractfile("lib/web.py").read(), before)
+
 
 # A shell function that runs payload.py as root would, here with this account and the application directory's parent
 # (its last argument's) standing in for root's own, so the snapshot's destination check passes on test directories.
@@ -4409,9 +4430,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                           f"restart -- {service} {timer}", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
-            "off, --no-systemd offline: files and settings go": dict(
-                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"],
-                gone_after=units, marker=True, link=True),
+            "off, --no-systemd offline: retirement waits for systemd": dict(
+                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], link=True),
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
@@ -4521,10 +4541,11 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                     gone_after = scenario.get("gone_after", gone)
                     self.assertEqual([(systemd / unit).exists() for unit in units],
                                      [unit not in gone_after for unit in units])
-                    self.assertFalse(link.is_symlink())
+                    offline = scenario.get("no_systemd", False)
+                    self.assertEqual(link.is_symlink(), offline and scenario.get("link", False))
                     self.assertEqual(marker.exists(), scenario.get("marker", False), result.stderr)
                     # The settings outlive the units: a turned-off Engineer's go only once retirement succeeds.
-                    kept = on or result.returncode != 75
+                    kept = on or offline or result.returncode != 75
                     self.assertEqual(settings.exists(), scenario.get("settings", True) and kept, name)
 
     def test_an_invalid_retirement_entry_stops_retirement_before_any_action(self):
@@ -4635,8 +4656,13 @@ python3() {
             for path in stale:
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b"stale bytecode")
+            linked = app / "lib/nested/__pycache__"
+            linked.parent.mkdir()
+            linked.symlink_to(stale[1].parent, target_is_directory=True)
             install()
-            self.assertFalse(any((app / "lib").rglob("__pycache__")) or (app / "src/example/__pycache__").exists())
+            self.assertFalse(any((app / "lib").rglob("__pycache__")))
+            self.assertFalse(linked.is_symlink())
+            self.assertEqual(stale[1].read_bytes(), b"stale bytecode", "a source checkout's cache is outside the sweep")
             self.assertTrue((state / "pending").exists())
             self.assertIn(f"# absent ../{skill}\n", manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
@@ -4963,7 +4989,7 @@ systemctl() {
                     ("lib/extra.js", "lib/extra.js", "0644", "absent")]
 
             def check():
-                payload.preflight_destination(rows, app)
+                payload.check_destination(rows, app)
             with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
                 check()
                 (app / "lib").chmod(0o775)
@@ -4988,15 +5014,18 @@ systemctl() {
                         (app / "lib" / name).unlink()
                 (app / "lib").chmod(0o775)
                 denied = PermissionError(13, "Permission denied", str(app / "lib"))
-                with patch.object(payload, "check_destination", side_effect=denied):
+                with (patch.object(payload, "snapshot", return_value=(rows, "manifest\n")),
+                      patch.object(payload, "check_destination", side_effect=denied)):
+                    arguments = ["--snapshot", str(stage), str(app)]
+                    output = io.StringIO()
                     with patch.object(payload.installer_io.os, "geteuid", return_value=1000), \
-                            self.assertRaisesRegex(payload.installer_io.Deferred,
-                                                   f"Cannot check the installer payload destination: cannot read "
-                                                   f"{re.escape(str(app / 'lib'))}."):
-                        check()
+                            contextlib.redirect_stdout(output):
+                        payload.main(arguments)
+                    self.assertIn(f"Cannot check the installer payload destination: cannot read {app / 'lib'}.",
+                                  output.getvalue())
                     with patch.object(payload.installer_io.os, "geteuid", return_value=0), \
-                            self.assertRaisesRegex(ValueError, "Cannot check the installer payload destination"):
-                        check()
+                            self.assertRaisesRegex(SystemExit, "Cannot check the installer payload destination"):
+                        payload.main(arguments)
 
     def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -5056,7 +5085,7 @@ install_releases
             self.assertIn("payload is incomplete: lib/web.py missing", result.stderr)
             self.assertEqual(result.stdout, "")
             with self.assertRaisesRegex(ValueError, "lib/web.py missing"):
-                payload_entries(base=copy)
+                read_payload(copy, optional=False)
 
     def test_dry_run_never_writes_bytecode_into_the_payload_even_on_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -5076,6 +5105,35 @@ install_releases
                                             env={**os.environ, "FIXTURE_EXIT": str(status)}, capture_output=True, text=True)
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertEqual(snapshot(), before)
+
+    def test_installer_imports_ignore_a_prepopulated_alternate_bytecode_cache(self):
+        package = Path(__file__).resolve().parents[1]
+        script = (package / "install.sh").read_text()
+        snapshot = re.search(r"(?ms)^snapshot_inputs\(\) \{\n.*?^\}\n", script).group(0)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            env = {**os.environ, "TMPDIR": folder, "PYTHONPYCACHEPREFIX": str(root / "old-cache")}
+            module = root / "fixture_import.py"
+            module.write_text('value = "stale"\n')
+            stamp = module.stat().st_mtime_ns
+            subprocess.run([sys.executable, "-c", "import py_compile, sys; py_compile.compile(sys.argv[1])", module],
+                           env=env, check=True)
+            module.write_text('value = "fresh"\n')
+            os.utime(module, ns=(stamp, stamp))
+            probe = "import fixture_import; print(fixture_import.value)"
+            inherited = subprocess.run([sys.executable, "-B", "-c", probe], cwd=root, env=env, capture_output=True,
+                                       text=True, check=True)
+            self.assertEqual(inherited.stdout.strip(), "stale", "the alternate cache really contains usable bytecode")
+            program = snapshot + '''
+config=
+snapshot_inputs
+[[ $PYTHONPYCACHEPREFIX == "$scratch/pycache" && -d $PYTHONPYCACHEPREFIX ]]
+"$1" -c "$2"
+test -z "$(find "$PYTHONPYCACHEPREFIX" -type f -print -quit)"
+'''
+            isolated = subprocess.run(["bash", "-euc", program, "fixture", sys.executable, probe], cwd=root, env=env,
+                                      capture_output=True, text=True, check=True)
+            self.assertEqual(isolated.stdout.strip(), "fresh")
 
     def test_dry_run_on_a_host_without_python_names_the_missing_prerequisite(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -5217,13 +5275,13 @@ snapshot_inputs() { "$installed" && echo snapshot; }  # Python's copy of the can
             expected = [(*row, "present") for row in required]
             optional = ("../skill/SKILL.md", "lib/SKILL.md", "0644")
             self.assertEqual(rows_of(read_rows(text)), [*expected, (*optional, "absent")])
-            self.assertEqual(payload_entries(text, base=here), required)
+            self.assertIsNone(read_payload(here, optional=True)[optional[0]])
             (here.parent / "skill").mkdir()
             (here.parent / "skill/SKILL.md").write_text("Fixture skill\n")
             present = [*required, optional]
             self.assertEqual(rows_of(read_rows(text)), [*expected, (*optional, "present")])
-            self.assertEqual(payload_entries(text, base=here), present)
-            self.assertEqual(payload_entries(text, base=here, optional=False), required)
+            self.assertEqual(list(read_payload(here, optional=True)), [row[0] for row in present])
+            self.assertEqual(list(read_payload(here, optional=False)), [row[0] for row in required])
             for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
                          "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra"):
                 with self.subTest(line=line):

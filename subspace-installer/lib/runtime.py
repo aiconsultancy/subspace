@@ -194,6 +194,7 @@ USAGE_SNAPSHOT = Path("/run") / USAGE_SNAPSHOT_DIR / "balances.json"
 QUOTA_MANAGEMENT_KEY = "quota-management-key"
 USAGE_COLLECTOR_CONFIG = "usage-collector.json"
 USAGE_COLLECTOR_FILES = (USAGE_COLLECTOR_CONFIG, QUOTA_MANAGEMENT_KEY)
+PROXY_CUTOVER = "cutover"
 
 MODEL = r"[a-zA-Z0-9][a-zA-Z0-9._/:#-]{0,127}"
 SESSIONS = ETC / "sessions"
@@ -3887,6 +3888,11 @@ def activate_proxy():
     proxy = stage / "proxy.json"
     if not proxy.exists():
         return
+    # Once the cutover starts, restaging must not erase the obligation to finish it.
+    cutover = stage / PROXY_CUTOVER
+    write(cutover, "", pending=False, durable=True)
+    installer_io.fsync_directory(stage)  # Covers a retry after the preceding rename but before its sync.
+    installer_io.fsync_directory(ETC)  # The stage directory itself may be new.
     # Quiesce collection before changing the key. The installer restarts the proxy and timer together.
     service, timer = USAGE_COLLECTOR_UNITS
     require(stop_units([timer]) and stop_units([service]), "Could not stop the usage collector.")
@@ -3896,10 +3902,12 @@ def activate_proxy():
             own_file(ETC / name, source.read_text(), PROXY)
         else:
             (ETC / name).unlink(missing_ok=True)
-    write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY)
+    write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY, durable=True)
+    installer_io.fsync_directory(ETC)
     proxy.unlink()
     for name in USAGE_COLLECTOR_FILES:
         (stage / name).unlink(missing_ok=True)
+    cutover.unlink()
     stage.rmdir()
 
 
@@ -5413,9 +5421,9 @@ def render_fleet(cfg, extra, prune, *, install):
         # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
         stage = ETC / "staged-proxy"
-        # A cutover activate-proxy has not finished (its staged proxy.json, removed only once the live one is
-        # written) is restaged, decided before the old stage goes: it may already have removed the collector's files.
-        outstanding = (stage / "proxy.json").exists()
+        # Only activation starts a cutover. It may have removed the collector files even if a failed restage
+        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker.
+        outstanding = (stage / PROXY_CUTOVER).exists()
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
         staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()
@@ -5936,22 +5944,22 @@ def engineer_preflight(cfg, verb, bootstrap, manifest):
     read_or_defer(verb, engineer_install.check_account, STATE)
     policy = read_or_defer(verb, engineer_install.preflight)
     # Only an installed sudo's policy can be proved; without sudo, the real run installs it and checks it then.
-    if policy is engineer_install.Policy.UNPROVABLE and verb == "plan":
-        print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
-              "read-only plan cannot.")
+    if verb == "plan":
+        if policy is engineer_install.Policy.UNPROVABLE:
+            print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
+                  "read-only plan cannot.")
+        elif policy is engineer_install.Policy.SUDO_MISSING:
+            print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
     if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:
         read_or_defer(verb, require_bootstrap, bootstrap, manifest)
+    return policy
 
 
-def engineer_notes(cfg, verb):
+def engineer_notes(cfg, verb, policy):
     if verb == "plan":
         state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
         print(f"Chief Engineer: {state}.")
-    if not cfg["engineer"]:
-        return
-    if engineer_install.needs_sudo():
-        if verb == "plan":
-            print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
+    if policy is engineer_install.Policy.SUDO_MISSING:
         print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
 
 
@@ -5981,7 +5989,7 @@ def main(args):
         saved_config = None if installed is DEFERRED else installed
         # If the read was deferred, do not apply defaults meant for a first install.
         cfg = validate(config, private, installed={} if installed is DEFERRED else saved_config)
-        engineer_preflight(cfg, verb, bootstrap, manifest)
+        engineer_policy = engineer_preflight(cfg, verb, bootstrap, manifest)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -6050,7 +6058,7 @@ def main(args):
         accounts = proxy_accounts()
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
-        engineer_notes(cfg, verb)
+        engineer_notes(cfg, verb, engineer_policy)
         if verb == "prepare":
             stage = Path(tail[2])
             if cfg["engineer"]:

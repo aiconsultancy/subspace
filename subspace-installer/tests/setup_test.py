@@ -4638,7 +4638,7 @@ class HostedApiSetupTests(unittest.TestCase):
             # install.sh --dry-run: its destination check right after the payload snapshot, then its plan.
             self.assertTrue(dry_run)
             try:
-                payload.preflight_destination(rows, app)
+                payload.check_destination(rows, app)
                 runtime.main(["plan", "--payload-manifest", str(manifest), str(path),
                               str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
             except (runtime.Invalid, ValueError, SystemExit) as error:

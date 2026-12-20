@@ -1608,16 +1608,43 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime, "write", side_effect=interrupted), self.assertRaises(OSError):
             runtime.main(["activate-proxy"])
         self.assertFalse(collector.exists() or key_file.exists())
-        # A retry, whose enable or reload then fails, restages the cutover: render never publishes the live proxy
-        # config, which only activate-proxy does after enable and reload.
+        marker = stage / "cutover"
+        self.assertTrue(marker.is_file())
+        # A failed restage can remove every staged payload file without forgetting that activation started.
+        with (patch.object(runtime, "collects_usage", return_value=False),
+              patch.object(runtime, "render_proxy", side_effect=OSError("fixture restage failure")),
+              self.assertRaisesRegex(OSError, "restage failure")):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertFalse((stage / proxy.name).exists())
+        self.assertTrue(marker.is_file())
+        # Only activate-proxy can change the live config after a cutover has started.
         with patch.object(runtime, "collects_usage", return_value=False):
             runtime.main(["render", str(fleet), str(secrets), "false"])
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
         self.assertEqual(runtime.read_json(stage / proxy.name)["management"]["secret-key"], old_key)
         runtime.main(["activate-proxy"])
+        self.assertFalse(marker.exists())
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
         self.assertFalse(key_file.exists())
         self.assertFalse(collector.exists())
+
+    def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY.copy()}
+        cfg = runtime.validate(config, private)
+        stage = self.etc / "staged-proxy"
+        proxy = self.etc / "proxy.json"
+        runtime.write(proxy, '{"management": {"secret-key": "old-fixture"}}\n')
+        # As in --no-systemd, the render runs but activate-proxy does not.
+        runtime.render(cfg, extra)
+        self.assertTrue((stage / "proxy.json").exists())
+        self.assertFalse((stage / "cutover").exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], "old-fixture")
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.render(cfg, extra)
+        self.assertFalse((stage / "proxy.json").exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], MANAGEMENT_KEY["proxy-management-key"])
 
     def test_direct_polling_uses_the_supplied_management_key(self):
         config, private = crew_fleet("ouzel")

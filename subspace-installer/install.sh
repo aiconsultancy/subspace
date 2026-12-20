@@ -2,8 +2,6 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# The payload is root's, read where it lies: never write bytecode beside it.
-export PYTHONDONTWRITEBYTECODE=1
 
 scratch=
 impeccable_stage=
@@ -144,6 +142,9 @@ cd /
 # for a mutating run, snapshotted under the installer lock, from one descriptor of a regular file (installer_io.py).
 snapshot_inputs() {
     scratch=$(mktemp -d)
+    # Neither a cache beside the source nor one inherited from the caller may supply installer bytecode.
+    mkdir -m 0700 -- "$scratch/pycache"
+    export PYTHONPYCACHEPREFIX="$scratch/pycache" PYTHONDONTWRITEBYTECODE=1
     if [[ -n $config ]]; then
         python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
         config=$scratch/input-fleet.json
@@ -273,7 +274,7 @@ install_payload_files() {
     done < "$scratch/payload.rows"
     # No bytecode from before this publication may be imported in place of the published sources. Installer runs
     # write none (PYTHONDONTWRITEBYTECODE); a service may have, beside a file this run has replaced.
-    find "$app" -name __pycache__ -type d -prune -exec rm -rf -- {} +
+    find "$app/lib" -name __pycache__ \( -type d -o -type l \) -prune -exec rm -rf -- {} +
 }
 
 # The manifest lists every payload file, so an unattended repair can check a bootstrap against it before reusing that
@@ -349,11 +350,17 @@ reload_pending_units() {
 # Then start the units, or restart if the install is pending. The marker is written before enable, so an interrupted
 # enable still leaves it; one this step wrote goes again only after an enable that succeeded and changed no link.
 activate_units() {
-    local before_start=$1 unit verb=start before after created=false
+    local before_start=$1 unit path verb=start before after created=false
     local -a enableable=()
     shift
     for unit; do
-        if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
+        path=/etc/systemd/system/$unit
+        if grep -qxF '[Install]' "$path"; then
+            enableable+=("$unit")
+        elif (( $? != 1 )); then
+            printf 'subspace-fleet: Could not read unit file %s.\n' "$path" >&2
+            return 1
+        fi
     done
     if (( ${#enableable[@]} )); then
         before=$(for unit in "${enableable[@]}"; do unit_enablement_links "$unit"; done) || return
@@ -445,7 +452,7 @@ load_engineer_units() {
 
 uninstall() {
     local list sorted unit
-    local -a units=() inventories=() ingress_cleanup=(remove) engineer=() ordinary=()
+    local -a units=() inventories=() ingress_cleanup=(remove)
     revoke_engineer_sudo
     load_engineer_units "$here/lib"  # Uninstall takes no snapshot.
     for list in "$etc/units" "$etc/retired-units"; do
@@ -462,13 +469,8 @@ uninstall() {
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
     if "$no_systemd"; then
-        # As on main, an ordinary fleet unit loses its file only: its links stay, so an offline reinstall keeps its
-        # enablement, and no reload is owed. The Engineer's units retire in full.
+        # As on main, remove unit files only: links stay, so an offline reinstall keeps its enablement.
         for unit in "${units[@]}"; do
-            if contains "$unit" "${engineer_unit_names[@]}"; then engineer+=("$unit"); else ordinary+=("$unit"); fi
-        done
-        if (( ${#engineer[@]} )); then retire_unit_files "${engineer[@]}"; fi
-        for unit in "${ordinary[@]}"; do
             if [[ -f /etc/systemd/system/$unit ]]; then rm -f -- "/etc/systemd/system/$unit"; fi
         done
     else
@@ -653,6 +655,7 @@ checkout_source() {
 }
 
 start_engineer() {
+    if "$no_systemd"; then return; fi
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
     # the rest of the fleet, so an unrelated failure cannot strand the repair service or leave retired units loaded.
     # Only the Engineer is activated here, though its reload loads every pending unit file. An old retirement
@@ -664,14 +667,13 @@ start_engineer() {
         retire_unit_files "${engineer_unit_names[@]}"
         # Not reload_pending_units: it also reloads a pending install, which would load fleet unit changes before
         # runtime.py check (only Engineer work reloads early).
-        if [[ -e $etc/engineer.json || -L $etc/engineer.json ]] && ! "$no_systemd" &&
+        if [[ -e $etc/engineer.json || -L $etc/engineer.json ]] &&
             [[ -e $state/pending-unit-reload ]]; then
             reload_unit_files
         fi
         rm -f -- "$etc/engineer.json"
         return
     fi
-    if "$no_systemd"; then return; fi
     activate_units true "${engineer_unit_names[@]}"
 }
 
