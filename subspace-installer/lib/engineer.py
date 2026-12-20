@@ -140,7 +140,7 @@ class Fleet:
             return []
         result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
                            "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
-        return re.findall(r'"MESSAGE_ID": ?"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
+        return re.findall(r'"MESSAGE_ID"\s*:\s*"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
 
     def scan(self):
         """One pass's observations, timestamped before systemd or endpoint I/O can delay the sample."""

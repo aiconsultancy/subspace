@@ -70,7 +70,7 @@ def sanitise(text, key):
     text = re.sub(r"(https?://)[^\s/@]+@", r"\1", text.replace(key, "[redacted]"))
     text = re.sub(r"(?i)\b(?:Bearer|Basic)\s+\S+", "[redacted]", text)
     text = re.sub(r'''(?i)\b((?:secret|token|password|credential|api.?key|authorization|private.?key|bearer)\b["']?\s*[:=]\s*)'''
-                  r'''(?:"[^"]*"|'[^']*'|[^\s,;]+)''', r"\1[redacted]", text)
+                  r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)''', r"\1[redacted]", text)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return text.encode()[:ANSWER_BYTES].decode("utf-8", errors="ignore") or None
 

@@ -213,7 +213,7 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(launcher.sanitise(text, self.secret), "API key; token expired. password=[redacted]")
 
     def test_quoted_json_credentials_and_receipt_fifo(self):
-        diagnostic = json.dumps({"password": "fixture-value", "token": "another-value"})
+        diagnostic = json.dumps({"password": 'fixture-"escaped-value', "token": "another-value"})
         self.assertNotIn("value", launcher.sanitise(diagnostic, self.secret))
         private = launcher.attempt_path(self.state, 4)
         private.mkdir(parents=True)
@@ -391,7 +391,15 @@ class LauncherTest(unittest.TestCase):
                     self.skipTest("pinned OpenCode emitted no error event within 30 seconds on closed loopback")
                 self.assertIs(launcher.classify(error.stdout, 1), ModelStatus.PROVIDER_UNAVAILABLE)
                 return
-            self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.PROVIDER_UNAVAILABLE)
+            events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b"{")]
+            errors = [event["error"] for event in events if event["type"] == "error"]
+            self.assertTrue(errors)
+            # The pinned arm64 transport can report an untyped failure on a closed port.
+            # Only an explicit provider error is sufficient evidence for automatic replay.
+            if all(e["type"] == "unknown" and e.get("message") == "Transport: Out of memory" for e in errors):
+                self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.UNVERIFIED)
+            else:
+                self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.PROVIDER_UNAVAILABLE)
 
     @unittest.skipUnless(PINNED_CLI.is_file(), "needs the installed, pinned OpenCode")
     def test_pinned_harness_recognises_rendered_agent_and_limits(self):

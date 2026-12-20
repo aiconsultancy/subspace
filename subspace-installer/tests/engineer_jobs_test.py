@@ -203,6 +203,23 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.fleet.repairs, [(GATEWAY, Action.RESTART)])
         self.assertNotIn("skippedRepairs", self.journal.status("lastPass"))
 
+    def test_stalled_worker_excludes_repairs_even_after_the_claim_ceiling(self):
+        self.enqueue()
+
+        def paused(*args):
+            self.now += jobs.ATTEMPT_CEILING + 10
+            self.assertTrue(jobs.conflicts(self.journal, self.fleet))
+
+        self.worker(paused).step()
+        self.assertFalse(jobs.conflicts(self.journal, self.fleet))
+
+    def test_install_starting_during_context_collection_defers_without_charge(self):
+        self.enqueue()
+        worker = self.worker(self.fail)
+        with patch.object(worker, "fleet_free", side_effect=[True, False]):
+            worker.step()
+        self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("queued", 0)])
+
     def test_admission_launches_only_with_a_scan_a_live_target_and_a_healthy_proxy(self):
         up = self.fleet.scan()
         proxy = {PROXY: Fault(PROXY, "failed", "fixture", Action.RESTART)}
