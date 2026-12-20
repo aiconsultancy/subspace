@@ -125,6 +125,7 @@ if "$dry_run"; then
     else
         new_scratch
         payload_snapshot
+        python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
         plan=(plan --payload-manifest "$manifest")
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")

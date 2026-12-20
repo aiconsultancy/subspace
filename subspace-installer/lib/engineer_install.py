@@ -25,6 +25,9 @@ SUDOERS_D = Path("/etc/sudoers.d")
 ROOT_UID = ROOT_GID = 0
 IDENTITY_ROOT = Path("/")
 VISUDO = "/usr/sbin/visudo"
+# visudo -c checks a policy's owner (root:root) and mode (0440) as well as its syntax only by default, for
+# /etc/sudoers; -f alone skips them, so they are asked for explicitly, for the policy and every file it includes.
+POLICY_CHECKS = ("-O", "-P")
 # The harmless command that shows the Engineer can use sudo without a password.
 PROBE = "/bin/true"
 PROBE_TIMEOUT = 30
@@ -72,6 +75,10 @@ def credentials(cfg, supplied, previous, prune):
         elif kept:
             saved = dict(previous)
         elif is_local:
+            # Ergo seeds an account once and never rotates its password, so only a new local account gets one.
+            require(not (same and old is not None),
+                    f"The Chief Engineer's local IRC account already signs in with the password you supplied, which "
+                    f"local IRC does not rotate: keep {key} in the {IRC_PASSWORD[0]} secrets directory when pruning.")
             saved = {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
         else:
             raise Invalid(f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
@@ -109,8 +116,8 @@ def check_drop_ins(drop_ins=None):
 
 
 def parsed_policy(sudoers):
-    checked = run("/usr/bin/env", "LC_ALL=C", VISUDO, "-c", "-f", sudoers, capture=True, timeout=30)
-    require(checked.returncode == 0, f"visudo -c refused the sudo policy in {sudoers}.")
+    checked = run("/usr/bin/env", "LC_ALL=C", VISUDO, "-c", *POLICY_CHECKS, "-f", sudoers, capture=True, timeout=30)
+    require(checked.returncode == 0, f"visudo -c refused the sudo policy in {sudoers}: its syntax, owner or mode.")
     return {os.path.normpath(line.removesuffix(": parsed OK")) for line in (checked.stdout or "").splitlines()
             if line.endswith(": parsed OK")}
 
@@ -120,12 +127,15 @@ def require_included(sudoers, path):
 
 
 def check_sudoers():
+    """Check sudo's policy, and whether it includes the installed rule: True only if one is there to prove it."""
+    require(SUDOERS.exists(), f"The Chief Engineer needs sudo's policy {SUDOERS}, which is missing.")
     check_drop_ins()
     path = rule()
     if path.exists() or path.is_symlink():
         require_included(SUDOERS, path)
-    else:
-        parsed_policy(SUDOERS)  # A read-only plan cannot prove inclusion of a file that does not exist.
+        return True
+    parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
+    return False
 
 
 class Deferred(Invalid):
@@ -153,15 +163,17 @@ def check_identity(state):
 
 
 def preflight():
-    """Check sudo's policy before anything changes. Only when sudo or visudo is still to be installed is it left to
-    install.sh, which checks it once they are (check-sudo); a dry run without root leaves only what it cannot read."""
+    """Check sudo's policy before anything changes, and return whether that proved it includes the drop-in
+    directory. Only when sudo or visudo is still to be installed is it left to install.sh, which checks it once they
+    are (check-sudo); a dry run without root leaves only what it cannot read."""
     if needs_sudo():
-        return
-    require(SUDOERS.exists(), f"The Chief Engineer needs sudo's policy {SUDOERS}, which is missing.")
-    if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):
+        return False
+    # A missing policy is check_sudoers()'s to report, here and after sudo is reinstalled.
+    if (SUDOERS.exists() and not os.access(SUDOERS, os.R_OK)
+            or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK)):
         error = Deferred if os.geteuid() != 0 else Invalid
         raise error(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
-    check_sudoers()
+    return check_sudoers()
 
 
 def needs_sudo():

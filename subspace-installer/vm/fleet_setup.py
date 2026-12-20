@@ -2272,6 +2272,19 @@ def guard_engineer_grant():
         raise SetupError(str(error)) from None
 
 
+def prove_sudo_inclusion(config):
+    """For an enabled Engineer, prove under the installer lock that sudo's policy includes its drop-in directory,
+    with the installed rule or a comment-only probe, before a real run publishes inputs, applies isolation or
+    migrates the API. While sudo is still to be installed, the installer proves it once it is."""
+    if not (config.get("engineer") or {}).get("enabled") or engineer_install.needs_sudo():
+        return
+    try:
+        with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
+            engineer_install.check_sudo()
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
 def preflight(config, private, before="the API changes", quiet=False):
     """Check the fleet's inputs as the installer will, without changing the fleet."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
@@ -4446,6 +4459,7 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
+    prove_sudo_inclusion(planned_config)
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
@@ -4897,6 +4911,7 @@ def rename(args):
     """rename-officers, with the setup lock held."""
     if not args.dry_run:
         guard_engineer_grant()
+        prove_sudo_inclusion(read_json(INPUTS / "fleet.json", {}))
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}

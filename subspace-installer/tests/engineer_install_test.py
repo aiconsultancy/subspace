@@ -27,6 +27,7 @@ from runtime import Invalid, validate  # noqa: E402
 
 RULE = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
 HAS_VISUDO = os.access(engineer_install.VISUDO, os.X_OK)
+POLICY_CHECKS = engineer_install.POLICY_CHECKS  # As installed, before any test patches it.
 require_bootstrap = runtime.require_bootstrap
 
 
@@ -145,6 +146,18 @@ class CredentialTests(unittest.TestCase):
         self.supply("x" * 300)
         with self.assertRaisesRegex(Invalid, "engineer IRC password"):
             self.snapshot(self.remote, {}, directory=self.secrets)
+
+    def test_a_prune_never_rotates_a_seeded_local_password(self):
+        self.supply("fixture-local-password")
+        seeded = self.snapshot(self.local, {}, directory=self.secrets)
+        self.assertFalse(seeded["generated"])
+        # Ergo keeps the password it seeded the account with: a prune without the file must not replace it.
+        with self.assertRaisesRegex(Invalid, "local IRC does not rotate: keep irc-password"):
+            self.snapshot(self.local, seeded, prune=True)
+        self.assertEqual(self.snapshot(self.local, seeded, prune=True, directory=self.secrets), seeded)
+        # A new local account has nothing seeded yet, so it gets a generated password.
+        renamed = {**self.local, "engineer": {**self.local["engineer"], "account": "renamed-engineer"}}
+        self.assertTrue(self.snapshot(renamed, seeded, prune=True)["generated"])
 
     def test_password_is_bound_to_host_port_and_sasl_account(self):
         self.supply("fixture-old-password")
@@ -317,7 +330,8 @@ class SudoTests(unittest.TestCase):
         self.enterContext(patch.object(engineer_install, "IDENTITY_ROOT", self.root))
         self.enterContext(patch.object(engineer_install, "ROOT_GID", os.getgid()))
         (self.root / "sudoers").write_text(f"Defaults env_reset\n@includedir {self.drop_ins}\n")
-        for name, value in (("SUDOERS", self.root / "sudoers"), ("SUDOERS_D", self.drop_ins),
+        # The fixture policy is this test account's, so visudo checks its syntax alone (test_..._owner_and_mode).
+        for name, value in (("SUDOERS", self.root / "sudoers"), ("SUDOERS_D", self.drop_ins), ("POLICY_CHECKS", ()),
                             ("SUDO", (sys.executable,)), ("VISUDO", engineer_install.VISUDO if HAS_VISUDO else sys.executable)):
             patcher = patch.object(engineer_install, name, value)
             patcher.start()
@@ -368,12 +382,25 @@ class SudoTests(unittest.TestCase):
                 engineer_install.check_sudo()
         self.assertEqual(os.listdir(self.drop_ins), [])
 
-    @unittest.skipUnless(HAS_VISUDO, "needs visudo")
-    def test_visudo_refuses_a_missing_policy(self):
+    def test_a_missing_policy_is_refused_wherever_it_is_checked(self):
         with patch.object(engineer_install, "SUDOERS", self.root / "absent-sudoers"), \
-                self.assertRaisesRegex(Invalid, r"visudo -c refused the sudo policy"):
-            engineer_install.check_sudo()
+                patch.object(engineer_install, "parsed_policy", side_effect=AssertionError("not parsed")):
+            for check in (engineer_install.check_sudo, engineer_install.preflight):
+                with self.subTest(check=check), self.assertRaisesRegex(Invalid, "sudo's policy .* which is missing"):
+                    check()
         self.assertEqual(os.listdir(self.drop_ins), [])
+
+    @unittest.skipUnless(HAS_VISUDO, "needs visudo")
+    def test_the_live_policy_check_covers_owner_and_mode_not_only_syntax(self):
+        self.assertEqual(POLICY_CHECKS, ("-O", "-P"))
+        policy = self.root / "sudoers"
+        # Run as root the fixture is root's, and visudo checks its owner too; otherwise only its mode.
+        with patch.object(engineer_install, "POLICY_CHECKS", POLICY_CHECKS if os.geteuid() == 0 else ("-P",)):
+            policy.chmod(0o440)
+            engineer_install.check_sudoers()
+            policy.chmod(0o666)  # Valid syntax, but anyone could change it.
+            with self.assertRaisesRegex(Invalid, "visudo -c refused the sudo policy .*: its syntax, owner or mode"):
+                engineer_install.check_sudoers()
 
     def test_a_directory_in_place_of_the_rule_is_refused(self):
         self.rule.mkdir()
@@ -591,7 +618,11 @@ class SudoTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "needs the directory"):
             engineer_install.preflight()
         self.drop_ins.mkdir()
-        self.assertIsNone(engineer_install.preflight())
+        self.assertIs(engineer_install.preflight(), False, "a policy without the rule does not prove inclusion")
+        self.rule.write_text(RULE)
+        with patch.object(engineer_install, "parsed_policy", return_value={str(self.rule)}):
+            self.assertIs(engineer_install.preflight(), True, "the installed rule does")
+        self.rule.unlink()
         text = sudoers.read_text()
         sudoers.unlink()
         with self.assertRaisesRegex(Invalid, "needs sudo's policy .*, which is missing"):
@@ -616,7 +647,7 @@ class SudoTests(unittest.TestCase):
             with self.subTest(missing=name), patch.object(engineer_install, name, missing), \
                     patch.object(engineer_install, "check_sudoers") as check:
                 self.assertTrue(engineer_install.needs_sudo())
-                self.assertIsNone(engineer_install.preflight())
+                self.assertIs(engineer_install.preflight(), False)
                 check.assert_not_called()
 
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
@@ -637,8 +668,6 @@ class PrepareTests(unittest.TestCase):
         bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
-        # The payload destination check has its own tests (policy_test, setup_test).
-        self.enterContext(patch.object(runtime, "check_payload_destination"))
 
     def test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -814,7 +843,13 @@ class PrepareTests(unittest.TestCase):
             account = SimpleNamespace(pw_uid=990, pw_dir=str(work / "state/engineer"))
             bootstrap = work / "bootstrap"
             bootstrap.mkdir(mode=0o000)
+            # Executable stand-ins, so the plan takes the path of a VM with sudo installed whatever this host has.
+            sudo, visudo = work / "sudo", work / "visudo"
+            for program in (sudo, visudo):
+                program.write_text("#!/bin/sh\nexit 0\n")
+                program.chmod(0o755)
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.multiple(engineer_install, SUDO=(str(sudo),), VISUDO=str(visudo)), \
                     patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
@@ -831,6 +866,12 @@ class PrepareTests(unittest.TestCase):
                     self.assertIn("The real run checks ss-fleet-engineer", output.getvalue())
                     self.assertIn("The real run checks sudo configuration", output.getvalue())
                     self.assertIn("The real run checks the bootstrap", output.getvalue())
+                    # A readable policy without the rule cannot show that it includes the directory: the plan says so.
+                    sudoers.chmod(0o600)
+                    runtime.main(plan)
+                    self.assertIn(f"The real run proves that sudo's policy includes {work / 'sudoers.d'}, which a "
+                                  "read-only plan cannot.", output.getvalue())
+                    sudoers.chmod(0o000)
                     with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
                         runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])
                     # What can be read still counts: another account under the Engineer's name is refused.

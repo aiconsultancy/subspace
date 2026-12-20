@@ -4421,9 +4421,10 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
 
-    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None, pwnam=None):
+    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None, pwnam=None, prove=None):
         """Rerun an installed hosted fleet (saved answers, a toolchain record and its enrolment token) up to the
-        installer, with this run's options."""
+        installer, with this run's options. prove stands in for the sudo inclusion proof, which no test VM's own
+        policy should answer."""
         ref = "a" * 40
         if not (fleet_setup.INPUTS / "answers.json").exists():
             saved, _ = self.answers("--api-url", "https://subspace.example.com", "--stargate-ref", ref, "--no-demo",
@@ -4452,6 +4453,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                 patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_, **__: order.append("check"))), \
+                patch.object(fleet_setup, "prove_sudo_inclusion", side_effect=prove or (lambda _config: None)), \
                 patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
                 patch.object(runtime, "provision_accounts", side_effect=provision), \
@@ -4463,6 +4465,43 @@ class HostedApiSetupTests(unittest.TestCase):
                 self.assertRaises((fleet_setup.SetupError, setup_inputs.Refused)) as stopped:
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
+
+    @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
+    def test_a_real_run_proves_sudo_includes_the_drop_ins_before_any_fleet_change(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        drop_ins = self.root / "sudoers.d"
+        drop_ins.mkdir()
+        policy = self.root / "sudoers"
+        engineer = runtime.engineer_install
+        with patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=drop_ins, ROOT_UID=os.getuid(), POLICY_CHECKS=(),
+                            SUDO=(sys.executable,)), \
+                patch.object(fleet_setup, "INSTALLER_LOCK", self.root / "installer.lock"):
+            # A policy that does not include the directory: nothing the run would change has happened.
+            policy.write_text("Defaults env_reset\n")
+            before = inputs_snapshot(fleet_setup.INPUTS)
+            with patch.object(fleet_setup.setup_inputs.Staging, "publish",
+                              side_effect=AssertionError("published before the proof")):
+                error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion)
+            self.assertIn(f"needs {policy} to include", error)
+            self.assertEqual(order, [])
+            self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+            # An empty directory the policy does include is proved with a probe, which leaves nothing behind.
+            policy.write_text(f"Defaults env_reset\n@includedir {drop_ins}\n")
+            error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion)
+            self.assertNotIn("include", error)
+            self.assertEqual(order[:1], ["check"])
+            self.assertEqual(list(drop_ins.iterdir()), [])
+            # A dry run never probes: it reaches its plan, which says what it cannot prove.
+
+            def planned(*_, **__):
+                raise fleet_setup.SetupError("planned")
+            with patch.object(engineer, "check_sudo", side_effect=AssertionError("probed")):
+                error, _ = self.hosted_rerun("--dry-run", installer=planned, prove=fleet_setup.prove_sudo_inclusion)
+            self.assertEqual(error, "planned")
 
     def test_real_guided_setup_revokes_before_preflight_but_an_explicit_plan_does_not(self):
         self.hosted_rerun()
@@ -4550,11 +4589,13 @@ class HostedApiSetupTests(unittest.TestCase):
         (elsewhere / "lib").mkdir(parents=True)
 
         def installer(path, *, dry_run, secrets_dir=None, **_):
+            # install.sh --dry-run: its destination check right after the payload snapshot, then its plan.
             self.assertTrue(dry_run)
             try:
+                payload.main(["--check-destination", str(stage), str(app)])
                 runtime.main(["plan", "--payload-manifest", str(manifest), str(path),
                               str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
-            except runtime.Invalid as error:
+            except (runtime.Invalid, SystemExit) as error:
                 raise fleet_setup.SetupError(str(error)) from None
 
         def linked():

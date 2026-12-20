@@ -2,6 +2,7 @@
 it prints selected rows for dispatch, or snapshots the rows and the manifest for install."""
 
 import hashlib
+import os
 from pathlib import Path
 import stat
 import sys
@@ -116,19 +117,29 @@ def verify_installed(stage, destination):
                              "Re-run from an unchanged source.")
 
 
-if __name__ == "__main__":
+def main(argv):
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == "--snapshot":
-            stage = Path(sys.argv[2])
+        if len(argv) == 2 and argv[0] == "--snapshot":
+            stage = Path(argv[1])
             rows, manifest = snapshot(releases=stage / "releases.tsv")
             (stage / ROWS).write_text("".join(" ".join(row) + "\n" for row in rows))
             (stage / MANIFEST).write_text(manifest)
-        elif len(sys.argv) == 4 and sys.argv[1] == "--check-destination":
-            check_destination(Path(sys.argv[2]), Path(sys.argv[3]))
-        elif len(sys.argv) == 4 and sys.argv[1] == "--verify-installed":
-            verify_installed(Path(sys.argv[2]), Path(sys.argv[3]))
+        elif len(argv) == 3 and argv[0] == "--check-destination":
+            try:
+                check_destination(Path(argv[1]), Path(argv[2]))
+            except PermissionError as error:
+                # A dry run without root leaves only a path it cannot read to the real run.
+                if os.geteuid() == 0:
+                    raise ValueError(f"Cannot check the installer payload destination: {error.filename}.") from None
+                print(f"The real run checks the installer payload destination: cannot read {error.filename}.")
+        elif len(argv) == 3 and argv[0] == "--verify-installed":
+            verify_installed(Path(argv[1]), Path(argv[2]))
         else:
             for row in payload_entries():
                 print(*row)
     except (OSError, ValueError) as error:
         sys.exit(f"subspace-fleet: {error}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

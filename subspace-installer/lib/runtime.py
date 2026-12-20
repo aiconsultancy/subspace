@@ -5235,19 +5235,6 @@ def bootstrap_readable(bootstrap):
             raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
 
 
-def check_payload_destination(stage):
-    """install.sh's read-only check of the payload destination, for the rows staged beside the candidate manifest: no
-    directory a payload file goes into is a link or writable by another account. A dry run without root leaves only
-    a path it cannot read to the real run."""
-    import payload  # The installer's own copy beside this one; the installed runtime.py never plans.
-    try:
-        payload.check_destination(stage, APP)
-    except PermissionError as error:
-        if os.geteuid() == 0:
-            raise Invalid(f"Cannot check the installer payload destination: {error.filename}.") from None
-        print(f"The real run checks the installer payload destination: cannot read {error.filename}.")
-    except ValueError as error:
-        raise Invalid(str(error)) from None
 
 
 def require_bootstrap(bootstrap, manifest, *, installed=False):
@@ -5836,15 +5823,15 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb == "plan" and manifest is not None:
-            check_payload_destination(manifest.parent)
         if verb == "plan" and cfg["engineer"]:
             try:
                 engineer_install.check_identity(STATE)
             except engineer_install.Deferred as deferred:
                 print(f"The real run checks {engineer_install.USER}'s registration: {deferred}")
             try:
-                engineer_install.preflight()
+                if not engineer_install.preflight():
+                    print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
+                          "read-only plan cannot.")
             except engineer_install.Deferred as deferred:
                 print(f"The real run checks sudo configuration: {deferred}")
             try:

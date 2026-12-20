@@ -4425,7 +4425,7 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
                 with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected"):
                     payload.verify_installed(stage, app)
 
-    def test_a_plan_checks_the_payload_destination_and_defers_only_what_it_cannot_read(self):
+    def test_the_destination_check_defers_only_what_a_dry_run_cannot_read(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             stage, app = root / "stage", root / "app"
@@ -4434,20 +4434,22 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             app.chmod(0o755)
             (app / "lib").chmod(0o755)
             (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755\n")
-            with patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root), patch.object(runtime, "APP", app):
-                runtime.check_payload_destination(stage)
+            check = ["--check-destination", str(stage), str(app)]
+            with patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
+                payload.main(check)
                 (app / "lib").chmod(0o775)
-                with self.assertRaisesRegex(runtime.Invalid, "Installer payload directory is not protected: .*/lib"):
-                    runtime.check_payload_destination(stage)
+                with self.assertRaisesRegex(SystemExit, "Installer payload directory is not protected: .*/lib"):
+                    payload.main(check)
                 denied = PermissionError(13, "Permission denied", str(app / "lib"))
                 with patch.object(payload, "check_destination", side_effect=denied), \
                         contextlib.redirect_stdout(io.StringIO()) as output:
-                    with patch.object(runtime.os, "geteuid", return_value=1000):
-                        runtime.check_payload_destination(stage)
-                    self.assertIn("The real run checks the installer payload destination", output.getvalue())
-                    with patch.object(runtime.os, "geteuid", return_value=0), \
-                            self.assertRaisesRegex(runtime.Invalid, "Cannot check the installer payload destination"):
-                        runtime.check_payload_destination(stage)
+                    with patch.object(payload.os, "geteuid", return_value=1000):
+                        payload.main(check)
+                    self.assertIn("The real run checks the installer payload destination: cannot read "
+                                  f"{app / 'lib'}.", output.getvalue())
+                    with patch.object(payload.os, "geteuid", return_value=0), \
+                            self.assertRaisesRegex(SystemExit, "Cannot check the installer payload destination"):
+                        payload.main(check)
 
     def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4486,6 +4488,11 @@ install_releases
         real = script.index("\npayload_snapshot\n")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
         self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
+        # Both runs check the destination in one place, right after the snapshot.
+        check = 'python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
+        self.assertEqual(script.count(check), 2)
+        self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check}", dry))
+        self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
         for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
                       '|| revoke_engineer_sudo', '\ninstall_payload_files\n'):
