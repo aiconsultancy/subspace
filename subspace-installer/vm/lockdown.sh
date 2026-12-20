@@ -14,6 +14,7 @@
 #                       [--private-ingress INTERFACE,ADDRESS,CLIENT-CIDR[,PORT,PORT]]
 #                       [isolate options | --inbound-only] [--timeout SECONDS] [--confirm-now]
 #   lockdown.sh confirm [ID]   keep the pending change (only if its ID is ID) and load it at boot
+#   lockdown.sh confirm-id ID  confirm that exact pending change or verify it is already confirmed
 #   lockdown.sh applied-id     the last applied change's ID, and its rollback deadline while it is pending
 #   lockdown.sh rollback [--from-timer]
 #   lockdown.sh status
@@ -333,14 +334,38 @@ lock_state() {
     locked=true
 }
 
+active_rollback_unit() {
+    local unit
+    unit=$(cat "$state/rollback-unit" 2>/dev/null) || unit=$rollback_unit
+    case $unit in "$rollback_unit"|"$rollback_unit-next") printf '%s\n' "$unit" ;; *) die 'Invalid rollback timer state.' ;; esac
+}
+
 cancel_rollback() {
-    systemctl stop "$rollback_unit.timer" "$rollback_unit.service" >/dev/null 2>&1 || true
-    systemctl reset-failed "$rollback_unit.timer" "$rollback_unit.service" >/dev/null 2>&1 || true
+    local unit
+    if (( $# == 0 )); then set -- "$rollback_unit" "$rollback_unit-next"; fi
+    for unit; do
+        systemctl stop "$unit.timer" "$unit.service" >/dev/null 2>&1 || true
+        systemctl reset-failed "$unit.timer" "$unit.service" >/dev/null 2>&1 || true
+    done
+}
+
+arm_rollback() {
+    local timeout=$1 previous next deadline
+    previous=$(active_rollback_unit) || return
+    if [[ $previous == "$rollback_unit" ]]; then next=$rollback_unit-next; else next=$rollback_unit; fi
+    cancel_rollback "$next"  # An interrupted retry can leave this unused slot occupied.
+    deadline=$(( $(date +%s) + timeout ))
+    systemd-run --quiet --unit "$next" --on-active="${timeout}s" --timer-property=AccuracySec=1s \
+        "$stable" rollback --from-timer "$next" || return
+    # The old change still has its timer until the replacement is armed and becomes authoritative.
+    printf '%s\n' "$next" > "$state/rollback-unit.new" && mv -Tf -- "$state/rollback-unit.new" "$state/rollback-unit" || return
+    cancel_rollback "$previous"
+    printf '%s\n' "$deadline" > "$state/applied.deadline"
 }
 
 stop_rollback_timer() {
     # From inside the rollback service itself: stopping the service would kill this run.
-    systemctl stop "$rollback_unit.timer" >/dev/null 2>&1 || true
+    systemctl stop "$1.timer" >/dev/null 2>&1 || true
 }
 
 stop_private_ingress() {
@@ -710,13 +735,13 @@ apply() {
         install_boot_unit || die 'Could not install the boot unit.'
     fi
     if [[ -z $private_ip ]]; then stop_private_ingress stop; fi
-    cancel_rollback
     if [[ ! -f $pending ]]; then
         if cmp -s -- "$staging/rules.nft.new" "$rules" && cmp -s -- "$staging/sshd.conf.new" "$sshd_conf"; then
             nft -f "$rules"
             printf '%s\n' "$id" > "$state/rules.id"
             printf '%s\n' "$id" > "$state/applied.id"
             rm -f -- "$state/applied.deadline"
+            cancel_rollback
             sync
             say "unchanged; the confirmed lockdown stays in place (ID $id)."
             return
@@ -724,21 +749,17 @@ apply() {
         if [[ -f $sshd_conf ]]; then cp -p -- "$sshd_conf" "$backup"; else : > "$backup"; fi
     fi
 
+    if "$confirm_now"; then
+        rm -f -- "$state/applied.deadline"
+    else
+        arm_rollback "$timeout" || die 'Could not arm the replacement rollback timer; nothing new was applied.'
+    fi
+    # An interrupted retry must not leave the old confirmation ID naming the new rules.
+    rm -f -- "$state/pending.id" "$state/applied.id"
     mv -f -- "$staging/rules.nft.new" "$pending"
-    printf '%s\n' "$id" > "$state/pending.id"
-    printf '%s\n' "$id" > "$state/applied.id"
-    # The rollback deadline (Unix time), taken before the timer starts, so the timer never fires before it: what
-    # applied-id reports with the ID, and setup leaves the host's confirmation time before it.
-    if "$confirm_now"; then rm -f -- "$state/applied.deadline"
-    else printf '%s\n' "$(( $(date +%s) + timeout ))" > "$state/applied.deadline"; fi
     if ! sync; then
         rollback
         die 'Could not prepare lockdown recovery.'
-    fi
-    if ! "$confirm_now" && ! systemd-run --quiet --unit "$rollback_unit" --on-active="${timeout}s" \
-        --timer-property=AccuracySec=1s "$stable" rollback --from-timer; then
-        rollback
-        die 'Could not arm the lockdown rollback timer.'
     fi
     if ! install -m 0644 "$staging/sshd.conf.new" "$sshd_conf.new" || ! mv -f -- "$sshd_conf.new" "$sshd_conf"; then
         rollback
@@ -752,7 +773,8 @@ apply() {
         rollback
         die 'Could not load the pending firewall rules.'
     fi
-    if ! reload_sshd || ! printf '%q ' "${args[@]}" > "$state/arguments" || ! sync; then
+    if ! reload_sshd || ! printf '%q ' "${args[@]}" > "$state/arguments" ||
+            ! printf '%s\n' "$id" > "$state/pending.id" || ! printf '%s\n' "$id" > "$state/applied.id" || ! sync; then
         rollback
         die 'Could not finish applying the lockdown.'
     fi
@@ -782,13 +804,25 @@ confirm() {
     if [[ -n $expected && $expected != "$actual" ]]; then
         die "The pending change is ${actual:-unknown}, not $expected, so another run replaced it. Run setup again."
     fi
-    cancel_rollback
+    systemctl enable --quiet subspace-lockdown.service
     mv -f -- "$pending" "$rules"
     mv -f -- "$state/pending.id" "$state/rules.id" 2>/dev/null || rm -f -- "$state/rules.id"
     rm -f -- "$backup"
-    systemctl enable --quiet subspace-lockdown.service
     sync  # Make the confirmation durable before reporting it.
+    cancel_rollback
     say "confirmed change ${actual:-unknown}. The firewall now loads at boot."
+}
+
+confirm_id() {
+    local expected=$1 LC_ALL=C
+    [[ $expected =~ ^[0-9a-f]{16}$ ]] || die 'Invalid lockdown ID.'
+    lock_state
+    nft list table inet subspace_lockdown >/dev/null 2>&1 || die 'The lockdown firewall is not loaded.'
+    if [[ -f $pending ]]; then confirm "$expected"; fi
+    if [[ ! -f $rules || $(cat "$state/rules.id" 2>/dev/null) != "$expected" ]] ||
+            ! systemctl is-enabled --quiet subspace-lockdown.service; then
+        die "No confirmed lockdown with ID $expected."
+    fi
 }
 
 boot() {
@@ -808,9 +842,14 @@ delete_table() {
 }
 
 rollback() {
-    local from_timer=${1:-}
+    local from_timer=${1:-} unit=${2:-$rollback_unit}
     lock_state
-    if [[ $from_timer == --from-timer ]]; then stop_rollback_timer; else cancel_rollback; fi
+    if [[ $from_timer == --from-timer ]]; then
+        [[ $(active_rollback_unit) == "$unit" ]] || return 0
+        stop_rollback_timer "$unit"
+    else
+        cancel_rollback
+    fi
     if [[ -f $pending ]]; then
         if [[ -f $rules ]] && grep -Eq '^[[:space:]]*chain private_ingress[[:space:]]*\{' "$rules"; then
             stop_private_ingress stop
@@ -872,7 +911,8 @@ status() {
 case ${1:-} in
     isolate|apply|revoke-metadata|restore-metadata) run_change "$@" ;;
     confirm) confirm "${2:-}" ;;
-    rollback) rollback "${2:-}" ;;
+    confirm-id) confirm_id "${2:-}" ;;
+    rollback) rollback "${2:-}" "${3:-$rollback_unit}" ;;
     status) status ;;
     boot) boot ;;
     applied-id)

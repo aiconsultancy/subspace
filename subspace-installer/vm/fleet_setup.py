@@ -4154,7 +4154,7 @@ def irc_bundle(answers, members, secret_store, certificates=None):
     return bundle
 
 
-def summary(answers, members, stargate_api, installed, lockdown_id=""):
+def summary(answers, members, stargate_api, installed):
     """installed: the fleet configuration the run installed."""
     local = answers["irc"] == "local"
     view = installed.get("agentsview", {})
@@ -4196,10 +4196,9 @@ def summary(answers, members, stargate_api, installed, lockdown_id=""):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        "SUBSPACE_LOCKDOWN_ID": lockdown_id,
+        "SUBSPACE_LOCKDOWN_ID": "",
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
-    write_private(INPUTS / "summary.env", host_upload.summary_text(values))
     return values
 
 
@@ -4242,18 +4241,17 @@ def privacy_audit(host, warning):
 DEMO_INSTALL_SECONDS, ARTIFACT_STEP_SECONDS = 600, 60
 
 
-def apply_lockdown(host, command, runner=None):
+def apply_lockdown(host, command):
     """Run lockdown.sh apply (command) with the host's rollback window, under its deadline from before the rollback
-    timer can start (HostResults.rollback_window), and publish the applied ID and rollback deadline it reports as the
-    host's receipt. Returns the ID. runner runs each command (run, by default)."""
-    runner = runner or run
-    host.rollback_window()
-    runner(*command, "--timeout", str(host_upload.LOCKDOWN_ROLLBACK_SECONDS))
-    reported = (runner(HERE / "lockdown.sh", "applied-id", capture=True) or "").split()
-    require(len(reported) <= 2 and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
+    timer can start, and publish the applied ID and rollback deadline it reports as the host's receipt."""
+    host.applying()
+    run(*command, "--timeout", str(host_upload.LOCKDOWN_ROLLBACK_SECONDS))
+    reported = (run(HERE / "lockdown.sh", "applied-id", capture=True) or "").split()
+    require(len(reported) in (1, 2) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
+            and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
             "lockdown.sh reported an invalid applied change.")
-    lockdown_id = reported[0] if reported else ""
-    host.confirmation(lockdown_id, int(reported[1]) if len(reported) == 2 else None)  # It checks the ID.
+    lockdown_id = reported[0]
+    host.confirmation(lockdown_id, int(reported[1]) if len(reported) == 2 else None)
     return lockdown_id
 
 
@@ -4303,15 +4301,17 @@ def staged_configure(args):
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
-    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
+    with (setup_lock(), host_upload.HostResults.from_environment(SECRET_OWNER) as host,
+          tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch):
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            with host_upload.HostUpload.from_environment(SECRET_OWNER, live, INPUTS) as host:
-                require(not args.demo_network_port or host.upload is not None,
-                        "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
-                host.import_(args)
-                configure(args, None if args.dry_run else staging, host)
+            require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.upload is not None),
+                    "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
+            uploads = host_upload.HostInputs(host.upload, SECRET_OWNER, live, INPUTS)
+            if host.upload is not None:
+                uploads.import_(args)
+            configure(args, None if args.dry_run else staging, host, uploads)
         finally:
             INPUTS, GUARD = live, None
 
@@ -4377,16 +4377,14 @@ def setup(args):
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
     require(args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite),
             "--demo-desktop-key and --demo-owner-invite need --demo-network-port.")
-    require(not args.demo_network_port or (args.local_demo and not args.dry_run),
-            "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
     # Every run works on a private copy of the inputs: a dry run's answers, generated secrets and fleet files, a
     # database URL file it is given included, never become the next real run's, and a real run's only once the
     # installer accepts them.
     staged_configure(args)
 
 
-def configure(args, staging, host):
-    """Set the fleet up and return its summary values, or None for a dry run. host is the run's HostUpload, which
+def configure(args, staging, host, uploads):
+    """Set the fleet up and publish its results, or check it in a dry run. host is the run's HostResults, which
     collects the files a host needs from steps it cannot repeat: the local demo's network, a shared IRC server's
     bundle, the desktop's artifacts and the privacy audit."""
     global INPUTS, GUARD
@@ -4449,7 +4447,7 @@ def configure(args, staging, host):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
-    saved_uploads = host.relocate(answers)
+    saved_uploads = uploads.relocate(answers)
     if ingress:
         save_answers(saved_uploads)
     else:
@@ -4552,7 +4550,7 @@ def configure(args, staging, host):
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
     staging.publish()
     INPUTS = staging.live
-    answers = host.relocate(answers)
+    answers = uploads.relocate(answers)
     GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
     config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
     if certificates:
@@ -4651,7 +4649,7 @@ def configure(args, staging, host):
         GUARD = None
         installer(config_path)
         # The install is active: no service still loads an uploaded copy the answers no longer name.
-        host.prune(answers)
+        uploads.prune(answers)
         # What was installed, which every later step goes by.
         installed = read_json(config_path, {}) or {}
         if not answers["api"]:
@@ -4670,36 +4668,12 @@ def configure(args, staging, host):
 
     # Before the lockdown's rollback timer starts: the host confirms the lockdown only once this run has ended.
     host_artifacts(host, args, answers, stargate_api)
-    lockdown_id = ""
-    if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
-        for address in answers["sshFrom"]:
-            lockdown += ["--ssh-from", address]
-        for value in answers["allowPorts"]:
-            lockdown += ["--allow-port", str(value)]
-        if answers["access"] in ("tailscale", "cloudflare"):
-            lockdown.append(f"--{answers['access']}")
-        if ingress:
-            lockdown.extend(["--private-ingress", ingress.network.firewall_target])
-        lockdown_id = apply_lockdown(host, lockdown)
-    else:
-        say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
-        host.confirmation(None)
-    retirement = None
-    if ingress:
-        ingress.enable(lockdown_id, write_private=write_private, run=run)
-    else:
+    if not ingress:
         try:
             private_network.retire_account(run=run)
         except private_network.RetirementBlocked as error:
-            # The proxy is stopped and isolation no longer exempts the account. Stopping now would only skip the
-            # host's confirmation of this lockdown, so it rolls back, and fail every later run the same way.
-            retirement = error
             say(f"WARNING: {error}")
-    values = summary(answers, members, stargate_api, installed, lockdown_id)
-    privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
-    run("sync")  # Persist tokens, inputs and lockdown before the host reads them.
-    host.finish(values)  # The host's results, and the end of the deadline: what follows is informational.
+    values = summary(answers, members, stargate_api, installed)
     channels = values["SUBSPACE_CHANNELS"].split()
     print()
     say(f"fleet {values['SUBSPACE_FLEET_NAME']} ({values['SUBSPACE_FLEET_SLUG']}) is set up.")
@@ -4726,14 +4700,35 @@ def configure(args, staging, host):
         say(f"forward these loopback ports to reach it: {values['SUBSPACE_PORTS']}")
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
     # (installer README, 'Memory limits and swap'). --captain-memory, --rear-admiral-memory and --swap change them.
-    run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False)
-    if run(FLEET_APP / "lib/providers.sh", "status", check=False):
-        say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
-            "(INSTALL.md, 'Bring the agents online').")
-    if retirement:
-        # Again last, where the summary and audit cannot scroll it away.
-        say(f"WARNING: {retirement}")
-    return values
+    for program, verb in (("runtime.py", "memory-summary"), ("providers.sh", "status")):
+        try:
+            if run(FLEET_APP / "lib" / program, verb, check=False, timeout=15, keep_stdin=False) and verb == "status":
+                say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
+                    "(INSTALL.md, 'Bring the agents online').")
+        except SetupError as error:
+            say(f"WARNING: {error}")
+    if answers["lockdown"]:
+        lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
+        for address in answers["sshFrom"]:
+            lockdown += ["--ssh-from", address]
+        for value in answers["allowPorts"]:
+            lockdown += ["--allow-port", str(value)]
+        if answers["access"] in ("tailscale", "cloudflare"):
+            lockdown.append(f"--{answers['access']}")
+        if ingress:
+            lockdown.extend(["--private-ingress", ingress.network.firewall_target])
+        lockdown_id = apply_lockdown(host, lockdown)
+        # The relay can start only once its exact firewall rules are in place.
+        if ingress:
+            ingress.enable(lockdown_id, write_private=write_private, run=run)
+        values["SUBSPACE_LOCKDOWN_ID"] = lockdown_id
+    else:
+        say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
+        host.confirmation(None)
+    write_private(INPUTS / "summary.env", host_upload.summary_text(values))
+    privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
+    run("sync")
+    host.finish(values)
 
 
 def remote_irc_next_step(answers, operator):

@@ -40,7 +40,7 @@ case ${1:-setup} in
         if [[ -x /opt/subspace-fleet/lib/providers.sh ]]; then shift; exec /opt/subspace-fleet/lib/providers.sh "$@"; fi ;;
     lockdown)
         case ${2:-} in
-            confirm|rollback|status) shift; stable_lockdown "$@" ;;
+            confirm|confirm-id|rollback|status) shift; stable_lockdown "$@" ;;
         esac
         ;;
     stargate-token) exec /usr/local/bin/subspace-fleetctl api-token ;;

@@ -250,6 +250,11 @@ exec {git} "$@"
     def test_non_git_payload_does_not_inherit_the_enclosing_repositories_origin(self):
         expected = {"repo": None, "commit": None, "localChanges": None}
         self.assertEqual(self.metadata(self.archive()), expected)
+        release_record = self.sent_record.read_bytes()
+        if shutil.which("pwsh") and BSDTAR:
+            self.powershell_host()
+            self.assertEqual(self.metadata(self.archive(powershell=True)), expected)
+            self.assertEqual(self.sent_record.read_bytes(), release_record)
         self.git("init", "--quiet", root=self.work)
         self.git("add", self.root.name, root=self.work)
         self.git("commit", "--quiet", "-m", "Unrelated repository", root=self.work)

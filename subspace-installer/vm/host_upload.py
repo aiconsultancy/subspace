@@ -1,5 +1,4 @@
-"""A host installer's upload to one subspace-setup run: the results archive the host reads back (HostResults), and
-for guided setup the files it gives setup's options and where the saved answers keep them (HostUpload)."""
+"""One host setup's result archive (HostResults) and uploaded options (HostInputs)."""
 
 import io
 import json
@@ -19,23 +18,17 @@ import setup_inputs
 from setup_inputs import Refused
 
 HOST_INPUTS = "host-inputs"
-# The result naming each artifact setup could not gather for the host (HostUpload.artifact), one per line.
+# The result naming each artifact setup could not gather for the host, one per line.
 ARTIFACT_ERRORS = "artifact-errors.txt"
-# The lockdown receipt the host reads before anything else, whatever setup's exit. RUNNING from the moment setup
-# admits the upload: no outcome yet, so a host that finds it (setup still running, or killed) settles nothing and
-# keeps the upload. Then exactly one outcome: the applied lockdown's ID with its rollback deadline ("ID DEADLINE", or
-# the ID alone when no rollback is pending), "off", or, written in setup's exit path when it ends without either,
-# NO_LOCKDOWN (setup failed or stopped before the lockdown, so the host only reports the failure).
-RECEIPT, RUNNING, NO_LOCKDOWN = "lockdown-confirmation", "running", "none"
+# The receiver starts at "none"; setup advances to "running", then "applying" before changing the firewall.
+# An unfinished apply never returns to "none". Only a known ID (with its deadline if pending) can be confirmed.
+RECEIPT, RUNNING, APPLYING, NO_LOCKDOWN = "lockdown-confirmation", "running", "applying", "none"
 # The rollback window setup asks lockdown.sh apply for (--timeout): the host must confirm within it over fresh SSH.
 LOCKDOWN_ROLLBACK_SECONDS = 180
-# The host's share of that window, which setup leaves it: one fresh connection reads the receipt, then three check,
-# confirm and check again (confirm_lockdown, Confirm-Lockdown), four connections of at most 20 seconds each
-# (ConnectTimeout), with 10 to spare. From the moment the rollback timer can start until setup ends, everything runs
-# under the deadline the lockdown reports less this, or setup's whole process group is killed (rollback_window).
-CONFIRMATION_SECONDS = 90
+# Two fresh connections (receipt and confirm-id), each bounded to 35 seconds on Windows, plus ten seconds' margin.
+CONFIRMATION_SECONDS = 80
 # The watchdog that enforces it: it kills the group at the deadline, an absolute time.time() value, unless the pipe
-# from setup closes first (setup ended or wrote its results). Each line setup writes replaces the deadline.
+# from setup closes first (setup exited). Each line setup writes replaces the deadline.
 WATCHDOG = ("import os, select, signal, sys, time\n"
             "pipe, group, deadline, pending = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), b''\n"
             "while True:\n"
@@ -49,7 +42,7 @@ WATCHDOG = ("import os, select, signal, sys, time\n"
             "    *lines, pending = (pending + data).split(b'\\n')\n"
             "    for line in lines:\n"
             "        deadline = float(line)\n")
-# The options a host may give a file from its upload (HostUpload.import_): None for a run-only input, which setup
+# The options a host may give a file from its upload (HostInputs.import_): None for a run-only input, which setup
 # reads where the host put it, on this run only, so removing the upload removes it however setup ends; otherwise the
 # saved answer, as a path of keys, that names the persistent copy. irc_ca and database_ca_file are public CA
 # certificates, not credentials.
@@ -119,15 +112,13 @@ def arm_deadline(deadline):
 
 
 class HostResults:
-    """One run's results for its host, in its upload folder (None for a run without one, which gathers no
-    artifact and writes nothing): collected (add, artifact), then written back in the upload (finish)."""
+    """One admitted host upload's receipt and results, under the setup lock."""
 
     def __init__(self, upload, owner):
         self.upload, self.owner = upload, owner
-        self.results, self.errors, self.deadline, self.outcome = {}, [], None, None
-        if upload is not None:
-            self.check()
-            self.receipt(RUNNING)
+        self.results, self.errors, self.deadline = {}, [], None
+        self.check()
+        self.receipt(RUNNING)
 
     def __enter__(self):
         return self
@@ -138,8 +129,7 @@ class HostResults:
     def close(self):
         """Setup's exit path: record NO_LOCKDOWN if no outcome was, then end the deadline, if armed."""
         try:
-            if self.upload is not None and self.outcome is None:
-                self.outcome = NO_LOCKDOWN
+            if self.outcome == RUNNING:
                 self.receipt(NO_LOCKDOWN)
         finally:
             if self.deadline is not None:
@@ -148,11 +138,12 @@ class HostResults:
 
     def receipt(self, value):
         write_private(self.upload / RECEIPT, f"{value}\n".encode("ascii"))
+        self.outcome = value
 
     @classmethod
-    def from_environment(cls, owner, *args):
+    def from_environment(cls, owner):
         upload = os.environ.pop("SUBSPACE_SETUP_UPLOAD", None)
-        return cls(Path(upload) if upload is not None else None, owner, *args)
+        return NoHost() if upload is None else cls(Path(upload), owner)
 
     def check(self):
         """Use the upload only once the launcher and setup lock have admitted this run, and only root's own private
@@ -170,58 +161,42 @@ class HostResults:
         """A result file for the host."""
         self.results[name] = text
 
-    def rollback_window(self):
+    def applying(self):
         """Call just before lockdown.sh apply, which may start its rollback timer: from then on this process group is
-        killed CONFIRMATION_SECONDS before the window can end, unless setup ends or writes its results first. The
+        killed CONFIRMATION_SECONDS before the window can end, unless setup exits first. The
         deadline is provisional until confirmation() gives the one the lockdown reported, which is no earlier."""
-        if self.upload is not None and self.deadline is None:
-            self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS)
+        self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS)
+        self.receipt(APPLYING)
 
     def confirmation(self, lockdown_id, rollback=None):
         """Publish the applied ID with its rollback deadline (rollback, a time.time() value, or None when no rollback
         is pending) before any result work can fail, or explicitly record that lockdown was off. The rest of the run
         then ends CONFIRMATION_SECONDS before that deadline, or this process group is killed: the host still reads
         the receipt and confirms in time."""
-        if self.upload is None:
-            return
         self.check()
         require(lockdown_id is None or re.fullmatch(r"[0-9a-f]{16}", lockdown_id), "Invalid applied lockdown ID.")
         require(rollback is None or lockdown_id is not None and isinstance(rollback, int) and rollback > 0,
                 "Invalid lockdown rollback deadline.")
-        if rollback is None:
-            if self.deadline is not None:
-                os.close(self.deadline)  # Nothing rolls back: no window to leave the host.
-                self.deadline = None
-        elif self.deadline is None:
-            self.deadline = arm_deadline(rollback - CONFIRMATION_SECONDS)
-        else:
+        if rollback is not None:
             os.write(self.deadline, f"{rollback - CONFIRMATION_SECONDS}\n".encode("ascii"))
-        self.outcome = "off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}"
-        self.receipt(self.outcome)
+        self.receipt("off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}")
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
         cannot be made is carried as an error in the results instead, so the host still confirms the lockdown first,
         then reports it."""
-        if self.upload is None:
-            return
         try:
             self.add(name, produce())
         except Exception as error:  # Any failure: the host must still read the bundle and confirm the lockdown.
             self.errors.append(f"{name}: {error}")
 
     def finish(self, values):
-        """Write the host's results from a run that set up, with its summary values, in its upload, and end the
-        deadline: nothing for a run without one, or a dry run (no values). Call it as soon as the privacy audit and
-        sync are done; anything after it is informational and runs without a deadline."""
-        if self.upload is None or values is None:
-            return
+        """Publish the archive last; setup's exit path ends any remaining deadline."""
         self.check()
         files = {"summary.env": summary_text(values), **self.results}
         if self.errors:
             files[ARTIFACT_ERRORS] = "".join(f"{error}\n" for error in self.errors)
         self._write(files)
-        self.close()
 
     def _write(self, files):
         """Publish a private archive of the results as the upload's result.tgz, only once every member is in it."""
@@ -240,13 +215,28 @@ class HostResults:
                 path.unlink(missing_ok=True)
 
 
-class HostUpload(HostResults):
-    """Guided setup's HostResults, with the live inputs and the run's scratch copy of them (inputs). The uploaded
-    files are imported into the copy (import_), the saved answers name where publication puts them (relocate), and
-    the copies no answer names go once the run's install is active (prune)."""
+class NoHost:
+    """A VM-local run has no upload, result files or host confirmation budget."""
+
+    upload = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def ignore(self, *_):
+        pass
+
+    applying = confirmation = add = artifact = finish = ignore
+
+
+class HostInputs:
+    """Import uploaded inputs, relocate their saved paths, and prune unreferenced live copies."""
 
     def __init__(self, upload, owner, live, inputs):
-        super().__init__(upload, owner)
+        self.upload, self.owner = upload, owner
         self.live = live
         self.staged = inputs / HOST_INPUTS
         self.locations = {}  # Each persistent staged copy: where publication puts it.
@@ -257,9 +247,6 @@ class HostUpload(HostResults):
         """Check only this invocation's uploaded files, import each persistent one into the copy of the inputs and
         point args at it. A run-only input stays where it is, in the upload (root's, 0700, checked and used under the
         setup lock), so the host's removal of the upload removes it however setup ends."""
-        if self.upload is None:
-            return
-        self.check()
         persistent_dir, run_only = None, set()
         for key, value in vars(args).items():
             if not isinstance(value, str) or not value or (source := Path(value)).parent != self.upload:

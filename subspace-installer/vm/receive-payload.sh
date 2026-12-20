@@ -15,6 +15,11 @@ payload_dir=/opt/subspace/bootstrap  # The one install path; tests rewrite it.
 command_path=/usr/local/sbin/subspace-setup
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
 [[ -d $upload && ! -L $upload && -O $upload && $(stat -c %a -- "$upload") == 700 ]] || die 'Invalid upload directory.'
+# The host can distinguish a rejected command from a receiver that never started.
+receipt=$(mktemp "$upload/.lockdown-confirmation.XXXXXXXX") || die 'Could not stage the setup receipt.'
+if ! printf 'none\n' > "$receipt" || ! mv -Tf -- "$receipt" "$upload/lockdown-confirmation"; then
+    die 'Could not publish the setup receipt.'
+fi
 mode=install dest=$payload_dir
 for arg do [[ $arg != --dry-run ]] || { mode=dry-run; dest=$upload/bootstrap; }; done
 [[ ${1:-} == setup || ( ${1:-} == irc-server && ${2:-} == setup && $mode == install ) ]] || die 'Expected a setup command.'

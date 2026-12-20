@@ -149,8 +149,7 @@ class SetupTests(unittest.TestCase):
 
     def test_a_blocked_retirement_warns_and_setup_still_reaches_its_audit_and_sync(self):
         """Off stops the proxy and isolates before retiring the account, so only an unrelated failure stops the run
-        before the host can confirm its lockdown. The warning is repeated last, after the summary and audit, and a
-        clean retirement prints none."""
+        before the host can confirm its lockdown. The warning is printed before the rollback window opens."""
         member = (None, SimpleNamespace(gr_gid=902, gr_mem=["example"]))
         account = SimpleNamespace(pw_uid=901, pw_gid=902, pw_gecos=private_network.ACCOUNT[0],
                                   pw_dir=private_network.ACCOUNT[1], pw_shell=private_network.ACCOUNT[2])
@@ -188,6 +187,8 @@ class SetupTests(unittest.TestCase):
 
                 def run(*command, **_options):
                     order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2] if part != "--"))
+                    if command[1:2] == ("applied-id",):
+                        return "0123456789abcdef"
                     return status.get(command[0], "")
 
                 def summary(*_):
@@ -223,19 +224,18 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(order[:2], ["lockdown.sh revoke-metadata", "remove"])
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
-                    self.assertEqual(order[-1], "lockdown.sh applied-id")
+                    self.assertNotIn("lockdown.sh apply", order)
                     continue
-                self.assertEqual(order[order.index("lockdown.sh applied-id"):],
-                                 ["lockdown.sh applied-id", *status, "summary", "audit.sh", "sync",
-                                  "runtime.py memory-summary", "providers.sh status"])
+                self.assertEqual(order[order.index("summary"):],
+                                 ["summary", "runtime.py memory-summary", "providers.sh status",
+                                  "lockdown.sh apply", "lockdown.sh applied-id", "audit.sh", "sync"])
                 self.assertIn("fleet Example Fleet (example-fleet) is set up.", said)
                 if warning == "":
                     self.assertEqual([line for line in said if "retiring" in line or "None" in line], [])
                     self.assertFalse(said[-1].startswith("WARNING"), said[-1])
                     continue
                 warning = str(warning())
-                self.assertEqual([line for line in said if warning in line], [f"WARNING: {warning}"] * 2)
-                self.assertEqual(said[-1], f"WARNING: {warning}")
+                self.assertEqual([line for line in said if warning in line], [f"WARNING: {warning}"])
                 self.assertIn(f"{receipt}, proves", warning)
                 self.assertIn("See Recovering the proxy account in docs/private-access.md.", warning)
 
@@ -849,6 +849,7 @@ else:
                     f"private_ingress_unit={private_network.UNIT.name}",
                     'sshd_conf=$state/sshd.conf; backup=$state/backup; isolation=$state/isolation; boot_unit=$state/boot',
                     ': > "$isolation"',
+                    'rollback_unit=test-rollback; active_rollback_unit() { echo "$rollback_unit"; }',
                     'lock_state() { :; }; cancel_rollback() { :; }; stop_rollback_timer() { :; }; sync() { :; }',
                     'say() { :; }; sshd() { return 1; }; restore_pending() { rm -- "$pending"; }',
                     'systemctl() { echo "$*"; }; nft() { echo "restore rules"; }; delete_table() { echo "remove rules"; }',
@@ -856,6 +857,35 @@ else:
                     f"rollback {'--from-timer' if pending else ''}",
                 ]), "bash", str(root)], capture_output=True, check=True, text=True)
                 self.assertEqual(result.stdout.splitlines(), [f"{action} {private_network.UNIT.name}", firewall])
+
+    def test_an_interrupted_rollback_retry_keeps_at_least_one_armed_timer(self):
+        source = (VM / "lockdown.sh").read_text()
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
+                     for name in ("active_rollback_unit", "arm_rollback")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "fixture.timer"
+            old.touch()
+            body = r'''
+state=$1 rollback_unit=fixture stable=/unused
+systemd-run() {
+    [[ $2 == --unit ]] || return 1
+    touch "$state/$3.timer"
+}
+cancel_rollback() {
+    if [[ $1 == "$rollback_unit" ]]; then
+        [[ -f $state/$rollback_unit-next.timer ]] || exit 27
+        kill -KILL "$BASHPID"
+    fi
+    rm -f -- "$state/$1.timer"
+}
+'''
+            result = subprocess.run(["bash", "-euc", "\n".join([body, *functions, "arm_rollback 180"]),
+                                     "bash", root], capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, -9, result.stderr)
+            self.assertTrue(old.exists())
+            self.assertTrue((root / "fixture-next.timer").exists())
+            self.assertEqual((root / "rollback-unit").read_text(), "fixture-next\n")
 
     def test_lockdown_starts_ingress_under_the_state_lock_only_for_the_current_change(self):
         source = (VM / "lockdown.sh").read_text()

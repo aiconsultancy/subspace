@@ -512,7 +512,7 @@ exec {git} "$@"
         self.setup.write_text(f"#!/bin/sh\n[ -e /proc/$$/fd/8 ] && fd=held || fd=none\n"
                               f'echo "$1 ${{SUBSPACE_SETUP_LOCK_FD:-unset}} $fd" >> {shlex.quote(str(seen))}\n')
         self.assertEqual(self.receive("first", self.archive()).returncode, 0)
-        recovery = re.search(r"(?m)^\s+([a-z|]+)\) shift; stable_lockdown", LAUNCHER)[1].split("|")
+        recovery = re.search(r"(?m)^\s+([a-z|-]+)\) shift; stable_lockdown", LAUNCHER)[1].split("|")
         with self.lock.open("rb") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
             for command in recovery:
@@ -669,7 +669,7 @@ import fleet_setup as setup
 setup.SETUP_LOCK = Path({str(self.lock)!r})
 setup.SECRET_OWNER = os.getuid()
 setup.os.geteuid = lambda: 0
-def configure(args, staging, host):
+def configure(args, staging, host, uploads):
     assert setup.setup_inputs.INHERITED_LOCK == 8
     staged = Path(args.database_url_file)
     assert staged.is_relative_to(staging.scratch)
@@ -680,7 +680,7 @@ def configure(args, staging, host):
         time.sleep(.025)
     assert (Path(__file__).parents[1] / "fixture.txt").read_text() == "payload\\n"
     staging.publish()
-    assert Path(host.locations[str(staged)]).read_text() == staged.read_text()
+    assert Path(uploads.locations[str(staged)]).read_text() == staged.read_text()
     setup.INPUTS = staging.live
     setup.write_json(staging.live / "answers.json", {{"irc": "local", "admin": "example-admin"}})
     setup.write_json(staging.live / "generated-secrets.json", {{"irc-example-admin": staged.read_text().strip()}})
@@ -688,8 +688,8 @@ def configure(args, staging, host):
     host.add("audit.txt", "fixture audit\\n")
     host.add("audit.exit", "0\\n")
     values = {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}
-    host.finish(values)  # As configure does once its audit and sync are done.
-    return values
+    host.confirmation(None)
+    host.finish(values)
 setup.configure = configure
 setup.main(sys.argv[1:])
 ''')

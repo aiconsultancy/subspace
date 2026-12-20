@@ -143,13 +143,13 @@ class PayloadTests(PayloadFixture):
                         # A summary that cannot give way to the publishing marker stops the run before setup.
                         summary.rmdir()
                         self.assertIn("summary.env", output)
-                        self.assertFalse(log.exists() and "receiver.sh" in log.read_text(), output)
+                        self.assertFalse(log.exists() and "sudo -n bash /root/" in log.read_text(), output)
                         self.assertFalse(confirmation.exists())
                         continue
                     self.assertEqual(confirmation.read_text(), LOCKDOWN_ID, output)
                     commands = log.read_text()
-                    self.assertLess(commands.index(f"lockdown confirm {LOCKDOWN_ID}"), commands.index("/result.tgz"))
-                    self.assertLess(commands.index(f"lockdown confirm {LOCKDOWN_ID}"), commands.index("rm -rf"))
+                    self.assertLess(commands.index(f"lockdown confirm-id {LOCKDOWN_ID}"), commands.index("/result.tgz"))
+                    self.assertLess(commands.index(f"lockdown confirm-id {LOCKDOWN_ID}"), commands.index("rm -rf"))
 
     def test_bad_receipt_leaves_the_archive_and_upload_untouched(self):
         for powershell in (False, True):
@@ -166,7 +166,7 @@ class PayloadTests(PayloadFixture):
                 result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("Invalid lockdown confirmation receipt", result.stdout + result.stderr)
-                for forbidden in ("/result.tgz", "rm -rf", "lockdown confirm "):
+                for forbidden in ("/result.tgz", "rm -rf", "lockdown confirm-id "):
                     self.assertNotIn(forbidden, log.read_text())
                 self.assertFalse((self.home / "targets/example/summary.env").exists())
 
@@ -179,15 +179,19 @@ class PayloadTests(PayloadFixture):
                 continue
             if powershell:
                 self.powershell_host()
-            # Setup's own terminal record that it ended without a lockdown, whether its connection lasted or not.
-            for case, extra in (("setup failed before its lockdown", {}), ("its connection was lost", {"FIXTURE_SETUP_LOST": "1"})):
+            # A normal failure is finished; with SSH 255, the same receipt could belong to a receiver still waiting.
+            for case, lost in (("setup failed before its lockdown", False), ("its connection was lost", True)):
                 with self.subTest(powershell=powershell, case=case):
+                    extra = {"FIXTURE_SETUP_LOST": "1"} if lost else {}
                     output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT="none", **extra)
                     self.assertIn("subspace-setup failed on the VM; read its output above.", output)
-                    self.assertNotIn("Kept /root/", output)
+                    self.assertEqual("Kept /root/" in output, lost)
                     self.assertIn("database-url-file", log, "the private input was uploaded")
                     self.assertNotIn("lockdown confirm", log)
-                    self.assertEqual(list((self.vm / "root").iterdir()), [], "the upload is removed")
+                    uploads = list((self.vm / "root").iterdir())
+                    self.assertEqual(len(uploads), int(lost))
+                    for upload in uploads:
+                        shutil.rmtree(upload)
 
     def failed_install(self, powershell, secret, **extra):
         """A failing install with a private input uploaded: (its output, the SSH commands it ran)."""
@@ -199,6 +203,27 @@ class PayloadTests(PayloadFixture):
         result = subprocess.run(install, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout + result.stderr, log.read_text()
+
+    def test_a_mistyped_option_rejected_by_setup_removes_the_upload(self):
+        self.setup.write_text('''#!/bin/sh
+[ "$(cat "$SUBSPACE_SETUP_UPLOAD/lockdown-confirmation")" = none ] || exit 83
+shift 2
+exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add_argument("--non-interactive", action="store_true"); parser.parse_args()' "$@"
+''')
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                command, env = self.archive_command(powershell=powershell, publish=True)
+                result = subprocess.run([*command, "--mistyped"], cwd=self.work, env=env,
+                                        capture_output=True, text=True, timeout=60)
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("unrecognized arguments: --mistyped", output)
+                self.assertNotIn("Kept /root/", output)
+                self.assertEqual(list((self.vm / "root").iterdir()), [])
 
     def test_an_outcome_setup_did_not_record_keeps_the_upload(self):
         secret = self.work / "database-url"
@@ -215,6 +240,8 @@ class PayloadTests(PayloadFixture):
                      "Setup recorded no outcome, so it may still be running."),
                     ("killed while running", {"FIXTURE_LOCKDOWN_RECEIPT": "running"},
                      "Setup recorded no outcome, so it may still be running."),
+                    ("apply failed before its ID", {"FIXTURE_LOCKDOWN_RECEIPT": "applying"},
+                     "A pending change rolls back automatically."),
                     ("no receipt", {"FIXTURE_LOCKDOWN_RECEIPT": "none", "FIXTURE_NO_RECEIPT": "1"},
                      "The lockdown receipt could not be read.")):
                 with self.subTest(powershell=powershell, case=case):
@@ -226,17 +253,25 @@ class PayloadTests(PayloadFixture):
                     uploads = list((self.vm / "root").iterdir())
                     self.assertEqual(len(uploads), 1, "only the VM can settle it")
                     shutil.rmtree(uploads[0])
-            with self.subTest(powershell=powershell, case="lost after its lockdown"):
-                # The lockdown is confirmed from the receipt, but setup may still be finishing: the upload stays.
-                (self.vm / "lockdown-confirmed").unlink(missing_ok=True)
-                output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=LOCKDOWN_ID,
-                                                  FIXTURE_SETUP_LOST="1")
-                self.assertEqual((self.vm / "lockdown-confirmed").read_text(), LOCKDOWN_ID, output)
-                self.assertIn("it may still be finishing", output)
-                self.assertNotIn("/result.tgz", log)
-                uploads = list((self.vm / "root").iterdir())
-                self.assertEqual(len(uploads), 1, output)
-                shutil.rmtree(uploads[0])
+            for failure in ({}, {"FIXTURE_CONFIRM_EXIT": "1"}, {"FIXTURE_CONFIRM_EXIT": "124"},
+                            {"FIXTURE_CONFIRM_EXIT": "255"}, {"FIXTURE_RECEIPT_LOST": "1"},
+                            {"FIXTURE_RECEIPT_TEXT": LOCKDOWN_ID + " 1"}):
+                with self.subTest(powershell=powershell, lost=failure):
+                    confirmed = self.vm / "lockdown-confirmed"
+                    confirmed.unlink(missing_ok=True)
+                    output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=LOCKDOWN_ID,
+                                                      FIXTURE_SETUP_LOST="1", **failure)
+                    self.assertEqual(confirmed.exists(), not failure, output)
+                    if not failure:
+                        self.assertEqual(confirmed.read_text(), LOCKDOWN_ID)
+                    if "FIXTURE_RECEIPT_TEXT" in failure:
+                        self.assertIn("deadline has passed", output)
+                        self.assertNotIn("lockdown confirm-id", log)
+                    self.assertNotIn("/result.tgz", log)
+                    self.assertNotIn("rm -rf", log)
+                    uploads = list((self.vm / "root").iterdir())
+                    self.assertEqual(len(uploads), 1, output)
+                    shutil.rmtree(uploads[0])
 
     def test_a_receipt_lost_with_the_connection_keeps_the_upload(self):
         for powershell in (False, True):
@@ -456,6 +491,8 @@ class PayloadTests(PayloadFixture):
                     self.powershell_host()
                 fleet, profile = self.irc_fleet()
                 self.irc_results()
+                previous = self.home / "targets/example/summary.env"
+                previous.write_text("SUBSPACE_IRC_HOST=irc.example.com\n")
                 started, release = self.work / "irc.spooling", self.work / "irc.release"
                 for path in (started, release):
                     path.unlink(missing_ok=True)
@@ -470,7 +507,8 @@ class PayloadTests(PayloadFixture):
                         self.assertIsNone(server.poll(), "irc-server ended before it paused")
                         self.assertLess(time.monotonic(), until)
                         time.sleep(.025)
-                    self.assertTrue((self.home / "targets/example/publishing").exists())
+                    self.assertFalse((previous.parent / "publishing").exists(), "spooling has not started setup")
+                    self.assertEqual(previous.read_text(), "SUBSPACE_IRC_HOST=irc.example.com\n")
                     desktop = self.desktop(powershell, profile)
                     time.sleep(1.5)
                     self.assertIsNone(desktop.poll(), "desktop read the IRC server while its setup held it")
@@ -488,6 +526,25 @@ class PayloadTests(PayloadFixture):
                         if run is not None and run.poll() is None:
                             run.kill()
                             run.communicate()
+
+    def test_an_unready_saved_irc_route_is_refused_before_allocating_an_upload(self):
+        self.irc_fleet()
+        (self.home / "targets/example/publishing").touch()
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                command, env = self.archive_command(powershell=powershell)
+                log = self.work / "unready-route.ssh"
+                log.unlink(missing_ok=True)
+                env["FIXTURE_SSH_LOG"] = str(log)
+                result = subprocess.run([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                        env=env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("did not finish its last setup", result.stdout + result.stderr)
+                self.assertFalse(log.exists(), "unready route is refused before reaching SSH")
 
     def test_without_limactl_on_path_the_wrapper_is_not_taken_for_lima(self):
         # The ssh() and limactl() wrappers shadow the commands; the dependency probe looks for the executable.

@@ -562,7 +562,7 @@ WantedBy=timers.target
 
 
 def setup(args, host):
-    """Set the shared IRC server up and return its summary values; host, the run's HostResults, collects the
+    """Set the shared IRC server up and publish its results; host, the run's HostResults, collects the
     server's CA certificate and the privacy audit."""
     require(os.geteuid() == 0, "Run as root (sudo).")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -585,6 +585,8 @@ def setup(args, host):
     # Before the lockdown's rollback timer starts, with a time limit: a CA that cannot be read is carried as an error,
     # so the host still confirms the lockdown.
     host.artifact("ca.pem", lambda: certificate(CA_SECONDS))
+    say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
+    say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
     lockdown_id = ""
     if answers["lockdown"]:
         command = [HERE / "lockdown.sh", "apply", "--operator", answers["operator"], "--allow-port", str(answers["port"]),
@@ -593,7 +595,7 @@ def setup(args, host):
             command += ["--ssh-from", address]
         if answers["access"] in ("tailscale", "cloudflare"):
             command.append(f"--{answers['access']}")
-        lockdown_id = apply_lockdown(host, command, run)
+        lockdown_id = apply_lockdown(host, command)
     else:
         host.confirmation(None)
     values = {
@@ -606,10 +608,7 @@ def setup(args, host):
     write_private(STATE / "summary.env", summary_text(values))
     privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
     run("sync")  # Persist the CA, summary and lockdown before the host reads them.
-    host.finish(values)  # The host's results, and the end of the deadline: what follows is informational.
-    say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
-    say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
-    return values
+    host.finish(values)
 
 
 def add(source):

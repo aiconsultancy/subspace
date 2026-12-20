@@ -164,18 +164,20 @@ remote = shlex.split(command)
 if log := os.environ.get('FIXTURE_SSH_LOG'):
     with open(log, 'a') as record:
         record.write(command + '\n')
+if remote[:5] == ['sudo', '-n', 'timeout', '-k', '2']:
+    assert remote[5] in {'5', '15'} and 'ServerAliveInterval=5' in sys.argv and 'ServerAliveCountMax=2' in sys.argv
+    remote = remote[:2] + remote[6:]
 # A control master may outlive the installer: no ssh may hold a target's lock.
 held = [os.readlink(f'/proc/self/fd/{fd}') for fd in os.listdir('/proc/self/fd') if fd.isdecimal()
         and os.path.exists(f'/proc/self/fd/{fd}')]
 assert not any('/locks/' in path and path.endswith('.lock') for path in held), f'ssh was given a target lock: {held}'
 if '-O' in sys.argv or remote == ['true']:
     pass  # A control command for the shared connection, or a reachability check.
-elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'status']:
-    confirmed = Path(os.environ['FIXTURE_VM']) / 'lockdown-confirmed'
-    print(f'firewall: loaded\nboot: confirmed rules load at boot (ID {confirmed.read_text()})' if confirmed.exists() else 'PENDING')
-elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'confirm']:
+elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'confirm-id']:
     assert remote[5:] == [os.environ['FIXTURE_LOCKDOWN_RECEIPT']], remote
     assert 'ControlMaster=no' in sys.argv and 'ControlPath=none' in sys.argv, sys.argv
+    if 'FIXTURE_CONFIRM_EXIT' in os.environ:
+        sys.exit(int(os.environ['FIXTURE_CONFIRM_EXIT']))
     (Path(os.environ['FIXTURE_VM']) / 'lockdown-confirmed').write_text(remote[5])
 elif remote[:3] == ['sudo', '-n', 'mktemp']:
     if 'FIXTURE_UPLOAD_REPLY' in os.environ:

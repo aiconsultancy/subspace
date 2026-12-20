@@ -308,11 +308,13 @@ remove_upload() {
         note "Remove $path on the VM by hand: it holds this run's copies, such as the IRC operator's password."
 }
 
-keep_upload() {
-    # keep_upload MESSAGE: an outcome only the VM can settle (a receipt that cannot be read or is not one, or a lost
-    # connection): leave this run's upload where it is, say so, and stop with MESSAGE.
-    note "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable again."
+retain_upload() {
+    note "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable and setup has stopped."
     upload=
+}
+
+keep_upload() {
+    retain_upload
     die "$1"
 }
 
@@ -431,12 +433,12 @@ finish_setup_run() {
     # lockdown: a failure is reported as it is and the upload goes. An ID is confirmed over fresh SSH before any result
     # is read. Every other outcome keeps the upload, for only the VM can settle it: "running" (setup recorded no
     # outcome, and may still be running), a receipt that cannot be read or is not one, and a lost setup connection
-    # (255) unless its receipt is "none". FUNCTION then finishes from the validated results, publishing the summary
+    # (255). FUNCTION then finishes from the validated results, publishing the summary
     # (publish_summary) when it is ready to.
-    local finish=$1 failure=$2 status=0 code=0 receipt id file LC_ALL=C
+    local finish=$1 failure=$2 status=0 code=0 receipt id deadline='' file LC_ALL=C
     shift 2
     run_setup_upload "$@" || status=$?
-    receipt=$(vm_fresh sudo -n cat "$upload/lockdown-confirmation" 2>/dev/null) || code=$?
+    receipt=$(vm_fresh sudo -n timeout -k 2 5 cat "$upload/lockdown-confirmation" 2>/dev/null) || code=$?
     case $code in
         0) ;;
         255) keep_upload "$failure The lockdown receipt could not be read: the connection failed." ;;
@@ -444,16 +446,19 @@ finish_setup_run() {
     esac
     case $receipt in
         none)
+            [ "$status" != 255 ] || keep_upload "$failure The setup connection was lost; setup may still be starting."
             [ "$status" != 0 ] || die 'Setup finished without recording its lockdown.'
             die "$failure" ;;
         running) keep_upload "$failure Setup recorded no outcome, so it may still be running." ;;
+        applying) keep_upload "$failure Setup did not record an applied lockdown ID. A pending change rolls back automatically." ;;
         off) id=off ;;
         *)
-            [[ $receipt =~ ^([0-9a-f]{16})( [1-9][0-9]*)?$ ]] || keep_upload 'Invalid lockdown confirmation receipt from the VM.'
-            id=${BASH_REMATCH[1]} ;;
+            [[ $receipt =~ ^([0-9a-f]{16})( ([1-9][0-9]{0,11}))?$ ]] || keep_upload 'Invalid lockdown confirmation receipt from the VM.'
+            id=${BASH_REMATCH[1]} deadline=${BASH_REMATCH[3]:-} ;;
     esac
-    confirm_lockdown "$id"
-    [ "$status" != 255 ] || keep_upload "$failure The connection to setup was lost after its lockdown; it may still be finishing."
+    if [ "$status" = 255 ]; then retain_upload; fi
+    confirm_lockdown "$id" "$deadline"
+    [ "$status" != 255 ] || die "$failure The connection to setup was lost after its lockdown; it may still be finishing."
     [ "$status" = 0 ] || die "$failure"
     receive_setup_results
     file=$(setup_result summary.env) || exit 1
@@ -506,7 +511,8 @@ vm_tty() {
 vm_fresh() {
     # A new SSH connection, never a shared control master: proves new logins still work.
     ssh_opts
-    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 "${ssh_args[@]}" "$@"
+    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "${ssh_args[@]}" "$@"
 }
 
 quote_args() {
@@ -732,6 +738,11 @@ run_setup_upload() {
     done
     rm -rf -- "$payload_scratch"
     payload_scratch=
+    if [ "$1" = irc-server ]; then
+        [ ! -d "$state/summary.env" ] || die "Could not remove $state/summary.env: it is a directory."
+        : > "$state/publishing" || die "Could not mark '$target' as being set up."
+        rm -f -- "$state/summary.env" || die "Could not remove $state/summary.env."
+    fi
     vm_tty sudo -n bash "$upload/receiver.sh" "$upload" -- "$(quote_args "$@")"
 }
 
@@ -741,26 +752,13 @@ on_target() {
     ( state=$home/targets/$1; shift; load_target; "$@" )
 }
 
-save_private() {
-    # save_private SOURCE DEST [MODE]: replace DEST whole with SOURCE's contents, owner-only unless MODE says (0600):
-    # through a temporary file in DEST's folder, removed again if anything fails.
-    local source=$1 dest=$2 mode=${3:-0600} temp
-    [ ! -d "$dest" ] || { note "Could not save $dest: it is a directory."; return 1; }
-    temp=$(mktemp "${dest%/*}/.${dest##*/}.XXXXXXXX") || return
-    if ! install -m "$mode" -- "$source" "$temp" || ! mv -f -- "$temp" "$dest"; then
-        rm -f -- "$temp"
-        return 1
-    fi
-}
-
-fetch_private() {
-    # fetch_private FILE command...: save a remote command's output as FILE, owner-only and whole: in one temporary
-    # file in FILE's folder (mktemp's 0600), renamed over FILE once complete, removed again if anything fails.
-    local file=$1 temp
-    shift
+write_private() {
+    # write_private FILE MODE WRITER...: publish the writer's output whole, only once it succeeds.
+    local file=$1 mode=$2 temp
+    shift 2
     [ ! -d "$file" ] || { note "Could not save $file: it is a directory."; return 1; }
     temp=$(mktemp "${file%/*}/.${file##*/}.XXXXXXXX") || return
-    if ! vm "$@" > "$temp" || ! mv -f -- "$temp" "$file"; then
+    if ! "$@" > "$temp" || ! chmod "$mode" "$temp" || ! mv -f -- "$temp" "$file"; then
         rm -f -- "$temp"
         return 1
     fi
@@ -769,7 +767,7 @@ fetch_private() {
 receive_setup_results() {
     # This run's results, kept private to it; then the VM's copy of its upload goes.
     setup_results=$(mktemp -d) || die 'Could not create a private results directory.'
-    fetch_private "$setup_results/result.tgz" sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
+    write_private "$setup_results/result.tgz" 0600 vm sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
     tar -xzf "$setup_results/result.tgz" -C "$setup_results" || die 'Could not extract the setup results.'
     remove_upload
 }
@@ -778,24 +776,18 @@ publish_summary() {
     # The target's saved summary, which later commands (tunnel, desktop) and other fleets read, replaced whole.
     local file
     file=$(setup_result summary.env) || exit 1
-    save_private "$file" "$state/summary.env" || die "Could not save $state/summary.env."
+    write_private "$state/summary.env" 0600 cat -- "$file" || die "Could not save $state/summary.env."
 }
 
 confirm_lockdown() {
-    local id=$1 status LC_ALL=C
+    local id=$1 deadline=$2 now
     [ "$id" != off ] || return 0
-    [[ $id =~ ^[0-9a-f]{16}$ ]] || die 'Invalid lockdown confirmation receipt from the VM.'
-    status=$(vm_fresh sudo -n subspace-setup lockdown status 2>&1) || die 'Could not read lockdown status over fresh SSH.'
-    case $status in
-        *PENDING*)
-            say 'Confirming the lockdown over a new SSH connection.'
-            vm_fresh sudo -n subspace-setup lockdown confirm "$id" ||
-                die 'The lockdown was not confirmed over fresh SSH; the pending change rolls back automatically.'
-            status=$(vm_fresh sudo -n subspace-setup lockdown status 2>&1) || die 'Could not verify lockdown over fresh SSH.' ;;
-    esac
-    case $status in *PENDING*|*'firewall: NOT loaded'*) die "The lockdown is not in place: $status" ;; esac
-    case $status in *'firewall: loaded'*) ;; *) die "The lockdown firewall is not loaded on the VM." ;; esac
-    case $status in *"boot: confirmed rules load at boot (ID $id)"*) ;; *) die "The confirmed lockdown does not match change $id." ;; esac
+    now=$(date +%s) || die 'Could not read the workstation clock.'
+    [ -z "$deadline" ] || [ "$now" -lt "$deadline" ] ||
+        die 'The lockdown confirmation deadline has passed; the change is rolling back.'
+    say 'Confirming the lockdown over a new SSH connection.'
+    vm_fresh sudo -n timeout -k 2 15 subspace-setup lockdown confirm-id "$id" ||
+        die 'The lockdown was not confirmed over fresh SSH; a pending change rolls back automatically.'
 }
 
 require_private() {
@@ -1146,7 +1138,9 @@ do_install() {
         [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
     fi
     if "$hosted"; then lock_routed_targets false; else lock_routed_targets true; fi
-    if [ -n "$irc_target" ]; then irc_server_ready "$irc_target"; fi
+    if [ -n "$irc_route" ] && { [ -n "$irc_target" ] || [ -d "$home/targets/$irc_route" ]; }; then
+        irc_server_ready "$irc_route"
+    fi
     [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
         die "--database-url-file runs this VM's own Subspace API, which --api-target (given, or saved by an earlier run) leaves out."
     if "$local_demo"; then
@@ -1270,13 +1264,13 @@ finish_install() {
     fi
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
         file=$(setup_result irc.password) || exit 1
-        save_private "$file" "$state/irc.password" || die "Could not save $state/irc.password."
+        write_private "$state/irc.password" 0600 cat -- "$file" || die "Could not save $state/irc.password."
     elif [ -n "$irc_target" ]; then
         local bundle
         bundle=$(setup_result irc-bundle.json) || exit 1
         say "Adding the fleet's accounts and channels to the shared IRC server '$irc_target'."
         on_target "$irc_target" vm sudo -n subspace-setup irc-server add - < "$bundle"
-        on_target "$irc_target" fetch_private "$home/targets/$irc_target/$SUBSPACE_ADMIN_ACCOUNT.password" \
+        on_target "$irc_target" write_private "$home/targets/$irc_target/$SUBSPACE_ADMIN_ACCOUNT.password" 0600 vm \
             sudo -n subspace-setup irc-server secret "$SUBSPACE_ADMIN_ACCOUNT"
         local hq hq_file=$home/targets/$irc_target/hq-$SUBSPACE_ADMIN_ACCOUNT
         if hq=$(on_target "$irc_target" vm sudo -n subspace-setup irc-server hq "$SUBSPACE_ADMIN_ACCOUNT" 2>/dev/null); then
@@ -1290,7 +1284,7 @@ finish_install() {
     fi
     if [ "$SUBSPACE_STARGATE_API" = 1 ]; then
         file=$(setup_result stargate-api.token) || exit 1
-        save_private "$file" "$state/stargate-api.token" || die "Could not save $state/stargate-api.token."
+        write_private "$state/stargate-api.token" 0600 cat -- "$file" || die "Could not save $state/stargate-api.token."
     fi
     if [ -n "$api_target" ]; then
         local registration
@@ -1324,10 +1318,6 @@ do_irc_server() {
         remote) remote_connect ;;
         '') load_target ;;
     esac
-    # Fleets find the server by its summary. Before anything changes it, the summary gives way to a marker that its
-    # setup has not finished (irc_server_ready), which only finish_irc_server removes, once the new one is published.
-    : > "$state/publishing" || die "Could not mark '$target' as being set up."
-    rm -f -- "$state/summary.env" || die "Could not remove $state/summary.env."
     open_upload
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
@@ -1339,7 +1329,7 @@ finish_irc_server() {
     # The new CA first, then the summary, then the marker goes: the server is ready again.
     local file
     file=$(setup_result ca.pem) || exit 1
-    save_private "$file" "$state/ca.pem" 0644 || die 'Could not save the IRC CA.'
+    write_private "$state/ca.pem" 0644 cat -- "$file" || die 'Could not save the IRC CA.'
     publish_summary
     rm -f -- "$state/publishing" || die "Could not remove $state/publishing."
     say "Shared IRC server '$target' is ready. Add fleets with: ./install.sh --irc-server $target ..."
@@ -1726,7 +1716,7 @@ case $command in
         fi
         if [ -n "$agentsview_url" ]; then read_summary; write_agentsview; fi
         if grep -q '^SUBSPACE_STARGATE_API=1' "$state/summary.env" 2>/dev/null && vm true 2>/dev/null; then
-            fetch_private "$state/stargate-api.token" sudo -n subspace-setup stargate-token || true
+            write_private "$state/stargate-api.token" 0600 vm sudo -n subspace-setup stargate-token || true
         fi
         write_desktop_config "$irc_route" "$state/summary.env" ;;
     ssh) load_target; ssh_opts; do_ssh ${passthrough[@]+"${passthrough[@]}"} ;;
