@@ -223,6 +223,9 @@ class CredentialTests(unittest.TestCase):
         for broken in ({**installed, "officerNames": "prefixed"}, {"irc": "broken"},
                        {**installed, "irc": {**installed["irc"], "allowedAccounts": "operator"}},
                        {**installed, "irc": {**installed["irc"], "allowedAccounts": ["not a name"]}},
+                       {**installed, "irc": {**installed["irc"], "allowedAccounts": []}},
+                       {**installed, "irc": {key: value for key, value in installed["irc"].items()
+                                             if key != "allowedAccounts"}},
                        {**installed, "irc": {**installed["irc"], "mode": "unknown"}},
                        {**installed, "medical": {"enabled": "false"}},
                        {**installed, "captains": {}}):
@@ -410,9 +413,18 @@ class SettingsTests(unittest.TestCase):
             runtime.render_irc(cfg, {"example-engineer": password}, extra)
         # Every seeded name is recorded, add-only, in the protected cache, before Ergo's accounts are written.
         self.assertEqual(list(written)[:2], ["extra-secrets.json", "accounts.json"])
-        seeded = {entry["name"].lower() for entry in json.loads(written["accounts.json"])}
+        # The operator's account too, which Ergo seeds from IRC_OPER_NAME, not accounts.json.
+        seeded = {entry["name"].lower() for entry in json.loads(written["accounts.json"])} | {"ircop"}
         self.assertEqual(set(json.loads(written["extra-secrets.json"])["provisionedLocalAccounts"]), seeded)
         self.assertEqual(set(extra["provisionedLocalAccounts"]), seeded)
+        # After an operator change, no first Engineer claim takes the old operator's account.
+        moved = {**config, "engineer": {**config["engineer"], "account": "ircop"},
+                 "irc": {**config["irc"], "compose": {**config["irc"]["compose"], "operator": "ircop2"}}}
+        moved_cfg = validate(moved, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"},
+                             check_files=False)
+        with self.assertRaisesRegex(Invalid, "already held by another account of this fleet"):
+            runtime.extra_snapshot(moved_cfg, None, {"provisionedLocalAccounts": extra["provisionedLocalAccounts"]},
+                                   False)
         self.assertIn({"name": "example-engineer", "password": password},
                       json.loads(written["accounts.json"]))
         self.assertIn({"name": "#example-fleet-repairs"}, json.loads(written["channels.json"]))

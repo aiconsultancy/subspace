@@ -4326,9 +4326,10 @@ python3() {
 }
 systemctl() {
     case $1 in
-        list-units)  # The loaded units: here, those whose files are present.
+        list-units)  # PID 1's loaded units, kept apart from the files on disk: one row each in $SYSTEMD.loaded.
+            [[ ! -e $SYSTEMD.fail ]] || { echo 'Failed to connect to bus' >&2; return 1; }
             shift 5
-            for unit; do [[ -f $SYSTEMD/$unit ]] && printf '%s loaded inactive dead fixture\n' "$unit"; done
+            for unit; do grep -m1 -- "^$unit " "$SYSTEMD.loaded" || true; done
             return 0 ;;
     esac
     printf '%s\n' "$*"
@@ -4337,9 +4338,21 @@ systemctl() {
             cases = ((True, False, 0, (), True), (True, False, 74, (), True), (True, True, 0, (), True),
                      (False, False, 0, (), True), (False, True, 0, (), True), (False, False, 0, (units[2],), False),
                      (False, False, 0, (), False), (False, False, 0, tuple(units), False))
+            # Engineer off: a unit PID 1 still has loaded and running with no file, entry or link (loaded-only),
+            # and a manager query that fails (unqueried), which changes nothing.
+            cases += ((False, False, 0, tuple(units), "loaded-only"), (False, False, 0, (), "unqueried"))
             for on, no_systemd, render_status, gone, recorded in cases:
                 with self.subTest(on=on, no_systemd=no_systemd, render_status=render_status, gone=gone, recorded=recorded):
                     (scratch / "pending").touch()
+                    # Running while its file is present; a gone unit's dangling link keeps it loaded but inactive,
+                    # which no stop may touch.
+                    rows = [f"{unit} loaded active running" for unit in units if unit not in gone]
+                    rows += [f"{units[2]} not-found inactive dead"] if gone == (units[2],) else []
+                    rows += [f"{units[0]} not-found active running"] if recorded == "loaded-only" else []
+                    Path(f"{systemd}.loaded").write_text("".join(f"{row} fixture\n" for row in rows))
+                    Path(f"{systemd}.fail").unlink(missing_ok=True)
+                    if recorded == "unqueried":
+                        Path(f"{systemd}.fail").touch()
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
                         (systemd / unit).write_text(files[unit])
@@ -4353,14 +4366,23 @@ systemctl() {
                     # An interrupted first render can leave files without an inventory; an off render does not list them.
                     (scratch / "units").write_text("subspace-fleet-web.service\n" + ("".join(
                         f"{unit}\n" for unit in units) if on else ""))
-                    (scratch / "retired-units").write_text("" if on or not recorded else "".join(f"{unit}\n" for unit in units))
+                    (scratch / "retired-units").write_text("" if on or recorded is not True else "".join(
+                        f"{unit}\n" for unit in units))
                     result = subprocess.run(["bash", "-euc", program, "activate-test", scratch, str(no_systemd).lower()],
                                             capture_output=True, text=True,
                                             env={**os.environ, "render_status": str(render_status),
                                                  "SYSTEMD": str(systemd)})
+                    if recorded == "unqueried":
+                        self.assertEqual((result.returncode, result.stdout.splitlines()), (1, ["render"]))
+                        self.assertIn("could not list the units systemd has loaded", result.stderr)
+                        self.assertTrue(all((systemd / unit).exists() for unit in units), "nothing retired")
+                        self.assertTrue(link.is_symlink() or gone != (units[2],))
+                        continue
                     self.assertEqual(result.returncode, render_status or 75, result.stderr)
                     expected = ["render"]
-                    if not render_status:
+                    if recorded == "loaded-only":
+                        expected += [f"stop -- {units[0]}", "fleet-check"]  # Found with nothing on disk; no reload.
+                    elif not render_status:
                         if not no_systemd and on:
                             expected += ["daemon-reload", f"enable --no-reload {' '.join(started)}",
                                          f"restart {' '.join(started)}"]

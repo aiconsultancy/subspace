@@ -317,7 +317,8 @@ def installed_irc_claims(installed):
         if mode == "remote":
             return set()
         allowed = irc.get("allowedAccounts", [])
-        require(isinstance(allowed, list), "Expected a list of allowed IRC accounts.")
+        # As irc_config() requires of the candidate roster: local IRC allows 1 to 50 accounts.
+        require(isinstance(allowed, list) and 0 < len(allowed) <= 50, "Expected 1 to 50 allowed IRC accounts.")
         for account in allowed:
             irc_account_name(account, "installed allowed IRC account")
         pattern(irc["compose"]["operator"], ERGO_ACCOUNT, "installed IRC operator account")
@@ -341,10 +342,7 @@ def provisioned_local_accounts(previous):
     message = "Invalid provisioned local IRC accounts in the credential cache."
     require(isinstance(names, list), message)
     for name in names:
-        try:
-            require(irc_account_name(name, "provisioned local IRC account") == name.lower(), message)
-        except Invalid:
-            raise Invalid(message) from None
+        require(irc_account_name(name, "provisioned local IRC account", message) == name.lower(), message)
     return set(names)
 
 
@@ -1505,16 +1503,15 @@ def officer_names(officers, naming):
     account is its ID, so its IRC account and nick, its Subspace API agent name and its Stargate registration
     ID are one name; a fleet with fleet-prefixed names keeps the accounts its fleet.json gives."""
     for person in officers:
+        require(naming == "plain" or "account" in person, f"Officer {person['id']} needs an IRC account (account), "
+                "or set officerNames to plain so that its account is its ID.")
+        account = person.setdefault("account", officer_irc_account(person, naming))
         if naming == "plain":
-            account = person.setdefault("account", officer_irc_account(person, naming))
             require(account == person["id"],
                     f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
                     "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
                     "Stargate ID are one name. Leave account out, or set officerNames to prefixed for a fleet "
                     "installed with fleet-prefixed accounts (installer README, 'Officer names').")
-        else:
-            require("account" in person, f"Officer {person['id']} needs an IRC account (account), or set "
-                    "officerNames to plain so that its account is its ID.")
 
 
 def require_usage_guard_source(cfg, installed_only=False):
@@ -2145,10 +2142,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(passwords.keys() <= permitted, "ircPasswords names an account that is not the rear admiral's or a captain's. "
             "Crew have no IRC accounts. Local mode also accepts passwords for allowlisted humans.")
     for password in passwords.values():
-        if irc["mode"] == "local":
-            ergo_password(password)
-        else:
-            string(password, "IRC password", 256)
+        irc_password(password, irc, "IRC password")
     token = private.get("apiToken", "")
     if api and api.get("enrolment"):
         # Officers enrol with the fleet's enrolment token, so no administrator token is kept on the VM.
@@ -4939,7 +4933,8 @@ def render_irc(cfg, service_passwords, extra):
         for person in cfg["members"]:
             path = irc_client_pem(person["id"])
             entries.append({"name": person["account"], "fingerprint": irc_fingerprint(path.read_text(), str(path))})
-    record_provisioned_accounts(extra, [entry["name"] for entry in entries])
+    # The operator too: Ergo seeds its account from IRC_OPER_NAME (below), so no later Engineer may first claim it.
+    record_provisioned_accounts(extra, [*(entry["name"] for entry in entries), local["operator"]])
     write(account_path, json_text(entries), 0o440, ERGO_GID)
     write(operator_path, cfg["operatorPassword"] + "\n", 0o440, ERGO_GID)
     audit = cfg["irc"]["auditChannel"]
