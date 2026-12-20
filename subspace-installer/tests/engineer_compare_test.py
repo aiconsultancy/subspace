@@ -93,8 +93,9 @@ class CompareTests(unittest.TestCase):
         with self.cache.work_store(self.upstream.as_uri()) as store, self.cache.work_store(deployment.as_uri()) as dep:
             result = compare(store.objects, base, candidate, deployment=DeploymentBaseline(dep.objects, scaffold, current))
         self.assertEqual(result["templateDrift"], {"local.sh": "locally modified", "pins.json": "scaffold match"})
-        self.assertEqual(result["migrations"], [{"path": path, "potentiallyIrreversible": True}
-                                                for path in (migration, sql)])
+        self.assertEqual(result["migrations"], [
+            {"path": migration, "status": "A", "risk": "potentially irreversible", "reasons": ["DROP"]},
+            {"path": sql, "status": "A", "risk": "potentially irreversible", "reasons": ["ALTER TYPE"]}])
         self.assertEqual(len(result["dependencies"]), 6)
         for row in result["dependencies"]:
             with self.subTest(path=row["path"]):
@@ -127,6 +128,34 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
         self.assertEqual(result["detailSha256"], digest)
         self.assertEqual(json.loads(raw)["paths"][0]["after"], "README")
+
+    def test_every_migration_the_candidate_can_run_is_assessed_and_unknowns_need_review(self):
+        drizzle = "subspace-api/drizzle/"
+        base = self.commit(self.upstream, "Original", {drizzle + "0001_applied.sql": "CREATE TABLE work (id int);\n",
+                                                       "drafts/0003_moved.sql": "UPDATE work SET id = 0 WHERE true;\n"})
+        git("mv", "drafts/0003_moved.sql", drizzle + "0003_moved.sql", cwd=self.upstream)
+        (self.upstream / drizzle / "0007_binary.sql").write_bytes(b"\xff\xfe")
+        candidate = self.commit(self.upstream, "Migrations", {
+            drizzle + "0001_applied.sql": "CREATE TABLE work (id bigint);\n",
+            drizzle + "0002_truncate.sql": "TRUNCATE sessions;\n",
+            drizzle + "0004_delete.sql": "DELETE FROM tokens WHERE expired;\n",
+            drizzle + "0005_rename.sql": "ALTER TABLE work RENAME TO tasks;\n",
+            drizzle + "0006_function.sql": "CREATE FUNCTION tidy() RETURNS void AS $$ BEGIN END $$ LANGUAGE plpgsql;\n",
+            drizzle + "0008_create.sql": "CREATE TABLE notes (id int);\n"})
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            found = {row["path"].removeprefix(drizzle): (row["status"][:1], row["risk"], row["reasons"])
+                     for row in compare(store.objects, base, candidate)["migrations"]}
+        flagged, review = "potentially irreversible", "needs review"
+        self.assertEqual(found, {
+            "0001_applied.sql": ("M", review, ["an existing migration was edited"]),
+            "0002_truncate.sql": ("A", flagged, ["TRUNCATE"]),
+            "0003_moved.sql": ("R", flagged, ["UPDATE SET"]),
+            "0004_delete.sql": ("A", flagged, ["DELETE FROM"]),
+            "0005_rename.sql": ("A", flagged, ["RENAME"]),
+            "0006_function.sql": ("A", review, ["procedural or dynamic SQL"]),
+            "0007_binary.sql": ("A", review, ["the SQL could not be read"]),
+            "0008_create.sql": ("A", "no flag found", []),
+        })
 
     def fork(self):
         fork = self.root / "fork"

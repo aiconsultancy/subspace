@@ -310,12 +310,30 @@ def dependency_changes(objects, base, candidate, change):
         return {"changes": [], "status": "unrecognised format; inspect the file diff"}
 
 
-SQL_FLAG = re.compile(r"\bDROP\b|\bALTER\s+(?:COLUMN\s+)?[^;]+?\s+(?:SET\s+DATA\s+)?TYPE\b", re.I)
+# Conservative flags, not a SQL parser or a proof that a migration is reversible: each can lose or rewrite data.
+SQL_FLAGS = {name: re.compile(pattern, re.I) for name, pattern in (
+    ("DROP", r"\bDROP\b"), ("ALTER TYPE", r"\bALTER\s+(?:COLUMN\s+)?[^;]+?\s+(?:SET\s+DATA\s+)?TYPE\b"),
+    ("TRUNCATE", r"\bTRUNCATE\b"), ("DELETE FROM", r"\bDELETE\s+FROM\b"), ("UPDATE SET", r"\bUPDATE\b[^;]*?\bSET\b"),
+    ("RENAME", r"\bRENAME\b"))}
+# Code whose effect the flags cannot judge: procedural or dynamic SQL.
+SQL_OPAQUE = re.compile(r"\$\$|\bEXECUTE\b|\bCALL\b|\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE|TRIGGER|RULE)\b",
+                        re.I)
+FLAGGED, UNFLAGGED, REVIEW = "potentially irreversible", "no flag found", "needs review"
 
 
-def migration_risk(text):
-    # A conservative flag, not a SQL parser or a proof that a migration is reversible.
-    return bool(SQL_FLAG.search(text or ""))
+def migration_risk(objects, candidate, change):
+    """(risk, reasons) for a migration the candidate can run: a new path (added, renamed or copied), or an applied
+    migration edited in place, which needs review whatever it holds. Unreadable SQL needs review, never passes."""
+    if change.status[:1] == "M":
+        return REVIEW, ["an existing migration was edited"]
+    text, _ = commit_file(objects, candidate, change.after, 8 * MAX_RECORD)
+    if text is None:
+        return REVIEW, ["the SQL could not be read"]
+    if flags := [name for name, pattern in SQL_FLAGS.items() if pattern.search(text)]:
+        return FLAGGED, flags
+    if SQL_OPAQUE.search(text):
+        return REVIEW, ["procedural or dynamic SQL"]
+    return UNFLAGGED, []
 
 
 def tree_file(objects, commit, path):
@@ -359,9 +377,9 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
         path = change.after or change.before
         if "dependencies" in kinds:
             dependencies.append({"path": path, **dependency_changes(objects, base, candidate, change)})
-        if (change.status == "A" and path.startswith(MIGRATIONS) and path.endswith(".sql")):
-            _, text = blob_pair(objects, base, candidate, change)
-            migrations.append({"path": path, "potentiallyIrreversible": migration_risk(text)})
+        if change.after and change.after.startswith(MIGRATIONS) and change.after.endswith(".sql"):
+            risk, reasons = migration_risk(objects, candidate, change)
+            migrations.append({"path": change.after, "status": change.status, "risk": risk, "reasons": reasons})
         if any(name.startswith(TEMPLATE) for name in change.paths()):
             drift.update(template_drift(change, deployment))
     result = {"base": base, "candidate": candidate, "fork": fork,
