@@ -487,6 +487,14 @@ def copy_installer_payload(copy):
 
 
 class FleetPolicyTests(unittest.TestCase):
+    def test_enrolment_applies_the_published_release_version_to_the_same_commit_from_a_fork(self):
+        config = example_config()
+        config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
+        config["stargate"] = {"repo": "https://git.example.com/team/stargate.git", "ref": runtime.STARGATE_REF}
+        with patch.object(runtime, "STARGATE_RELEASE", "v0.1.0"):
+            with self.assertRaisesRegex(Invalid, "this installer's pinned release, v0.1.0"):
+                validate(config, officer_secrets(), check_files=False)
+
     def test_subspace_permissions_replace_local_irc_and_teams_lists(self):
         config = example_config()
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
@@ -1422,10 +1430,8 @@ class FleetPolicyTests(unittest.TestCase):
         # The installer script stops with the same words before it changes anything.
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy.mkdir()
-            script = copy / "install.sh"
-            script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
             copy_installer_payload(copy)
+            script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1448,10 +1454,8 @@ class FleetPolicyTests(unittest.TestCase):
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy.mkdir()
-            script = copy / "install.sh"
-            script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
             copy_installer_payload(copy)
+            script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1848,13 +1852,9 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
     def test_ssh_payload_can_load_the_installer_and_render_the_tool_guide(self):
-        import dispatch
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name, _, _ in payload_entries(optional=False):  # What dispatch.py ships.
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes((dispatch.PACKAGE / name).read_bytes())
+            copy_installer_payload(root)
             # Import only the shipped runtime, with no modules from this checkout.
             subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, 'lib'); "
                             "import runtime, build_health, medical, engineer, engineer_install"], cwd=root, check=True)
@@ -3826,6 +3826,28 @@ class RepositoryAccessTests(unittest.TestCase):
         self.assertEqual(git.call_args_list[1].args[0][-2:], [cfg["stargate"]["repo"], cfg["stargate"]["ref"]])
         self.assertEqual(git.call_args.args[0][-1], "FETCH_HEAD:scripts/officer-tools-contract.json")
 
+    def test_usage_guard_shortcut_depends_only_on_the_published_pin(self):
+        cfg = {"usageGuard": {"enabled": True},
+               "stargate": {"repo": runtime.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
+        with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime.subprocess, "run") as git:
+            runtime.require_usage_guard_source(cfg)
+            git.assert_not_called()
+            repo = cfg["stargate"]["repo"] = "https://git.example.com/team/stargate.git"
+            runtime.require_usage_guard_source(cfg)
+            git.assert_not_called()
+            ref = cfg["stargate"]["ref"] = "b" * 40
+            for url, hint in ((repo, "Check the VM's Git access"), (runtime.STARGATE_REPO, "Open outbound HTTPS")):
+                with self.subTest(repo=url):
+                    cfg["stargate"]["repo"] = url
+                    git.reset_mock()
+                    git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(128, "git")]
+                    with self.assertRaises(runtime.StargateSourceUnavailable) as error:
+                        runtime.require_usage_guard_source(cfg)
+                    self.assertIn(f"Stargate {ref[:12]} from {url}", str(error.exception))
+                    self.assertIn(hint, str(error.exception))
+                    self.assertEqual(git.call_count, 2)
+                    self.assertEqual(git.call_args.args[0][-2:], [url, ref])
+
     def test_the_check_asks_git_with_no_credentials_or_prompt(self):
         with patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 128)) as run:
             self.assertFalse(readable_without_credentials("https://github.com/example/private.git"))
@@ -4292,10 +4314,7 @@ class PayloadInstallTests(unittest.TestCase):
             here, app, state, scratch = (root / name for name in ("here", "app", "state", "scratch"))
             for directory in (app / "lib", state, scratch):
                 directory.mkdir(parents=True)
-            for name, _, _ in payload_entries(optional=False):
-                source = here / name
-                source.parent.mkdir(parents=True, exist_ok=True)
-                source.write_bytes((package / name).read_bytes())
+            copy_installer_payload(here)
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
                        f'{functions}rows=$(python3 "$here/lib/payload.py")\n'

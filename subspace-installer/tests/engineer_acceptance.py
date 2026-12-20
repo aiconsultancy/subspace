@@ -276,7 +276,7 @@ class Harness:
         self.evidence, self.config, self.minutes, self.paths = evidence, config, minutes, paths
         self.clock, self.sleep, self.poll = clock, sleep, poll
         self.run = evidence.run
-        self.probes = probes.Probes(self.run, self.run)  # On the VM the harness runs as root.
+        self.probes = probes.Probes(self.run)  # On the VM the harness runs as root.
 
     def wait_for(self, description, check):
         """Poll a check returning (unmet, found); return found once nothing remains unmet."""
@@ -306,7 +306,7 @@ class Harness:
             return lambda: True
         label = "signed enrolment" if route is OfficerRoute.ENROLMENT else "the agent URL"
         self.evidence.log(f"officer request: checking {label}")
-        probe = probes.Probes(self.as_engineer, lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
+        probe = probes.Probes(lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
         return lambda: probe.officer(installed).ok
 
     def as_engineer(self, *args, **kwargs):

@@ -97,7 +97,7 @@ class Fleet:
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
 
     def scan(self):
-        probes = Probes(self.run, self.root)
+        probes = Probes(self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
         units = probes.read(ETC / "units", live_units, "units", missing=self.config.units) or ()
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}

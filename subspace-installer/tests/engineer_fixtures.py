@@ -161,9 +161,9 @@ class FleetVM:
                     "--check", "--status"} <= set(args)
             rc = int(not self.manifest_ok)
         elif exe == "curl":
+            self.assert_root(root)
             url = args[-1]
             if url == "http://stargate/api/fleet":
-                self.assert_root(root)
                 assert "--unix-socket" in args and str(self.gateway_data / "dashboard.sock") in args
                 output = "200" if self.gateway_up and not self.settings_broken() and self.dashboard else "000"
             elif url == "http://127.0.0.1:8317/v1/models":
@@ -171,18 +171,20 @@ class FleetVM:
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
                 output = "200" if self.proxy_up else "000"
             elif (api := self.settings.get("api")) and url == api["url"].removesuffix("/api") + "/health":
-                assert not root
                 output = "200" if self.api_up else "000"
-            elif url == "http://127.0.0.1:3001/api/v1/me":
-                account = self.settings["rearAdmiral"].get("account", self.settings["rearAdmiral"]["id"])
-                assert not root and kwargs["input"] == f"X-Subspace-Agent: {account}\n"
-                output = "200" if self.officer_up else "000"
             else:
                 raise AssertionError(url)
         elif exe == "runuser":
             self.assert_root(root)
-            assert {"-u", "ss-" + self.settings["rearAdmiral"]["id"], "/api/v1/me"} <= set(args)
-            rc = int(not (self.gateway_up and not self.settings_broken() and self.officer_up))
+            rear = self.settings["rearAdmiral"]
+            assert args[1:4] == ("-u", "ss-" + rear["id"], "--")
+            if args[4] == "/usr/bin/curl":
+                assert args[-2:] == ("--", "http://127.0.0.1:3001/api/v1/me")
+                assert kwargs["input"] == f"X-Subspace-Agent: {rear.get('account', rear['id'])}\n"
+                output = "200" if self.officer_up else "000"
+            else:
+                assert args[4:] == (str(engineer.APP / "bin/subspace-request"), "/api/v1/me")
+                rc = int(not (self.gateway_up and not self.settings_broken() and self.officer_up))
         else:
             raise AssertionError(args)
         return CompletedProcess(args, rc, output, error)

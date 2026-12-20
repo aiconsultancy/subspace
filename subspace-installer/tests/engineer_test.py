@@ -152,7 +152,27 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertTrue(self.vm.proxy_up)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(engineer.PROXY, "restart", "restored")])
 
-    def test_agent_url_officer_probe_is_unprivileged(self):
+    def test_local_api_probes_run_with_the_lockdown_identities(self):
+        self.vm.gateway_up = True
+        self.vm.gateway_setting_broken = False
+        health = "http://127.0.0.1:3000/health"
+        runuser = (*engineer.SUDO, "/usr/sbin/runuser", "-u", "ss-example-officer", "--")
+        for signed, api, executable, request in (
+            (False, {"agentUrl": "http://127.0.0.1:3001"}, "/usr/bin/curl", "http://127.0.0.1:3001/api/v1/me"),
+            (True, {"enrolment": True}, str(engineer.APP / "bin/subspace-request"), "/api/v1/me"),
+        ):
+            with self.subTest(signed=signed):
+                self.vm.commands.clear()
+                self.vm.settings["api"] = {"url": "http://127.0.0.1:3000", **api}
+                scan = self.job.fleet.scan()
+                self.assertTrue(scan.endpoints["Subspace API"])
+                self.assertTrue(scan.endpoints["officer request"])
+                self.assertTrue(any(args[:3] == (*engineer.SUDO, "/usr/bin/curl") and args[-1] == health
+                                    for args in self.vm.commands))
+                self.assertTrue(any(args[:len(runuser) + 1] == (*runuser, executable) and args[-1] == request
+                                    for args in self.vm.commands))
+
+    def test_agent_url_officer_probe_runs_as_rear_admiral(self):
         self.vm.gateway_up = True
         self.vm.gateway_setting_broken = False
         self.vm.settings["api"] = {"url": "https://api.example.com/api", "agentUrl": "http://127.0.0.1:3001"}
