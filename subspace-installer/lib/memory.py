@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from systemd_show import show_blocks
+
 MIB = 1024 * 1024
 GIB = 1024  # MiB
 OFF = "none"
@@ -867,12 +869,7 @@ def show_units(units, run=subprocess.run):
     """systemctl show's properties for each unit: {unit: {property: value}}."""
     output = run(["systemctl", "show", f"--property={','.join(PROPERTIES)}", "--", *units], capture_output=True,
                  text=True, check=False).stdout
-    result = {}
-    for block in output.split("\n\n"):
-        values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-        if values.get("Id"):
-            result[values["Id"]] = values
-    return result
+    return show_blocks(output)
 
 
 def live_size(value):

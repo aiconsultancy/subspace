@@ -39,10 +39,14 @@ def install(fleet_setup, *names):
     folder = tempfile.TemporaryDirectory(prefix="subspace-setup-test-")
     unittest.addModuleCleanup(folder.cleanup)
     for attribute, value in (*((name, STUBS[name]) for name in names),
-                             ("SETUP_LOCK", Path(folder.name) / "setup.lock")):
+                             ("SETUP_LOCK", Path(folder.name) / "setup.lock"),
+                             ("INSTALLER_LOCK", Path(folder.name) / "installer.lock")):
         targets = ((fleet_setup.host_upload.HostResults, fleet_setup.host_upload.SetupResults)
                    if attribute == "privacy_audit" else (fleet_setup,))
         for target in targets:
             patcher = patch.object(target, attribute, value)
             patcher.start()
             unittest.addModuleCleanup(patcher.stop)
+    patcher = patch.object(fleet_setup.runtime.engineer_install, "SUDOERS_D", Path(folder.name) / "sudoers.d")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)

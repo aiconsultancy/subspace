@@ -1607,7 +1607,7 @@ class SetupRecordTests(unittest.TestCase):
                 "--system-packages", "zsh", "--dry-run"]
         planned, said = [], []
 
-        def installer(config_path, dry_run=False, secrets_dir=None):
+        def installer(config_path, dry_run=False, secrets_dir=None, **_):
             self.assertTrue(dry_run)
             planned.append(json.loads(Path(config_path).read_text()))
 

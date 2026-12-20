@@ -9,9 +9,10 @@ from pathlib import Path
 import shutil
 import stat
 
-# Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
-LOCKED = False
-INHERITED_LOCK = None  # The verified launcher's descriptor stays held until the process exits.
+# A run inside another (rename-officers' switch) can re-enter locks it already holds.
+HELD = set()
+# The verified launcher's descriptor, counted in HELD for its path only, stays held until process exit.
+INHERITED_LOCK = None
 
 
 class Refused(Exception):
@@ -49,33 +50,35 @@ def adopt_inherited_lock(path):
 
 @contextlib.contextmanager
 def lock(path, waiting):
-    """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
-    global LOCKED, INHERITED_LOCK
-    if not LOCKED and INHERITED_LOCK is None and "SUBSPACE_SETUP_LOCK_FD" in os.environ:
+    """Hold path's lock, calling waiting() on contention; a launcher lock only covers its own path."""
+    global INHERITED_LOCK
+    path = Path(path)
+    if path not in HELD and INHERITED_LOCK is None and "SUBSPACE_SETUP_LOCK_FD" in os.environ:
         INHERITED_LOCK = adopt_inherited_lock(path)
-    if LOCKED or INHERITED_LOCK is not None:
+        HELD.add(path)
+    if path in HELD:
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as error:
-        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
+        raise Refused(f"Could not take lock {path} ({error.strerror}): run as root (sudo).") \
             from None
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
-            raise Refused(f"subspace-setup's lock {path} belongs to another account: remove it, then run setup again.")
+            raise Refused(f"The lock {path} belongs to another account: remove it, then run setup again.")
         os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             waiting()
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-        LOCKED = True
+        HELD.add(path)
         try:
             yield
         finally:
-            LOCKED = False
+            HELD.remove(path)
     finally:
         os.close(descriptor)
 

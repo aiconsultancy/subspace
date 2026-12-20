@@ -16,7 +16,6 @@ import unittest
 
 from payload_fixtures import (LAUNCHER, LISTS, PATHS, RECEIVER, REPO, PayloadFixture, contract_paths, listed_paths,
                           parse_manifest, patched, payload_text, receiver_tools)
-from payload import payload_entries
 
 
 class ReceiverTests(PayloadFixture):
@@ -29,7 +28,7 @@ class ReceiverTests(PayloadFixture):
 
     def test_manifest_lists_itself_as_required(self):
         manifest = REPO / "subspace-installer/lib/payload.list"
-        self.assertIn(("lib/payload.list", "-", "-", False), parse_manifest(payload_text(None, manifest.parents[1])))
+        self.assertIn(("lib/payload.list", "-", "-", False), parse_manifest(payload_text(manifest.parents[1])))
 
     @receiver_tools
     def test_both_manifest_readers_use_the_same_on_disk_grammar(self):
@@ -48,12 +47,12 @@ class ReceiverTests(PayloadFixture):
                 result = self.receive("grammar", self.archive())
                 if accepted:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(payload_entries(base=base)[0][0], "lib/runtime.py")
+                    self.assertEqual(parse_manifest(payload_text(base))[0][0], "lib/runtime.py")
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(b"Malformed installer payload list", result.stderr)
                     with self.assertRaises(ValueError):
-                        payload_entries(base=base)
+                        parse_manifest(payload_text(base))
 
     @receiver_tools
     def test_the_receiver_replaces_the_payload_only_after_every_step(self):
@@ -134,6 +133,7 @@ fi''')
         self.setup.write_text(self.real_setup_fixture())
         shutil.copyfile(REPO / "subspace-installer/vm/setup_inputs.py", vm / "setup_inputs.py")
         (vm / "fleet_setup.py").write_text(f'''
+import fcntl
 import os
 from pathlib import Path
 import setup_inputs
@@ -141,13 +141,22 @@ assert os.environ["SUBSPACE_SETUP_LOCK_FD"] == "8"
 assert os.get_inheritable(8)
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
     print((Path(__file__).parents[1] / "fixture.txt").read_text().strip())
-assert not setup_inputs.LOCKED and setup_inputs.INHERITED_LOCK == 8
+assert setup_inputs.HELD == {{Path({str(self.lock)!r})}} and setup_inputs.INHERITED_LOCK == 8
 assert "SUBSPACE_SETUP_LOCK_FD" not in os.environ
 assert not os.get_inheritable(8)
 # This second use must not re-open or recheck the descriptor.
 setup_inputs.adopt_inherited_lock = lambda _: (_ for _ in ()).throw(AssertionError("adopted twice"))
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
     pass
+# The setup lock must not let this process bypass the separate installer lock.
+other = Path({str(self.work / "installer.lock")!r})
+with setup_inputs.lock(other, lambda: print("unexpected installer lock contention")), other.open("rb") as handle:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        raise AssertionError("the inherited setup lock bypassed the installer lock")
 ''')
         self.assertEqual(self.receive("original", self.archive()).returncode, 0)
         self.tracked.write_text("new payload\n")

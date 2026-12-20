@@ -49,7 +49,7 @@ PS_PACKER = PACKER.with_suffix(".ps1")
 LISTS = REPO / "subspace-installer/host-payload"
 EXECUTABLES = LISTS / "executables"
 sys.path.insert(0, str(REPO / "subspace-installer/lib"))
-from payload import list_lines, parse as parse_manifest, payload_text
+from payload import list_lines, parse as parse_manifest
 
 
 def patched(text, replacements):
@@ -63,6 +63,10 @@ def listed_paths(path):
     return [line for _, line in list_lines(path.read_bytes().decode("utf-8"))]
 
 
+def payload_text(base):
+    return (base / "lib/payload.list").read_bytes().decode("utf-8")
+
+
 def run_by_path():
     """What the VM runs by path from the tree, so needs its execute bit (host-payload/run-by-path)."""
     return set(listed_paths(LISTS / "run-by-path"))
@@ -71,7 +75,7 @@ def run_by_path():
 def contract_paths():
     """What the receiver requires of a payload: the manifest's required rows and the paths the required and
     run-by-path lists name, never the Windows mode list (host-payload/executables)."""
-    listing = payload_text(None, REPO / "subspace-installer")
+    listing = payload_text(REPO / "subspace-installer")
     required = {f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(listing) if not optional}
     return required.union(listed_paths(LISTS / "required"), run_by_path())
 
@@ -79,7 +83,7 @@ def contract_paths():
 def seed_contract(root):
     """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run, and the files
     the Windows mode list names, which PowerShell's packer marks executable."""
-    listing = payload_text(None, REPO / "subspace-installer")
+    listing = payload_text(REPO / "subspace-installer")
     executables = set(listed_paths(EXECUTABLES)) | run_by_path()
     for name in contract_paths() | executables:
         path = root / name
