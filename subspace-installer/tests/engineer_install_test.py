@@ -399,7 +399,7 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
-                                      "subspace-fleet-engineer-daily.timer"})
+                                      "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -408,7 +408,8 @@ class SettingsTests(unittest.TestCase):
         for line in ("User=ss-fleet-engineer", "Restart=always", "WantedBy=multi-user.target",
                      "StartLimitIntervalSec=0", f"WorkingDirectory={home}"):
             self.assertIn(line, service.splitlines())
-        for unit in (service, daily):
+        worker = files["subspace-fleet-engineer-model.service"]
+        for unit in (service, daily, worker):
             # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo.
             self.assertNotRegex(unit, r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
             self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
@@ -416,6 +417,9 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn("LoadCredential", unit)
         self.assertIn("RuntimeDirectory=subspace-fleet-engineer", service.splitlines())
         self.assertNotIn("RuntimeDirectory=", daily)
+        self.assertNotIn("RuntimeDirectory=", worker)
+        self.assertIn("Restart=always", worker.splitlines())
+        self.assertIn("engineer.py model-worker --config /srv/example/etc/engineer.json", worker)
         self.assertIn("engineer.py check --config", daily)
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
 
@@ -464,7 +468,8 @@ class SettingsTests(unittest.TestCase):
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps({**settings, "units": ["subspace-fleet-gateway.service", *own]}))
             loaded = engineer.load_config(path)
-        self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-daily.timer"))
+        self.assertEqual(loaded.units, ("subspace-fleet-gateway.service", "subspace-fleet-engineer-model.service",
+                                        "subspace-fleet-engineer-daily.timer"))
         self.assertIn("subspace-fleet-engineer-daily.service", own)
 
     def test_the_installer_does_not_load_the_engineer_service(self):

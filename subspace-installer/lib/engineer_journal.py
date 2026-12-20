@@ -325,11 +325,19 @@ class Journal:
         else:
             self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))
 
+    def withdraw(self, run):
+        with self.db:
+            self.db.execute("DELETE FROM runs WHERE id=? AND outcome=?", (run.id, Outcome.STARTED.value))
+
+    def queue_escalation(self, fault):
+        """Called inside the same transaction as the escalation observation."""
+        self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, key, target) VALUES (?, ?, ?)",
+                        (JobKind.FAULT.value, fault.key, fault.key))
+
     def begin_escalation(self, fault):
         with self.db:
             run = self.insert_run(fault, [fault.key])
-            self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, key, target) VALUES (?, ?, ?)",
-                            (JobKind.FAULT.value, fault.key, fault.key))
+            self.queue_escalation(fault)
         return run
 
     def recent(self, target):

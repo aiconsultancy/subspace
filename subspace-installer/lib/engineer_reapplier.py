@@ -210,6 +210,10 @@ class Reapplier:
         pass is held while it runs. Whether systemd took it is read from the unit, not this call, which can time out
         after the job was queued."""
         run = self.journal.begin(fault, units, launch_at=self.fleet.boot_clock())
+        from engineer_jobs import conflicts
+        if conflicts(self.journal, self.fleet):
+            self.journal.withdraw(run)
+            return None
         self.fleet.root(*launch_argv(unit(run)), timeout=30)
         return run
 

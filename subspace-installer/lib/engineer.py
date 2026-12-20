@@ -16,6 +16,9 @@ import threading
 import time
 import traceback
 
+import re
+import engineer_jobs as jobs
+from engineer_launcher import check_model_settings
 import engineer_config
 import engineer_survey as survey
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
@@ -92,6 +95,7 @@ class EngineerConfig:
     irc: IrcSettings
     units: tuple
     skipped_units: tuple
+    pins: dict[str, str | None] | None = None
 
 
 class Fleet:
@@ -130,6 +134,15 @@ class Fleet:
         aliases = {name: props for props in blocks.values() for name in props.get("Names", "").split()}
         by_name = {**aliases, **blocks}
         return {name: by_name[name] for name in names if name in by_name}, result.returncode
+
+    def recent_error_ids(self, unit):
+        """Message IDs of unit's recent errors: identifiers only. The output has no free text, only these and
+        journalctl's fixed cursor, timestamp and boot ID fields."""
+        if not unit or not UNIT.fullmatch(unit):
+            return []
+        result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
+                           "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
+        return re.findall(r'"MESSAGE_ID"\s*:\s*"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
 
     def scan(self):
         """One pass's observations, timestamped before systemd or endpoint I/O can delay the sample."""
@@ -287,6 +300,7 @@ class Engineer:
     def __init__(self, db, fleet, config, connect=connection, clock=time.time):
         self.fleet, self.config, self.connect = fleet, config, connect
         self.journal = Journal(db, clock)
+        self.skipped = []
         self.reapplies = reapplier.Reapplier(fleet, self.journal, config.state_dir)
         # Whether reapply staging needs a sweep: at startup, and after each settled reapply, until one completes.
         self.sweep_due = True
@@ -380,6 +394,7 @@ class Engineer:
     def write_escalation(self, run, fault, evidence):
         """Insert and settle the escalation of fault, observed from run's evidence, in the caller's transaction."""
         escalated = self.journal.insert_run(fault, [fault.key])
+        self.journal.queue_escalation(fault)
         self.write_observation(escalated, fault, fault.observed, {"escalates": run.id, "evidence": evidence},
                                climbs=self.observed_climbs(escalated))
 
@@ -393,6 +408,8 @@ class Engineer:
     def write_observed(self, fault, scan):
         """Insert and settle an observation in the caller's transaction."""
         run = self.journal.insert_run(fault, [fault.key])
+        if fault.action is Action.ESCALATE:
+            self.journal.queue_escalation(fault)
         self.write_observation(run, fault, fault.observed, {"checks": scan.checks()}, scan=scan,
                                climbs=self.observed_climbs(run))
 
@@ -555,6 +572,10 @@ class Engineer:
             self.record_observed(fault, scan)
             return scan, False
         run = self.journal.begin(fault, units)
+        if jobs.conflicts(self.journal, self.fleet):
+            self.journal.withdraw(run)
+            self.skipped.extend(units)
+            return scan, False
         repair = self.fleet.repair(fault)
         if repair.status is RepairStatus.BUSY:
             # Nothing changed and this scan was already accepted. Record the deferral, not its evidence twice.
@@ -685,6 +706,7 @@ class Engineer:
         """One pass, recorded. Malformed input never ends supervision: as any other fault, it is reported once and
         then backs off until a pass succeeds; a free lock seen before it still ends a held episode, and a held one
         starts none."""
+        self.skipped.clear()
         previous = self.journal.status(HELD_SINCE)
         checked = self.fleet.installer_lock()
         try:
@@ -710,6 +732,10 @@ class Engineer:
         once, and send any queued reports unless the pass saw IRC down."""
         pending = self.pending()
         now, status = self.journal.now(), result.to_status(pending=pending)
+        if result.scan is not None:
+            jobs.retire(self.journal, result.scan)
+        if self.skipped:
+            status["skippedRepairs"] = self.skipped
         since = self.held_since(result, previous, now)
         self.expire_refused()
         if since is not None:
@@ -771,7 +797,10 @@ class Engineer:
             if action is Action.REAPPLY:
                 # The reapply changes the VM after this pass, which saw the lock free: what it saw counts first.
                 self.expire(scan)
-                return PassResult(checked, lock, scan, self.reapplies.launch(fault, units), freed)
+                launched = self.reapplies.launch(fault, units)
+                if launched is None:
+                    self.skipped.extend(units)
+                return PassResult(checked, lock, scan, launched, freed)
             scan, deferred = self.carry_out(fault, units, scan)
             if deferred:
                 return PassResult(checked, LockState.HELD, scan, freed=freed)
@@ -829,7 +858,7 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(paths.state, paths.config, interval, irc_settings, targets(supported),
-                          skipped)
+                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()})
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -861,7 +890,7 @@ def run_survey(config):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status"))
+    parser.add_argument("verb", choices=("run", "check", "status", "model-worker"))
     parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -872,10 +901,15 @@ def main(argv=None):
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database),
+        print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(database),
                           "inventory": survey.latest(directory)}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.verb == "model-worker":
+        check_model_settings(args.config)
+        with closing(sqlite3.connect(database)) as db:
+            jobs.ModelWorker(Journal(db), Fleet(config), config, args.config).loop()
+        return
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
         engineer = Engineer(db, Fleet(config), config)
         if args.verb == "run" and not (directory / survey.STORE).exists():
