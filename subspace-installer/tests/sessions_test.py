@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from threading import Thread
 import unittest
 from unittest.mock import patch
@@ -1699,6 +1700,20 @@ class InstalledFleet(unittest.TestCase):
             with patch.object(runtime.os, "fsync") as fsync:
                 own_file(self.etc / "fixture", f"{durable}\n", "root", durable=durable)
             self.assertEqual(fsync.call_count, int(durable))
+        # Even when the destination already matches, which an earlier installer may have left unsynced.
+        for durable in (False, True):
+            with patch.object(runtime.os, "fsync") as fsync:
+                own_file(self.etc / "fixture", "True\n", "root", durable=durable)
+            self.assertEqual(fsync.call_count, int(durable))
+            self.assertEqual((self.etc / "fixture").read_text(), "True\n")
+
+    def test_legacy_cutover_detection_never_blocks_on_the_live_proxy_path(self):
+        os.mkfifo(self.etc / "proxy.json")
+        found = []
+        probe = threading.Thread(target=lambda: found.append(runtime.legacy_cutover()), daemon=True)
+        probe.start()
+        probe.join(5)
+        self.assertEqual(found, [False], "a FIFO is no legacy cutover, and reading it must not hang")
 
     def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
         config, private = crew_fleet("ouzel")

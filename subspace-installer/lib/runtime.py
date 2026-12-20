@@ -3575,14 +3575,15 @@ def new_irc_bundle(account):
 
 def own_file(path, content, user, *, durable=False):
     """Atomically install a regular, user-owned file with mode 0600; with durable, its contents are synced before it
-    is published (the caller syncs the directory)."""
+    is published (the caller syncs the directory), even when the file already matches, which an earlier writer may
+    have left unsynced."""
     account = pwd.getpwnam(user)
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
-    if (info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (account.pw_uid, account.pw_gid)
-            and stat.S_IMODE(info.st_mode) == 0o600):
+    if (not durable and info and stat.S_ISREG(info.st_mode)
+            and (info.st_uid, info.st_gid) == (account.pw_uid, account.pw_gid) and stat.S_IMODE(info.st_mode) == 0o600):
         try:
             if private_file(path) == content.encode("ascii"):
                 return
@@ -3805,14 +3806,14 @@ def activate_proxy():
 
 
 def legacy_cutover():
-    """Whether the live proxy config still holds an installer-generated snapshot key (ss., render) though the
-    collector's config is gone: a cutover main's earlier activate_proxy, which left no marker, stopped after removing
-    the collector's files and before replacing the proxy config."""
+    """Whether the live proxy config still holds an installer-generated snapshot key (ss., render), asked only once
+    the collector's config is gone: a cutover main's earlier activate_proxy, which left no marker, stopped after
+    removing the collector's files and before replacing the proxy config. Read without blocking (read_json)."""
     try:
-        key = json.loads((ETC / "proxy.json").read_text())["management"]["secret-key"]
-    except (OSError, ValueError, KeyError, TypeError):
+        key = read_json(ETC / "proxy.json")["management"]["secret-key"]
+    except (Invalid, KeyError, TypeError):
         return False
-    return isinstance(key, str) and key.startswith("ss.") and not (ETC / USAGE_COLLECTOR_CONFIG).exists()
+    return isinstance(key, str) and key.startswith("ss.")
 
 
 def loopback_api(api):
@@ -5353,11 +5354,11 @@ def render_fleet(cfg, extra, prune, *, install):
         stage = ETC / "staged-proxy"
         # Only activation starts a cutover. It may have removed the collector files even if a failed restage
         # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker. One
-        # main's earlier activation left without a marker is recognised too (legacy_cutover).
-        outstanding = (stage / PROXY_CUTOVER).exists() or legacy_cutover()
+        # main's earlier activation left without a marker is recognised too (legacy_cutover), the cheap checks first.
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
-        staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()
+        staged = (snapshot_key is not None or (stage / PROXY_CUTOVER).exists()
+                  or (ETC / USAGE_COLLECTOR_CONFIG).exists() or legacy_cutover())
         if staged:
             directory(stage, 0o700)
         units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
