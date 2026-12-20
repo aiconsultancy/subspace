@@ -122,7 +122,9 @@ class RunnerTests(unittest.TestCase):
         argv = vm.launches[0][0]
         self.assertIn("--property=MemoryMax=1024M", argv)
         self.assertIn("--property=MemorySwapMax=0", argv)
-        self.assertIn("--property=TemporaryFileSystem=/run:ro /tmp:mode=1777,size=256M /var/tmp:mode=1777,size=256M", argv)
+        self.assertIn("--property=ReadOnlyPaths=/tmp /var/tmp", argv)
+        self.assertIn("--property=TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M", argv)
+        self.assertIn("TMPDIR=/dev/shm", argv)
         with tempfile.TemporaryDirectory() as worktree:
             path = Path(worktree) / ".subspace" / "engineer-checks.json"
             path.parent.mkdir()

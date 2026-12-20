@@ -113,8 +113,11 @@ def _unit_args(check, worktree, unit):
         "ProtectControlGroups=yes", "RestrictNamespaces=yes", "RestrictSUIDSGID=yes",
         "KillMode=control-group", "TimeoutStopSec=5s", "UMask=0077", "TasksMax=256",
         f"MemoryMax={check.memory_mib}M", "MemorySwapMax=0",
+        # On systemd 252 the mandatory PrivateTmp mounts take precedence over
+        # same-path tmpfs mounts. Keep those read-only and bound TMPDIR separately.
+        "ReadOnlyPaths=/tmp /var/tmp",
         # Exclude host service sockets even when a check is allowed Internet access.
-        "TemporaryFileSystem=/run:ro /tmp:mode=1777,size=256M /var/tmp:mode=1777,size=256M",
+        "TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M",
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
         "InaccessiblePaths=" + " ".join(f"-{path}" for path in HIDDEN),
         f"ReadWritePaths={worktree}", f"WorkingDirectory={worktree}",
@@ -127,7 +130,7 @@ def _unit_args(check, worktree, unit):
     literal_argv = tuple(arg.replace("$", "$$") for arg in check.run)
     return ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
             f"--unit={unit}", *(f"--property={prop}" for prop in properties), "--",
-            "/usr/bin/env", "-i", "--", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
+            "/usr/bin/env", "-i", "--", "HOME=/dev/shm", "TMPDIR=/dev/shm", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
             *literal_argv)
 
 
@@ -191,7 +194,7 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
     """
     worktree = worktree.resolve(strict=True)
     if (worktree == Path("/") or not worktree.is_dir() or not WORKTREE.fullmatch(str(worktree))
-            or any(worktree.is_relative_to(path) for path in (*HIDDEN, "/tmp", "/run", "/var/tmp"))):
+            or any(worktree.is_relative_to(path) for path in (*HIDDEN, "/dev", "/tmp", "/run", "/var/tmp"))):
         raise ValueError("Engineer checks need an accessible, dedicated worktree.")
     if check.network and allow_network is not True:
         raise ValueError("Network access for this Engineer check was not authorised.")
