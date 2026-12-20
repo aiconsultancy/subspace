@@ -43,6 +43,7 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 --bootstrap-preview checks the incoming bootstrap during a guided dry run only.
+Internal guided setup action: prepare-engineer-sudo.
 USAGE
 }
 
@@ -50,7 +51,7 @@ die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 
 while (( $# )); do
     case $1 in
-        install|upgrade|uninstall) action=$1; shift ;;
+        install|upgrade|uninstall|prepare-engineer-sudo) action=$1; shift ;;
         --config) config=${2:?missing config file}; shift 2 ;;
         --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
         --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
@@ -70,7 +71,10 @@ if [[ -n $bootstrap_preview ]]; then
     bootstrap_preview=$(realpath -- "$bootstrap_preview")
 fi
 
-if [[ $action == uninstall ]]; then
+if [[ $action == prepare-engineer-sudo ]]; then
+    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && $dry_run == false &&
+       $no_systemd == false && $verify_toolchains == false ]] || die 'prepare-engineer-sudo accepts no fleet or dry-run options.'
+elif [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
 else
     config=${config:-$etc/fleet.json}
@@ -239,7 +243,7 @@ if [[ $action != uninstall && ( -e /etc/sudoers.d/ss-fleet-engineer || -L /etc/s
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
     fi
 fi
-if ! "$no_systemd"; then
+if [[ $action != prepare-engineer-sudo ]] && ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
 
@@ -305,6 +309,26 @@ ensure_packages() {
         apt_get "${options[@]}" install -y --no-install-recommends "${missing[@]}"
     fi
 }
+
+# Keep a retained conffile; if dpkg thinks a damaged sudo package is installed, restore its tools as well.
+# Called only with the installer lock held, before copying any fleet inputs.
+prepare_engineer_sudo() {
+    local -a options=(-o Dpkg::Options::=--force-confold)
+    if [[ ! -x /usr/bin/sudo || ! -x /usr/sbin/visudo ]]; then
+        if package_installed sudo; then
+            apt_get update -qq
+            apt_get "${options[@]}" install --reinstall -y --no-install-recommends sudo
+        else
+            ensure_packages "${options[@]}" sudo
+        fi
+    fi
+    python3 -B "$here/lib/engineer_install.py" check-sudo
+}
+
+if [[ $action == prepare-engineer-sudo ]]; then
+    prepare_engineer_sudo
+    exit
+fi
 
 # Packages named in fleet.json (systemPackages) or by the installer's screenshot list, installed and never
 # removed. apt-get install reads a name ending in "-" as "remove this package" and a name it does not know as a
@@ -519,7 +543,11 @@ if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
 python3 "$runtime" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
-[[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
+if [[ -e $scratch/engineer-sudo ]]; then
+    prepare_engineer_sudo
+else
+    revoke_engineer_sudo
+fi
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
@@ -528,12 +556,6 @@ install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
 install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
 mapfile -t source < "$scratch/sources"
 ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
-# A removed sudo package can leave its configuration behind. Keep an edited /etc/sudoers rather than prompt for it
-# without a terminal (confold), then check that policy once the tools are installed.
-if [[ -e $scratch/engineer-sudo && ( ! -x /usr/bin/sudo || ! -x /usr/sbin/visudo ) ]]; then
-    ensure_packages -o Dpkg::Options::=--force-confold sudo
-    python3 -B "$here/lib/engineer_install.py" check-sudo
-fi
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
 mapfile -t system_packages < "$scratch/system-packages"
 if (( ${#system_packages[@]} )); then

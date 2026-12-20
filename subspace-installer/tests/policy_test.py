@@ -4495,7 +4495,7 @@ install_releases
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
         for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
-                      '|| revoke_engineer_sudo', '\ninstall_payload_files\n'):
+                      '\n    revoke_engineer_sudo\nfi\ninstall -d', '\ninstall_payload_files\n'):
             self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
@@ -4529,18 +4529,20 @@ install_releases
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(result.stderr, "subspace-fleet: Install python3 to validate a dry run.\n")
 
-    def test_sudo_prerequisites_are_installed_and_checked_only_when_needed(self):
+    def test_sudo_tools_are_restored_and_the_policy_checked_before_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        block = re.search(r'^if \[\[ -e \$scratch/engineer-sudo.*\n'
-                          r'    ensure_packages -o Dpkg::Options::=--force-confold sudo\n'
-                          r'    python3 .*check-sudo\nfi$', script, re.M).group()
+        block = re.search(r"(?ms)^prepare_engineer_sudo\(\) \{\n.*?^}\n", script).group(0)
+        lock = script.index("\nacquire_install_lock /run/lock/subspace-fleet.lock\n")
+        self.assertLess(lock, script.index("\n    prepare_engineer_sudo\n    exit\n"))
+        self.assertLess(script.index("\n    prepare_engineer_sudo\nelse\n"), script.index('install_file "$scratch/fleet.json"'))
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
-            (scratch / "engineer-sudo").touch()
             sudo, visudo = (scratch / name for name in ("sudo", "visudo"))
             program = ('here=$scratch\nensure_packages() { printf "install %s\\n" "$@"; }\n'
-                       'python3() { printf "%s\\n" "${@: -1}"; }\n'
-                       + block.replace('/usr/bin/sudo', '"$scratch/sudo"').replace('/usr/sbin/visudo', '"$scratch/visudo"'))
+                       'package_installed() { return 1; }\n'
+                       'python3() { printf "%s\\n" "${@: -1}"; return "$check_rc"; }\n'
+                       + block.replace('/usr/bin/sudo', '"$scratch/sudo"').replace('/usr/sbin/visudo', '"$scratch/visudo"')
+                       + 'prepare_engineer_sudo\nprintf "publish fleet inputs\\n"\n')
             for sudo_present, visudo_present in ((True, True), (False, True), (True, False), (False, False)):
                 with self.subTest(sudo=sudo_present, visudo=visudo_present):
                     for executable, present in ((sudo, sudo_present), (visudo, visudo_present)):
@@ -4548,11 +4550,15 @@ install_releases
                             executable.touch(mode=0o755)
                         else:
                             executable.unlink(missing_ok=True)
-                    result = subprocess.run(["bash", "-euc", program], env={**os.environ, "scratch": folder},
+                    result = subprocess.run(["bash", "-euc", program], env={**os.environ, "scratch": folder, "check_rc": "0"},
                                             capture_output=True, text=True, check=True)
-                    expected = ("" if sudo_present and visudo_present
-                                else "install -o\ninstall Dpkg::Options::=--force-confold\ninstall sudo\ncheck-sudo\n")
-                    self.assertEqual(result.stdout, expected)
+                    package = "" if sudo_present and visudo_present else "install -o\ninstall Dpkg::Options::=--force-confold\ninstall sudo\n"
+                    self.assertEqual(result.stdout, package + "check-sudo\npublish fleet inputs\n")
+            # A retained policy that fails the inclusion proof stops the standalone run before anything is published.
+            result = subprocess.run(["bash", "-euc", program], env={**os.environ, "scratch": folder, "check_rc": "65"},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 65)
+            self.assertEqual(result.stdout, "install -o\ninstall Dpkg::Options::=--force-confold\ninstall sudo\ncheck-sudo\n")
 
     def test_ensure_packages_passes_apt_options_only_for_missing_packages(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4564,6 +4570,17 @@ install_releases
         self.assertEqual(result.stdout.splitlines(), [
             "update|-qq|", "-o|Dpkg::Options::=--force-confold|install|-y|--no-install-recommends|sudo|",
             "update|-qq|", "install|-y|--no-install-recommends|curl|"])
+
+    def test_bad_payload_commands_fail_without_listing_rows(self):
+        script = Path(__file__).resolve().parents[1] / "lib/payload.py"
+        commands = (("--unknown",), ("--snapshot",), ("--snapshot", "stage", "extra"),
+                    ("--check-destination", "stage"), ("--verify-installed", "stage", "app", "extra"))
+        for args in commands:
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-B", script, *args], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Usage: payload.py", result.stderr)
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]

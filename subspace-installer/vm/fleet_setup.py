@@ -2275,12 +2275,15 @@ def guard_engineer_grant():
 def prove_sudo_inclusion(config):
     """For an enabled Engineer, prove under the installer lock that sudo's policy includes its drop-in directory,
     with the installed rule or a comment-only probe, before a real run publishes inputs, applies isolation or
-    migrates the API. While sudo is still to be installed, the installer proves it once it is."""
-    if not (config.get("engineer") or {}).get("enabled") or engineer_install.needs_sudo():
+    migrates the API. The installer takes that lock itself when it supplies missing tools."""
+    if not (config.get("engineer") or {}).get("enabled"):
         return
     try:
-        with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
-            engineer_install.check_sudo()
+        if engineer_install.needs_sudo():
+            run(INSTALLER / "install.sh", "prepare-engineer-sudo")
+        else:
+            with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
+                engineer_install.check_sudo()
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 

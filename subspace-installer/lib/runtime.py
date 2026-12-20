@@ -5235,8 +5235,6 @@ def bootstrap_readable(bootstrap):
             raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
 
 
-
-
 def require_bootstrap(bootstrap, manifest, *, installed=False):
     require(manifest is not None, "Run install.sh to check the candidate installer payload.")
     label = "installed payload" if installed else "incoming installer payload"

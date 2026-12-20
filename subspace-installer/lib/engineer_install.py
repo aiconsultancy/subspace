@@ -45,47 +45,54 @@ def credentials(cfg, supplied, previous, prune):
     """Bind cached sign-in to its IRC identity and never send a local password to a remote server."""
     key = IRC_PASSWORD[-1]
     old, old_identity = previous.get(key), previous.get("identity") or {}
+    old_account = old_identity.get("account")
     local = set(previous.get("localPasswordHashes", ()))
+    local_accounts = set(previous.get("seededLocalAccounts", ()))
 
     def digest(password):
         return hashlib.sha256(password.encode()).hexdigest()
 
     if old is not None and old_identity.get("mode") != "remote":
         local.add(digest(old))  # Before provenance was recorded, treat any unbound cache entry as local.
+    if old is not None and old_identity.get("mode") == "local" and old_account:
+        local_accounts.add(old_account)
     if not cfg["engineer"]:
         saved = {} if prune else dict(previous)
     else:
         identity = irc_identity(cfg)
-        same, is_local = old_identity == identity, identity["mode"] == "local"
-        # The candidate: the supplied password, else the one saved for this same endpoint and account.
+        same_endpoint, is_local = old_identity == identity, identity["mode"] == "local"
+        seeded = is_local and old_identity.get("mode") == "local" and old_account == identity["account"]
         password = secret_text(supplied, "/".join(IRC_PASSWORD)) if supplied is not None else None
-        candidate = password if password is not None else old if same else None
         # A remote server never gets a password used on local IRC, nor one saved for another endpoint.
-        if not is_local and candidate is not None:
-            require(digest(candidate) not in local,
+        if not is_local:
+            candidate = password if password is not None else old if same_endpoint else None
+            require(candidate is None or digest(candidate) not in local,
                     f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
                     "secrets directory with the remote server's credential.")
-            require(same or candidate != old,
+            require(candidate is None or same_endpoint or candidate != old,
                     "The supplied Chief Engineer IRC password matches the credential saved for the previous "
                     f"endpoint; supply this server's password in {'/'.join(IRC_PASSWORD)}.")
         # The record: supplied, kept, generated for local IRC, or refused.
-        kept = same and old is not None and (not prune or previous.get("generated"))
+        kept = (seeded if is_local else same_endpoint) and old is not None and (not prune or previous.get("generated"))
         if password is not None:
             saved = {key: password, "generated": False, "identity": identity}
         elif kept:
-            saved = dict(previous)
+            saved = {**previous, "identity": identity}
         elif is_local:
             # Ergo seeds an account once and never rotates its password, so only a new local account gets one.
-            require(not (same and old is not None),
-                    f"The Chief Engineer's local IRC account already signs in with the password you supplied, which "
-                    f"local IRC does not rotate: keep {key} in the {IRC_PASSWORD[0]} secrets directory when pruning.")
+            require(not seeded and identity["account"] not in local_accounts,
+                    "The Chief Engineer's local IRC account was already seeded, and local IRC does not rotate: "
+                    f"keep {key} in the {IRC_PASSWORD[0]} secrets directory when pruning, or supply its existing password.")
             saved = {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
         else:
             raise Invalid(f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
         if is_local:
             local.add(digest(saved[key]))
+            local_accounts.add(identity["account"])
     if local:
         saved["localPasswordHashes"] = sorted(local)
+    if local_accounts:
+        saved["seededLocalAccounts"] = sorted(local_accounts)
     return saved
 
 
@@ -126,13 +133,21 @@ def require_included(sudoers, path):
     require(os.path.normpath(path) in parsed_policy(sudoers), f"The Chief Engineer needs {sudoers} to include {path}.")
 
 
-def check_sudoers():
-    """Check sudo's policy, and whether it includes the installed rule: True only if one is there to prove it."""
+def check_sudoers(*, prove=False):
+    """Check sudo's policy and inclusion, using a comment-only probe only on a real run."""
     require(SUDOERS.exists(), f"The Chief Engineer needs sudo's policy {SUDOERS}, which is missing.")
     check_drop_ins()
     path = rule()
     if path.exists() or path.is_symlink():
         require_included(SUDOERS, path)
+        return True
+    if prove:
+        # visudo does not report an empty includedir. Never use an access rule as its probe.
+        with tempfile.NamedTemporaryFile(prefix="subspace-engineer-check-", dir=SUDOERS_D) as marker:
+            marker.write(b"# Check inclusion of the Chief Engineer's drop-in directory.\n")
+            marker.flush()
+            os.fchmod(marker.fileno(), 0o440)
+            require_included(SUDOERS, Path(marker.name))
         return True
     parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
     return False
@@ -183,15 +198,7 @@ def needs_sudo():
 def check_sudo():
     for program in (VISUDO, SUDO[0]):
         require(os.access(program, os.X_OK), f"The Chief Engineer needs sudo: {program} is not executable.")
-    check_sudoers()
-    path = rule()
-    if not (path.exists() or path.is_symlink()):
-        # visudo does not report an empty includedir. Probe it with a comment, not an access rule.
-        with tempfile.NamedTemporaryFile(prefix="subspace-engineer-check-", dir=SUDOERS_D) as marker:
-            marker.write(b"# Check inclusion of the Chief Engineer's drop-in directory.\n")
-            marker.flush()
-            os.fchmod(marker.fileno(), 0o440)
-            require_included(SUDOERS, Path(marker.name))
+    check_sudoers(prove=True)
 
 
 def revoke_sudo():

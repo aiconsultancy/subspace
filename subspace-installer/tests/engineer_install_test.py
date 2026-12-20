@@ -125,7 +125,8 @@ class CredentialTests(unittest.TestCase):
         self.assertTrue(first["generated"])
         self.assertEqual(self.snapshot(self.local, first, prune=True), first)
         self.assertEqual(self.snapshot({**self.local, "engineer": None}, first, prune=True),
-                         {"localPasswordHashes": first["localPasswordHashes"]})
+                         {"localPasswordHashes": first["localPasswordHashes"],
+                          "seededLocalAccounts": first["seededLocalAccounts"]})
         # A move to a remote server drops the generated password, which that server never registered.
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the fleet-engineer secrets directory"):
             self.snapshot(self.remote, first)
@@ -158,6 +159,32 @@ class CredentialTests(unittest.TestCase):
         # A new local account has nothing seeded yet, so it gets a generated password.
         renamed = {**self.local, "engineer": {**self.local["engineer"], "account": "renamed-engineer"}}
         self.assertTrue(self.snapshot(renamed, seeded, prune=True)["generated"])
+
+    def test_seeded_local_password_survives_port_and_tls_changes(self):
+        self.supply("fixture-local-password")
+        supplied = self.snapshot(self.local, {}, directory=self.secrets)
+        generated = self.snapshot(self.local, {})
+        for field, value in (("port", 6700), ("tls", True)):
+            with self.subTest(field=field):
+                changed = {**self.local, "irc": {**self.local["irc"], field: value}}
+                for prior, prune in ((supplied, False), (generated, True)):
+                    kept = self.snapshot(changed, prior, prune=prune)
+                    self.assertEqual(kept["identity"][field], value)
+                    self.assertEqual(engineer_install.cached_password(changed, kept), prior["irc-password"])
+                with self.assertRaisesRegex(Invalid, "local IRC does not rotate"):
+                    self.snapshot(changed, supplied, prune=True)
+
+    def test_a_disabled_and_pruned_account_is_still_seeded_when_reenabled(self):
+        seeded = self.snapshot(self.local, {})
+        disabled = {**self.local, "engineer": None}
+        pruned = self.snapshot(disabled, seeded, prune=True)
+        self.assertNotIn("irc-password", pruned)
+        self.assertEqual(pruned["seededLocalAccounts"], [seeded["identity"]["account"]])
+        with self.assertRaisesRegex(Invalid, "local IRC does not rotate"):
+            self.snapshot(self.local, pruned)
+        self.supply(seeded["irc-password"])
+        restored = self.snapshot(self.local, pruned, directory=self.secrets)
+        self.assertEqual(engineer_install.cached_password(self.local, restored), seeded["irc-password"])
 
     def test_password_is_bound_to_host_port_and_sasl_account(self):
         self.supply("fixture-old-password")
@@ -363,7 +390,9 @@ class SudoTests(unittest.TestCase):
         policy = self.root / "sudoers"
         policy.write_text(f"@include {site}\n")
         site.write_text(f"@includedir {self.drop_ins}/\n")
-        engineer_install.check_sudo()
+        with patch.object(engineer_install, "parsed_policy", wraps=engineer_install.parsed_policy) as parsed:
+            engineer_install.check_sudo()
+        parsed.assert_called_once_with(policy)
         self.assertEqual(list(self.drop_ins.iterdir()), [])
         engineer_install.grant_sudo(self.write)
         self.assertIn("is the installer's rule", engineer_install.inspect_sudo(policy, self.drop_ins))
@@ -483,7 +512,7 @@ class SudoTests(unittest.TestCase):
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
         with patch.object(runtime.engineer_install, "check_identity", side_effect=lambda _state: order.append("identity") or True), \
-             patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
+             patch.object(engineer_install, "check_sudoers", side_effect=lambda **_: order.append("sudoers")), \
              patch.object(runtime, "require_bootstrap", side_effect=lambda *_, **__: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \

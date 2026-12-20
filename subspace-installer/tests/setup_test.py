@@ -4503,6 +4503,47 @@ class HostedApiSetupTests(unittest.TestCase):
                 error, _ = self.hosted_rerun("--dry-run", installer=planned, prove=fleet_setup.prove_sudo_inclusion)
             self.assertEqual(error, "planned")
 
+    @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
+    def test_guided_run_restores_missing_tools_but_a_retained_policy_stops_publication(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        policy, directory = self.root / "sudoers", self.root / "sudoers.d"
+        policy.write_text("Defaults env_reset\n")  # The retained conffile does not include sudoers.d.
+        directory.mkdir()
+        engineer = runtime.engineer_install
+        visudo = engineer.VISUDO
+        lock_path = self.root / "installer.lock"
+
+        def installer(*command, **_):
+            self.assertEqual(command, (fleet_setup.INSTALLER / "install.sh", "prepare-engineer-sudo"))
+            # The child installer's package step restored the tools without replacing the conffile.
+            with setup_inputs.lock(lock_path, None), patch.object(engineer, "VISUDO", visudo):
+                try:
+                    engineer.check_sudo()
+                except runtime.Invalid as error:
+                    raise fleet_setup.SetupError(str(error)) from None
+
+        def dry_plan(*_, **kwargs):
+            self.assertTrue(kwargs["dry_run"])
+            raise fleet_setup.SetupError("planned")
+
+        with patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=directory, ROOT_UID=os.getuid(), POLICY_CHECKS=(),
+                            SUDO=(sys.executable,), VISUDO=str(self.root / "missing-visudo")), \
+             patch.object(fleet_setup, "INSTALLER_LOCK", lock_path), \
+             patch.object(fleet_setup.setup_inputs.Staging, "publish", side_effect=AssertionError("published first")):
+            error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion, run=installer)
+            dry = self.hosted_rerun("--dry-run", prove=fleet_setup.prove_sudo_inclusion,
+                                    installer=dry_plan, run=installer)
+        self.assertIn(f"needs {policy} to include", error)
+        self.assertEqual(order, ["install.sh prepare-engineer-sudo"])
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(list(directory.iterdir()), [])
+        self.assertEqual(dry, ("planned", []))
+
     def test_real_guided_setup_revokes_before_preflight_but_an_explicit_plan_does_not(self):
         self.hosted_rerun()
         live = fleet_setup.INPUTS / "fleet.json"
