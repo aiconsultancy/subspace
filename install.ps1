@@ -459,52 +459,32 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function Invoke-GitBytes([string[]]$Arguments, [byte[]]$InputBytes = $null) {
+function Invoke-GitBytes([string[]]$Arguments) {
     # Run git and return its exit code and raw standard output. Windows PowerShell would decode native output with the
     # console code page, which can turn bytes it cannot map into '?', so payload provenance reads bytes instead.
-    # Every argument here is a fixed word, a commit ID or a payload path, none with spaces or quotes.
-    $start = New-Object Diagnostics.ProcessStartInfo 'git', ($Arguments -join ' ')
+    if ($Arguments -match '[\s"]') { throw 'Raw Git arguments must not contain whitespace or quotes.' }
+    $git = Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $file = $git.Source
+    $command = $Arguments -join ' '
+    if ([IO.Path]::GetExtension($file) -ieq '.cmd') {
+        $command = '/d /c ""' + $file + '" ' + $command + '"'
+        $file = $env:ComSpec
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new($file, $command)
     $start.WorkingDirectory = (Get-Location).ProviderPath  # Push-Location does not move the process.
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $start.RedirectStandardInput = $null -ne $InputBytes
-    try { $process = [Diagnostics.Process]::Start($start) } catch { return [pscustomobject]@{ Code = -1; Bytes = [byte[]]@() } }
+    $process = [Diagnostics.Process]::Start($start)
     try {
         $output = [IO.MemoryStream]::new()
         $copy = $process.StandardOutput.BaseStream.CopyToAsync($output)
         $errors = $process.StandardError.ReadToEndAsync()
-        if ($null -ne $InputBytes) {
-            $process.StandardInput.BaseStream.Write($InputBytes, 0, $InputBytes.Length)
-            $process.StandardInput.Close()
-        }
-        $copy.Wait(); [void]$errors.Result
+        $copy.Wait()
         $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -and $errors.Result) { [Console]::Error.Write($errors.Result) }
         return [pscustomobject]@{ Code = $process.ExitCode; Bytes = $output.ToArray() }
     } finally { $process.Dispose() }
-}
-
-function Get-PayloadChanges([string]$Commit, [byte[]]$List, [string[]]$Paths) {
-    # As install.sh's payload_changes: whether the NUL-separated files in $List, which are what gets packed, differ in
-    # content from $Commit's files under $Paths, hashing each file from disk; $null when it cannot tell. Latin-1 maps
-    # each byte to one character, so paths compare exactly.
-    $latin1 = [Text.Encoding]::GetEncoding(28591)
-    if ($List -contains 10) { return $null }
-    $paths = @($latin1.GetString($List).Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries))
-    $actual = @()
-    if ($paths.Count) {
-        $hashed = Invoke-GitBytes @('hash-object', '--stdin-paths') $latin1.GetBytes(($paths -join "`n") + "`n")
-        $hashes = @($latin1.GetString($hashed.Bytes).Split([char[]]@([char]10), [StringSplitOptions]::RemoveEmptyEntries))
-        if ($hashed.Code -ne 0 -or $hashes.Count -ne $paths.Count) { return $null }
-        $actual = for ($i = 0; $i -lt $paths.Count; $i++) { "$($hashes[$i])`t$($paths[$i])" }
-    }
-    $tree = Invoke-GitBytes (@('ls-tree', '-r', '-z', $Commit, '--') + $Paths)
-    if ($tree.Code -ne 0) { return $null }
-    # ls-tree writes "mode type object<TAB>path"; keep "object<TAB>path".
-    $expected = $latin1.GetString($tree.Bytes).Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries) |
-        ForEach-Object { ($_ -split ' ', 3)[2] }
-    $sorted = { param($Lines) $array = [string[]]@($Lines); [Array]::Sort($array, [StringComparer]::Ordinal); $array -join "`n" }
-    return (& $sorted $actual) -cne (& $sorted $expected)
 }
 
 function Get-PayloadOrigin {
@@ -517,27 +497,11 @@ function Get-PayloadOrigin {
     if (@($url | Where-Object { $_ -lt 0x20 -or $_ -eq 0x7F }).Count) { return $null }
     $cut = @(0..($url.Length - 1) | Where-Object { $url[$_] -eq 0x3F -or $url[$_] -eq 0x23 })
     if ($cut.Count) { $url = if ($cut[0]) { [byte[]]$url[0..($cut[0] - 1)] } else { [byte[]]@() } }
-    if (-not $url.Length -or @($url | Where-Object { $_ -gt 0x7E }).Count) { return $null }
+    if (-not $url.Length -or @($url | Where-Object { $_ -lt 0x21 -or $_ -gt 0x7E }).Count) { return $null }
     $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
     if ([Text.Encoding]::ASCII.GetString($url) -cmatch $https) { return 'https://' + $Matches[2] }
     return $null
 }
-
-function Get-PayloadSource([string]$Commit, [byte[]]$List, [string[]]$Paths) {
-    $source = [ordered]@{ repo = $null; commit = $null; localChanges = $null }
-    if ($Commit) {
-        $source.commit = $Commit
-        $source.repo = Get-PayloadOrigin
-        $source.localChanges = Get-PayloadChanges $Commit $List $Paths
-    }
-    # The complete record, with its trailing newline, as install.sh's payload_source writes it.
-    return ($source | ConvertTo-Json -Compress) + "`n"
-}
-
-# The VM's receiver for a payload, the same text as install.sh's PAYLOAD_RECEIVER: $1 is the destination, $2 the
-# Base64 source record and standard input the archive. It unpacks into its own staging directory and replaces the
-# destination only once every step has succeeded. It holds no quotes, which Format-Arguments could not pass.
-$PayloadReceiver = 'set -eu; mkdir -p ${1%/*}; s=$(mktemp -d $1.new.XXXXXX); if tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $s && printf %s $2 | base64 -d > $s/source.json && chmod 644 $s/source.json && find $s -name \*.sh -exec chmod 755 {} + && chmod 755 $s $s/subspace-installer/vm/*.py $s/subspace-installer/lib/*.py && chown -R root:root $s && chmod -R go-w $s; then rm -rf $1 && mv $s $1; else rm -rf $s; exit 1; fi'
 
 function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory.
@@ -545,12 +509,19 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$([Guid]::NewGuid())"
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     $tarball = Join-Path $scratch 'payload.tgz'
+    $gitEnvironment = @{}
+    $encoding = [Console]::OutputEncoding
     try {
+        foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+                            'GIT_ALTERNATE_OBJECT_DIRECTORIES')) {
+            $gitEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+        }
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
         Push-Location $Root
         try {
-            $paths = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
-            $commit = ''
-            $list = [byte[]]@()
+            $roots = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
+            $source = [ordered]@{ repo = $null; commit = $null; localChanges = $null }
             # A release archive can sit inside somebody else's checkout.
             $checkout = (Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue) -and
                 ((Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true')
@@ -559,24 +530,59 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                     $head = & git rev-parse --verify 'HEAD^{commit}'
                     if ($LASTEXITCODE -eq 0) { $head }
                 })
-                # The raw NUL-separated list, so tar and the source record see exactly the same files.
-                $listed = Invoke-GitBytes (@('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--') + $paths)
-                if ($listed.Code -ne 0) { Die 'Could not list the installer files.' }
-                $list = $listed.Bytes
-                $listFile = Join-Path $scratch 'files'
-                [IO.File]::WriteAllBytes($listFile, $list)
-                & tar.exe --null -T $listFile -czf $tarball
+                $objects = & git rev-parse --path-format=absolute --git-path objects
+                $format = & git rev-parse --show-object-format
+                $gitDir = Join-Path $scratch 'git'
+                & git init -q --bare --template= "--object-format=$format" $gitDir
+                if ($LASTEXITCODE -ne 0) { Die 'Could not initialise the payload snapshot.' }
+                $utf8 = [Text.UTF8Encoding]::new($false)
+                [IO.Directory]::CreateDirectory((Join-Path $gitDir 'info')) | Out-Null
+                $excludes = & git rev-parse --path-format=absolute --git-path info/exclude
+                if ([IO.File]::Exists($excludes)) { [IO.File]::Copy($excludes, (Join-Path $gitDir 'info/exclude')) }
+                [IO.File]::WriteAllText((Join-Path $gitDir 'objects/info/alternates'), "$objects`n", $utf8)
+                [IO.File]::WriteAllText((Join-Path $gitDir 'info/attributes'),
+                    "* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst`n")
+                $snapshot = @("--git-dir=$gitDir", "--work-tree=$Root", '-c', 'core.autocrlf=false')
+                if ($commit) {
+                    & git @snapshot read-tree $commit
+                    if ($LASTEXITCODE -ne 0) { Die 'Could not read the committed payload.' }
+                    $source.commit = $commit
+                    $source.repo = Get-PayloadOrigin
+                }
+                & git @snapshot add -A -- @roots
+                if ($LASTEXITCODE -ne 0) { Die 'Could not stage the installer payload.' }
+                $tree = & git @snapshot write-tree
+                if ($LASTEXITCODE -ne 0) { Die 'Could not snapshot the installer payload.' }
+                $packed = foreach ($path in $roots) {
+                    Invoke-Quiet { & git @snapshot cat-file -e "${tree}:$path"; if ($LASTEXITCODE -eq 0) { $path } }
+                }
+                if (-not $packed) { Die 'The installer payload is empty.' }
+                & git @snapshot archive --format=tar.gz -o $tarball $tree -- @packed
+                if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
+                if ($commit) {
+                    & git @snapshot diff-tree --quiet $commit $tree -- @roots
+                    if ($LASTEXITCODE -in 0, 1) { $source.localChanges = $LASTEXITCODE -eq 1 }
+                }
             } else {
-                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
+                & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @roots
+                if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
             }
-            if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-            $json = Get-PayloadSource $commit $list $paths
+            $json = ($source | ConvertTo-Json -Compress) + "`n"
             $sourceB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+            $scriptB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
+                ([IO.File]::ReadAllText((Join-Path $Root 'subspace-installer/lib/receive-payload.sh')) -replace "`r`n", "`n")))
         } finally { Pop-Location }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
-        $receiver = @('sudo', '-n', 'sh', '-c', (Quote-Posix $PayloadReceiver), 'sh', $PayloadDir, $sourceB64)
+        $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3'
+        $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64)
         if ((Send-VmInput $tarball $receiver) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
-    } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+    } finally {
+        [Console]::OutputEncoding = $encoding
+        foreach ($name in $gitEnvironment.Keys) {
+            if ($null -ne $gitEnvironment[$name]) { [Environment]::SetEnvironmentVariable($name, $gitEnvironment[$name]) }
+        }
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Confirm-Lockdown {
