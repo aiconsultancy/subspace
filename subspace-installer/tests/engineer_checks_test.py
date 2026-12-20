@@ -83,12 +83,20 @@ class RunnerTests(unittest.TestCase):
         [(argv, options)] = vm.launches
         self.assertNotIn("PASSWORD", options["env"])
         self.assertNotIn("sudo", argv)
-        for arg in ("--expand-environment=no", "--property=DynamicUser=yes", "--property=NoNewPrivileges=yes",
+        for arg in ("--property=DynamicUser=yes", "--property=NoNewPrivileges=yes",
                     "--property=ProtectSystem=strict", "--property=PrivateTmp=yes", "--property=PrivateNetwork=yes",
                     "--property=RuntimeMaxSec=12s", "--property=ReadWritePaths=/srv", "--property=WorkingDirectory=/srv"):
             self.assertIn(arg, argv)
         self.assertNotIn("LoadCredential", " ".join(argv))
-        self.assertEqual(argv[-len(check.run):], check.run)
+        self.assertEqual(argv[-len(check.run):], ("python3", "tests/example.py", "$$PASSWORD", "a b"))
+
+    def test_literal_dollars_use_execstart_escaping_supported_by_systemd_252(self):
+        vm = FleetVM()
+        check = Check("literal", ("echo", "$NAME", "before${NAME}after", "$$", "", "two words"), 10)
+        run_check(check, Path("/srv"), spawn=vm.spawn)
+        [(argv, _)] = vm.launches
+        self.assertFalse(any(arg.startswith("--expand-environment") for arg in argv))
+        self.assertEqual(argv[-len(check.run):], ("echo", "$$NAME", "before$${NAME}after", "$$$$", "", "two words"))
 
     def test_network_opt_in_still_needs_authority_from_the_caller(self):
         vm = FleetVM()

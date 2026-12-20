@@ -109,10 +109,12 @@ def _unit_args(check, worktree, unit):
         f"ReadWritePaths={worktree}", f"WorkingDirectory={worktree}",
         f"RuntimeMaxSec={check.timeout_seconds}s", f"PrivateNetwork={'no' if check.network else 'yes'}",
     )
-    return ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--expand-environment=no",
+    # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
+    literal_argv = tuple(arg.replace("$", "$$") for arg in check.run)
+    return ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
             f"--unit={unit}", *(f"--property={prop}" for prop in properties), "--",
             "/usr/bin/env", "-i", "--", "HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
-            *check.run)
+            *literal_argv)
 
 
 class _Log:
