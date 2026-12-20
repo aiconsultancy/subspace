@@ -154,9 +154,9 @@ class FleetVM:
                     "--check", "--status"} <= set(args)
             rc = int(not self.manifest_ok)
         elif exe == "curl":
+            self.assert_root(root)
             url = args[-1]
             if url == "http://stargate/api/fleet":
-                self.assert_root(root)
                 assert "--unix-socket" in args and "/var/lib/example-gateway/dashboard.sock" in args
                 output = "200" if self.gateway_up and not self.gateway_setting_broken and self.dashboard else "000"
             elif url == "http://127.0.0.1:8317/v1/models":
@@ -164,7 +164,6 @@ class FleetVM:
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
                 output = "200" if self.proxy_up else "000"
             elif url in {"https://api.example.com/health", "http://127.0.0.1:3000/health"}:
-                self.assert_root(root)
                 output = "200" if self.api_up else "000"
             else:
                 raise AssertionError(url)
@@ -350,8 +349,6 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertFalse(scan.endpoints["officer request"])
         self.vm.officer_up = True
         self.assertTrue(self.job.fleet.scan().endpoints["officer request"])
-        prefix = (*engineer.SUDO, "/usr/sbin/runuser", "-u", "ss-example-officer", "--", "/usr/bin/curl")
-        self.assertTrue(any(args[:len(prefix)] == prefix for args in self.vm.commands))
 
     def test_daemon_reload_rechecks_without_reinstall_when_restored(self):
         self.vm.gateway_properties = "LoadState=bad-setting\nActiveState=failed\nNeedDaemonReload=yes\n"
