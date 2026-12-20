@@ -8,6 +8,7 @@
 set -eu
 
 out=$1
+case $out in /*) ;; *) out=$(pwd)/$out ;; esac
 receiver=subspace-installer/vm/receive-payload.sh
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 refuse() {

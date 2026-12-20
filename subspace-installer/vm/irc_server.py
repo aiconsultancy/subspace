@@ -487,7 +487,7 @@ def running_account_collisions(accounts):
     # Use the new checker even when the running image predates HQ. Credentials
     # stay inside the container. Bootstrap checks any recorded account again.
     script = (PAYLOAD / "subspace-irc/check-api-accounts.py").read_text()
-    result = run("docker", "exec", "-i", container, "python3", "-I", "-",
+    result = run("docker", "exec", "-i", container, "timeout", "-k", "1", "27", "python3", "-I", "-",
                  "/ircd/ircd.db", json.dumps(sorted(accounts)), "--list-collisions",
                  capture=True, input_text=script, timeout=30)
     collisions = json.loads(result)
@@ -595,6 +595,7 @@ def setup(args, host):
             command.append(f"--{answers['access']}")
         run(*command)
         lockdown_id = run(HERE / "lockdown.sh", "applied-id", capture=True)
+    host.confirmation(lockdown_id if answers["lockdown"] else None)
     values = {
         "SUBSPACE_IRC_HOST": answers["serverName"], "SUBSPACE_IRC_PORT": answers["port"], "SUBSPACE_IRC_TLS": 1,
         "SUBSPACE_IRC_SELF_SIGNED": 0 if "tlsCert" in answers else 1,
@@ -693,7 +694,9 @@ def certificate(timeout=None):
     answers = read_json(STATE / "answers.json", {})
     if "tlsCert" in answers:
         return Path(answers["tlsCert"]).read_text()
-    return compose("exec", "-T", "irc", "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True,
+    # Killing the Compose client cannot stop an exec already running inside the container.
+    deadline = ("timeout", "-k", "1", str(max(1, int(timeout) - 3))) if timeout is not None else ()
+    return compose("exec", "-T", "irc", *deadline, "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True,
                    timeout=timeout) + "\n"
 
 
@@ -722,8 +725,7 @@ def main(argv):
         parser.add_argument("--non-interactive", action="store_true")
         args = parser.parse_args(rest)
         with setup_lock():
-            upload = os.environ.get("SUBSPACE_SETUP_UPLOAD")
-            host = HostResults(Path(upload) if upload else None, fleet_setup.SECRET_OWNER)
+            host = HostResults.from_environment(fleet_setup.SECRET_OWNER)
             host.finish(setup(args, host))
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")

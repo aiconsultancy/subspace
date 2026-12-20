@@ -43,6 +43,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -251,12 +252,25 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
     """keep_stdin=False gives the command no standard input (unless input_text is its input), so it cannot read
     on from setup's own: a script piped to 'subspace-setup token' over SSH, say."""
     stdin = subprocess.DEVNULL if input_text is None and not keep_stdin else None
-    try:
-        result = subprocess.run([str(arg) for arg in args], check=False, text=True, env=env, input=input_text,
-                                stdin=stdin, stdout=subprocess.PIPE if capture else None, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} did not finish within "
-                         f"{timeout} seconds.") from None
+    argv = [str(arg) for arg in args]
+    stdout = subprocess.PIPE if capture else None
+    if timeout is None:
+        result = subprocess.run(argv, check=False, text=True, env=env, input=input_text, stdin=stdin, stdout=stdout)
+    else:
+        with subprocess.Popen(argv, text=True, env=env, stdin=subprocess.PIPE if input_text is not None else stdin,
+                              stdout=stdout, start_new_session=True) as child:
+            try:
+                output, _ = child.communicate(input_text, timeout=timeout)
+            except BaseException as error:
+                # The leader may already have exited while a descendant still holds an output pipe.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.communicate()
+                if not isinstance(error, subprocess.TimeoutExpired):
+                    raise
+                raise SetupError(f"{Path(argv[0]).name} {argv[1] if len(argv) > 1 else ''} did not finish within "
+                                 f"{timeout} seconds.") from None
+            result = subprocess.CompletedProcess(argv, child.returncode, output)
     if check and result.returncode:
         raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} failed with exit code {result.returncode}.")
     return result.stdout.strip() if capture else result.returncode
@@ -3921,8 +3935,7 @@ def register_fleet(registration):
         fields["fleetApiUrl"] = None
     token = api_token(answers)
     try:
-        fleet = fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records,
-                                       say=say)
+        fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records, say=say)
     except fleet_records.Refused as error:
         raise SetupError(str(error)) from None
     registered = answers.setdefault("registeredFleets", {}).setdefault(slug, {})
@@ -4226,7 +4239,7 @@ def privacy_audit(host, warning):
 
 # How long each local demo network step may take before it is carried as an artifact error, so the lockdown still
 # follows: the install downloads Headscale, every other step is local.
-DEMO_INSTALL_SECONDS, DEMO_STEP_SECONDS = 600, 60
+DEMO_INSTALL_SECONDS, ARTIFACT_STEP_SECONDS = 600, 60
 
 
 def demo_network_result(args):
@@ -4235,14 +4248,14 @@ def demo_network_result(args):
     script = HERE / "local-demo-network.sh"
     run(script, "install", port, timeout=DEMO_INSTALL_SECONDS, keep_stdin=False)
     try:
-        result = {"address": run(script, "address", port, capture=True, timeout=DEMO_STEP_SECONDS, keep_stdin=False),
+        result = {"address": run(script, "address", port, capture=True, timeout=ARTIFACT_STEP_SECONDS, keep_stdin=False),
                   "controlCA": LOCAL_DEMO_CONTROL_CA.read_text(),
                   "fleetCA": (INPUTS / SECRETS_DIR / LOCAL_DEMO_CA[0]).read_text()}
     except (OSError, UnicodeError):
         raise SetupError("Cannot read the local demo's certificates.") from None
     for action, requested in (("desktop-key", args.demo_desktop_key), ("owner-invite", args.demo_owner_invite)):
         if requested:
-            result[action] = run(script, action, port, capture=True, timeout=DEMO_STEP_SECONDS,
+            result[action] = run(script, action, port, capture=True, timeout=ARTIFACT_STEP_SECONDS,
                                  keep_stdin=False) + "\n"
     return json.dumps(result) + "\n"
 
@@ -4256,7 +4269,7 @@ def host_artifacts(host, args, answers, stargate_api):
         host.artifact("irc.password", lambda: irc_secret("irc-admin") + "\n")
     if stargate_api:
         host.artifact("stargate-api.token",
-                      lambda: run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True, timeout=DEMO_STEP_SECONDS,
+                      lambda: run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True, timeout=ARTIFACT_STEP_SECONDS,
                                   keep_stdin=False) + "\n")
     if args.shared_api_target:
         host.artifact("fleet-registration.json", lambda: json.dumps(fleet_registration(answers)) + "\n")
@@ -4267,12 +4280,13 @@ def staged_configure(args):
     installer's check has passed (configure), and works on the live inputs from then on."""
     global INPUTS, GUARD
     live = INPUTS
-    upload = Path(value) if (value := os.environ.get("SUBSPACE_SETUP_UPLOAD")) else None
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            host = host_upload.HostUpload(upload, SECRET_OWNER, live, INPUTS)
+            host = host_upload.HostUpload.from_environment(SECRET_OWNER, live, INPUTS)
+            require(not args.demo_network_port or host.upload is not None,
+                    "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
             host.import_(args)
             host.finish(configure(args, None if args.dry_run else staging, host))
         finally:
@@ -4340,8 +4354,7 @@ def setup(args):
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
     require(args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite),
             "--demo-desktop-key and --demo-owner-invite need --demo-network-port.")
-    require(not args.demo_network_port or (args.local_demo and os.environ.get("SUBSPACE_SETUP_UPLOAD")
-                                           and not args.dry_run),
+    require(not args.demo_network_port or (args.local_demo and not args.dry_run),
             "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
     # Every run works on a private copy of the inputs: a dry run's answers, generated secrets and fleet files, a
     # database URL file it is given included, never become the next real run's, and a real run's only once the
@@ -4649,6 +4662,7 @@ def configure(args, staging, host):
         lockdown_id = run(HERE / "lockdown.sh", "applied-id", capture=True)
     else:
         say("WARNING: lockdown skipped. Run 'sudo subspace-setup lockdown apply' before putting anything on this VM.")
+    host.confirmation(lockdown_id if answers["lockdown"] else None)
     retirement = None
     if ingress:
         ingress.enable(lockdown_id, write_private=write_private, run=run)

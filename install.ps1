@@ -223,8 +223,8 @@ function Get-TargetEnv {
     return Read-Env $file
 }
 
-function Update-SshConfig {
-    # Multipass VMs can change address on reboot; refresh it before every SSH use.
+function Update-SshConfig([string]$Path = (Join-Path $State 'ssh_config')) {
+    # Multipass VMs can change address on reboot. Read-only calls render into their own private file.
     $t = Get-TargetEnv
     if ($t.KIND -eq 'multipass') {
         $info = (& multipass info $t.VM --format json | ConvertFrom-Json)
@@ -246,12 +246,12 @@ function Update-SshConfig {
         '  StrictHostKeyChecking yes',
         '  ForwardAgent no', '  ForwardX11 no', '  ServerAliveInterval 30', '  ServerAliveCountMax 3'
     )
-    Write-Private (Join-Path $State 'ssh_config') (($lines -join "`n") + "`n")
+    Write-PrivateAtomically $Path (($lines -join "`n") + "`n")
 }
 
-function Invoke-Vm([string[]]$Rest, [switch]$Tty, [string]$Forward = '') {
+function Invoke-Vm([string[]]$Rest, [switch]$Tty, [string]$Forward = '', [string]$Config = (Join-Path $State 'ssh_config')) {
     # Run a command on the VM attached to this console (so prompts work) and return its exit code.
-    $sshArgs = @('-F', (Join-Path $State 'ssh_config'))
+    $sshArgs = @('-F', $Config)
     if ($Forward) { $sshArgs += @('-o', 'ExitOnForwardFailure=yes', '-L', "${Forward}:127.0.0.1:$Forward") }
     if ($Tty -and (Test-Interactive)) { $sshArgs += '-t' } else { $sshArgs += @('-o', 'BatchMode=yes') }
     $sshArgs += 'subspace-target'
@@ -268,9 +268,10 @@ function Format-Arguments([string[]]$Values) {
     }
 }
 
-function Read-Vm([string[]]$Rest) {
+function Read-Vm([string[]]$Rest, [switch]$Fresh) {
     # Run a command on the VM and capture its standard output and exit code; stderr stays on the console.
-    $output = & ssh.exe -F (Join-Path $State 'ssh_config') -o BatchMode=yes subspace-target @Rest
+    $options = if ($Fresh) { @('-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ConnectTimeout=20') } else { @() }
+    $output = & ssh.exe -F (Join-Path $State 'ssh_config') -o BatchMode=yes @options subspace-target @Rest
     return [pscustomobject]@{ Code = $LASTEXITCODE; Text = (@($output) -join "`n") }
 }
 
@@ -466,14 +467,21 @@ function Connect-Target {
 
 function New-VmUpload {
     # This run's private upload directory on the VM.
-    $path = (Get-VmOutput @('sudo', '-n', 'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX')).Trim()
-    if ($path -cnotmatch '\A/root/subspace-setup-run\.[A-Za-z0-9]{8}\z') { Die 'Invalid upload directory from the VM.' }
+    $path = Get-VmOutput @('sudo', '-n', 'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX')
+    if (-not (Test-Upload $path)) { Die 'Invalid upload directory from the VM.' }
     return $path
 }
 
-function Remove-VmUpload([string]$Upload) {
+function Test-Upload([string]$Path) { $Path -cmatch '\A/root/subspace-setup-run\.[A-Za-z0-9]{8}\z' }
+
+function Remove-VmUpload([string]$Upload, [bool]$AwaitingConfirmation = $false) {
     # This run's upload on the VM holds its private files, such as the IRC operator's password.
-    if ($Upload -and (Invoke-Vm @('sudo', '-n', 'rm', '-rf', $Upload)) -ne 0) {
+    if (-not (Test-Upload $Upload)) { return }
+    if ($AwaitingConfirmation) {
+        Write-Warning "Kept $Upload on the VM: the lockdown confirmation could not be established. It holds private inputs."
+        return
+    }
+    if ((Invoke-Vm @('sudo', '-n', 'rm', '-rf', '--', $Upload)) -ne 0) {
         Write-Warning "Remove $Upload on the VM by hand: it holds this run's private files."
     }
 }
@@ -481,17 +489,16 @@ function Remove-VmUpload([string]$Upload) {
 function Send-UploadInput([string]$Upload, [string]$Option, [string]$File) {
     # Spool a readable file over SSH's standard input to this run's upload as $Upload/$Option, and pass setup
     # --$Option with that copy. Setup imports only the options in UPLOAD_OPTIONS (subspace-installer/vm/host_upload.py).
-    try { [IO.File]::OpenRead((Resolve-Path -LiteralPath $File -ErrorAction Stop).Path).Dispose() }
+    try { $path = (Resolve-Path -LiteralPath $File -ErrorAction Stop).Path; [IO.File]::OpenRead($path).Dispose() }
     catch { Die "Cannot read --$Option $File." }
     $spool = "umask 077 && cat > $Upload/$Option"
-    $path = (Resolve-Path -LiteralPath $File).Path
     if ((Send-VmInput $path @('sudo', '-n', 'sh', '-c', (Quote-Posix $spool))) -ne 0) {
         Die "Could not copy --$Option to the VM."
     }
     $Passthrough.AddRange([string[]]@("--$Option", "$Upload/$Option"))
 }
 
-function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs) {
+function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs, [string]$Failure, [bool]$Live, [ref]$AwaitingConfirmation) {
     # Spool the payload, its source record and its receiver to the upload without a lock, then run that receiver in
     # one foreground TTY command, which publishes and runs setup (receive-payload.sh).
     Say 'Copying the installer to the VM.'
@@ -506,9 +513,10 @@ function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs) {
             }
         }
         $quoted = ($SetupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
-        if ((Invoke-Vm @('sudo', '-n', 'bash', "$Upload/receiver.sh", $Upload, '--', $quoted) -Tty) -ne 0) {
-            Die 'subspace-setup failed on the VM; read its output above.'
-        }
+        $AwaitingConfirmation.Value = $Live
+        $code = Invoke-Vm @('sudo', '-n', 'bash', "$Upload/receiver.sh", $Upload, '--', $quoted) -Tty
+        if ($code -ne 0) { Note $Failure }
+        return $code
     } finally {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -521,10 +529,12 @@ function Test-SharingViolation([Exception]$Exception) {
     return $code -eq 32 -or $code -eq 33 -or ($code -eq 11 -and [IO.Path]::DirectorySeparatorChar -eq '/')
 }
 
-function Lock-Target {
+function Lock-Target([string]$Name) {
     # An exclusive lock on this target's run.lock (Invoke-Locked). Only another run holding it is waited for; any
     # other failure to open it ends this one.
-    $path = Join-Path $State 'run.lock'
+    $folder = Join-Path (Join-Path $SubspaceHome 'targets') $Name
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    $path = Join-Path $folder 'run.lock'
     $waiting = $false
     while ($true) {
         try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
@@ -532,41 +542,58 @@ function Lock-Target {
             $failure = $_.Exception
             if ($failure.InnerException) { $failure = $failure.InnerException }
             if (-not ($failure -is [IO.IOException]) -or -not (Test-SharingViolation $failure)) {
-                Die "Could not lock target '$Target': $($failure.Message)"
+                Die "Could not lock target '$Name': $($failure.Message)"
             }
-            if (-not $waiting) { Say "Waiting for another installer run against target '$Target' to finish."; $waiting = $true }
+            if (-not $waiting) { Say "Waiting for another installer run against target '$Name' to finish."; $waiting = $true }
             Start-Sleep -Seconds 1
         }
     }
 }
 
-function Invoke-Locked([scriptblock]$Body) {
-    # One run at a time against this target from this computer, from before anything reads or changes the target
-    # (its saved files, ssh_config, connection) through cleanup: Body runs under the lock. Runs against one target
-    # from different computers are not supported (README).
-    New-Item -ItemType Directory -Force -Path $State | Out-Null
-    $lock = Lock-Target
-    try { & $Body } finally { $lock.Dispose() }
+function Invoke-Locked([string[]]$Names, [scriptblock]$Body) {
+    # Hold the primary and any shared targets in the same name order through cleanup on this workstation.
+    $unique = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $Names) {
+        if (-not $name) { continue }
+        if ($name -cnotmatch '\A[a-z0-9][a-z0-9-]*\z') { Die 'Invalid saved target name.' }
+        [void]$unique.Add($name)
+    }
+    $ordered = [string[]]@($unique)
+    [Array]::Sort($ordered, [StringComparer]::Ordinal)
+    $locks = [Collections.Generic.List[IDisposable]]::new()
+    try {
+        foreach ($name in $ordered) { $locks.Add((Lock-Target $name)) }
+        & $Body
+    } finally { foreach ($lock in $locks) { $lock.Dispose() } }
 }
 
-function Invoke-SetupRun([scriptblock]$Prepare, [scriptblock]$Finish) {
-    # One setup run against this target, under its lock (Invoke-Locked): Prepare copies the run's inputs into its
-    # VM upload and returns the setup arguments; the upload goes once setup's results are read, or however the run
-    # ends. Unless a dry run (no Finish), the results stay in a private folder while the summary is published, the
-    # lockdown and audit confirmed and any artifact setup could not gather reported, then Finish takes them.
+function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblock]$Finish, [string]$Failure) {
+    # Prepare appends uploaded options to Passthrough. Confirm the lockdown independently before touching results.
     $upload = ''
+    $awaitingConfirmation = $false
     try {
         $upload = New-VmUpload
-        $runArgs = [string[]]@(& $Prepare $upload)
-        Invoke-SetupUpload $upload $runArgs
-        if (-not $Finish) { return }
+        & $Prepare $upload
+        $code = Invoke-SetupUpload $upload ($SetupArgs + $Passthrough) $Failure ([bool]$Finish) ([ref]$awaitingConfirmation)
+        if (-not $Finish) { if ($code -ne 0) { Die $Failure }; return }
+        $receipt = Read-Vm @('sudo', '-n', 'cat', "$upload/lockdown-confirmation")
+        if ($receipt.Code -ne 0) { Die "$Failure Could not read the lockdown confirmation receipt." }
+        Confirm-Lockdown $receipt.Text
+        $awaitingConfirmation = $false
+        if ($code -ne 0) { Die $Failure }
         $encoded = Receive-SetupResults $upload
-    } finally { Remove-VmUpload $upload }
+    } finally { Remove-VmUpload $upload $awaitingConfirmation }
     $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"
     try {
         Expand-SetupResults $encoded $results
+        $summary = Read-Env (Join-Path $results 'summary.env')
+        if (($receipt.Text -ceq 'off' -and $summary['SUBSPACE_LOCKDOWN'] -ne '0') -or
+            ($receipt.Text -cne 'off' -and ($summary['SUBSPACE_LOCKDOWN'] -ne '1' -or
+                                           $summary['SUBSPACE_LOCKDOWN_ID'] -cne $receipt.Text))) {
+            Die 'Setup summary disagrees with the lockdown receipt.'
+        }
         Publish-Summary $results
-        Confirm-Lockdown $results
+        Require-Private $results
         $errors = Join-Path $results 'artifact-errors.txt'
         if (Test-Path -LiteralPath $errors -PathType Leaf) {
             (Read-SetupResult $results 'artifact-errors.txt') -split "`n" | Where-Object { $_ } | ForEach-Object { Note $_ }
@@ -604,28 +631,21 @@ function Publish-Summary([string]$Results) {
     Write-PrivateAtomically (Join-Path $State 'summary.env') (Read-SetupResult $Results 'summary.env')
 }
 
-function Confirm-Lockdown([string]$Results) {
-    # Setup only counts as done once the lockdown is confirmed and the privacy audit passes, by this run's summary.
-    $summary = Read-Env (Join-Path $Results 'summary.env')
-    $off = $summary['SUBSPACE_LOCKDOWN'] -eq '0'
-    if ($off) {
-        Write-Warning 'Setup ran with --no-lockdown, so this VM has no lockdown firewall or SSH hardening.'
-        (Read-SetupResult $Results 'audit.txt') -split "`n" | Where-Object { $_ -match '^\s*FAIL' } | ForEach-Object { Write-Warning $_ }
-        return
-    }
-    $expected = $summary['SUBSPACE_LOCKDOWN_ID']
-    $status = Read-Vm @('sudo', '-n', 'subspace-setup', 'lockdown', 'status')
+function Confirm-Lockdown([string]$Expected) {
+    if ($Expected -ceq 'off') { return }
+    if ($Expected -cnotmatch '\A[0-9a-f]{16}\z') { Die 'Invalid lockdown confirmation receipt from the VM.' }
+    $status = Read-Vm @('sudo', '-n', 'subspace-setup', 'lockdown', 'status') -Fresh
+    if ($status.Code -ne 0) { Die 'Could not read lockdown status over fresh SSH.' }
     if ($status.Text -match 'PENDING') {
         # Every ssh.exe run is a new connection (no connection sharing), which proves new logins still work.
         Say 'Confirming the lockdown over a new SSH connection.'
-        $confirmArgs = @('sudo', '-n', 'subspace-setup', 'lockdown', 'confirm')
-        if ($expected) { $confirmArgs += $expected }
-        if ((Invoke-Vm $confirmArgs) -ne 0) {
+        $confirmation = Read-Vm @('sudo', '-n', 'subspace-setup', 'lockdown', 'confirm', $Expected) -Fresh
+        if ($confirmation.Code -ne 0) {
             Note 'A new SSH connection failed, so the lockdown rolls back automatically within 3 minutes.'
             Note "Check the VM's firewall and SSH settings (INSTALL.md, 'If you get locked out'), then rerun."
             Die 'The lockdown could not be confirmed.'
         }
-        $status = Read-Vm @('sudo', '-n', 'subspace-setup', 'lockdown', 'status')
+        $status = Read-Vm @('sudo', '-n', 'subspace-setup', 'lockdown', 'status') -Fresh
     }
     $lockedDown = $status.Code -eq 0 -and $status.Text -notmatch 'PENDING' -and $status.Text -match 'firewall: loaded' -and
         $status.Text -match 'boot: confirmed'
@@ -633,8 +653,17 @@ function Confirm-Lockdown([string]$Results) {
         $status.Text -split "`n" | ForEach-Object { Note $_ }
         Die 'The lockdown is not in place on the VM. Read its status above, then run the installer again.'
     }
-    if ($expected -and -not $status.Text.Contains("(ID $expected)")) {
-        Die "The lockdown change $expected rolled back before it was confirmed. Run the installer again."
+    if (-not $status.Text.Contains("boot: confirmed rules load at boot (ID $Expected)")) {
+        Die "The confirmed lockdown does not match change $Expected. Run the installer again."
+    }
+}
+
+function Require-Private([string]$Results) {
+    $summary = Read-Env (Join-Path $Results 'summary.env')
+    if ($summary['SUBSPACE_LOCKDOWN'] -eq '0') {
+        Write-Warning 'Setup ran with --no-lockdown, so this VM has no lockdown firewall or SSH hardening.'
+        (Read-SetupResult $Results 'audit.txt') -split "`n" | Where-Object { $_ -match '^\s*FAIL' } | ForEach-Object { Write-Warning $_ }
+        return
     }
     if ((Read-SetupResult $Results 'audit.exit').Trim() -ne '0') {
         (Read-SetupResult $Results 'audit.txt') -split "`n" | Where-Object { $_ -match '^\s*FAIL' } | ForEach-Object { Write-Warning $_ }
@@ -885,26 +914,35 @@ function Invoke-Install {
     } elseif ($ApiEnrolmentTokenFile) { Die '--api-enrolment-token-file goes with --api-url.' }
     if ($DatabaseUrlFile -and $ApiTarget) { Die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out." }
     $ircState = if ($IrcTarget) { Join-Path (Join-Path $SubspaceHome 'targets') $IrcTarget } else { '' }
+    $route = [pscustomobject]@{ Api = $ApiTarget; Retry = $false }
+    do {
+        $route.Retry = $false
+        Invoke-Locked -Names @($Target, $IrcTarget, $route.Api) -Body {
+            if (-not $ApiTarget -and -not $hosted) {
+                # Discover only the route under the primary lock. If it changed, reacquire the full set in order.
+                $apiFile = Join-Path $State 'api-target'
+                $saved = if (Test-Path -LiteralPath $apiFile) { (Get-Content -LiteralPath $apiFile -Raw).Trim() } else { '' }
+                if ($route.Api -cne $saved) { $route.Api = $saved; $route.Retry = $true; return }
+                $script:ApiTarget = $saved
+            }
+            Install-Locked -Hosted $hosted -DryRun $dryRun -IrcState $ircState
+        }
+    } while ($route.Retry)
+}
+
+function Install-Locked([bool]$Hosted, [bool]$DryRun, [string]$IrcState) {
     if ($IrcTarget -and -not (Read-Env (Join-Path $ircState 'summary.env')).SUBSPACE_IRC_HOST) {
         Die "No shared IRC server '$IrcTarget'. Run .\install.ps1 irc-server first."
     }
-    Invoke-Locked { Install-Locked }
-}
-
-function Install-Locked {
-    # Invoke-Install, under the target's lock, with its settings ($hosted, $dryRun, $ircState).
     # A further fleet shares the first fleet's Subspace API instead of running its own. A Subspace API on another
     # host replaces another fleet's API, so a saved --api-target from an earlier run is set aside, and forgotten once
     # a real run succeeds.
     $apiFile = Join-Path $State 'api-target'
-    if (-not $ApiTarget -and (Test-Path $apiFile)) {
-        if ($hosted) { Write-Host "    Leaving out the saved --api-target $((Get-Content $apiFile -Raw).Trim()): --api-url names this fleet's API now." }
-        else {
-            $script:ApiTarget = (Get-Content $apiFile -Raw).Trim()
-            if ($DatabaseUrlFile) { Die "--database-url-file runs this VM's own Subspace API, which the saved --api-target leaves out." }
-        }
+    if ($Hosted -and (Test-Path $apiFile)) {
+        Write-Host "    Leaving out the saved --api-target $((Get-Content $apiFile -Raw).Trim()): --api-url names this fleet's API now."
     }
     if ($ApiTarget) {
+        if ($DatabaseUrlFile) { Die "--database-url-file runs this VM's own Subspace API, which the saved --api-target leaves out." }
         if ($ApiTarget -ceq $Target) { Die '--api-target must name another fleet, the one whose Subspace API this fleet shares.' }
         $api = Read-Env (Join-Path (Join-Path (Join-Path $SubspaceHome 'targets') $ApiTarget) 'summary.env')
         if ($api['SUBSPACE_API'] -ne '1') { Die "No fleet '$ApiTarget' with a Subspace API. Install that fleet first, without --no-api." }
@@ -968,19 +1006,18 @@ function Install-Locked {
         }
         if ($ApiEnrolmentTokenFile) { Send-UploadInput $Upload 'api-enrolment-token-file' $ApiEnrolmentTokenFile }
 
-        $setupArgs = @('setup')
-        if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
-        $setupArgs += $Passthrough
-        if ($dryRun) { Say "Running subspace-setup --dry-run on the VM from $Upload, which is removed afterwards." }
-        else { Say 'Running subspace-setup on the VM. This takes a while the first time.' }
-        $setupArgs
     }
-    if ($dryRun) {
-        Invoke-SetupRun $prepare $null
+    $setupArgs = @('setup')
+    if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
+    if ($DryRun) {
+        Say 'Running subspace-setup --dry-run on the VM from a private upload, which is removed afterwards.'
+        Invoke-SetupRun $prepare $setupArgs $null "The dry run failed; read subspace-setup's output above."
         Say 'Dry run complete. Run the same command without --dry-run to install.'
         return
     }
-    Invoke-SetupRun $prepare { param($Results) Complete-Install -Results $Results -Hosted $hosted -IrcName $IrcTarget -ApiName $ApiTarget }
+    Say 'Running subspace-setup on the VM. This takes a while the first time.'
+    $finish = { param($Results) Complete-Install -Results $Results -Hosted $Hosted -IrcName $IrcTarget -ApiName $ApiTarget }
+    Invoke-SetupRun $prepare $setupArgs $finish 'subspace-setup failed on the VM; read its output above.'
 }
 
 function Complete-Install {
@@ -1038,15 +1075,15 @@ function Complete-Install {
 }
 
 function Invoke-IrcServer {
-    Invoke-Locked {
+    Invoke-Locked -Names @($Target) -Body {
         Connect-Target
         $setupArgs = @('irc-server', 'setup')
         if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
-        $setupArgs += $Passthrough
-        Invoke-SetupRun { param($Upload) $setupArgs } {
+        $finish = {
             param($Results)
-            [IO.File]::WriteAllText((Join-Path $State 'ca.pem'), (Read-SetupResult $Results 'ca.pem'))
+            Write-PrivateAtomically (Join-Path $State 'ca.pem') (Read-SetupResult $Results 'ca.pem')
         }
+        Invoke-SetupRun {} $setupArgs $finish 'subspace-setup irc-server failed on the VM; read its output above.'
     }
     Say "Shared IRC server '$Target' is ready. Add fleets with: .\install.ps1 --irc-server $Target ..."
 }
@@ -1280,6 +1317,17 @@ function Invoke-Providers {
     exit (Invoke-Vm @('sudo', 'subspace-setup', 'providers', 'login', $provider) -Tty -Forward $port)
 }
 
+function Invoke-ReadOnlyTarget([string]$Verb) {
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-ssh-$([Guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    try {
+        Protect-File $scratch
+        $config = Join-Path $scratch 'ssh_config'
+        Update-SshConfig $config
+        return Invoke-Vm @('sudo', '-n', 'subspace-setup', $Verb) -Config $config
+    } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 switch ($Command) {
     'install' { Invoke-Install }
     'providers' { Invoke-Providers }
@@ -1319,8 +1367,8 @@ switch ($Command) {
         & ssh.exe -F (Join-Path $State 'ssh_config') @options subspace-target @command
         exit $LASTEXITCODE
     }
-    'audit' { Get-TargetEnv | Out-Null; Update-SshConfig; exit (Invoke-Vm @('sudo', '-n', 'subspace-setup', 'audit')) }
-    'status' { Get-Content (Join-Path $State 'target.env'); Update-SshConfig; Invoke-Vm @('sudo', '-n', 'subspace-setup', 'status') | Out-Null }
+    'audit' { exit (Invoke-ReadOnlyTarget 'audit') }
+    'status' { Get-Content (Join-Path $State 'target.env'); Invoke-ReadOnlyTarget 'status' | Out-Null }
     { $_ -in @('stop', 'start') } {
         $t = Get-TargetEnv
         if ($t.KIND -ne 'multipass') { Die 'Only local VMs can be stopped or started here.' }

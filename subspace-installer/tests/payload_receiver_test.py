@@ -14,7 +14,7 @@ import tarfile
 import time
 import unittest
 
-from payload_test import (LAUNCHER, LISTS, PATHS, RECEIVER, REPO, PayloadFixture, contract_paths, listed_paths,
+from payload_fixtures import (LAUNCHER, LISTS, PATHS, RECEIVER, REPO, PayloadFixture, contract_paths, listed_paths,
                           parse_manifest, patched, payload_text, receiver_tools)
 from payload import payload_entries
 

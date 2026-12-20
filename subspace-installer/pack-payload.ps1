@@ -45,8 +45,10 @@ function New-ReleasePayload([string]$Root, [string]$Scratch) {
     # Windows release tar does not preserve execute bits. Add these entries again with their mtree modes: what the VM
     # runs by path, the receiver's own list, and the other executables.
     $manifest = Join-Path $Scratch 'executables.mtree'
-    $executables = @(Read-PayloadList $Root 'run-by-path') + @(Read-PayloadList $Root 'executables') | Select-Object -Unique
+    $executables = @(Read-PayloadList $Root 'run-by-path') + @(Read-PayloadList $Root 'executables')
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $lines = @('#mtree') + @($executables | ForEach-Object {
+        if (-not $seen.Add($_)) { throw "Duplicate executable payload path: $_" }
         if ($_ -cnotmatch '\A[A-Za-z0-9._/-]+\z') { throw "Invalid executable payload path: $_" }
         if ((Get-PlainPayloadPath $Root $_) -isnot [IO.FileInfo]) { throw "Installer payload executable is not a regular file: $_" }
         "$_ type=file mode=0755 uid=0 gid=0 contents=$_"

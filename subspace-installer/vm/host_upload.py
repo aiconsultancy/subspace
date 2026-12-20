@@ -3,7 +3,9 @@ for guided setup the files it gives setup's options and where the saved answers 
 
 import io
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tarfile
@@ -18,6 +20,7 @@ HOST_INPUTS = "host-inputs"
 ARTIFACT_ERRORS = "artifact-errors.txt"
 # The options a host may give a file from its upload (HostUpload.import_): None for a run-only input, which setup
 # reads on this run and never saves; otherwise the saved answer, as a path of keys, that names the persistent copy.
+# irc_ca and database_ca_file are public CA certificates, not credentials.
 UPLOAD_OPTIONS = {
     "irc_operator_password_file": None,
     "irc_operator_account_password_file": None,
@@ -74,6 +77,13 @@ class HostResults:
     def __init__(self, upload, owner):
         self.upload, self.owner = upload, owner
         self.results, self.errors = {}, []
+        if upload is not None:
+            self.check()
+
+    @classmethod
+    def from_environment(cls, owner, *args):
+        upload = os.environ.pop("SUBSPACE_SETUP_UPLOAD", None)
+        return cls(Path(upload) if upload is not None else None, owner, *args)
 
     def check(self):
         """Use the upload only once the launcher and setup lock have admitted this run, and only root's own private
@@ -90,6 +100,14 @@ class HostResults:
     def add(self, name, text):
         """A result file for the host."""
         self.results[name] = text
+
+    def confirmation(self, lockdown_id):
+        """Publish the applied ID before any result work can fail, or explicitly record that lockdown was off."""
+        if self.upload is None:
+            return
+        self.check()
+        require(lockdown_id is None or re.fullmatch(r"[0-9a-f]{16}", lockdown_id), "Invalid applied lockdown ID.")
+        write_private(self.upload / "lockdown-confirmation", ((lockdown_id or "off") + "\n").encode("ascii"))
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
