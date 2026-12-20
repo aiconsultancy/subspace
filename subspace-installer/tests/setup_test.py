@@ -65,10 +65,7 @@ def setUpModule():
     # retires the account its receipt records, never the host's; remove() runs systemctl and unlinks the proxy's
     # files itself, so it is a stub here, and nothing may reach the private network module's own command runner.
     setup_stubs.install(fleet_setup, *setup_stubs.STUBS)
-    installed = tempfile.TemporaryDirectory()
-    unittest.addModuleCleanup(installed.cleanup)
     for target, attribute, value in (
-            (fleet_setup, "FLEET_ETC", {"new": Path(installed.name)}),
             (runtime, "require_decision_dm_source", {"side_effect": fixture_decision_dm_source}),
             (fleet_setup.private_network, "ACCOUNT_RECEIPT", {"new": Path("/nonexistent/receipt")}),
             (fleet_setup.private_network, "remove", {}),
@@ -771,8 +768,6 @@ class StargateRepositoryTests(unittest.TestCase):
         self.enterContext(patch.object(fleet_setup.pwd, "getpwnam"))
         self.enterContext(patch.object(fleet_setup, "say"))
         self.latest = self.enterContext(patch.object(fleet_setup, "latest_stargate", return_value=("v0.60.0", "b" * 40)))
-        stargate_files.cache_clear()
-        self.addCleanup(stargate_files.cache_clear)
         self.argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--inputs",
                      str(self.inputs), "--rear-admiral", "Atlas", "--captains", "Ouzel", *CREW, "--no-api", "--dry-run"]
 
@@ -788,16 +783,20 @@ class StargateRepositoryTests(unittest.TestCase):
         for fail in (True, False):
             with self.subTest(fail=fail):
                 def git(*args, **_):
-                    subcommand = next((arg for arg in args if arg in {"init", "fetch", "ls-tree"}), None)
-                    if subcommand == "init":
-                        return ""
+                    subcommand = args[1]
                     if subcommand == "fetch":
                         self.assertEqual(args[-2:], (PRIVATE_STARGATE, ref))
                         if fail:
-                            raise fleet_setup.SetupError("fixture fetch refused")
+                            raise subprocess.CalledProcessError(1, args)
                         return ""
-                    self.assertEqual(args[-4:], ("ls-tree", "-r", "--name-only", "FETCH_HEAD"))
-                    return "src/api/v1/server.ts\n"
+                    if subcommand == "rev-parse":
+                        return ref
+                    if subcommand == "ls-tree":
+                        self.assertEqual(args[-4:], ("ls-tree", "-r", "--name-only", ref))
+                        return "src/api/v1/server.ts\n"
+                    if subcommand == "init":
+                        (args[0] / ".git").mkdir()
+                    return ""
 
                 planned = []
 
@@ -805,7 +804,7 @@ class StargateRepositoryTests(unittest.TestCase):
                     planned.append(json.loads(path.read_text())["stargate"])
 
                 with patch.object(fleet_setup, "stargate_files", stargate_files), \
-                        patch.object(fleet_setup, "run", side_effect=git) as commands, \
+                        patch.object(runtime, "stargate_git", side_effect=git) as commands, \
                         patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                         patch.object(fleet_setup, "local_irc_tls"), \
                         patch.object(fleet_setup, "installer", side_effect=installer):
@@ -916,7 +915,7 @@ class StargateRepositoryTests(unittest.TestCase):
     def test_custom_public_pin_is_checked_even_with_the_fleet_api_off(self):
         args = fleet_setup.parse_args([*self.argv, "--stargate-api", "off", "--stargate-ref", "a" * 40])
         with patch.object(fleet_setup, "stargate_files", stargate_files), \
-                patch.object(fleet_setup, "run", side_effect=["", fleet_setup.SetupError("fixture fetch refused")]) as git, \
+                patch.object(runtime, "stargate_git", side_effect=["", subprocess.CalledProcessError(1, "git")]) as git, \
                 self.assertRaisesRegex(fleet_setup.SetupError, r"Could not fetch Stargate .* Open outbound HTTPS"):
             fleet_setup.setup(args)
         self.assertIn("fetch", git.call_args.args)
@@ -5146,9 +5145,6 @@ class HostedApiSetupTests(unittest.TestCase):
         pinned = StargateSource(repo, api)
         supported = public_stargate("0" * 40, "v0.40.0")
         unsupported = public_stargate("0" * 40, "v0.39.2")
-        # The real lookup, its cache emptied before and after so no other test sees its results.
-        stargate_files.cache_clear()
-        self.addCleanup(stargate_files.cache_clear)
         with patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "stargate_files", stargate_files):
             self.assertFalse(fleet_setup.stargate_agents(StargateSource(repo, before)))
@@ -5168,16 +5164,17 @@ class HostedApiSetupTests(unittest.TestCase):
                     fleet_setup.fleet_api_choice("on", stargate)
             with self.assertRaisesRegex(fleet_setup.SetupError, "Could not fetch Stargate"):
                 fleet_setup.stargate_agents(StargateSource(repo, "0" * 40))
-        # An installed checkout of the pinned commit answers without a fetch.
-        stargate_files.cache_clear()
+        # A cached checkout only proves the pair whose source was verified.
         app = self.root / "app"
-        subprocess.run(["git", "clone", "--quiet", str(source), str(app / "src" / f"stargate-{api}")], check=True)
+        cached = app / "src" / f"stargate-{api}"
+        subprocess.run(["git", "clone", "--quiet", str(source), str(cached)], check=True)
+        (cached / runtime.STARGATE_SOURCE_RECEIPT).write_text(f"{repo}\n{api}\n")
         missing_repo = "file:///nonexistent/stargate"
         with patch.object(runtime, "APP", app), patch.object(fleet_setup, "stargate_files", stargate_files):
-            self.assertIn("src/observability/dashboard/api/v1/server.ts", fleet_setup.stargate_files(missing_repo, api))
-            # A commit it has not got is still fetched (and here cannot be).
-            with self.assertRaisesRegex(fleet_setup.SetupError, "Could not fetch Stargate"):
-                fleet_setup.stargate_files(missing_repo, before)
+            self.assertIn("src/observability/dashboard/api/v1/server.ts", fleet_setup.stargate_files(repo, api))
+            for ref in (api, before):
+                with self.assertRaisesRegex(fleet_setup.SetupError, "Could not fetch Stargate"):
+                    fleet_setup.stargate_files(missing_repo, ref)
 
     def test_the_fleet_installer_gets_an_enrolment_api_and_no_administrator_token(self):
         answers, _ = self.answers("--api-url", "https://subspace.example.com", "--irc", "remote",

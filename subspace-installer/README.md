@@ -3904,6 +3904,10 @@ for the installer on the VM; do not put credentials in the URL. To refresh
 the public pin, pass `--stargate-ref latest`. This works only with the public
 repository: setup does not guess which release a fork should run, or fall
 back to the public repository when a private fetch fails.
+For an existing repository-only fork configuration, add `stargate.ref` with
+the full commit SHA before running `install.sh`, or rerun guided setup with
+`--stargate-ref <full commit SHA>` to pin the existing repository. The
+installer verifies a changed repository even when the commit is already cached.
 
 The installer pins Stargate by commit: `STARGATE_REF` in
 [lib/runtime.py](lib/runtime.py), with the release whose tag names that

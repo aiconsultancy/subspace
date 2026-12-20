@@ -326,8 +326,12 @@ def stargate_repo(repo, label):
 
 
 def stargate_source(value, default_ref, label):
-    return {"repo": stargate_repo(value.get("repo", STARGATE_REPO), label),
-            "ref": pattern(value.get("ref", default_ref), r"[0-9a-f]{40}", "Stargate source full commit SHA")}
+    repo = stargate_repo(value.get("repo", STARGATE_REPO), label)
+    ref = value.get("ref")
+    if ref is None:
+        require(is_public_stargate(repo), f"Stargate repository {repo} requires --stargate-ref <full SHA>.")
+        ref = default_ref
+    return {"repo": repo, "ref": pattern(ref, r"[0-9a-f]{40}", "Stargate source full commit SHA") if ref is not None else None}
 
 
 def stargate_fetch_hint(repo):
@@ -1407,7 +1411,7 @@ def require_usage_guard_source(cfg, installed_only=False):
                f"--stargate-ref {update} or --no-usage-guard. For a hand-written fleet.json, update "
                "stargate.ref or turn off usageGuard.")
 
-    if not installed_only and ref == STARGATE_REF:
+    if not installed_only and not STARGATE_PREFLIGHT and ref == STARGATE_REF:
         return  # The installer's published pin includes the guard. The checkout is repaired before rendering.
 
     check_stargate_source(source, repo, ref, USAGE_GUARD_SOURCE, message, installed_only)
@@ -1547,7 +1551,7 @@ def require_officer_tool_sources(cfg, installed_only=False):
                 if first == f"scripts/{mockups.SCRIPT}" else "")
         require(first is None, f"Stargate {ref[:12]} lacks {first}. Select a newer compatible --stargate-ref.{hint}")
 
-    if installed_only:
+    if installed_only or STARGATE_PREFLIGHT and STARGATE_PREFLIGHT[0] == ref:
         missing(present)
         contracts(raw)
         return
@@ -1590,9 +1594,44 @@ def require_decision_dm_source(repo, ref, installed_only=False):
     )
 
 
+STARGATE_PREFLIGHT = None
+STARGATE_SOURCE_RECEIPT = ".git/subspace-source"
+
+
 def stargate_checkout(ref):
     """Where the installer keeps Stargate's checkout of commit ref."""
+    if STARGATE_PREFLIGHT and STARGATE_PREFLIGHT[0] == ref:
+        return STARGATE_PREFLIGHT[1]
     return APP / "src" / f"stargate-{ref}"
+
+
+def stargate_git(directory, *args, timeout=30):
+    return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True).stdout.strip()
+
+
+def verified_stargate(directory, repo, ref):
+    try:
+        return ((directory / STARGATE_SOURCE_RECEIPT).read_text() == f"{repo}\n{ref}\n"
+                and stargate_git(directory, "rev-parse", "HEAD") == ref)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def stage_stargate(repo, ref, directory):
+    """Prove this repository serves this commit, keeping unverified downloads out of the installed cache."""
+    cached = APP / "src" / f"stargate-{ref}"
+    verified = verified_stargate(cached, repo, ref)
+    try:
+        directory.mkdir(mode=0o700)
+        stargate_git(directory, "init", "--quiet")
+        stargate_git(directory, "fetch", "--quiet", "--depth", "1", cached.as_uri() if verified else repo, ref, timeout=120)
+        require(stargate_git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref,
+                f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
+        stargate_git(directory, "checkout", "--quiet", "--detach", ref)
+        (directory / STARGATE_SOURCE_RECEIPT).write_text(f"{repo}\n{ref}\n")
+        return directory
+    except (OSError, subprocess.SubprocessError):
+        raise StargateSourceUnavailable(f"Could not fetch Stargate {ref[:12]} from {repo}. " + stargate_fetch_hint(repo)) from None
 
 
 def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=(),
@@ -1606,6 +1645,9 @@ def check_stargate_source(source, repo, ref, path, message, installed_only, mark
         file = source / path
         return file.is_file() and (not marker or marker in file.read_text())
 
+    if STARGATE_PREFLIGHT and STARGATE_PREFLIGHT[0] == ref:
+        require(matches_source(matches_file), message)
+        return
     if (installed_only or not pinned) and matches_source(matches_file):
         return
     require(not installed_only, message)
@@ -5666,6 +5708,7 @@ def compose(args):
 
 
 def main(args):
+    global STARGATE_PREFLIGHT
     verb, *tail = args
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
@@ -5682,6 +5725,19 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
+        if verb in {"prepare", "plan"} and (scratch := os.environ.get("SUBSPACE_STARGATE_SCRATCH")):
+            repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
+            if staged := os.environ.get("SUBSPACE_STARGATE_CHECKOUT"):
+                source = Path(staged)
+                require(verified_stargate(source, repo, ref), "The staged Stargate checkout does not match the selected source.")
+            else:
+                source = stage_stargate(repo, ref, Path(scratch) / "stargate")
+            STARGATE_PREFLIGHT = ref, source
+            check_crew_ids(cfg)
+            if enrolled(cfg):
+                require_subspace_agents(cfg)
+            if verb == "prepare":
+                (Path(tail[2]) / "stargate-checkout").write_text(str(source) + "\n")
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5749,6 +5805,7 @@ def main(args):
         require(not unserved, unserved_message(unserved, accounts))
         if verb == "prepare":
             stage = Path(tail[2])
+            config.setdefault("stargate", {}).update({key: cfg["stargate"][key] for key in ("repo", "ref")})
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))

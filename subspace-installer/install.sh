@@ -113,7 +113,8 @@ if "$dry_run"; then
         plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
-        python3 "$runtime" "${plan[@]}"
+        scratch=$(mktemp -d)
+        SUBSPACE_STARGATE_SCRATCH="$scratch" python3 "$runtime" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
             printf 'Would skip systemd and container startup.\n'
@@ -373,7 +374,7 @@ install_impeccable() {
 }
 
 checkout_source() {
-    local name=$1 repo=$2 revision=$3 destination=$app/src/$1-$3 staging=$app/src/.$1-$3
+    local name=$1 repo=$2 revision=$3 verified=${4:-} destination=$app/src/$1-$3 staging=$app/src/.$1-$3
     if [[ -d $destination ]]; then
         [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
         # Restore the immutable installer-owned source on upgrades from patched releases.
@@ -381,13 +382,20 @@ checkout_source() {
             (umask 022; git -C "$destination" restore --source=HEAD --staged --worktree -- .)
             touch "$state/pending"
         fi
+        if [[ -n $verified && $verified != "$destination" ]]; then
+            install_file "$verified/.git/subspace-source" "$destination/.git/subspace-source" 0644
+        fi
         return
     fi
     rm -rf -- "$staging"
-    git init -q "$staging"
-    git -C "$staging" -c advice.detachedHead=false fetch -q --depth=1 "$repo" "$revision" ||
-        die "Could not fetch $name $revision from $repo. Check Git access and that the commit is available there."
-    git -C "$staging" checkout -q --detach FETCH_HEAD
+    if [[ -n $verified ]]; then
+        cp -a -- "$verified" "$staging"
+    else
+        git init -q "$staging"
+        git -C "$staging" -c advice.detachedHead=false fetch -q --depth=1 "$repo" "$revision" ||
+            die "Could not fetch $name $revision from $repo. Check Git access and that the commit is available there."
+        git -C "$staging" checkout -q --detach FETCH_HEAD
+    fi
     [[ $(git -C "$staging" rev-parse HEAD) == "$revision" ]] || die "Unexpected $name revision."
     # Fetch the release tag that points at this commit, if any, so the checkout knows its
     # version (Stargate reports `git tag --points-at HEAD` through its Fleet API).
@@ -466,14 +474,15 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+SUBSPACE_STARGATE_SCRATCH="$scratch" python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+mapfile -t source < "$scratch/sources"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
+checkout_source stargate "${source[0]}" "${source[1]}" "$(<"$scratch/stargate-checkout")"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
 install_file "$scratch/fleet.json" "$etc/fleet.json" 0600
 install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
 install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
-mapfile -t source < "$scratch/sources"
 ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
 mapfile -t system_packages < "$scratch/system-packages"
@@ -525,7 +534,6 @@ if [[ -d $scratch/sites ]]; then
 fi
 install_releases
 install_impeccable
-checkout_source stargate "${source[0]}" "${source[1]}"
 stargate=$app/src/stargate-${source[1]}
 if [[ ! -f $stargate/.subspace-deps ]]; then
     install -d -m 0700 "$scratch/bun-cache"
