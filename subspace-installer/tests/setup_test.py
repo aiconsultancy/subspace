@@ -1640,7 +1640,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("engineer", config)
         config["engineer"] = {"enabled": True, "account": "example-engineer"}
         upgraded = self.rerun(answers, config)
-        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40, public_stargate())["engineer"],
+        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40, public_stargate().pin(), hook={})["engineer"],
                          config["engineer"])
 
     def test_captain_delegate_policy_grants_pull_requests_and_leaves_coding_to_crew(self):
@@ -2577,6 +2577,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 return {"token": "senr1." + "B" * 64}
             return api.call(method, path, body)
         with setup_stubs.effective_uid(fleet_setup, 0), \
+                patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()), \
                 patch.object(runtime.pwd, "getpwnam", users.__getitem__), patch.object(runtime, "STATE", state), \
                 patch.object(runtime, "run", side_effect=useradd), \
                 patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \
@@ -3387,7 +3388,8 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
             (registry / "ss-vireo").write_text("999\n")
             (registry / "ss-wren").write_text("904\n")
             users["ss-wren"].pw_dir = str(state / "other")
-            with patch.object(runtime, "STATE", state), patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__):
+            with (patch.object(runtime, "STATE", state), patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()),
+                  patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__)):
                 args = fleet_setup.isolation_args(answers, config["members"], access(answers), api_site=False)
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), "5432", str(fleet_setup.AGENT_API_PORT)])
@@ -4806,7 +4808,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(order, ["check", "install.sh prepare-engineer-sudo"])
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
         self.assertEqual(list(directory.iterdir()), [])
-        self.assertEqual(dry, ("planned", []))
+        self.assertEqual(dry, ("planned", ["check"]))
 
     def test_real_guided_setup_revokes_before_preflight_but_an_explicit_plan_does_not(self):
         self.hosted_rerun()
@@ -4876,8 +4878,10 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
 
         def installer(path, *, dry_run, secrets_dir=None, **_):
             self.assertTrue(dry_run)
+            stage = self.root / "stage"
+            stage.mkdir(mode=0o700)
             try:
-                runtime.main(["plan", "--stage", str(self.root / "stage"), str(path), str(path.with_suffix(".secrets.json")), "false"])
+                runtime.main(["plan", "--stage", str(stage), str(path), str(path.with_suffix(".secrets.json")), "false"])
             except runtime.Invalid as error:
                 raise fleet_setup.SetupError(str(error)) from None
 
@@ -5594,7 +5598,6 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         writes = list(api.writes)
 
         def installer(*_, **kwargs):
-            self.assertTrue(kwargs["dry_run"])
             runtime.engineer_install.check_identity(runtime.STATE)
 
         account = SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
@@ -5602,8 +5605,8 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
              patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
              patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
              patch.object(runtime.pwd, "getpwnam", return_value=account), \
-             patch.object(fleet_setup, "installer", side_effect=installer) as plan:
-            with self.assertRaisesRegex(runtime.Invalid, "outside this fleet"):
+             patch.object(fleet_setup, "installer_plan", side_effect=installer) as plan:
+            with self.assertRaisesRegex(fleet_setup.SetupError, "outside this fleet"):
                 fleet_setup.rename_officers([*self.rename, "--dry-run"])
             self.assertTrue(rule.exists())
             with self.assertRaisesRegex(fleet_setup.SetupError, "outside this fleet"):

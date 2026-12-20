@@ -306,6 +306,9 @@ caller=$(pwd -P)
 [[ -z $bootstrap_preview || ( $dry_run == true && $action != uninstall ) ]] ||
     die '--bootstrap-preview needs an install or upgrade dry run.'
 [[ $reapply == false || ( $action == upgrade && $dry_run == false ) ]] || die '--reapply needs a real upgrade.'
+if ! "$dry_run"; then
+    (( EUID == 0 )) || die 'Run the installer as root.'
+fi
 cd /
 
 # Plan, the systemd-mode check and prepare use the same candidate, even if the caller edits the input meanwhile:
@@ -319,10 +322,10 @@ snapshot_inputs() {
         if "$dry_run"; then
             python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
         elif ! staged_input_bytes=$(staged_input_limit); then
-            revoke_request_grant || die 'Could not guard local requests.'
+            if [[ $action != prepare-stargate ]]; then revoke_request_grant || die 'Could not guard local requests.'; fi
             die 'The installer payload is incomplete; reinstall it.'
         elif ! snapshot_config "$config" "$scratch/input-fleet.json"; then
-            revoke_request_grant || die 'Could not guard local requests.'
+            if [[ $action != prepare-stargate ]]; then revoke_request_grant || die 'Could not guard local requests.'; fi
             die 'Could not snapshot the fleet configuration.'
         fi
         config=$scratch/input-fleet.json
@@ -367,7 +370,10 @@ acquire_install_lock() {
         flock -n 9 || die 'Another process holds the fleet installer lock, not the setup run that passed it on.'
         return
     fi
-    exec 9>"$1"
+    # The Chief Engineer's reapply already holds this file description on descriptor 9.
+    if [[ ! /proc/self/fd/9 -ef $1 ]]; then
+        exec 9>"$1"
+    fi
     if "$wait_for_install_lock"; then
         flock 9
     elif flock -n -E 75 9; then
@@ -519,7 +525,8 @@ revoke_engineer_sudo() {
     fi
 }
 
-if [[ $action != uninstall && ( -e $engineer_rule || -L $engineer_rule ) ]]; then
+if ! "$dry_run" && [[ $action != uninstall && $action != prepare-stargate &&
+        ( -e $engineer_rule || -L $engineer_rule ) ]]; then
     if ! python3 "$here/lib/engineer_install.py" guard; then
         revoke_engineer_sudo
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'

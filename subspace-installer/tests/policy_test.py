@@ -4660,14 +4660,15 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
     def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        start = script.index("\nacquire_install_lock() {")
-        lock_and_load = script[start:script.index("\n# apt and dpkg", start)]
+        lock_and_load = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                                for name in ("acquire_install_lock", "request_files_present", "revoke_request_grant",
+                                             "prepare_request_grant"))
         program = ('here=$1 etc=$1 config=$1/source.json action=install dry_run=false wait_for_install_lock=false\n'
                    'export TMPDIR=$1\n'
                    'request_grant=$etc/engineer-requests.json\n'
                    'request_guard=$etc/engineer-requests.json.publishing\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
-                   + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
+                   + lock_and_load
                    + '\nacquire_install_lock "$1/install.lock"\nprepare_request_grant || exit\necho unexpected >&2; exit 9\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
             lib = Path(folder) / "lib"
