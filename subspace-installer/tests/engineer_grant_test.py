@@ -229,6 +229,15 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         admission.finish(self.path)
         self.assertFalse(guard.exists())
 
+    def test_a_failed_guard_restoration_removes_the_grant_before_unlocking(self):
+        self.path.write_text(GRANT_TEXT)
+        grant.guard_path(self.path).touch()
+        with (patch.object(admission.durable_file, "sync_directory", side_effect=[OSError("sync failed"), None]),
+              patch.object(admission, "raise_publication_guard", side_effect=OSError("guard failed")),
+              self.assertRaisesRegex(OSError, "sync failed")):
+            admission.finish(self.path)
+        self.assertFalse(self.path.exists())
+
     def test_the_drain_locks_the_protected_inode_without_the_group_database(self):
         lock = grant.lock_path(self.path)
         with patch.object(grant, "engineer_gid", side_effect=AssertionError("looked up the group")):

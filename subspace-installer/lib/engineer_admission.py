@@ -380,13 +380,17 @@ def finish(path):
     cannot be made durable; a guard over at most root needs neither the lock nor the Engineer's group."""
     if not grant.guarded(path):
         return
-    with exclusive_lock(path) if might_admit(path) else nullcontext():
+    locked = might_admit(path)
+    with exclusive_lock(path) if locked else nullcontext():
         guard = grant.guard_path(path)
         guard.unlink(missing_ok=True)
         try:
             durable_file.sync_directory(path.parent)
         except BaseException:
-            raise_publication_guard(path)
+            if locked:
+                close(path, held=True)  # Remove the grant if restoring the guard also fails.
+            else:
+                raise_publication_guard(path)
             raise
 
 
