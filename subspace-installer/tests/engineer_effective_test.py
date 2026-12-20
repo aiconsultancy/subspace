@@ -1,46 +1,61 @@
 """Offline effective-config snapshots."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
-from engineer_effective import effective_settings  # noqa: E402
+from engineer_effective import LEGACY_MONITORING, effective_report, redacted_report  # noqa: E402
 
 
 class EffectiveSettingsTests(unittest.TestCase):
     def test_strips_aliases_and_raw_database_urls(self):
-        fixtures = {"config": {}, "secrets": {"proxyKey": "fictional-key-value", "apiToken": "fixture.bearer.token"}}
-
-        def validate(config, secrets, *, check_files, checkout_rows):
-            self.assertFalse(check_files)
-            self.assertEqual(checkout_rows, [])
-            return {"alias": f"Bearer {secrets['apiToken']}", "credentials": {"unexpected": "fictional-derived"},
-                    "agentsview": {"readerUrl": "postgres://fixture:fictional-pass@example.test/fixture"},
-                    "passwords": {"fixture": secrets["proxyKey"]}, "normal": True}
-
-        runtime = SimpleNamespace(read_json=lambda path, private: fixtures[path], validate=validate)
-        result = json.loads(effective_settings(runtime, "config", "secrets"))
+        secrets = {"proxyKey": "fictional-key-value", "apiToken": "fixture.bearer.token"}
+        effective = {"alias": f"Bearer {secrets['apiToken']}", "credentials": {"unexpected": "fictional-derived"},
+                     "agentsview": {"readerUrl": "postgres://fixture:fictional-pass@example.test/fixture"},
+                     "passwords": {"fixture": secrets["proxyKey"]}, "normal": True}
+        result = json.loads(redacted_report(effective, secrets, {("agentsview", "readerUrl")}, LEGACY_MONITORING))
         self.assertEqual(result["settings"], {"alias": "[redacted]", "credentials": "[redacted]",
                                              "agentsview": {"readerUrl": "[redacted]"},
                                              "passwords": "[redacted]", "normal": True})
         self.assertEqual(result["secretLengths"], [{"path": [key], "length": len(value)}
-                                                   for key, value in sorted(fixtures["secrets"].items())])
+                                                   for key, value in sorted(secrets.items())])
 
-    def test_redacts_the_private_paths_the_runtime_declares(self):
-        def validate(config, secrets, *, check_files, checkout_rows):
-            return {"proxy": {"key": "fixture-derived-key", "port": 8300},
-                    "example": {"dsn": "fixture-derived-dsn"}}
-
-        runtime = SimpleNamespace(read_json=lambda path, private: {}, validate=validate,
-                                  EFFECTIVE_PRIVATE_PATHS=frozenset({("example", "dsn")}))
-        self.assertEqual(json.loads(effective_settings(runtime, "config", "secrets"))["settings"],
+    def test_redacts_exactly_the_private_paths_it_is_given(self):
+        effective = {"proxy": {"key": "fixture-derived-key", "port": 8300}, "example": {"dsn": "fixture-derived-dsn"}}
+        self.assertEqual(json.loads(redacted_report(effective, {}, {("example", "dsn")}, LEGACY_MONITORING))["settings"],
                          {"proxy": {"key": "fixture-derived-key", "port": 8300}, "example": {"dsn": "[redacted]"}})
+
+    def test_monitoring_values_are_exported_only_in_their_form(self):
+        watch = {"id": "web", "mode": "observe", "service": ["not", "a", "label"], "environment": "production",
+                 "pollIntervalSeconds": True, "source": {"type": "datadog", "site": "datadoghq.eu",
+                                                         "tokenEnv": "NOT_A_MONITOR_NAME", "failureThreshold": 10}}
+        unknown = {"id": "later", "source": {"type": "future-provider", "key": "fixture-unknown"}}
+        report = json.loads(redacted_report({"incidentMonitoring": [watch, unknown]}, {}, set(), LEGACY_MONITORING))
+        self.assertEqual(report["settings"]["incidentMonitoring"], [
+            {"id": "web", "mode": "observe", "environment": "production",
+             "source": {"type": "datadog", "site": "datadoghq.eu", "failureThreshold": 10}},
+            {"id": "later"}])
+
+    def test_report_reads_and_validates_only_the_given_files_quietly(self):
+        files = {"config": {"name": "example"}, "secrets": {"proxyKey": "fictional-key-value"}}
+
+        def validate(config, credentials, *, check_files, checkout_rows):
+            print("validator chatter that may quote an input")
+            self.assertEqual((check_files, checkout_rows), (False, []))
+            return {**config, "proxy": {"key": credentials["proxyKey"]}}
+
+        with redirect_stdout(StringIO()) as output:
+            report = effective_report(lambda path, private: files[path], validate, "config", "secrets",
+                                      {("proxy", "key")}, LEGACY_MONITORING)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(json.loads(report)["settings"], {"name": "example", "proxy": {"key": "[redacted]"}})
 
     def legacy(self, source):
         with tempfile.TemporaryDirectory() as directory:

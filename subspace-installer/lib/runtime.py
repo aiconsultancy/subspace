@@ -42,6 +42,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_credentials
+import engineer_effective
 import engineer_git
 import engineer_install
 import engineer_model
@@ -753,6 +754,25 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
+# Stargate's incident monitoring watch format: each field with the form of its value. validate() accepts these keys and
+# no others; effective-config exports only these, and each value only in its form. A source type's "env" field names
+# its credential in incidentMonitoringEnv. Add a field here when Stargate's guide adds one.
+MONITORING_WATCH_FIELDS = {"id": "label", "mode": "label", "service": "label", "environment": "label",
+                           "source": "source", "pollIntervalSeconds": "count", "subspace": "destination"}
+MONITORING_DESTINATION_FIELDS = {"projectId": "uuid", "tracker": "label"}
+MONITORING_SOURCES = {
+    "sentry": {"organization": "label", "project": "label", "region": "label", "tokenEnv": "env"},
+    "application-insights": {"workspaceId": "uuid", "applicationResourceId": "resource", "tenantId": "uuid",
+                             "clientId": "uuid", "clientSecretEnv": "env", "failureThreshold": "count"},
+    "supabase": {"projectRef": "label", "tokenEnv": "env", "failureThreshold": "count"},
+    "datadog": {"site": "label", "tokenEnv": "env", "index": "label", "statusAttribute": "label",
+                "failureThreshold": "count"},
+    "module": {"path": "path"},
+}
+EFFECTIVE_MONITORING = engineer_effective.MonitoringFields(MONITORING_WATCH_FIELDS, MONITORING_DESTINATION_FIELDS,
+                                                           MONITORING_SOURCES)
+
+
 def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
     require(not value or rear_harness == "opencode",
@@ -760,7 +780,7 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     watches = []
     ids = set()
     for watch in value:
-        watch = fields(watch, "incident monitoring watch", "id mode service environment source pollIntervalSeconds subspace",
+        watch = fields(watch, "incident monitoring watch", " ".join(MONITORING_WATCH_FIELDS),
                        ["id", "service", "environment", "source"])
         watch_id = pattern(watch["id"], r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "incident monitoring watch ID")
         require(watch_id not in ids, "Incident monitoring watch IDs must be unique.")
@@ -768,14 +788,14 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
         mode = watch.get("mode", "file-only")
         require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
         require(isinstance(watch["source"], dict)
-                and watch["source"].get("type") in ("sentry", "application-insights", "supabase", "datadog", "module"),
+                and watch["source"].get("type") in MONITORING_SOURCES,
                 "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
         if mode == "observe":
             require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
         else:
             require(api and api.get("enrolment"), "Filing incidents requires signed officer access (api.enrolment).")
             destination = fields(watch.get("subspace"), "incident monitoring destination",
-                                 "projectId tracker", ["projectId", "tracker"])
+                                 " ".join(MONITORING_DESTINATION_FIELDS), ["projectId", "tracker"])
             project_id = pattern(destination["projectId"], UUID, "monitoring project UUID").lower()
             pattern(destination["tracker"], r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "monitoring tracker reference")
             watch = {**watch, "subspace": {**destination, "projectId": project_id}}
@@ -794,9 +814,9 @@ def incident_monitoring_environment(watches, values):
                 "Each monitoring credential must hold one nonempty line.")
     for watch in watches:
         source = watch["source"]
-        if source["type"] == "module":
-            continue
-        field = "clientSecretEnv" if source["type"] == "application-insights" else "tokenEnv"
+        field = next((key for key, form in MONITORING_SOURCES[source["type"]].items() if form == "env"), None)
+        if field is None:
+            continue  # A trusted module reads its own environment.
         name = source.get(field)
         require(isinstance(name, str) and name in values,
                 "A provider credential reference is missing from incidentMonitoringEnv.")
@@ -6940,10 +6960,9 @@ def render_install(options):
 
 def print_effective_config(options):
     # This inspection is offline and does not render or apply any configuration.
-    from engineer_effective import effective_settings
-
     try:
-        result = effective_settings(sys.modules[__name__], options.config, options.secrets)
+        result = engineer_effective.effective_report(read_json, validate, options.config, options.secrets,
+                                                     EFFECTIVE_PRIVATE_PATHS, EFFECTIVE_MONITORING)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.
         raise Invalid("Could not validate effective configuration.") from None

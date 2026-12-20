@@ -110,10 +110,9 @@ def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=
 
 
 class EffectiveConfigTests(unittest.TestCase):
-    def test_effective_config_verb_never_prints_secret_values(self):
-        config, private = example_config(), officer_secrets()
-        config["name"] = f"Fixture with duplicated {private['proxyKey']}"
-        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SAMPLE_TOKEN": "fixture-monitor-value"}
+    @staticmethod
+    def effective_config(config, private):
+        """The effective-config verb's output for config and private, run as the installer runs it."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             for name, value in (("fleet.json", config), ("secrets.json", private)):
@@ -122,7 +121,13 @@ class EffectiveConfigTests(unittest.TestCase):
                 target.chmod(0o600)
             argv = [sys.executable, "-B", runtime.__file__, "effective-config", "--config", str(path / "fleet.json"),
                     "--secrets", str(path / "secrets.json")]
-            completed = subprocess.run(argv, capture_output=True, text=True, check=True)
+            return subprocess.run(argv, capture_output=True, text=True, check=True)
+
+    def test_effective_config_verb_never_prints_secret_values(self):
+        config, private = example_config(), officer_secrets()
+        config["name"] = f"Fixture with duplicated {private['proxyKey']}"
+        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SAMPLE_TOKEN": "fixture-monitor-value"}
+        completed = self.effective_config(config, private)
 
         self.assertEqual(completed.stderr, "")
         for secret in (private["proxyKey"], *private["ircPasswords"].values(), *private["incidentMonitoringEnv"].values()):
@@ -133,34 +138,29 @@ class EffectiveConfigTests(unittest.TestCase):
         self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
 
     def test_effective_config_exports_only_classified_monitoring_fields(self):
-        # Credentials written into fleet.json itself, which the secrets file cannot name as values to redact.
+        # Credentials written into fleet.json itself, which the secrets file cannot name as values to redact: under
+        # unclassified keys, and under classified keys whose values validate() does not check.
         module_secret = "Server=db.example.com;Password=fixture-fleet-json-only"
         sentry_secret = "https://fixture-key@sentry.example.com/1"
+        nested_secret = "postgres://app:fixture-nested-password@db.example.com/app"
         config, private = example_config(), officer_secrets()
         config["incidentMonitoring"] = [
-            {"id": "custom", "mode": "observe", "service": "web", "environment": "production",
+            {"id": "custom", "mode": "observe", "service": "web", "environment": {"DATABASE_URL": nested_secret},
              "source": {"type": "module", "path": "/opt/example/monitor.ts",
                         "options": {"connectionString": module_secret}}},
             {"id": "errors", "mode": "observe", "service": "web", "environment": "production",
-             "source": {"type": "sentry", "organization": "example-org", "project": "example-web",
+             "source": {"type": "sentry", "organization": nested_secret, "project": "example-web",
                         "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN", "dsn": sentry_secret}}]
         private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SENTRY_TOKEN": "fixture-sentry-token"}
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)
-            for name, value in (("fleet.json", config), ("secrets.json", private)):
-                target = path / name
-                target.write_text(json.dumps(value))
-                target.chmod(0o600)
-            argv = [sys.executable, "-B", runtime.__file__, "effective-config", "--config", str(path / "fleet.json"),
-                    "--secrets", str(path / "secrets.json")]
-            completed = subprocess.run(argv, capture_output=True, text=True, check=True)
+        completed = self.effective_config(config, private)
 
-        for secret in (module_secret, sentry_secret, "fixture-sentry-token"):
+        for secret in (module_secret, sentry_secret, "fixture-sentry-token", "fixture-nested-password"):
             self.assertNotIn(secret, completed.stdout)
-        self.assertEqual([watch["source"] for watch in json.loads(completed.stdout)["settings"]["incidentMonitoring"]],
-                         [{"type": "module", "path": "/opt/example/monitor.ts"},
-                          {"type": "sentry", "organization": "example-org", "project": "example-web",
-                           "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN"}])
+        self.assertEqual(json.loads(completed.stdout)["settings"]["incidentMonitoring"], [
+            {"id": "custom", "mode": "observe", "service": "web",
+             "source": {"type": "module", "path": "/opt/example/monitor.ts"}},
+            {"id": "errors", "mode": "observe", "service": "web", "environment": "production",
+             "source": {"type": "sentry", "project": "example-web", "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN"}}])
 
 
 class CrewMappingPolicyTests(unittest.TestCase):
