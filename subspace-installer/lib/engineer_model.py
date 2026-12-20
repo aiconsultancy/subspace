@@ -274,11 +274,10 @@ class ScanResult:
         remaining = {unit: fault for unit, fault in failures.items() if self.terminal_reason(unit) is None}
         return replace(self, stability_failures=remaining)
 
-    def stability_candidates(self, units, baseline):
-        """Previously active daemons and timers need both samples; a timer's job only needs a healthy definition."""
+    def stability_candidates(self, units):
+        """Compare all non-terminal daemons and timers; a timer's job only needs a healthy definition."""
         present = {unit for unit in units if self.terminal_reason(unit) is None}
-        active = sorted(unit for unit in present - self.jobs if baseline.get(unit, {}).get("ActiveState") == "active")
-        return active, {unit for unit in present & self.jobs if self.health(unit) is True}
+        return sorted(present - self.jobs), {unit for unit in present & self.jobs if self.health(unit) is True}
 
     def after_repair(self, units, verified, failures):
         """Record evidence for this repair's participants. None means it did not run, so no stability was tested."""
@@ -287,7 +286,9 @@ class ScanResult:
             if self.terminal_reason(unit) is not None or unit in failures:
                 continue
             if unit in self.starting:
-                pending[unit] = "still starting" if verified is None else "still starting after the repair"
+                state = self.properties.get(unit, {}).get("ActiveState")
+                transition = "still stopping" if state == "deactivating" else "still starting"
+                pending[unit] = transition if verified is None else f"{transition} after the repair"
             elif self.fault_of(unit, include_unread=False) is None:
                 if verified is None:
                     pending[unit] = "stability not checked; repair did not run"

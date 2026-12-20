@@ -89,6 +89,9 @@ def classify(name, props, now, job) -> UnitAssessment:
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
+    transitioning = state in {"activating", "reloading", "deactivating"}
+    if loaded and state == "deactivating":
+        return STARTING  # A stop in progress is neither a failure nor an intentional terminal stop yet.
     if loaded and job:
         # A timer's job is not a daemon: loaded and valid, its definition is healthy whether it waits for its timer,
         # runs or has finished. Its failed runs are their own target (runs()), watched and never repaired, as a
@@ -102,7 +105,6 @@ def classify(name, props, now, job) -> UnitAssessment:
         return SKIP
     changed = number(props.get("StateChangeTimestampMonotonic"))
     timeout = start_timeout(props.get("TimeoutStartUSec"))
-    transitioning = state in {"activating", "reloading"}
     stuck = transitioning and not oneshot and changed and timeout and now - changed / 1e6 >= timeout
     looping = props.get("SubState") == "auto-restart" and (number(props.get("NRestarts")) or 0) >= 2
     if loaded and transitioning and not (stuck or looping):

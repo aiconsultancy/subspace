@@ -147,7 +147,7 @@ class FleetVM:
                     return engineer.CommandResult(engineer.COMMAND_TIMEOUT, "")
                 blocks = [f"Id={name}\n{part.stdout.strip(chr(10))}" for name, part in zip(names, shown)
                           if name not in self.show_omits]
-                rc = max([part.returncode for part in shown] + [1 if self.show_omits else 0])
+                rc = max([part.returncode for part in shown] + [1 if self.show_omits.intersection(names) else 0])
                 return engineer.CommandResult(rc, "\n\n".join(blocks) + "\n")
             if args[1] == "show":
                 if args[-1].startswith(engineer_model.REAPPLY):
@@ -409,7 +409,6 @@ class FakeFleet:
         self.leased = not (self.busy or self.lease_refused or self.lease_unavailable)
         lease = SimpleNamespace(lock=engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN
                                 if self.lease_unavailable else engineer.LockState.HELD, released=False,
-                                holding=lambda: self.leased,
                                 why=f"{reapplier.LEASE_UNAVAILABLE}: fixture" if self.lease_unavailable else None)
         try:
             yield lease

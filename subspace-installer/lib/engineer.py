@@ -24,7 +24,7 @@ from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFI
                             STOPPED_ON_PURPOSE, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, CommandResult, Fault,
                             LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
 from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job,
-                             number, officer_applies, stopped_on_purpose, targets, timer_jobs)
+                             number, officer_applies, start_timeout, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line, restored_count
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
@@ -47,6 +47,8 @@ SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored, and how
 # long it may take to open its sockets first.
 SETTLE_SECONDS, STARTUP_GRACE = 10, 2
+VERIFICATION_LIMIT = 5 * 60  # A still-starting participant cannot hold its repair indefinitely.
+STARTUP_OVERDUE = "still starting past the verification deadline"
 # A refused report is retried, at most hourly, until this long after its first refusal, then held as rejected.
 REFUSAL_WINDOW = 24 * 3600
 # After this long held, by another installer or the Engineer's own reapply, a pass reports it once; and the
@@ -71,10 +73,6 @@ def command(*args, timeout=8, capture=False, input=None, text=True):
         return CommandResult(COMMAND_TIMEOUT, output)
     except OSError:
         return CommandResult(COMMAND_TIMEOUT, "" if text else b"", started=False)
-
-
-def flags(output):
-    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
 @dataclass(frozen=True)
@@ -105,8 +103,8 @@ class Fleet:
 
     def show(self, name, properties):
         """(systemctl show's {property: value} for unit name, whether it answered)."""
-        result = self.run(SYSTEMCTL, "show", "--property=" + properties, "--", name, capture=True)
-        return flags(result.stdout), result.returncode == 0
+        shown, code = self._show([name], properties)
+        return shown.get(name, {}), code == 0
 
     def list_units(self, pattern):
         """The names of the units systemd has loaded that match pattern."""
@@ -121,13 +119,14 @@ class Fleet:
     def show_all(self, names, properties):
         """{unit: systemctl show's properties} for each of names it answered for, from one batched systemctl show
         within one timeout. Match the canonical Id or an explicit alias, never the order of the blocks."""
-        if not names:
-            return {}
+        return self._show(names, properties)[0] if names else {}
+
+    def _show(self, names, properties):
         result = self.run(SYSTEMCTL, "show", "--property=Id,Names," + properties, "--", *names, capture=True)
         blocks = show_blocks(result.stdout or "", partial=result.returncode == COMMAND_TIMEOUT)
         aliases = {name: props for props in blocks.values() for name in props.get("Names", "").split()}
         by_name = {**aliases, **blocks}
-        return {name: by_name[name] for name in names if name in by_name}
+        return {name: by_name[name] for name in names if name in by_name}, result.returncode
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -161,7 +160,7 @@ class Fleet:
             if assessment.unread:
                 unread.add(unit)
             fault = assessment.fault
-            if unit in unit_probes:
+            if unit in unit_probes and props.get("ActiveState") != "deactivating":
                 probe = unit_probes[unit]()
                 record(probe)
                 if probe.fault is not None:
@@ -224,12 +223,10 @@ class Fleet:
             return self.scan().after_repair(units, None, {})
         self.sleep(STARTUP_GRACE)
         baseline = self.show_all(units, PROPERTIES)
-        jobs = timer_jobs(units)
-        if any(not stopped_on_purpose(props := baseline.get(unit, {}), is_timer_job(props, unit in jobs))
-               for unit in units):
+        if units:
             self.sleep(SETTLE_SECONDS)
         scan = self.scan()
-        candidates, definitions = scan.stability_candidates(units, baseline)
+        candidates, definitions = scan.stability_candidates(units)
         verified, failures = sample_stability(baseline, scan.properties, candidates)
         return scan.after_repair(units, verified | definitions, failures)
 
@@ -243,12 +240,19 @@ def uncounted(lock):
     return lock if lock is LockState.FREE else LockState.UNKNOWN
 
 
-def escalation(unit, scan):
-    """The escalation of unit, which a reapply did not restore, as scan saw it."""
+def failure_reason(unit, scan):
+    """The failed observation, or the check which could not be made."""
     found = scan.fault_of(unit, include_unread=True)
+    if found:
+        return found.observed
     failing = [f"{check} {'failing' if scan.endpoints.get(check) is False else 'not checked'}"
                for check in scan.failing_dependents(unit)]
-    observed = found.observed if found else ", ".join(failing) or "not checked"
+    return ", ".join(failing) or "not checked"
+
+
+def escalation(unit, scan, reason=None):
+    """The escalation of unit, which a reapply did not restore."""
+    observed = reason or failure_reason(unit, scan)
     return Fault(unit, observed, not_restored(Action.REAPPLY), Action.ESCALATE)
 
 
@@ -293,15 +297,18 @@ def recheck_rows(run, resolved, outcome, rows):
             and row.run == run.id and row.outcome is Outcome.PENDING]
 
 
-def aggregate(results, pending, fleet_wide):
+def aggregate(results, pending, fleet_wide, *, deferred=False, observed=False):
     """(outcome, after) of a run's participants: results ({unit: Outcome}), the ones still pending ({unit: why}), for
-    a fleet-wide run or not. REMOVED once every one is, else UNRESOLVED if any confirmed failure, PENDING while any
-    awaits verification, else RESTORED. after counts a fleet-wide run's restored units (restored_count) and those
-    awaiting verification; for any other run it is None, as its own target's observation describes it. The one model
-    of a run's participants, for its settlement (Engineer.verdict) and every later recheck (Engineer.recheck)."""
+    a fleet-wide run or not. DEFERRED for an installer lock, REMOVED once every participant is, OBSERVED for
+    observations, UNRESOLVED if any failed, PENDING while any awaits verification, else RESTORED. after counts
+    restored units and those awaiting verification for a fleet-wide run; otherwise its own target describes it.
+    The same rule is used for settlement (Engineer.verdict) and every later recheck (Engineer.recheck)."""
     present = [result for result in results.values() if result is not Outcome.REMOVED]
-    outcome = (Outcome.REMOVED if results and not present else Outcome.UNRESOLVED if Outcome.UNRESOLVED in present
-               else Outcome.PENDING if pending else Outcome.RESTORED)
+    outcome = (Outcome.DEFERRED if deferred or Outcome.DEFERRED in present else
+               Outcome.REMOVED if results and not present else
+               Outcome.OBSERVED if observed or Outcome.OBSERVED in present else
+               Outcome.UNRESOLVED if Outcome.UNRESOLVED in present else
+               Outcome.PENDING if Outcome.PENDING in present else Outcome.RESTORED)
     after = None
     if fleet_wide:
         after = f"{restored_count(results)} restored" + (f"; {len(pending)} awaiting verification" if pending else "")
@@ -319,28 +326,23 @@ def sample_stability(baseline, final, units):
         first, last = (number(props.get(restarts)) for props in (old, fresh))
         before_state, final_state = old.get("ActiveState"), fresh.get("ActiveState")
         counted = first is not None and last is not None
-        if before_state == "active" and final_state in {"failed", "inactive", "deactivating"}:
+        if before_state == "active" and final_state in {"failed", "inactive"}:
             failures[unit] = final_state
-        elif service and counted and first != last:
+        elif service and before_state and final_state and counted and first != last:
             failures[unit] = "restarted again"
         elif before_state == final_state == "active" and then and then == now and (not service or counted):
             stable.add(unit)
     return stable, failures
 
 
-def seen_after(run, scan, outcome, counted, pending):
-    """What a settled run's verification says was seen after it: removed, the fleet-wide count (aggregate), the
-    target's pending reason, its fault as scan saw it, or whether scan saw it respond."""
+def seen_after(run, outcome, counted, pending, reasons):
+    """The run summary from its recorded participant results and reasons, not a later observation."""
     if outcome is Outcome.REMOVED:
-        return (STOPPED_ON_PURPOSE if all(scan.terminal_reason(unit) == STOPPED_ON_PURPOSE for unit in run.units)
+        return (STOPPED_ON_PURPOSE if all(reasons.get(unit) == STOPPED_ON_PURPOSE for unit in run.units)
                 else "removed")
     if run.fleet_wide:
         return counted
-    if run.fault.key in pending:
-        return pending[run.fault.key]
-    if found := scan.fault_of(run.fault.key, include_unread=True):
-        return found.observed
-    return "responding" if scan.covers(run.fault.key) else "not checked"
+    return pending.get(run.fault.key) or reasons.get(run.fault.key, "not checked")
 
 
 def participant(scan, unit, *, deferred=False):
@@ -351,6 +353,24 @@ def participant(scan, unit, *, deferred=False):
     if unit in scan.verification_pending:
         return Outcome.PENDING
     return Outcome.RESTORED if scan.restored(unit) else Outcome.UNRESOLVED
+
+
+def participant_reason(scan, unit, result):
+    if result is Outcome.REMOVED:
+        return scan.terminal_reason(unit)
+    if result is Outcome.DEFERRED:
+        return "repair not run"
+    if result is Outcome.UNRESOLVED:
+        return failure_reason(unit, scan)
+    return "responding"
+
+
+def startup_overdue(run, scan, unit, now):
+    """Only observed startup can miss a startup deadline; a missing sample or an in-progress stop cannot."""
+    props = scan.properties.get(unit, {})
+    timeout = start_timeout(props.get("TimeoutStartUSec"))
+    return (unit in scan.starting and props.get("ActiveState") != "deactivating"
+            and now - run.started > min(VERIFICATION_LIMIT, timeout or VERIFICATION_LIMIT))
 
 
 class Engineer:
@@ -370,16 +390,15 @@ class Engineer:
         deferred = repair is not None and repair.status is RepairStatus.BUSY
         results = {unit: participant(scan, unit, deferred=deferred) for unit in run.units}
         pending = {unit: scan.verification_pending[unit] for unit, result in results.items() if result is Outcome.PENDING}
-        outcome, counted = aggregate(results, pending, run.fleet_wide)
-        if deferred:
-            outcome = Outcome.DEFERRED
-        elif run.fault.action in OBSERVED and outcome is not Outcome.REMOVED:
-            outcome = Outcome.OBSERVED
+        outcome, counted = aggregate(results, pending, run.fleet_wide, deferred=deferred,
+                                     observed=run.fault.action in OBSERVED)
+        reasons = {unit: participant_reason(scan, unit, result) for unit, result in results.items()
+                   if result is not Outcome.PENDING}
         not_run = deferred or (repair is not None and not repair.needs_stability_check)
-        after = "repair not run" if not_run else seen_after(run, scan, outcome, counted, pending)
+        after = "repair not run" if not_run else seen_after(run, outcome, counted, pending, reasons)
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied,
-                        "units": {unit: result.value for unit, result in results.items()}}
+                        "units": {unit: result.value for unit, result in results.items()}, "unitReasons": reasons}
         if pending:
             verification["verificationPending"] = pending
         if repair and repair.reason:
@@ -388,7 +407,7 @@ class Engineer:
 
     def report(self, run, outcome, after, scan, error, results):
         """The report line of run, settled or rechecked, with error, its repair's, if any."""
-        unverified = [check for key in run.units if scan.terminal_reason(key) is None for check in scan.failing_dependents(key)
+        unverified = [check for key in run.units if results.get(key) is not Outcome.REMOVED for check in scan.failing_dependents(key)
                       if check not in scan.endpoints]
         channel, next_step = self.config.irc.channel, REPORT_NEXT_STEP[outcome]
         if run.fleet_wide:
@@ -421,15 +440,15 @@ class Engineer:
         """Write the verdict and any unresolved reapply escalations in the caller's transaction."""
         settlement = self.settlement(run, scan, repair, recovered)
         self.journal.write_settlement(run.id, settlement, status)
-        return settlement.outcome, self.escalate(run, settlement.results, scan)
+        return settlement.outcome, self.escalate(run, settlement.results, scan, settlement.verification["unitReasons"])
 
-    def escalate(self, run, results, scan):
+    def escalate(self, run, results, scan, reasons):
         """Record each unresolved reapply participant once, in the caller's transaction."""
         escalations = []
         if run.fault.action is Action.REAPPLY:
             for unit, result in results.items():
                 if result is Outcome.UNRESOLVED and not self.recorded(unit, Action.ESCALATE):
-                    fault = escalation(unit, scan)
+                    fault = escalation(unit, scan, reasons[unit])
                     self.write_observed(fault, scan)
                     escalations.append(fault)
         return escalations
@@ -437,6 +456,7 @@ class Engineer:
     def accept_settlement(self, run, verified, scan, repair=None, status=None):
         """Accept scan, the pass's, and settle run from its own verification, in one transaction."""
         with self.accepting(scan) as novel:
+            novel.extend(self.write_rechecks(verified))
             outcome, escalations = self.write_result(run, verified, repair, status=status)
             novel.extend(escalations)
         return outcome
@@ -479,34 +499,63 @@ class Engineer:
         with self.accepting(scan) as novel:
             for run in started:
                 novel.extend(self.write_result(run, verified, recovered=True)[1])
-            for run, verification in awaiting:
-                if (recheck := self.recheck(run, verification, verified)) is None:
-                    continue
+            novel.extend(self.write_rechecks(verified, {run.id for run, _ in awaiting}))
+            pending = {unit for _, evidence in self.journal.awaiting() for unit in evidence["verificationPending"]}
+        return replace(scan, verification_pending={unit: why for unit, why in scan.verification_pending.items()
+                                                   if unit in pending})
+
+    def write_rechecks(self, scan, sampled=()):
+        """Resolve sampled runs fully; an incidental scan can only settle fresh terminal evidence for a reapply."""
+        novel = []
+        for run, verification in self.journal.awaiting():
+            terminal_only = run.id not in sampled
+            if terminal_only and run.fault.action is not Action.REAPPLY:
+                continue
+            if recheck := self.recheck(run, verification, scan, terminal_only=terminal_only):
                 settlement, resolved = recheck
                 self.journal.write_update(run.id, settlement)
-                novel.extend(self.escalate(run, resolved, verified))
-        return scan
+                novel.extend(self.escalate(run, resolved, scan, settlement.verification["unitReasons"]))
+        return novel
 
-    def recheck(self, run, verification, scan):
+    def pending_reapply_units(self):
+        """Journal-owned participants that must settle before the planner can give them another action."""
+        return {unit for run, evidence in self.journal.awaiting() if run.fault.action is Action.REAPPLY
+                for unit in evidence["verificationPending"]}
+
+    def recheck(self, run, verification, scan, *, terminal_only=False):
         """(the Settlement that updates run, {unit: Outcome} resolved now) once scan resolves any participant its
         verification still awaits, else None. The outcome and what was seen after come from every participant's
         result again (aggregate); the verification keeps its first checks and records the evidence that resolved each
         participant; a still-queued report is replaced. Only pending ladder rows still owned by this run take the
         new outcome."""
         pending = dict(verification["verificationPending"])
-        resolved = {unit: result for unit in pending if (result := participant(scan, unit)) is not Outcome.PENDING}
+        now = self.journal.now()
+        resolved, reasons = {}, dict(verification.get("unitReasons", {}))
+        for unit in pending:
+            if scan.terminal_reason(unit) is not None:
+                result = Outcome.REMOVED
+            elif scan.fault_of(unit, include_unread=False) is not None:
+                result = Outcome.UNRESOLVED
+            elif not terminal_only and scan.restored(unit):
+                result = Outcome.RESTORED
+            elif not terminal_only and startup_overdue(run, scan, unit, now):
+                resolved[unit], reasons[unit] = Outcome.UNRESOLVED, STARTUP_OVERDUE
+                continue
+            else:
+                continue
+            resolved[unit], reasons[unit] = result, participant_reason(scan, unit, result)
         if not resolved:
             return None
         for unit in resolved:
             del pending[unit]
         results = {unit: Outcome(value) for unit, value in verification["units"].items()} | resolved
         outcome, counted = aggregate(results, pending, run.fleet_wide)
-        after = seen_after(run, scan, outcome, counted, pending)
-        now, action, checks = self.journal.now(), run.fault.action, scan.checks()
+        after = seen_after(run, outcome, counted, pending, reasons)
+        action, checks = run.fault.action, scan.checks()
         evidence = {unit: {"outcome": result.value, "at": now, "check": checks.get(unit)}
                     for unit, result in resolved.items()}
         updated = {key: value for key, value in verification.items() if key != "verificationPending"}
-        updated.update(after=after, units={unit: result.value for unit, result in results.items()},
+        updated.update(after=after, units={unit: result.value for unit, result in results.items()}, unitReasons=reasons,
                        resolved={**verification.get("resolved", {}), **evidence})
         if pending:
             updated["verificationPending"] = pending
@@ -547,9 +596,8 @@ class Engineer:
         """Commit a scan's removals, settlements and timer episodes together."""
         novel = []
         with self.journal.transaction():
-            if scan.listed is not None or scan.stopped:
-                self.journal.write_drop([(target, action) for target, action, _ in self.journal.retry_rows()
-                                         if action is not Action.WATCH and scan.terminal_reason(target) is not None])
+            self.journal.write_drop([(target, action) for target, action, _ in self.journal.retry_rows()
+                                     if action is not Action.WATCH and scan.terminal_reason(target) is not None])
             yield novel
             novel[:0] = self.observe_timers(scan)
         for fault in novel:
@@ -748,9 +796,11 @@ class Engineer:
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit
         # already at that action on its ladder. Re-scan after each action so one repair cannot cause redundant
         # restarts of other affected units, and attempt each later fault as the latest scan sees it.
+        gated = self.pending_reapply_units()
         for action in FLEET_WIDE:
+            waiting = gated | scan.verification_pending.keys()
             planned = [self.next_fault(fault) for fault in scan.faults.values()
-                       if fault.action is not Action.WATCH and fault.key not in scan.verification_pending]
+                       if fault.action is not Action.WATCH and fault.key not in waiting]
             group = [fault for fault in planned if fault.action is action]
             if (not group or all(self.journal.blocked(item.key) for item in group)
                     or self.journal.blocked(FLEET, action.value)):
@@ -763,18 +813,20 @@ class Engineer:
             scan, deferred = self.carry_out(fault, units, scan)
             if deferred:
                 return PassResult(checked, LockState.HELD, scan, freed=freed)
+            gated = self.pending_reapply_units()
         # A currently healthy unit can develop a fresh fault after another repair. Consider each target in this
         # scan's cohort once, when a current diagnosis exists, rather than freezing just the initial faults.
         remaining = set(scan.units) | scan.faults.keys()
         while current := next((fault for key, fault in scan.faults.items()
                               if key in remaining and fault.action is not Action.WATCH), None):
             remaining.remove(current.key)
-            if current.key in scan.verification_pending:
+            if current.key in gated or current.key in scan.verification_pending:
                 continue
             if (fault := self.next_fault(current)).action not in FLEET_WIDE:
                 scan, deferred = self.attempt(fault, scan)
                 if deferred:
                     return PassResult(checked, LockState.HELD, scan, freed=freed)
+                gated = self.pending_reapply_units()
         self.expire(scan)
         return PassResult(checked, lock, scan, freed=freed)
 
