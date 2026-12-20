@@ -191,13 +191,23 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                 ("classic", container, {direct(stale): classic}, revision),
                 ("explicit image manifest", {**container, "Image": image}, {direct(image): selected}, revision),
                 ("containerd", containerd, {platform_call: selected}, revision),
-                ("descriptor digest", containerd, {platform_call: {**selected, "Id": other}}, revision),
+                ("descriptor without Id", containerd, {platform_call: {key: value for key, value in selected.items()
+                                                                       if key != "Id"}}, revision),
+                ("Id conflicts with descriptor", containerd, {platform_call: {**selected, "Id": other}}, None),
+                ("descriptor conflicts with Id", containerd, {platform_call: {**selected,
+                    "Descriptor": {**manifest, "digest": other}, "Config": wrong}}, None),
+                ("untyped response with matching Id", containerd, {platform_call: {**selected,
+                    "Descriptor": {"digest": image}}}, None),
+                ("no response descriptor with matching Id", containerd, {platform_call: {
+                    key: value for key, value in selected.items() if key != "Descriptor"}}, None),
                 ("moved", containerd, {platform_call: {**selected, "Id": other,
                                                        "Descriptor": {**manifest, "digest": other}, "Config": wrong}}, None),
                 ("index without descriptor", {**container, "Image": index}, {direct(index): tagged}, None),
                 ("both descriptors absent", {**container, "Image": index}, {direct(index): unproved_index}, None),
                 ("old snapshotter response", {**container, "Image": index}, {direct(index): {
                     **unproved_index, "GraphDriver": {"Name": "overlayfs", "Data": None}}}, None),
+                ("untyped container manifest", {**containerd, "ImageManifestDescriptor": {"digest": image,
+                                                                                         "platform": platform}}, {}, None),
                 ("invalid reference", {**containerd, "Config": {"Image": tag + "\0"}}, {}, None),
                 ("missing platform", {**containerd, "ImageManifestDescriptor": {**manifest, "platform": None}}, {}, None),
                 ("unsupported platform inspect", containerd, {platform_call: unsupported}, None)):
@@ -219,7 +229,8 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                                 else git_reader.Result(0, json.dumps(value)))
 
                 report = inventory(config, Inspects(), fetch_upstream=False)["components"]["irc"]
-                self.assertEqual(report["runningRevision"]["commit"], expected)
+                running_revision = report["runningRevision"]
+                self.assertEqual(running_revision["commit"] if running_revision else None, expected)
                 self.assertEqual(report["status"], "match" if expected else "unknown")
                 self.assertEqual(calls, list(answers))
                 if case == "containerd":

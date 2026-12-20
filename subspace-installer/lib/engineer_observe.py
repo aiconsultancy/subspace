@@ -288,7 +288,7 @@ class Docker:
         reference = platform = None
         # A containerd container can retain a stale .Image after the platform manifest was selected.
         if manifest is not None:
-            if not isinstance(manifest, dict):
+            if not isinstance(manifest, dict) or manifest.get("mediaType") not in IMAGE_MANIFEST_TYPES:
                 return None
             image, platform = manifest.get("digest"), self.platform_name(manifest)
             config = found.get("Config")
@@ -320,9 +320,10 @@ class Docker:
             driver = found.get("GraphDriver")
             layers = driver.get("Data") if isinstance(driver, dict) else None
             single = media in IMAGE_MANIFEST_TYPES or (isinstance(layers, dict) and bool(layers))
+            # A manifest list without its index descriptor still does not identify a running platform.
             if not single or found.get("Manifests") or found.get("Id") != image:
                 return None
-        elif found.get("Id") != image and descriptor.get("digest") != image:
+        elif media not in IMAGE_MANIFEST_TYPES or descriptor.get("digest") != image or found.get("Id", image) != image:
             return None
         config = found.get("Config")
         labels = config.get("Labels") if isinstance(config, dict) else None
