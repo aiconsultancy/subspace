@@ -97,15 +97,16 @@ def inventory_component(name, spec):
 
 
 def inventory_components(components):
-    """Decode each entry, then enforce unique ownership across the entries that supplied valid observations."""
+    """Decode each entry, then refuse every valid entry that claims a container another valid entry claims too,
+    without using any of its settings; the entries no collision touches are kept."""
     entries = {name: inventory_component(name, spec) for name, spec in components.items()}
-    seen = set()
+    claimants = {}
     for name, entry in entries.items():
-        containers = entry.spec.get("containers") or ()
-        require(seen.isdisjoint(containers),
-                f"components.{name}.containers names a container assigned to another component")
-        seen.update(containers)
-    return entries
+        for container in entry.spec.get("containers") or ():
+            claimants.setdefault(container, []).append(name)
+    disputed = {name for names in claimants.values() if len(names) > 1 for name in names}
+    return {name: InventoryEntry({}, f"components.{name}.containers names a container assigned to another component")
+            if name in disputed else entry for name, entry in entries.items()}
 
 
 def check_shape(config):

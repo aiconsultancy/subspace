@@ -72,6 +72,20 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
         self.assertIn("subspace", report)
 
 
+    def test_a_disputed_container_is_never_inspected_and_other_components_are_reported(self):
+        fx = self.fx
+        runner = Runner(self.fx.started({GATEWAY: self.launcher(fx.st2)}),
+                        containers={"shared": f"running|sha256:def|{fx.u1}"})
+        config = fx.config({"subspace": {"containers": ["shared"]}, "irc": {"containers": ["shared"]}},
+                           units=list(runner.units), fleet=fx.fleet({"stargate": {"ref": fx.st2}}))
+        report = inventory(config, runner, fetch_upstream=False)["components"]
+        self.assertEqual(report["stargate"]["status"], "match")
+        for name in ("subspace", "irc"):
+            self.assertIn(f"components.{name}.containers names a container assigned to another component",
+                          "\n".join(report[name]["evidence"]))
+            self.assertEqual(report[name]["observations"], [])
+        self.assertNotIn("shared", [arg for call in runner.calls if "inspect" in call for arg in call])
+
     def test_the_installed_payload_record_is_deployed_evidence(self):
         fx = self.fx
         clean = {"repo": url(fx.subspace_oss), "commit": fx.u2, "localChanges": False}

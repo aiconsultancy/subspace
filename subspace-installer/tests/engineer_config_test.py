@@ -143,8 +143,12 @@ class EngineerConfigTests(unittest.TestCase):
     def test_a_container_named_twice_is_refused(self):
         entry = inventory_component("irc", {"containers": ["irc-a", "irc-b", "irc-a"]})
         self.assertEqual(entry.why, "components.irc.containers names a container twice, which would count as two observations")
-        with self.assertRaisesRegex(Invalid, r"^components\.irc\.containers names a container assigned to another component$"):
-            inventory_components({"subspace": {"containers": ["shared"]}, "irc": {"containers": ["shared"]}})
+        entries = inventory_components({"subspace": {"containers": ["shared", "api"]}, "irc": {"containers": ["shared"]},
+                                        "stargate": {"containers": ["gate"]}})
+        for name in ("subspace", "irc"):
+            self.assertEqual(entries[name], (
+                {}, f"components.{name}.containers names a container assigned to another component"))
+        self.assertEqual(entries["stargate"].spec, {"containers": ["gate"]}, "a collision refuses only its claimants")
         entries = inventory_components({"subspace": {"ref": "wrong", "containers": ["shared"]},
                                         "irc": {"containers": ["shared"]}})
         self.assertEqual(entries["subspace"].spec, {})
