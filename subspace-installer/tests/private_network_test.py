@@ -1186,7 +1186,7 @@ engineer.main(sys.argv[1:], state=state)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         retire = "".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", script, re.M | re.S).group(0) + "\n"
                          for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "validate_unit_names",
-                                      "load_engineer_units", "reload_pending_units", "retire_unit_files"))
+                                      "load_engineer_units", "reload_pending_units", "retire_unit_files", "contains"))
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         for no_systemd in ("false", "true"):
             with self.subTest(no_systemd=no_systemd), tempfile.TemporaryDirectory() as folder:
@@ -1205,7 +1205,8 @@ engineer.main(sys.argv[1:], state=state)
                                       f"no_systemd={no_systemd}", "systemctl() { return 1; }",
                                       f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke,
                                       retire.replace("/etc/systemd/system", str(root / "systemd")),
-                                      function.replace("/usr/local/bin", str(root / "bin")),
+                                      function.replace("/usr/local/bin", str(root / "bin"))
+                                      .replace("/etc/systemd/system", str(root / "systemd")),
                                       "uninstall"])
                 result = subprocess.run(["bash", "-euc", program], capture_output=True,
                                         env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
@@ -1253,7 +1254,7 @@ engineer.main(sys.argv[1:], state=state)
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        prepare = script.index('python3 "$runtime" prepare ')
+        prepare = script.index('python3 "$staged/lib/runtime.py" prepare ')
         later = script.index('install -d -m 0755 "$app"', prepare)
         fragment = script[prepare:script.index("\n", later)]
         with tempfile.TemporaryDirectory() as folder:
@@ -1264,7 +1265,7 @@ engineer.main(sys.argv[1:], state=state)
                                  'python3() { [[ $2 == prepare ]]; }',
                                  'load_engineer_units() { [[ ! -e $engineer_rule ]]; engineer_unit_names=(subspace-fleet-engineer.service); }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
-                                 'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
+                                 'staged=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))
             result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
             self.assertEqual(result.returncode, 71, result.stderr)

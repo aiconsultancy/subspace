@@ -50,7 +50,7 @@ class SourceTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.tree = copy_payload(self.root / "bootstrap")
         self.manifest = self.root / "installer-payload.sha256"
-        self.manifest.write_text(snapshot()[1])
+        self.manifest.write_text(snapshot(tree=self.root / "staged/subspace-installer")[1])
         self.run = as_root(self.root)
 
     def problem(self, detail=True):
@@ -64,10 +64,12 @@ class SourceTests(unittest.TestCase):
         extra = self.tree / optional
         extra.parent.mkdir(parents=True, exist_ok=True)
         extra.unlink(missing_ok=True)
-        self.manifest.write_text(snapshot(self.tree / "subspace-installer")[1])
+        restaged = self.root / "restaged/subspace-installer"
+        self.manifest.write_text(snapshot(self.tree / "subspace-installer", tree=restaged)[1])
         self.assertIsNone(self.problem())
         extra.write_text("Fixture skill\n")
         self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: unexpected ../{optional}")
+        self.assertEqual(self.problem().source, f"../{optional}", "callers act on the source, not the words")
         self.assertEqual(self.problem(detail=False), engineer_source.mismatch())
 
     def test_a_mismatch_names_the_first_differing_file_only_for_the_installer(self):

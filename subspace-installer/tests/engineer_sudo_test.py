@@ -244,7 +244,7 @@ class SudoTests(unittest.TestCase):
         bootstrap = copy_payload(self.root / "bootstrap")
         app = self.root / "app"
         (app / "lib").mkdir(parents=True)
-        (app / "lib/installer-payload.sha256").write_text(snapshot()[1])
+        (app / "lib/installer-payload.sha256").write_text(snapshot(tree=self.root / "staged/subspace-installer")[1])
         with patch.object(runtime, "APP", app), patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", bootstrap), \
              patch.object(runtime.installer_io, "run", as_root(self.root)), \
              patch.object(runtime.engineer_install, "check_identity", return_value=True), \

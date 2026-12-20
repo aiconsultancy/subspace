@@ -77,7 +77,7 @@ class PrepareTests(unittest.TestCase):
             (work / "secrets/fleet-engineer/irc-password").chmod(0o600)
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
             manifest = work / "stage/installer-payload.sha256"
-            manifest.write_text(snapshot()[1])
+            manifest.write_text(snapshot(tree=work / "snapshot/subspace-installer")[1])
             prepare = ["prepare", "--payload-manifest", str(manifest), *inputs, str(work / "stage"), str(work / "secrets"), "false"]
             plan = ["plan", "--payload-manifest", str(manifest), *inputs, str(work / "secrets"), "false", "no-systemd"]
             preview_tree = copy_payload(work / "root/subspace-setup-dry-run/bootstrap")

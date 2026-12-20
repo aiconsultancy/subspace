@@ -4508,7 +4508,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
                                          "reload_pending_units", "activate_units", "validate_unit_names",
-                                         "retire_unit_files", "is_engineer_unit", "start_services"))
+                                         "retire_unit_files", "contains", "start_services"))
         program = r"""
 etc=$1 state=$1 app=$1 no_systemd=false
 engineer_unit_names=()
@@ -4692,6 +4692,106 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
             self.assertEqual((app / "lib/web.py").read_bytes(), checked_web, "only the checked bytes went live")
             self.assertIn(f"{hashlib.sha256(checked_web).hexdigest()}  lib/web.py", manifest.read_text())
 
+    def test_plan_and_prepare_validate_the_staged_tree_so_a_raced_skill_is_refused_before_any_change(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
+                            for name in ("payload_snapshot", "replace_file", "file_metadata", "install_file"))
+        start = script.index("\n# Refuse an incomplete payload before prepare or any fleet write.\n")
+        stop = script.index('install_file "$scratch/fleet.json" "$etc/fleet.json" 0600\n', start)
+        fragment = script[start:script.index("\n", stop) + 1]
+        self.assertIn('python3 "$staged/lib/runtime.py" "${plan[@]}"', script, "the dry run's plan too")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            here, app, etc, state, scratch = (root / name for name in ("here", "app", "etc", "state", "scratch"))
+            for directory in (app / "lib/agent-skills/subspace-tracker", etc, state, scratch):
+                directory.mkdir(parents=True)
+            copy_installer_payload(here)
+            skill = root / "agent-skills/opencode/subspace-tracker/SKILL.md"
+            installed_skill = app / "lib/agent-skills/subspace-tracker/SKILL.md"
+            installed_skill.write_text("Installed API skill\n")
+            (etc / "fleet.json").write_text('{"installed": true}\n')
+            config, secrets = root / "fleet.json", root / "fleet.secrets.json"
+            fleet = {**example_config(), "api": {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}}
+            config.write_text(json.dumps(fleet))
+            secrets.write_text(json.dumps(api_secrets()))
+            # prepare is the staged runtime's validation of the candidate; the skill appears in the checkout after
+            # the snapshot, as a racing update would add it.
+            program = functions + r'''
+here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false
+die() { printf '%s\n' "$*" >&2; exit 1; }
+ensure_packages() { :; }
+prepare_engineer_sudo() { :; }
+revoke_engineer_sudo() { :; }
+load_engineer_units() { :; }
+validate_unit_names() { :; }
+python3() {
+    if [[ $1 == "$staged/lib/runtime.py" && $2 == prepare ]]; then
+        printf 'prepare from %s\n' "$1"
+        command python3 -B -c 'import json, sys
+sys.path.insert(0, sys.argv[1])
+import runtime
+try:
+    runtime.validate(json.load(open(sys.argv[2])), json.load(open(sys.argv[3])), check_files=False)
+except runtime.Invalid as error:
+    sys.exit(f"subspace-fleet: {error}")' "${1%/runtime.py}" "$5" "$6"
+    elif [[ $2 == --check-destination ]]; then
+        :
+    else
+        command python3 "$@"  # The snapshot, after which the checkout gains the skill.
+        mkdir -p -- "$(dirname -- "$skill")" && printf 'Raced API skill\n' > "$skill"
+    fi
+}
+''' + fragment
+            result = subprocess.run(["bash", "-euc", program, "staged-test", here, app, etc, state, scratch, config,
+                                     secrets, skill], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"prepare from {scratch}/payload/subspace-installer/lib/runtime.py", result.stdout)
+            self.assertIn(runtime.API_SKILL_MISSING, result.stderr, "the staged tree has no skill to validate")
+            self.assertTrue(skill.is_file(), "though the checkout gained one after the snapshot")
+            self.assertEqual((etc / "fleet.json").read_text(), '{"installed": true}\n', "the installed config stays")
+            self.assertEqual(installed_skill.read_text(), "Installed API skill\n", "and so does the installed skill")
+
+    def test_the_reload_obligation_is_written_before_enable_and_survives_an_interruption(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                            for name in ("unit_enablement_links", "reload_unit_files", "reload_pending_units",
+                                         "activate_units"))
+        program = r"""
+state=$1 systemd=$2 mode=$3 no_systemd=false unit_files_reloaded=false
+systemctl() {
+    printf '%s\n' "$*" >> "$state/calls"
+    if [[ $1 == enable ]]; then
+        [[ $mode == unchanged ]] || ln -sf "$systemd/subspace-fleet-example.service" "$systemd/multi-user.target.wants/"
+        # Killed once enable has changed the links, before anything after it runs.
+        [[ $mode != interrupted ]] || kill -KILL $$
+    fi
+}
+""" + functions + "activate_units true subspace-fleet-example.service\n"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            state, systemd = root / "state", root / "systemd"
+            runnable = program.replace("/etc/systemd/system", str(systemd))
+            for mode, existing, reloads, marker in (("interrupted", False, None, True), ("changed", False, True, False),
+                                                    ("unchanged", False, False, False),
+                                                    ("unchanged", True, True, False)):
+                with self.subTest(mode=mode, existing=existing):
+                    shutil.rmtree(root, ignore_errors=True)
+                    (systemd / "multi-user.target.wants").mkdir(parents=True)
+                    state.mkdir()
+                    (systemd / "subspace-fleet-example.service").write_text("[Install]\n")
+                    if existing:
+                        (state / "pending-unit-reload").touch()  # An earlier step's obligation: never dropped here.
+                    result = subprocess.run(["bash", "-euc", runnable, "activate-test", state, systemd, mode],
+                                            capture_output=True, text=True)
+                    calls = (state / "calls").read_text().splitlines()
+                    self.assertEqual((state / "pending-unit-reload").exists(), marker, result.stderr)
+                    if reloads is None:
+                        self.assertEqual(result.returncode, -9)
+                        self.assertEqual(calls, ["enable --no-reload -- subspace-fleet-example.service"])
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual("daemon-reload" in calls, reloads, calls)
+
     def test_manifest_verification_refuses_matching_bytes_with_the_wrong_owner(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -4808,14 +4908,14 @@ install_releases
         dry = script.index("\n        payload_snapshot\n")
         real = script.index("\npayload_snapshot\n")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
-        self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
+        self.assertLess(dry, script.index('python3 "$staged/lib/runtime.py" "${plan[@]}"'))
         # Both runs check the destination in one place, right after the snapshot.
         check = 'python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
         self.assertEqual(script.count(check), 2)
         self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check}", dry))
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
-        for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
+        for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$staged/lib/runtime.py" prepare',
                       '\n    revoke_engineer_sudo\nfi\nload_engineer_units\n', '\ninstall_payload_files\n'):
             self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
@@ -4871,7 +4971,7 @@ install_releases
 
     def test_missing_python_is_bootstrapped_before_the_live_no_systemd_guard(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        start = script.index('\nif "$dry_run"; then\n    command -v python3')
+        start = script.index('\nsystemd_running() {')
         stop = script.index("\ncheck_systemd_mode\n", start)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -4894,6 +4994,13 @@ python3() { "$installed" && [[ $2 == allow-no-systemd && $3 == "$config" ]] && e
             self.assertEqual(plan.returncode, 1, plan.stderr)
             self.assertEqual(plan.stdout, "")
             self.assertIn("Install python3 to validate a dry run", plan.stderr)
+            # Without systemd as PID 1 or --no-systemd, Bash refuses before python3 is installed: no apt call.
+            pid.write_text("init\n")
+            refused = subprocess.run(["bash", "-euc", body.replace("no_systemd=true", "no_systemd=false"), "fixture",
+                                      "false", config], capture_output=True, text=True)
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertEqual(refused.stdout, "", "no bootstrap")
+            self.assertEqual(refused.stderr, "Use --no-systemd when PID 1 is not systemd.\n")
 
     def test_sudo_tools_are_restored_and_the_policy_checked_before_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

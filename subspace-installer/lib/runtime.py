@@ -59,7 +59,7 @@ from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 
 APP, ETC, STATE = installer_io.APP, installer_io.ETC, installer_io.STATE
-SYSTEMD = Path("/etc/systemd/system")
+SYSTEMD = installer_io.SYSTEMD
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
 GATEWAY = "ss-fleet-gateway"
@@ -5343,7 +5343,8 @@ def require_bootstrap(bootstrap, manifest, *, installed=False):
     label = engineer_source.INSTALLED_PAYLOAD if installed else "incoming installer payload"
     problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True, label=label)
     if problem:
-        hint = " Dispatch omits the optional agent skill." if "unexpected ../agent-skills/" in problem else ""
+        skill = (problem.source or "").startswith("../agent-skills/")
+        hint = " Dispatch omits the optional agent skill." if skill else ""
         raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
                       f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload.{hint}")
 
@@ -5938,7 +5939,7 @@ def engineer_preflight(cfg, verb, bootstrap, manifest):
         read_or_defer(verb, require_bootstrap, bootstrap, manifest)
 
 
-def engineer_notes(cfg, verb, stage):
+def engineer_notes(cfg, verb):
     if verb == "plan":
         state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
         print(f"Chief Engineer: {state}.")
@@ -5948,8 +5949,6 @@ def engineer_notes(cfg, verb, stage):
         if verb == "plan":
             print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
         print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
-    if stage is not None:
-        (stage / "engineer-enabled").touch()
 
 
 def main(args):
@@ -6048,8 +6047,10 @@ def main(args):
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
         stage = Path(tail[2]) if verb == "prepare" else None
-        engineer_notes(cfg, verb, stage)
+        engineer_notes(cfg, verb)
         if stage is not None:
+            if cfg["engineer"]:
+                (stage / "engineer-enabled").touch()  # install.sh's stage marker: grant sudo and start the Engineer.
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))

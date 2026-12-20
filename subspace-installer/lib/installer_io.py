@@ -13,6 +13,9 @@ ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
 STATE = Path("/var/lib/subspace-fleet")
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
+SYSTEMD = Path("/etc/systemd/system")
+# Guided setup's saved inputs (vm/fleet_setup.py INPUTS), which an Engineer reapply reads.
+SETUP_INPUTS = Path("/root/fleet")
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 ROOT_UID = 0
 ROOT_GID = 0

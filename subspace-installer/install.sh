@@ -140,7 +140,6 @@ cd /
 # for a mutating run, snapshotted under the installer lock.
 snapshot_inputs() {
     scratch=$(mktemp -d)
-    manifest=$scratch/installer-payload.sha256
     if [[ -n $config ]]; then
         cp -- "$config" "$scratch/input-fleet.json"
         config=$scratch/input-fleet.json
@@ -156,7 +155,6 @@ case "${ID:-}:${VERSION_ID:-}" in
 esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
-runtime=$here/lib/runtime.py
 # apt and dpkg run from /, never from the caller's working directory.
 apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }
 package_installed() { [[ $(cd / && dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
@@ -173,30 +171,38 @@ ensure_packages() {
     fi
 }
 
-if "$dry_run"; then
-    command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
-elif [[ $action == install || $action == upgrade ]] && ! command -v python3 >/dev/null; then
-    ensure_packages python3
-fi
-
 systemd_running() {
     grep -qxF systemd /proc/1/comm 2>/dev/null
 }
-# With systemd running, --no-systemd stages files that a running Chief Engineer would act on: refused, before anything
-# changes, while the Engineer is installed or the candidate enables it. Otherwise it works as it always has.
-check_systemd_mode() {
-    [[ $action != prepare-engineer-sudo ]] || return 0
-    if systemd_running; then
-        "$no_systemd" || return 0
-        command -v python3 >/dev/null || die 'Cannot check for the Chief Engineer; run without --no-systemd.'
-        python3 "$here/lib/engineer_install.py" allow-no-systemd ${config:+"$config"}
-    elif ! "$no_systemd" && ! "$dry_run"; then
-        die 'Use --no-systemd when PID 1 is not systemd.'
+# Without systemd as PID 1, only --no-systemd or a dry run goes on: refused in Bash, before python3 is installed.
+check_systemd_host() {
+    systemd_running || "$no_systemd" || "$dry_run" || die 'Use --no-systemd when PID 1 is not systemd.'
+}
+check_systemd_host
+
+bootstrap_python() {
+    if "$dry_run"; then
+        command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
+    elif [[ $action == install || $action == upgrade ]] && ! command -v python3 >/dev/null; then
+        ensure_packages python3
     fi
 }
+bootstrap_python
+
+# With systemd running, --no-systemd stages files that a running Chief Engineer would act on: refused, before anything
+# else changes, while the Engineer is installed or the candidate enables it. Otherwise it works as it always has.
+check_systemd_mode() {
+    [[ $action != prepare-engineer-sudo ]] || return 0
+    systemd_running && "$no_systemd" || return 0
+    command -v python3 >/dev/null || die 'Cannot check for the Chief Engineer; run without --no-systemd.'
+    python3 "$here/lib/engineer_install.py" allow-no-systemd ${config:+"$config"}
+}
 check_systemd_mode
+# Stage the payload's exact bytes and their manifest: plan and prepare run from this staged tree, and only these bytes
+# are published (install_payload_files), so what is validated is what goes live.
 payload_snapshot() {
-    cp -- "$here/lib/releases.tsv" "$scratch/releases.tsv"
+    manifest=$scratch/installer-payload.sha256
+    staged=$scratch/payload/subspace-installer
     python3 "$here/lib/payload.py" --snapshot "$scratch"
 }
 
@@ -211,7 +217,7 @@ if "$dry_run"; then
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
-        python3 "$runtime" "${plan[@]}"
+        python3 "$staged/lib/runtime.py" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
             printf 'Would skip systemd and container startup.\n'
@@ -249,7 +255,7 @@ install_payload_files() {
         case $presence in
             present)
                 install -d -m 0755 "$(dirname -- "$app/$destination")"
-                install_file "$scratch/payload/subspace-installer/$file" "$app/$destination" "$mode"
+                install_file "$staged/$file" "$app/$destination" "$mode"
                 ;;
             absent)
                 if [[ -e $app/$destination || -L $app/$destination ]]; then
@@ -330,10 +336,11 @@ reload_pending_units() {
     fi
 }
 
-# Enable, then reload definitions and new enablement links before the cutover hook. Then start the units,
-# or restart if the install is pending.
+# Record the reload obligation, enable, then reload definitions and new enablement links before the cutover hook.
+# Then start the units, or restart if the install is pending. The marker is written before enable, so an interrupted
+# enable still leaves it; one this step wrote goes again only after an enable that succeeded and changed no link.
 activate_units() {
-    local before_start=$1 unit verb=start before after enabled=0
+    local before_start=$1 unit verb=start before after created=false
     local -a enableable=()
     shift
     for unit; do
@@ -341,10 +348,13 @@ activate_units() {
     done
     if (( ${#enableable[@]} )); then
         before=$(for unit in "${enableable[@]}"; do unit_enablement_links "$unit"; done) || return
-        systemctl enable --no-reload -- "${enableable[@]}" || enabled=$?
+        if [[ ! -e $state/pending-unit-reload ]]; then
+            touch "$state/pending-unit-reload" && sync -f -- "$state" || return
+            created=true
+        fi
+        systemctl enable --no-reload -- "${enableable[@]}" || return
         after=$(for unit in "${enableable[@]}"; do unit_enablement_links "$unit"; done) || return
-        if [[ $before != "$after" ]]; then touch "$state/pending-unit-reload" || return; fi
-        (( enabled == 0 )) || return "$enabled"
+        if "$created" && [[ $before == "$after" ]]; then rm -f -- "$state/pending-unit-reload"; fi
     fi
     reload_pending_units || return
     "$before_start" || return
@@ -366,6 +376,14 @@ stop_loaded() {
         if [[ $kind_of == "$kind" ]]; then stopping+=("$unit"); fi
     done
     if (( ${#stopping[@]} )); then systemctl stop -- "${stopping[@]}"; fi
+}
+
+# Whether NEEDLE is one of the ITEMs.
+contains() {
+    local needle=$1 item
+    shift
+    for item; do [[ $item == "$needle" ]] && return 0; done
+    return 1
 }
 
 validate_unit_names() {
@@ -416,8 +434,8 @@ load_engineer_units() {
 }
 
 uninstall() {
-    local list sorted
-    local -a units=() inventories=() ingress_cleanup=(remove)
+    local list sorted unit
+    local -a units=() inventories=() ingress_cleanup=(remove) engineer=() ordinary=()
     revoke_engineer_sudo
     load_engineer_units
     for list in "$etc/units" "$etc/retired-units"; do
@@ -433,8 +451,22 @@ uninstall() {
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
-    retire_unit_files "${units[@]}"
-    rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
+    if "$no_systemd"; then
+        # As on main, an ordinary fleet unit loses its file only: its links stay, so an offline reinstall keeps its
+        # enablement, and no reload is owed. The Engineer's units retire in full.
+        for unit in "${units[@]}"; do
+            if contains "$unit" "${engineer_unit_names[@]}"; then engineer+=("$unit"); else ordinary+=("$unit"); fi
+        done
+        if (( ${#engineer[@]} )); then retire_unit_files "${engineer[@]}"; fi
+        for unit in "${ordinary[@]}"; do
+            if [[ -f /etc/systemd/system/$unit ]]; then rm -f -- "/etc/systemd/system/$unit"; fi
+        done
+    else
+        retire_unit_files "${units[@]}"
+        # Finish a reload an earlier, interrupted uninstall owes before the state that records it goes.
+        if [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
+    fi
+    rm -f -- "$etc/engineer.json"  # The Engineer's settings go only once its units have.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
         /usr/sbin/nft delete table inet subspace_fleet
     fi
@@ -545,7 +577,7 @@ install_releases() {
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
-    done < "$scratch/releases.tsv"
+    done < "$staged/lib/releases.tsv"
 }
 
 install_impeccable() {
@@ -624,24 +656,10 @@ start_engineer() {
     activate_units true "${engineer_unit_names[@]}"
 }
 
-is_engineer_unit() {
-    local unit
-    for unit in "${engineer_unit_names[@]}"; do [[ $1 == "$unit" ]] && return 0; done
-    return 1
-}
-
 prepare_fleet_cutover() {
     # Restore the table even if another firewall reload removed it while the unit stayed active.
     if [[ ! -e $state/pending ]]; then systemctl reload-or-restart subspace-fleet-firewall.service || return; fi
     if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy; fi
-}
-
-# The quota collector (runtime.py USAGE_COLLECTOR_UNITS) keeps running on the old proxy key until activate-proxy
-# quiesces it at the cutover: when retired, its units go only after the cutover.
-retired_after_cutover() {
-    local unit
-    for unit in "${collector_units[@]}"; do [[ $1 == "$unit" ]] && return 0; done
-    return 1
 }
 
 start_services() {
@@ -660,11 +678,14 @@ start_services() {
         fi
     fi
     while IFS= read -r unit; do
-        is_engineer_unit "$unit" || units+=("$unit")  # start_engineer already reconciled the Engineer's.
+        # start_engineer already reconciled the Engineer's.
+        contains "$unit" "${engineer_unit_names[@]}" || units+=("$unit")
     done < "$etc/units"
     for unit in "${retired[@]}"; do
-        if is_engineer_unit "$unit"; then continue; fi
-        if retired_after_cutover "$unit"; then after_cutover+=("$unit"); else removing+=("$unit"); fi
+        if contains "$unit" "${engineer_unit_names[@]}"; then continue; fi
+        # The quota collector (runtime.py USAGE_COLLECTOR_UNITS) keeps running on the old proxy key until
+        # activate-proxy quiesces it at the cutover: when retired, its units go only after the cutover.
+        if contains "$unit" "${collector_units[@]}"; then after_cutover+=("$unit"); else removing+=("$unit"); fi
     done
     if (( ${#removing[@]} )); then
         retire_unit_files --defer-reload "${removing[@]}"
@@ -696,7 +717,7 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$runtime" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+python3 "$staged/lib/runtime.py" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 if [[ -e $scratch/engineer-enabled ]]; then
     prepare_engineer_sudo
 else

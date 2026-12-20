@@ -13,6 +13,16 @@ from payload_manifest import parse_manifest
 
 UNPROTECTED = "installer checkout is not a protected root-owned tree"
 NOT_EXECUTABLE = "installer checkout's install.sh is not executable"
+
+
+class SourceProblem(str):
+    """Why a tree cannot be reapplied (repair_source_problem), as its message, with the payload source it names
+    (source), if any, for callers that act on which file it was rather than on the message's words."""
+
+    def __new__(cls, message, source=None):
+        problem = super().__new__(cls, message)
+        problem.source = source
+        return problem
 INSTALLED_PAYLOAD = "installed payload"
 
 
@@ -49,15 +59,15 @@ def root_owned_tree(path, run):
 
 def repair_source_problem(tree, manifest, run, *, detail=False, label=INSTALLED_PAYLOAD):
     """Why tree cannot be reapplied against manifest, a sha256sum listing of the payload relative to
-    subspace-installer/, or None. With detail, a mismatch names the first file that failed; the Engineer's reports
-    leave it out."""
+    subspace-installer/, or None, as a SourceProblem. With detail, a mismatch names the first file that failed, also
+    given as its source; the Engineer's reports leave it out."""
     if not root_owned_tree(tree, run):
-        return UNPROTECTED
+        return SourceProblem(UNPROTECTED)
     installer = Path(tree) / "subspace-installer"
     entry = modes((installer / "install.sh",), run)
     if entry is None or not stat.S_ISREG(entry[0][1]) or not entry[0][1] & 0o100:
-        return NOT_EXECUTABLE
-    differs = mismatch(label)
+        return SourceProblem(NOT_EXECUTABLE)
+    differs = SourceProblem(mismatch(label))
     listing = run("/usr/bin/cat", "--", manifest, capture=True)
     if listing.returncode:
         return differs
@@ -67,10 +77,10 @@ def repair_source_problem(tree, manifest, run, *, detail=False, label=INSTALLED_
         return differs
     for source in sorted(absent):
         if run("/usr/bin/test", "!", "-e", installer / source).returncode:
-            return f"{differs}: unexpected {source}" if detail else differs
+            return SourceProblem(f"{differs}: unexpected {source}", source) if detail else differs
     result = run("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check", "--strict",
                  "--quiet" if detail else "--status", "-", timeout=30, capture=detail, input=listing.stdout)
     if not result.returncode:
         return None
     failed = re.search(r"^(.+): FAILED", result.stdout or "", re.M) if detail else None
-    return f"{differs}: {failed.group(1)} differs" if failed else differs
+    return SourceProblem(f"{differs}: {failed.group(1)} differs", failed.group(1)) if failed else differs

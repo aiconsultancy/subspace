@@ -54,34 +54,29 @@ def present_entries(entries, optional, base):
             if not maybe or optional and (base / source).is_file()]
 
 
-def snapshot(base=PACKAGE, releases=None, *, tree=None):
-    """Make the payload plan and manifest; when staging, copy the exact bytes hashed into the private tree."""
+def snapshot(base=PACKAGE, *, tree):
+    """(the payload plan, its manifest), staging into tree each present file's bytes exactly as they are hashed: read
+    once, staged, hashed. The installer runs, checks and publishes the staged tree alone."""
     listing = (base / "lib/payload.list").read_bytes()
     entries = parse(listing.decode())
     present = {source for source, _, _ in present_entries(entries, True, base)}
     if "lib/payload.list" not in present:
         raise ValueError("The installer payload list must list itself.")
-
-    def digest(source):
-        path = releases if releases is not None and source == "lib/releases.tsv" else base / source
-        if source == "lib/payload.list":
-            data = listing
-        else:
-            data = path.read_bytes()
-        if tree is not None:
-            # Keep the sibling agent-skills source in the snapshot without granting writes outside it.
-            staged = Path(os.path.abspath(tree / source))
-            if Path(source).is_absolute() or not staged.is_relative_to(tree.parent):
-                raise ValueError("Installer payload source leaves the snapshot tree.")
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(data)
-        return hashlib.sha256(data).hexdigest()
-
-    manifest = MANIFEST_HEADER + "\n" + "".join(
-        f"{digest(source)}  {source}\n" if source in present
-        else f"{ABSENT_PREFIX}{source}\n" for source, *_ in entries)
+    lines = [MANIFEST_HEADER + "\n"]
+    for source, *_ in entries:
+        if source not in present:
+            lines.append(f"{ABSENT_PREFIX}{source}\n")
+            continue
+        data = listing if source == "lib/payload.list" else (base / source).read_bytes()
+        # Keep the sibling agent-skills source in the snapshot without granting writes outside it.
+        staged = Path(os.path.abspath(tree / source))
+        if Path(source).is_absolute() or not staged.is_relative_to(tree.parent):
+            raise ValueError("Installer payload source leaves the snapshot tree.")
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(data)
+        lines.append(f"{hashlib.sha256(data).hexdigest()}  {source}\n")
     rows = [(source, path, mode, "present" if source in present else "absent") for source, path, mode, _ in entries]
-    return rows, manifest
+    return rows, "".join(lines)
 
 
 def protected_directory(path, *, missing_ok=False):
@@ -155,7 +150,7 @@ def main(argv):
     try:
         if len(argv) == 2 and argv[0] == "--snapshot":
             stage = Path(argv[1]).absolute()
-            rows, manifest = snapshot(releases=stage / "releases.tsv", tree=stage / "payload/subspace-installer")
+            rows, manifest = snapshot(tree=stage / "payload/subspace-installer")
             (stage / ROWS).write_text("".join(" ".join(row) + "\n" for row in rows))
             (stage / MANIFEST).write_text(manifest)
         elif len(argv) == 3 and argv[0] == "--check-destination":

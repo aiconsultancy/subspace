@@ -21,7 +21,7 @@ import engineer  # noqa: E402
 from engineer_credentials import EngineerCredentials  # noqa: E402
 import engineer_install  # noqa: E402
 from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
-from policy_test import example_config, officer_secrets  # noqa: E402
+from policy_test import example_config, extra_snapshot, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
 
@@ -38,11 +38,6 @@ def enabled(irc=None, **settings):
 
 LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password",
              "compose": {"operator": "ircop", "ref": "1" * 40}}
-
-
-def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
-    """runtime.extra_snapshot, whose installed and deferred are required keywords, with the tests' defaults."""
-    return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
 
 
 class ConfigTests(unittest.TestCase):
@@ -558,7 +553,7 @@ class SettingsTests(unittest.TestCase):
                     return False
                 return True
 
-            with patch.object(engineer_install, "SYSTEMD", units), \
+            with patch.object(engineer_install.installer_io, "SYSTEMD", units), \
                     patch.object(engineer_install, "SUDOERS_D", drop_ins), \
                     patch.object(engineer_install.installer_io, "ETC", etc):
                 # Neither installed nor enabled: --no-systemd works as on main, install and uninstall alike.
@@ -646,7 +641,7 @@ printf 'mutation\n' > "$3/mutated"
                             for name in ("systemd_running", "check_systemd_mode", "revoke_engineer_sudo",
                                          "unit_enablement_links", "loaded_units", "stop_loaded",
                                          "reload_unit_files", "reload_pending_units", "validate_unit_names",
-                                         "retire_unit_files", "load_engineer_units", "uninstall"))
+                                         "retire_unit_files", "load_engineer_units", "contains", "uninstall"))
         start = r'''
 etc=$1 state=$1 app=$1/app engineer_rule=$1/sudo-rule no_systemd=$2 action=uninstall dry_run=false sort_fails=$3
 here=$4 python=$5
@@ -671,12 +666,13 @@ systemctl() {
             shift 5
             for unit; do printf '%s loaded active running\n' "$unit"; done ;;
         stop) test -f "$etc/engineer.json"; echo "$*" ;;
+        daemon-reload) [[ ! -e $state/fail-reload ]] || return 1; echo "$*" ;;
         *) echo "$*" ;;
     esac
 }
 '''
         active, retired = "subspace-fleet-example.service", "subspace-fleet-old.service"
-        for live, failure in ((False, None), (True, None), (False, "unreadable"), (False, "invalid")):
+        for live, failure in ((False, None), (True, None), (False, "unreadable"), (False, "invalid"), (True, "reload")):
             with self.subTest(live=live, failure=failure), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 systemd = root / "unit-files"
@@ -695,9 +691,27 @@ systemctl() {
                         .replace("/usr/local/bin/subspace-fleetctl", str(root / "fleetctl"))
                         .replace("/usr/sbin/nft", "fixture_nft"))
                 command = start + body + "\ncheck_systemd_mode\nuninstall\n"
-                final = subprocess.run(["bash", "-euc", command, "fixture", root, "false" if live else "true",
-                                        "true" if failure == "unreadable" else "false", installer, sys.executable],
-                                       capture_output=True, text=True, timeout=5)
+                arguments = ["bash", "-euc", command, "fixture", root, "false" if live else "true",
+                             "true" if failure == "unreadable" else "false", installer, sys.executable]
+                if failure == "reload":
+                    # The reload after retirement fails: the units are gone but the obligation stays with the state,
+                    # and a retry finishes it before deleting anything else.
+                    (root / "fail-reload").touch()
+                    first = subprocess.run(arguments, capture_output=True, text=True, timeout=5)
+                    self.assertNotEqual(first.returncode, 0)
+                    self.assertTrue((root / "pending-unit-reload").exists())
+                    self.assertTrue((root / "engineer.json").exists() and (root / "units").exists())
+                    self.assertFalse(any(path.is_file() for path in systemd.iterdir()))
+                    (root / "fail-reload").unlink()
+                    (root / "inventory-reads").unlink()
+                    (root / "systemctl-calls").unlink()
+                final = subprocess.run(arguments, capture_output=True, text=True, timeout=5)
+                if failure == "reload":
+                    self.assertEqual(final.returncode, 0, final.stderr)
+                    self.assertIn("daemon-reload", (root / "systemctl-calls").read_text().splitlines())
+                    self.assertFalse((root / "pending-unit-reload").exists())
+                    self.assertFalse((root / "units").exists() or (root / "engineer.json").exists())
+                    continue
                 self.assertEqual((root / "inventory-reads").read_text().splitlines(),
                                  [str(root / name) for name in ("units", "retired-units")])
                 self.assertFalse((root / "sudo-rule").exists())
@@ -713,8 +727,17 @@ systemctl() {
                 self.assertEqual(final.returncode, 0, final.stderr)
                 self.assertTrue((root / "ingress-cleanup").is_file())
                 self.assertFalse((root / "engineer.json").exists())
-                self.assertFalse(any(links.iterdir()))
                 self.assertFalse(any(path.is_file() for path in systemd.iterdir()))
+                if live:
+                    self.assertFalse(any(links.iterdir()))
+                else:
+                    # As on main, --no-systemd removes an ordinary unit's file only: its links stay and no reload is
+                    # owed, so an offline reinstall that writes the file again keeps the previous enablement.
+                    self.assertEqual(sorted(path.name for path in links.iterdir()), sorted((active, retired)))
+                    self.assertFalse((root / "pending-unit-reload").exists())
+                    for unit in (active, retired):
+                        (systemd / unit).write_text("[Install]\n")
+                        self.assertTrue((links / unit).exists(), "enabled again with its file")
                 self.assertFalse((root / "units").exists())
                 self.assertFalse((root / "retired-units").exists())
                 if live:

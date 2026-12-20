@@ -31,8 +31,6 @@ PROBE_TIMEOUT = 30
 # The comment-only inclusion probe's name in sudoers.d: staged with a dot first, which sudo ignores (vm/audit.sh
 # reports a leftover under either name).
 INCLUSION_PROBE = "subspace-engineer-check-"
-# Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
-SETUP_INPUTS = Path("/root/fleet")
 
 
 def rule(drop_ins=None):
@@ -254,7 +252,6 @@ def unit_files(home, config, app):
 
 
 # Where the installer writes unit files.
-SYSTEMD = Path("/etc/systemd/system")
 NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it, and a running Engineer would act on "
                       "the files --no-systemd stages: run without --no-systemd, or turn the Engineer off with a normal "
                       "run first.")
@@ -262,7 +259,7 @@ NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it
 
 def installed():
     """Whether any part of the Chief Engineer is installed: a unit file, its settings or its sudo rule."""
-    paths = [*(SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json"]
+    paths = [*(installer_io.SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json"]
     if any(os.path.lexists(path) for path in paths):
         return True
     if os.geteuid() and SUDOERS_D.is_dir() and not os.access(SUDOERS_D, os.X_OK):
@@ -313,7 +310,7 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
     return {
         "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(etc / "fleet.json"),
         # Guided setup's answers, there only on a fleet it set up.
-        "setupInputs": str(SETUP_INPUTS),
+        "setupInputs": str(installer_io.SETUP_INPUTS),
         # The Engineer clones the deployment repository here itself.
         "deploymentRepository": str(home / "deployment") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,

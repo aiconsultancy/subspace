@@ -531,8 +531,8 @@ class ActivationTests(unittest.TestCase):
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         names = ("reload_unit_files", "reload_pending_units", "activate_units", "prepare_fleet_cutover",
-                 "is_engineer_unit", "start_services", "start_engineer", "retire_unit_files", "stop_loaded",
-                 "loaded_units", "unit_enablement_links", "validate_unit_names", "retired_after_cutover")
+                 "contains", "start_services", "start_engineer", "retire_unit_files", "stop_loaded",
+                 "loaded_units", "unit_enablement_links", "validate_unit_names")
         functions = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0) for name in names)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
