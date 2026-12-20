@@ -1215,6 +1215,8 @@ engineer.main(sys.argv[1:], state=state)
                 # With systemd, its jobs cannot be listed: retirement stops before any unit changes.
                 program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={VM.parent}",
                                       f"installer_lib={VM.parent / 'lib'}",
+                                      "request_grant=$etc/engineer-requests.json request_guard=$etc/engineer-requests.json.publishing",
+                                      "revoke_request_grant() { :; }",
                                       f"no_systemd={no_systemd}", "systemctl() { return 1; }",
                                       f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke,
                                       retire.replace("/etc/systemd/system", str(root / "systemd")),

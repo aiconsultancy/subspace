@@ -249,7 +249,7 @@ class FleetVM:
                 assert "synthetic-model-key" not in " ".join(args)
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
                 output = "200" if self.proxy_up else "000"
-            elif url in ("https://api.example.com/health", "http://127.0.0.1:3000/health"):
+            elif url in ("https://api.example.com/health", "https://api.private.test/health", "http://127.0.0.1:3000/health"):
                 self.assert_root(root)
                 output = "200" if self.api_up else "000"
             else:
@@ -257,12 +257,12 @@ class FleetVM:
         elif exe == "runuser":
             self.assert_root(root)
             if args[4] == "/usr/bin/curl":
-                assert args[1:4] == ("-u", "ss-example-officer", "--")
+                assert args[1:4] == ("-u", "ss-" + self.settings["rearAdmiral"]["id"], "--")
                 assert args[-1] == "http://127.0.0.1:3001/api/v1/me"
-                assert kwargs["input"] == "X-Subspace-Agent: example-officer\n"
+                assert kwargs["input"] == "X-Subspace-Agent: " + self.settings["rearAdmiral"]["id"] + "\n"
                 output = "200" if self.officer_up else "000"
             else:
-                assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args) and args[4:6] == ("/bin/sh", "-c")
+                assert {"-u", "ss-" + self.settings["rearAdmiral"]["id"], "/api/v1/me"} <= set(args) and args[4:6] == ("/bin/sh", "-c")
                 rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
                 output = engineer_probes.PROBE_STARTED + "\n"
                 if self.officer_wrapper is not None:  # The wrapper failed: (exit, whether the shell started).

@@ -14,7 +14,8 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
-from engineer_model import ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus
+from engineer_model import (ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus,
+                            clip)
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
 from engineer_model import LockState
 from engineer_reapplier import Lease
@@ -22,9 +23,8 @@ from fleet_proxy import PROXY_KEY_ENV
 from fleet_validate import absolute, mapping, require
 
 INSTALL_ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_LIMIT, RECEIPT_LIMIT = 512 * 1024, 4096
+OUTPUT_LIMIT, RECEIPT_LIMIT = 512 * 1024, ATTEMPT_RECEIPT_BYTES
 EXPORT_LIMIT = (MODEL_STEPS + 1) * OUTPUT_LIMIT  # Run stream plus the stored native steps and metadata.
-ANSWER_BYTES = (RECEIPT_LIMIT - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
 RUNTIME_SECONDS = 300
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
@@ -74,7 +74,7 @@ def sanitise(text, key):
     text = re.sub(r'''(?i)\b((?:secret|token|password|credential|api.?key|authorization|private.?key|bearer)\b["']?\s*[:=]\s*)'''
                   r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)''', r"\1[redacted]", text)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    return text.encode()[:ANSWER_BYTES].decode("utf-8", errors="ignore") or None
+    return clip(text, ANSWER_BYTES) or None
 
 
 def harness_env(home, profile):

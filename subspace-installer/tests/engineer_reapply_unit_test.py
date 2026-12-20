@@ -423,7 +423,7 @@ class ReapplyUnitTest(unittest.TestCase):
                     patch.object(reapply, "run_install", run_install):
                 self.assertEqual(self.main(), expected, "an installer's own status never reads as a refusal")
                 self.assertEqual(raced, [75, (False, ["install.sh", "lib", "payload.list", "payload.py"],
-                                              ["upgrade", "--no-wait", "--config", "/etc/example/fleet.json"],
+                                              ["upgrade", "--reapply", "--no-wait", "--config", "/etc/example/fleet.json"],
                                               True, 75)])
                 self.assertEqual(self.receipt_record(), {"started": True, "exit": self.child})
         self.receipt.unlink()
@@ -441,7 +441,7 @@ class ReapplyUnitTest(unittest.TestCase):
         (self.installer / "install.sh").write_text(
             f'eval "$(sed -n \'/^acquire_install_lock() {{/,/^}}/p\' {INSTALLER / "install.sh"})"\n'
             f"wait_for_install_lock=false\nacquire_install_lock {reapply.INSTALL_LOCK}\n"
-            'flock -n 9 && [[ $1 == upgrade ]] && echo handed > "$4"\n')  # Not executable: bash runs it.
+            'flock -n 9 && [[ $1 == upgrade && $2 == --reapply && $4 == --config ]] && echo handed > "$5"\n')  # Not executable: bash runs it.
         installer_manifest(self.installer, self.path / "app")
         marker = self.path / "child-${HOME}-%n"
         self.settings.write_text(json.dumps({**self.config, "fleetConfig": str(marker)}))

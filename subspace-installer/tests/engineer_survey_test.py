@@ -139,12 +139,12 @@ class SurveyTests(InventoryTestCase):
 
     def test_repairs_never_start_or_wait_for_the_survey_and_status_reads_its_store(self):
         # The survey is its own unit (engineer_install.unit_files): the repair process starts no survey.
-        config = SimpleNamespace(state_dir=self.state, skipped_units=())
+        config = SimpleNamespace(state_dir=self.state, skipped_units=(), database=self.database)
         for verb, expected in (("run", ["repairs"]), ("check", ["repairs"]), ("status", [])):
             events, output = [], io.StringIO()
             with (patch.object(engineer, "ENGINEER_CONFIG", self.config),
                   patch.object(engineer, "load_config", return_value=config),
-                  patch.object(engineer, "Fleet"), patch.object(engineer, "Engineer"),
+                  patch.object(engineer, "Fleet"), patch.object(engineer, "Engineer"), patch.object(engineer.intake, "start"),
                   patch.object(engineer.subprocess, "run", side_effect=AssertionError("no survey subprocess")),
                   patch.object(engineer, "run_passes", side_effect=lambda *a, **k: events.append("repairs")),
                   redirect_stdout(output)):
@@ -185,7 +185,7 @@ class SurveyTests(InventoryTestCase):
         settings = engineer_install.settings(cfg, home=self.state, irc={}, units=[], etc=self.fx.root,
                                              app=app, bootstrap=self.fx.root / "bootstrap",
                                              stargate_checkout=app / "src/stargate",
-                                             session_model=runtime.session_model(cfg["engineer"]["model"]), operators=[])
+                                             session_model=runtime.session_model(cfg["engineer"]["model"]))
         self.config.write_text(json.dumps(settings))
         # Isolated Python adds only the installed lib directory. The fixture has no running units to inspect.
         program = """

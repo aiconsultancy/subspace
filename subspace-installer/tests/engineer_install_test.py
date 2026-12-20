@@ -24,6 +24,8 @@ from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS
 from fleet_proxy import PROXY_KEY_ENV
 import engineer_install  # noqa: E402
 from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
+from fixture import firewall_names, firewall_users
+import people
 from policy_test import example_config, extra_snapshot, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -43,13 +45,20 @@ LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password
              "compose": {"operator": "ircop", "ref": "1" * 40}}
 
 
+def setUpModule():
+    for module, attribute in ((people, "REGISTRY_OWNER"), (runtime.engineer_grant, "OWNER")):
+        owner = patch.object(module, attribute, os.getuid())
+        owner.start()
+        unittest.addModuleCleanup(owner.stop)
+
+
 class ConfigTests(unittest.TestCase):
     def test_off_by_default_and_validated_when_on(self):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
         self.assertEqual(enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
             "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
-            "deploymentRepository": None, "requestAccounts": []})
+            "deploymentRepository": None, "requestAccounts": [], "requestUsers": frozenset()})
         self.assertEqual(enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                  channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -443,7 +452,7 @@ class SettingsTests(unittest.TestCase):
             settings = engineer_install.settings(
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP, bootstrap=Path(folder),
                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
-                session_model=runtime.session_model(cfg["engineer"]["model"]), operators=[1700])
+                session_model=runtime.session_model(cfg["engineer"]["model"]))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
@@ -465,7 +474,7 @@ class SettingsTests(unittest.TestCase):
                          (str(home / "deployment.git"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),
                          (300, ["subspace-fleet-gateway.service"]))
-        self.assertEqual(settings["requestOperatorUids"], [0, 1700])
+        self.assertFalse({"localRequestUids", "requestOperatorUids"} & settings.keys(), "the grant has its own file")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps(settings))
@@ -517,7 +526,7 @@ class SettingsTests(unittest.TestCase):
                 runtime.provision_accounts(cfg)
                 self.assertEqual([call.args for call in account.call_args_list].count(identity), 1)
                 account.reset_mock()
-                runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [], {1700})
+                runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
                 choice = cfg["engineer"]["model"]
@@ -528,7 +537,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
-                self.assertEqual(settings["requestOperatorUids"], [0, 1700])
+                self.assertFalse((etc / "engineer-requests.json").exists(), "units don't publish admissions")
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"]),
                                  (str(etc / "engineer-opencode.json"), key))
                 self.assertNotIn("proxyKeyEnv", settings)
@@ -543,10 +552,10 @@ class SettingsTests(unittest.TestCase):
                                  ["engineer-opencode.json", "engineer.json"])
                 # A rotated key reaches the Engineer at the next install.
                 rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
-                runtime.engineer_units(rotated, {"example-engineer": "fixture-password"}, [], {1700})
+                runtime.engineer_units(rotated, {"example-engineer": "fixture-password"}, [])
                 self.assertEqual(json.loads((etc / "engineer.json").read_text())["proxyKey"],
                                  "fixture-rotated-proxy-key")
-                runtime.engineer_units({**cfg, "engineer": None}, {}, [], set())
+                runtime.engineer_units({**cfg, "engineer": None}, {}, [])
                 self.assertEqual(len(list(etc.glob("engineer*.json"))), 2)
                 account.assert_not_called()
 
@@ -554,9 +563,9 @@ class SettingsTests(unittest.TestCase):
         with patch.object(runtime, "check_crew_ids"), patch.object(runtime, "write") as write, \
                 patch.object(runtime, "service_irc_passwords", return_value={}), \
                 patch.object(runtime, "provision_accounts") as provision, \
-                patch.object(runtime, "operator_uids", side_effect=Invalid("fixture operators")):
+                patch.object(people, "operator_uids", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
-                runtime.render_fleet(enabled(), {}, False, install=False)
+                runtime.resolve_hosts(enabled(), accounts=people.Accounts())
         write.assert_not_called()
         provision.assert_not_called()
 
@@ -570,10 +579,15 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                operators = runtime.operator_uids(cfg)
-                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
+                hosts = people.resolve(inputs, state=path, strict=True, accounts=people.Accounts())
+                operators = people.operator_uids(cfg["operators"], people.Accounts())
+                off = {**cfg, "engineer": None}
+                runtime.render_firewall(off, {"atlas": 4097, "ouzel": 4098}, hosts, operators, firewall_users(off))
                 before = (path / "firewall.nft").read_text().splitlines()
-                runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)
+                with patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("firewall resolved a new UID")):
+                    runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, hosts, operators, users)
                 after = (path / "firewall.nft").read_text().splitlines()
         self.assertEqual(len(before), len(after))
         change, = [(old, new) for old, new in zip(before, after) if old != new]
@@ -600,7 +614,7 @@ class SettingsTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwall", return_value=[current]), \
                     patch.object(runtime.grp, "getgrall", return_value=[]), \
                     patch.object(runtime.grp, "getgrnam", return_value=group), patch.object(runtime, "write") as write:
-                runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [], set())
+                runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                 path, _, mode, gid = write.call_args_list[1].args
                 self.assertEqual((path, mode, gid), (root / "engineer.json", 0o640, 990))
                 write.reset_mock()
@@ -611,7 +625,7 @@ class SettingsTests(unittest.TestCase):
 
                 with patch.object(engineer_install, "settings", side_effect=settings), \
                         self.assertRaisesRegex(Invalid, "must be the primary group"):
-                    runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [], set())
+                    runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                 write.assert_not_called()
                 current.pw_gid = 990
                 for membership in ("supplementary", "alias", "primary"):
@@ -624,7 +638,7 @@ class SettingsTests(unittest.TestCase):
                         with patch.object(runtime.pwd, "getpwall", return_value=passwd), \
                                 patch.object(runtime.grp, "getgrall", return_value=alias), \
                                 self.assertRaisesRegex(Invalid, "must be dedicated"):
-                            runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [], set())
+                            runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                         write.assert_not_called()
 
     def test_recording_the_engineers_retired_units_marks_the_install_for_a_systemd_reload(self):
@@ -779,7 +793,7 @@ class SettingsTests(unittest.TestCase):
         self.assertLess(script.index("\nresolve_inputs\n"), script.index("\nsnapshot_inputs\n"))
         self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("acquire_install_lock", "resolve_inputs", "snapshot_inputs", "systemd_running",
+                            for name in ("acquire_install_lock", "resolve_inputs", "staged_input_limit", "snapshot_config", "snapshot_inputs", "systemd_running",
                                          "check_systemd_mode"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -903,7 +917,7 @@ systemctl() {
                         .replace("/proc/1/comm", str(root / "pid1"))
                         .replace("/usr/local/bin/subspace-fleetctl", str(root / "fleetctl"))
                         .replace("/usr/sbin/nft", "fixture_nft"))
-                command = start + body + "\ncheck_systemd_mode\nuninstall\n"
+                command = start + body + "\nrequest_grant=$etc/engineer-requests.json request_guard=$etc/engineer-requests.json.publishing\nrevoke_request_grant() { :; }\ncheck_systemd_mode\nuninstall\n"
                 arguments = ["bash", "-euc", command, "fixture", root, "false" if live else "true",
                              "true" if failure == "unreadable" else "false", installer, sys.executable]
                 if failure == "reload":

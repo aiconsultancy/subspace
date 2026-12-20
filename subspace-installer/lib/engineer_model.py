@@ -35,6 +35,12 @@ REAPPLY_UNIT = re.compile(rf"{REAPPLY}-[1-9][0-9]*-[0-9]+\.service")
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
+STATE = Path("/var/lib/subspace-fleet")
+ENGINEER_RUNTIME = "subspace-fleet-engineer"
+REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
+ATTEMPT_RECEIPT_BYTES = 4096
+ANSWER_BYTES = (ATTEMPT_RECEIPT_BYTES - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
+CAUSE_BYTES = 256  # A model job's stored cause, so that any valid receipt fits one local request frame.
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 # The source survey (engineer_survey.py), apart from repairs: at activation and with each daily check.
 SURVEY = "subspace-fleet-engineer-survey.service"
@@ -127,6 +133,11 @@ def runs(unit):
 def unit_of(target):
     """The unit a target names: itself, or the timer job whose runs it is."""
     return target.removesuffix(RUNS)
+
+
+def clip(text, limit):
+    """text cut to at most limit UTF-8 bytes, never mid-character; None stays None."""
+    return None if text is None else text.encode()[:limit].decode("utf-8", errors="ignore")
 
 
 class Action(str, Enum):
@@ -763,7 +774,8 @@ JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, O
              Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
 
 
-def _text(value, limit) -> bool:
+def valid_text(value, limit) -> bool:
+    """Whether value is non-blank UTF-8 text (no lone surrogate), without NUL, of at most limit bytes."""
     try:
         return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
     except UnicodeEncodeError:
@@ -778,8 +790,8 @@ class Request:
     target: str | None = None
 
     def __post_init__(self):
-        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
-            if not _text(value, limit):
+        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, REQUEST_TEXT_LIMIT)):
+            if not valid_text(value, limit):
                 raise ValueError(f"Invalid Engineer request {label}")
         if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
             raise ValueError("Invalid Engineer request target")
@@ -798,14 +810,26 @@ class Job:
     version: int
 
 
+def valid_request_number(value):
+    return type(value) is int and 1 <= value < 2**63
+
+
 @dataclass(frozen=True)
 class Receipt:
+    """A request's state as its caller sees it: the one rule for the journal's receipts and the client's."""
     id: int
     state: JobState
     attempts: int
     due: int | None
     answer: str | None
     cause: str | None
+
+    def __post_init__(self):
+        if not (valid_request_number(self.id) and isinstance(self.state, JobState)
+                and type(self.attempts) is int and self.attempts >= 0
+                and (self.due is None or type(self.due) is int and self.due >= 0)
+                and all(value is None or isinstance(value, str) for value in (self.answer, self.cause))):
+            raise ValueError("Invalid Engineer request receipt")
 
 
 @dataclass(frozen=True)
@@ -824,3 +848,75 @@ class ModelSettlement:
     @property
     def state(self):
         return JOB_STATE[self.outcome]
+
+
+INSTALLER_HELD = LOCK_HELD
+
+
+class ReportState(str, Enum):
+    """The journal's delivery state for an IRC report."""
+
+    QUEUED = "queued"
+    SENDING = "sending"
+    SENT = "sent"
+    UNCERTAIN = "uncertain"
+
+
+class LastPass:
+    """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
+
+    @classmethod
+    def completed(cls, at, scan, run_id):
+        return CompletedPass(at, scan.checks(), tuple(scan.faults), run_id)
+
+    @classmethod
+    def held(cls, at, since, scan=None):
+        return HeldPass(at, since, scan.checks() if scan else {}, tuple(scan.faults) if scan else ())
+
+    @classmethod
+    def from_status(cls, status):
+        if status is None:
+            return None
+        if not isinstance(status, dict) or type(status.get("at")) is not int:
+            raise ValueError("lastPass must be an object with an at field")
+        at, checks, faults = status["at"], status.get("checks", {}), status.get("faults", [])
+        if not isinstance(checks, dict) or any(type(value) is not bool for value in checks.values()):
+            raise ValueError("Invalid lastPass checks")
+        if not isinstance(faults, list) or any(not isinstance(value, str) for value in faults):
+            raise ValueError("Invalid lastPass faults")
+        if "deferred" in status:
+            if not isinstance(status["deferred"], str) or type(status.get("heldSince", at)) is not int:
+                raise ValueError("Invalid held pass")
+            return HeldPass(at, status.get("heldSince", at), checks, tuple(faults), status["deferred"])
+        run_id = status.get("lastRunID", 0)  # Older completed passes prove no particular run.
+        if type(run_id) is not int or run_id < 0 or "heldSince" in status:
+            raise ValueError("Invalid completed pass")
+        return CompletedPass(at, checks, tuple(faults), run_id)
+
+
+@dataclass(frozen=True)
+class CompletedPass(LastPass):
+    at: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+    run_id: int
+
+    def to_status(self):
+        return {"at": self.at, "checks": self.checks, "faults": list(self.faults), "lastRunID": self.run_id}
+
+    def healthy(self, key, run_id):
+        return self.run_id >= run_id and self.checks.get(key) is True
+
+
+@dataclass(frozen=True)
+class HeldPass(LastPass):
+    at: int
+    held_since: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+
+    reason: str = LOCK_HELD
+
+    def to_status(self):
+        return {"at": self.at, "deferred": self.reason, "heldSince": self.held_since,
+                "checks": self.checks, "faults": list(self.faults)}
