@@ -4,6 +4,7 @@ The service (engineer.py), its probes (engineer_probes.py) and its journal (engi
 none of them depends on another for them. Standard library only.
 """
 
+from collections import namedtuple
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -40,8 +41,20 @@ IRC_CHECK = "IRC"
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
-# The target of a fleet-wide run, whose one attempt and cooldown cover every unit it was run for.
+# The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
+# Why a repair did not do what it should, as reports name it.
+BUSY_REASON = "installer busy"
+INCOMPLETE = "installer reapply did not complete"
+# The journal's status keys.
+LAST_PASS = "lastPass"
+HELD_SINCE = "installerHeldSince"  # When another installer was first seen holding its lock across passes.
+REJECTED = "ircRejected"  # IRC's last refusal of the Engineer's sign-in, and when to try again.
+UNCONFIRMED = "reapplyUnconfirmed"  # The unconfirmed reapply launches in a row.
+LEFTOVER = "reapplyLeftover"  # The last finished reapply unit unloaded after its run settled.
+ALERTED = "alerted"  # The key of the last condition reported once (Journal.alert_once).
+# After this long held, by another installer or the Engineer's own reapply, a pass reports it once.
+HELD_LIMIT = 30 * 60
 
 
 class Action(str, Enum):
@@ -52,6 +65,7 @@ class Action(str, Enum):
     REAPPLY = "reapply"
     ESCALATE = "escalate"
     OBSERVE = "observe"
+    WATCH = "watch"  # A failed timer job: its timer runs it again, so it never enters the ladder.
 
 
 # The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
@@ -61,7 +75,7 @@ SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Ac
 LADDER = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
              Action.REAPPLY: Action.ESCALATE}
 # Actions that only record and report: nothing is changed on the VM.
-OBSERVED = {Action.OBSERVE, Action.ESCALATE}
+OBSERVED = {Action.OBSERVE, Action.ESCALATE, Action.WATCH}
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
 
@@ -72,7 +86,11 @@ class Fault:
     observed: str
     cause: str
     action: Action = Action.OBSERVE
-    ladder: bool = True  # False for a fault that is only ever observed, such as a failed timer job.
+
+
+# A run the journal recorded: its ID, when it started, the fault it is for and the units it covers, one for any run
+# but a fleet-wide one.
+Run = namedtuple("Run", "id started fault units")
 
 
 class Outcome(str, Enum):
@@ -103,7 +121,15 @@ WAITING = {UnitState.QUEUED, UnitState.RUNNING, UnitState.UNREADABLE}
 
 
 def reapply_unit(run):
-    return f"{REAPPLY}-{run}.service"
+    """run's reapply unit, named for its ID and start, so no leftover from an earlier journal shares the name."""
+    return f"{REAPPLY}-{run.id}-{run.started}.service"
+
+
+class Turn(Enum):
+    """How a pass goes on after a step: on, held off by another installer, or held by the Engineer's own reapply."""
+    CONTINUE = "continue"
+    DEFER = "defer"
+    HOLD = "hold"
 
 
 class RepairStatus(Enum):

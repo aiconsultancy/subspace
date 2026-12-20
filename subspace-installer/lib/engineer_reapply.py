@@ -3,10 +3,10 @@
 
 It takes subspace-setup's lock and the installer's own. With both held, it copies the payload TREE's list names into
 a private staging tree under a root-only directory, checks that copy against the installed payload, and runs the
-copy's install.sh with the installed bash as a child, handing it the installer lock on descriptor 9. What runs is exactly what was checked, and nothing from TREE runs
-before: the installed payload parser reads its list as data. It exits BUSY if another installer held a lock and
-nothing was done, with a refusal in ERRORS (engineer_model.py), or with install.sh's own status, where any status
-that would read as one of those is 1."""
+copy's install.sh with the installed bash as a child, handing it the installer lock on descriptor 9. What runs is
+exactly what was checked, and nothing from TREE runs before: the installed payload parser reads its list as data.
+It exits BUSY if another installer held a lock and nothing was done, with a refusal in ERRORS (engineer_model.py),
+or with install.sh's own status, where any status that would read as one of those is 1."""
 
 import fcntl
 import hashlib

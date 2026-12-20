@@ -57,7 +57,7 @@ def classify(name, props, now, timer_job=False):
     if timer_job or oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
         # A timer's job is not a daemon, and never enters the repair ladder: a restart would only run it once more,
         # and its timer runs it again. Stale definitions are left to a reload for another unit or the next install.
-        failed = Fault(name, state, "timer job failed; its timer runs it again", ladder=False)
+        failed = Fault(name, state, "timer job failed; its timer runs it again", Action.WATCH)
         return failed if state == "failed" else None
     if props.get("NeedDaemonReload") == "yes":
         return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
