@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -21,6 +22,7 @@ from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import textwrap
 import threading
 import time
 from types import SimpleNamespace
@@ -3440,7 +3442,7 @@ class ExternalDatabaseTests(unittest.TestCase):
                   "upload_input irc-operator-password-file",
                   r"\bupload_input ([a-z-]+) ", "cat > $upload/$option"),
                  ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX'", "Say 'Running subspace-setup --dry-run",
-                  ["} finally { Remove-VmUpload $upload $awaitingConfirmation }", "'rm', '-rf', '--', $Upload"],
+                  ["} finally { Remove-VmUpload $upload }", "'rm', '-rf', '--', $Upload"],
                   "Send-UploadInput $Upload 'irc-operator-password-file'", r"Send-UploadInput \$Upload '([a-z-]+)'",
                   "cat > $Upload/$Option"))
         # The Windows installer has no live previews.
@@ -4503,6 +4505,7 @@ class HostUploadSetupTests(unittest.TestCase):
                 staging = fleet_setup.setup_inputs.Staging(live, fleet_setup.INPUTS, publishing=True)
                 # The demo's network is an artifact, which only a run with an upload gathers.
                 host = host_upload.HostUpload(Path(scratch), os.getuid(), live, fleet_setup.INPUTS)
+                self.addCleanup(host.close)  # The post-receipt deadline it arms once the lockdown applies.
                 values = fleet_setup.configure(args, staging, host)
             finally:
                 fleet_setup.INPUTS, fleet_setup.GUARD = live, None
@@ -4541,9 +4544,12 @@ class HostUploadSetupTests(unittest.TestCase):
             try:
                 staging = fleet_setup.setup_inputs.Staging(live, fleet_setup.INPUTS, publishing=True)
                 host = host_upload.HostUpload(Path(scratch), os.getuid(), live, fleet_setup.INPUTS)
+                self.addCleanup(host.close)  # The post-receipt deadline it arms once the lockdown applies.
                 self.assertIsNotNone(fleet_setup.configure(args, staging, host))
             finally:
                 fleet_setup.INPUTS, fleet_setup.GUARD = live, None
+        self.assertIsNotNone(host.deadline, "the applied lockdown armed the post-receipt deadline")
+        host.close()
         self.assertEqual(host.errors, ["local-demo.json: local-demo-network.sh owner-invite failed with exit code 1."])
         self.assertNotIn("local-demo.json", host.results)
         self.assertEqual(host.results["audit.exit"], "0\n", "the summary and audit still return")
@@ -4603,7 +4609,7 @@ class LocalDemoNetworkTests(unittest.TestCase):
             environment = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
 
             def install():
-                return subprocess.run(["bash", str(script), "install", "23456"], capture_output=True, text=True,
+                return subprocess.run(["bash", str(script), "install", "23456", "597"], capture_output=True, text=True,
                                       env=environment, timeout=30)
 
             self.assertFalse((fleet / "summary.env").exists())
@@ -4631,6 +4637,37 @@ class PrivacyAuditTests(unittest.TestCase):
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(shown.getvalue(), "FAIL fixture finding\n\ufffd\n")
         say.assert_called_once_with("fixture warning")
+
+
+class PostReceiptDeadlineTests(unittest.TestCase):
+    def test_work_blocked_after_the_receipt_is_killed_in_time_for_the_host_to_confirm(self):
+        self.assertLessEqual(host_upload.POST_RECEIPT_SECONDS + 90, host_upload.LOCKDOWN_ROLLBACK_SECONDS,
+                             "the host keeps at least 90 seconds of the rollback window")
+        with tempfile.TemporaryDirectory() as folder:
+            upload = Path(folder) / "upload"
+            upload.mkdir(mode=0o700)
+            # Setup as the receiver runs it, in its own process group: it applies the lockdown, writes the receipt,
+            # then blocks in the post-receipt work (a child it waits for, as the privacy audit is).
+            program = textwrap.dedent(f"""
+                import subprocess, sys
+                from pathlib import Path
+                sys.path.insert(0, {str(fleet_setup.HERE)!r})
+                sys.path.insert(0, {str(Path(fleet_setup.HERE).parent / "lib")!r})
+                import host_upload, setup_inputs
+                setup_inputs.INHERITED_LOCK = 8
+                host = host_upload.HostResults(Path({str(upload)!r}), {os.getuid()})
+                print(Path({str(upload)!r}, host_upload.RECEIPT).read_text().strip(), flush=True)
+                host.confirmation("0123456789abcdef", seconds=1)
+                subprocess.run(["sleep", "30"])
+                """)
+            started = time.monotonic()
+            result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=20,
+                                    start_new_session=True)
+            self.assertLess(time.monotonic() - started, 10, "the deadline ended the blocked run")
+            self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+            self.assertEqual(result.stdout.strip(), host_upload.NO_LOCKDOWN, "a run starts with no lockdown recorded")
+            # What the host reads, at once, to confirm the lockdown over fresh SSH.
+            self.assertEqual((upload / host_upload.RECEIPT).read_text(), "0123456789abcdef\n")
 
 
 class IrcServerSetupTests(unittest.TestCase):

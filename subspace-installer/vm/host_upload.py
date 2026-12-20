@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -18,6 +20,20 @@ from setup_inputs import Refused
 HOST_INPUTS = "host-inputs"
 # The result naming each artifact setup could not gather for the host (HostUpload.artifact), one per line.
 ARTIFACT_ERRORS = "artifact-errors.txt"
+# The lockdown receipt the host reads before anything else, whatever setup's exit: NO_LOCKDOWN until a lockdown is
+# applied (setup failed or stopped before it, so the host only reports the failure), then its ID, or "off".
+RECEIPT, NO_LOCKDOWN = "lockdown-confirmation", "none"
+# lockdown.sh apply's rollback window (its default timeout): the host must confirm within it over a fresh connection.
+LOCKDOWN_ROLLBACK_SECONDS = 180
+# Everything setup does once the receipt names an applied lockdown (privacy audit, summary, results archive) must end
+# within this, or its whole process group is killed, so the host is left the rest of the rollback window, at least
+# 90 seconds, to read the receipt and confirm over fresh SSH (three connections of at most 20 seconds each).
+POST_RECEIPT_SECONDS = 90
+# The watchdog that enforces it: it kills the group unless the pipe from setup closes first (setup ended or finished).
+WATCHDOG = ("import os, select, signal, sys\n"
+            "pipe, group, seconds = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3])\n"
+            "if not select.select([pipe], [], [], seconds)[0]:\n"
+            "    os.killpg(group, signal.SIGKILL)\n")
 # The options a host may give a file from its upload (HostUpload.import_): None for a run-only input, which setup
 # reads on this run and never saves; otherwise the saved answer, as a path of keys, that names the persistent copy.
 # irc_ca and database_ca_file are public CA certificates, not credentials.
@@ -70,15 +86,47 @@ def answer_strings(value):
         yield value
 
 
+def arm_deadline(seconds):
+    """Start the WATCHDOG for this process group and return the descriptor whose close stops it. The pipe is not
+    inheritable, so only this process holds its write end, and the watchdog runs in its own session, which the kill
+    does not reach."""
+    read, write = os.pipe()
+    try:
+        subprocess.Popen([sys.executable, "-c", WATCHDOG, str(read), str(os.getpgrp()), str(seconds)], pass_fds=(read,),
+                         start_new_session=True, stdin=subprocess.DEVNULL)
+    except BaseException:
+        os.close(write)
+        raise
+    finally:
+        os.close(read)
+    return write
+
+
 class HostResults:
     """One run's results for its host, in its upload folder (None for a run without one, which gathers no
     artifact and writes nothing): collected (add, artifact), then written back in the upload (finish)."""
 
     def __init__(self, upload, owner):
         self.upload, self.owner = upload, owner
-        self.results, self.errors = {}, []
+        self.results, self.errors, self.deadline = {}, [], None
         if upload is not None:
             self.check()
+            self.receipt(NO_LOCKDOWN)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        """End the post-receipt deadline, if armed: the run has finished or stopped."""
+        if self.deadline is not None:
+            os.close(self.deadline)
+            self.deadline = None
+
+    def receipt(self, value):
+        write_private(self.upload / RECEIPT, f"{value}\n".encode("ascii"))
 
     @classmethod
     def from_environment(cls, owner, *args):
@@ -101,13 +149,17 @@ class HostResults:
         """A result file for the host."""
         self.results[name] = text
 
-    def confirmation(self, lockdown_id):
-        """Publish the applied ID before any result work can fail, or explicitly record that lockdown was off."""
+    def confirmation(self, lockdown_id, seconds=None):
+        """Publish the applied ID before any result work can fail, or explicitly record that lockdown was off. With an
+        applied lockdown, the rest of the run must end within seconds (POST_RECEIPT_SECONDS) or this process group is
+        killed: the host then reads the receipt and confirms in time all the same."""
         if self.upload is None:
             return
         self.check()
         require(lockdown_id is None or re.fullmatch(r"[0-9a-f]{16}", lockdown_id), "Invalid applied lockdown ID.")
-        write_private(self.upload / "lockdown-confirmation", ((lockdown_id or "off") + "\n").encode("ascii"))
+        if lockdown_id is not None and self.deadline is None:
+            self.deadline = arm_deadline(POST_RECEIPT_SECONDS if seconds is None else seconds)
+        self.receipt(lockdown_id or "off")
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
@@ -130,6 +182,7 @@ class HostResults:
         if self.errors:
             files[ARTIFACT_ERRORS] = "".join(f"{error}\n" for error in self.errors)
         self._write(files)
+        self.close()
 
     def _write(self, files):
         """Publish a private archive of the results as the upload's result.tgz, only once every member is in it."""

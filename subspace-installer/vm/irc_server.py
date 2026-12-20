@@ -36,8 +36,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 import fleet_setup
-from fleet_setup import (PAYLOAD, SetupError, password_file, privacy_audit, read_json, require, run, say, setup_lock,
-                         write_json, write_private)
+from fleet_setup import (PAYLOAD, SetupError, inner_deadline, password_file, privacy_audit, read_json, require, run,
+                         say, setup_lock, write_json, write_private)
 from host_upload import HostResults, summary_text
 import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
@@ -487,7 +487,7 @@ def running_account_collisions(accounts):
     # Use the new checker even when the running image predates HQ. Credentials
     # stay inside the container. Bootstrap checks any recorded account again.
     script = (PAYLOAD / "subspace-irc/check-api-accounts.py").read_text()
-    result = run("docker", "exec", "-i", container, "timeout", "-k", "1", "27", "python3", "-I", "-",
+    result = run("docker", "exec", "-i", container, "timeout", "-k", "1", inner_deadline(30), "python3", "-I", "-",
                  "/ircd/ircd.db", json.dumps(sorted(accounts)), "--list-collisions",
                  capture=True, input_text=script, timeout=30)
     collisions = json.loads(result)
@@ -694,8 +694,7 @@ def certificate(timeout=None):
     answers = read_json(STATE / "answers.json", {})
     if "tlsCert" in answers:
         return Path(answers["tlsCert"]).read_text()
-    # Killing the Compose client cannot stop an exec already running inside the container.
-    deadline = ("timeout", "-k", "1", str(max(1, int(timeout) - 3))) if timeout is not None else ()
+    deadline = ("timeout", "-k", "1", inner_deadline(timeout)) if timeout is not None else ()
     return compose("exec", "-T", "irc", *deadline, "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True,
                    timeout=timeout) + "\n"
 
@@ -725,8 +724,8 @@ def main(argv):
         parser.add_argument("--non-interactive", action="store_true")
         args = parser.parse_args(rest)
         with setup_lock():
-            host = HostResults.from_environment(fleet_setup.SECRET_OWNER)
-            host.finish(setup(args, host))
+            with HostResults.from_environment(fleet_setup.SECRET_OWNER) as host:
+                host.finish(setup(args, host))
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")
         with setup_lock():

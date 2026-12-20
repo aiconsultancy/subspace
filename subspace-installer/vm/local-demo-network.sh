@@ -9,7 +9,10 @@ case ${1:-} in
     *) exit 2 ;;
 esac
 port=${2:-}
-[[ $EUID == 0 && $port =~ ^[0-9]{5}$ && $port -ge 20000 && $port -le 59999 ]] || exit 2
+# How long a command inside the API container may run (fleet_setup.inner_deadline): killing the Compose client from
+# outside cannot stop an exec already running there.
+deadline=${3:-}
+[[ $EUID == 0 && $port =~ ^[0-9]{5}$ && $port -ge 20000 && $port -le 59999 && $deadline =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
 
 fleet=/root/fleet api=/opt/subspace/api  # The fleet's inputs and its API's checkout; tests rewrite them.
 dir=/etc/subspace-local-network
@@ -25,7 +28,7 @@ owner_invite() {
     local organisation admin_email
     organisation=$(jq -er '.organisation' "$fleet/answers.json")
     admin_email=$(jq -er '.adminEmail' "$fleet/answers.json")
-    "${compose[@]}" exec -u 0 -T api timeout -k 1 55 bun run --silent auth:owner "$organisation" \
+    "${compose[@]}" exec -u 0 -T api timeout -k 1 "$deadline" bun run --silent auth:owner "$organisation" \
         --name 'Local demo owner' --email "$admin_email" | grep -E '^spair1\.[a-zA-Z0-9_-]{64}$'
 }
 
@@ -245,6 +248,6 @@ tailscale serve --bg --tcp=6697 tcp://127.0.0.1:6697 >/dev/null
 
 if [[ ! -f $dir/seeded ]]; then
     owner_invite | "${compose[@]}" exec -T -e SEED_IRC_HOST=127.0.0.1 -e SEED_IRC_TLS_PORT=6697 \
-        api timeout -k 1 55 bun run --silent seed:demo --paired-owner-stdin
+        api timeout -k 1 "$deadline" bun run --silent seed:demo --paired-owner-stdin
     touch "$dir/seeded"
 fi

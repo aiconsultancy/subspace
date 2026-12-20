@@ -139,8 +139,6 @@ passthrough=()
 upload=  # This run's private upload directory on the VM (open_upload), removed when the run ends.
 payload_scratch=  # The payload as packed here for this run (run_setup_upload), removed once spooled or when the run ends.
 setup_results=  # This run's private copy of setup's results here (receive_setup_results).
-awaiting_confirmation=false
-ssh_config_override=
 
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
@@ -269,9 +267,9 @@ load_target() {
 ssh_opts() {
     # Prints nothing; sets the global ssh_args array for the saved target.
     if [ "$KIND" = lima ]; then
-        ssh_args=(-F "${ssh_config_override:-$HOME/.lima/$VM/ssh.config}" "lima-$VM")
+        ssh_args=(-F "$HOME/.lima/$VM/ssh.config" "lima-$VM")
     else
-        ssh_args=(-F "${ssh_config_override:-$state/ssh_config}" subspace-target)
+        ssh_args=(-F "$state/ssh_config" subspace-target)
     fi
 }
 
@@ -302,14 +300,18 @@ valid_upload() { local LC_ALL=C; [[ $1 =~ ^/root/subspace-setup-run\.[A-Za-z0-9]
 remove_upload() {
     # Remove this run's upload from the VM, once, as soon as setup's results are read and on any exit.
     valid_upload "$upload" || return 0
-    if "$awaiting_confirmation"; then
-        note "Kept $upload on the VM: the lockdown confirmation could not be established. It holds private inputs."
-        return 0
-    fi
     local path=$upload
     upload=
     vm sudo -n rm -rf -- "$path" 2>/dev/null ||
         note "Remove $path on the VM by hand: it holds this run's copies, such as the IRC operator's password."
+}
+
+keep_upload() {
+    # keep_upload MESSAGE: an outcome only the VM can settle (a receipt that cannot be read or is not one, or a lost
+    # connection): leave this run's upload where it is, say so, and stop with MESSAGE.
+    note "Kept $upload on the VM: it holds this run's private inputs. Remove it once the VM is reachable again."
+    upload=
+    die "$1"
 }
 
 cleanup_setup_run() {
@@ -331,20 +333,22 @@ lock_target() {
 }
 
 take_target_locks() {
-    # Primary, shared IRC and shared API: at most three locks, in name order on every workstation invocation.
-    local name folder ordered fd=8
+    # take_target_locks NAME...: the run's targets (primary, shared IRC, shared API, at most three), each locked in
+    # name order on descriptors 8, 7 and 6 until this installer exits. Each lock lives in ~/.subspace/locks, outside
+    # the target's own folder, which destroy deletes, and taking one creates no target folder.
+    local name lock ordered fd=8
     for name; do case $name in *[!a-z0-9-]*|-*) die 'Invalid saved target name.' ;; esac; done
     ordered=$(printf '%s\n' "$@" | LC_ALL=C sort -u) || die 'Could not order the setup target locks.'
+    { mkdir -p "$home/locks" && chmod 700 "$home" "$home/locks"; } || die "Could not create $home/locks."
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        folder=$home/targets/$name
-        { mkdir -p "$folder" && chmod 700 "$home" "$home/targets" "$folder"; } || die "Could not create $folder."
+        lock=$home/locks/$name.lock
         case $fd in
-            8) exec 8>>"$folder/run.lock" ;;
-            7) exec 7>>"$folder/run.lock" ;;
-            6) exec 6>>"$folder/run.lock" ;;
+            8) exec 8>>"$lock" ;;
+            7) exec 7>>"$lock" ;;
+            6) exec 6>>"$lock" ;;
             *) die 'Too many targets for one setup run.' ;;
-        esac || die "Could not open $folder/run.lock."
+        esac || die "Could not open $lock."
         if ! lock_target "$fd" -n; then
             say "Waiting for another installer run against target '$name' to finish."
             lock_target "$fd" || die "Could not lock target '$name'."
@@ -353,6 +357,10 @@ take_target_locks() {
     done <<< "$ordered"
     trap cleanup_setup_run EXIT
 }
+
+# No process that may outlive this installer (an ssh control master, Lima's host agent) is given a target lock.
+ssh() { command ssh "$@" 6>&- 7>&- 8>&-; }
+limactl() { command limactl "$@" 6>&- 7>&- 8>&-; }
 
 lock_install_targets() {
     local hosted=$1 candidate=$api_target saved
@@ -380,37 +388,58 @@ open_upload() {
 }
 
 finish_setup_run() {
-    # finish_setup_run FUNCTION FAILURE [FUNCTION_ARGS...] -- SETUP_ARGS...
-    local finish=$1 failure=$2 status=0 receipt
+    # finish_setup_run [--summary-last] FUNCTION FAILURE [FUNCTION_ARGS...] -- SETUP_ARGS...: run setup, then read
+    # its lockdown receipt (vm/host_upload.py RECEIPT) whatever its exit. "none": no lockdown was applied, so a failure
+    # is reported as it is and the upload goes. An ID: confirm it over fresh SSH first. With --summary-last (a shared
+    # IRC server, which other targets discover by its summary), the old summary goes before anything is replaced and
+    # the new one is published last, after FUNCTION.
+    local summary_last=false finish failure status=0 receipt code=0 file
     local -a finish_args=()
+    if [ "$1" = --summary-last ]; then summary_last=true; shift; fi
+    finish=$1 failure=$2
     shift 2
     while [ "$1" != -- ]; do finish_args+=("$1"); shift; done
     shift
-    run_setup_upload "$finish" "$@" || status=$?
+    run_setup_upload "$@" || status=$?
     if [ -z "$finish" ]; then
         [ "$status" = 0 ] || die "$failure"
         remove_upload
         return
     fi
-    receipt=$(vm sudo -n cat "$upload/lockdown-confirmation") || die "$failure Could not read the lockdown confirmation receipt."
+    receipt=$(vm sudo -n cat "$upload/lockdown-confirmation" 2>/dev/null) || code=$?
+    # ssh's own 255 is a lost connection; any other failure means setup never wrote a receipt.
+    if [ "$code" = 255 ]; then keep_upload "$failure The lockdown receipt could not be read: the connection failed."; fi
+    if [ "$code" != 0 ]; then receipt=none; fi
+    case $receipt in
+        none)
+            [ "$status" != 0 ] || die 'Setup finished without recording its lockdown.'
+            die "$failure" ;;
+        off) ;;
+        *) [[ $receipt =~ ^[0-9a-f]{16}$ ]] || keep_upload 'Invalid lockdown confirmation receipt from the VM.' ;;
+    esac
     confirm_lockdown "$receipt"
-    awaiting_confirmation=false
     [ "$status" = 0 ] || die "$failure"
     receive_setup_results
-    read_summary "$(setup_result summary.env)"
+    file=$(setup_result summary.env) || exit 1
+    read_summary "$file"
     if [ "$receipt" = off ]; then
         [ "$SUBSPACE_LOCKDOWN" = 0 ] || die 'Setup summary disagrees with the lockdown receipt.'
     else
         [ "$SUBSPACE_LOCKDOWN" = 1 ] && [ "$SUBSPACE_LOCKDOWN_ID" = "$receipt" ] ||
             die 'Setup summary disagrees with the lockdown receipt.'
     fi
-    publish_summary
+    if "$summary_last"; then
+        rm -f -- "$state/summary.env" || die "Could not remove $state/summary.env."
+    else
+        publish_summary
+    fi
     require_private
     if [ -f "$setup_results/artifact-errors.txt" ]; then
         sed 's/^/    /' "$setup_results/artifact-errors.txt" >&2
         die "Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again."
     fi
     "$finish" ${finish_args[@]+"${finish_args[@]}"}
+    if "$summary_last"; then publish_summary; fi
 }
 
 setup_result() {
@@ -432,36 +461,23 @@ do_ssh() {
 vm() {
     # vm [ssh options --] command...: run a command on the target.
     ssh_opts
-    ssh -o BatchMode=yes "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+    ssh -o BatchMode=yes "${ssh_args[@]}" "$@"
 }
 
 vm_tty() {
     ssh_opts
     if [ -t 0 ] && [ -t 1 ]; then
-        ssh -t "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+        ssh -t "${ssh_args[@]}" "$@"
     else
-        ssh -o BatchMode=yes "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+        ssh -o BatchMode=yes "${ssh_args[@]}" "$@"
     fi
 }
 
 vm_fresh() {
     # A new SSH connection, never a shared control master: proves new logins still work.
     ssh_opts
-    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 "${ssh_args[@]}" "$@"
 }
-
-read_only_target() (
-    load_target
-    ssh_opts
-    ssh_config_override=$(mktemp) || die 'Could not create a private SSH configuration.'
-    trap 'rm -f -- "$ssh_config_override"' EXIT
-    cat -- "${ssh_args[1]}" > "$ssh_config_override" || die 'Could not read the target SSH configuration.'
-    if [ "$1" = status ]; then
-        cat "$state/target.env"
-        if [ "$KIND" = lima ]; then limactl list "$VM"; fi
-    fi
-    vm_fresh sudo -n subspace-setup "$1"
-)
 
 quote_args() {
     local out='' arg
@@ -674,8 +690,7 @@ run_setup_upload() {
     # Pack the payload, its source record and its receiver here and spool
     # them to this run's upload without a VM lock, each failing with its own message, then run that receiver in one
     # foreground TTY command, which publishes and runs setup (receive-payload.sh).
-    local finish=$1 file
-    shift
+    local file
     say "Copying the installer to the VM."
     payload_scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
     # Build the whole payload before spooling any of its files; run-only inputs may already be in the upload.
@@ -687,7 +702,6 @@ run_setup_upload() {
     done
     rm -rf -- "$payload_scratch"
     payload_scratch=
-    if [ -n "$finish" ]; then awaiting_confirmation=true; fi
     vm_tty sudo -n bash "$upload/receiver.sh" "$upload" -- "$(quote_args "$@")"
 }
 
@@ -697,11 +711,26 @@ on_target() {
     ( state=$home/targets/$1; shift; load_target; "$@" )
 }
 
+save_private() {
+    # save_private SOURCE DEST [MODE]: replace DEST whole with SOURCE's contents, owner-only unless MODE says (0600):
+    # through a temporary file in DEST's folder, removed again if anything fails.
+    local source=$1 dest=$2 mode=${3:-0600} temp
+    [ ! -d "$dest" ] || { note "Could not save $dest: it is a directory."; return 1; }
+    temp=$(mktemp "${dest%/*}/.${dest##*/}.XXXXXXXX") || return
+    if ! install -m "$mode" -- "$source" "$temp" || ! mv -f -- "$temp" "$dest"; then
+        rm -f -- "$temp"
+        return 1
+    fi
+}
+
 fetch_private() {
-    # fetch_private FILE command...: save a remote command's output as an owner-only file.
-    local file=$1
+    # fetch_private FILE command...: save a remote command's output as an owner-only file (save_private).
+    local file=$1 temp status=0
     shift
-    ( umask 077; vm "$@" > "$file.new" ) && mv -f "$file.new" "$file" && chmod 600 "$file"
+    temp=$(umask 077; mktemp "${file%/*}/.fetch.XXXXXXXX") || return
+    { (umask 077; vm "$@" > "$temp") && save_private "$temp" "$file"; } || status=$?
+    rm -f -- "$temp"
+    return "$status"
 }
 
 receive_setup_results() {
@@ -716,9 +745,7 @@ publish_summary() {
     # The target's saved summary, which later commands (tunnel, desktop) and other fleets read, replaced whole.
     local file
     file=$(setup_result summary.env) || exit 1
-    [ ! -d "$state/summary.env" ] || die "Could not save $state/summary.env: it is a directory."
-    { install -m 0600 "$file" "$state/.summary.env.new" && mv -f "$state/.summary.env.new" "$state/summary.env"; } ||
-        die "Could not save $state/summary.env."
+    save_private "$file" "$state/summary.env" || die "Could not save $state/summary.env."
 }
 
 confirm_lockdown() {
@@ -819,6 +846,10 @@ write_desktop_config() {
     IRC_TARGET=${IRC_TARGET:-}
     if [ "$SUBSPACE_IRC_MODE" = remote ] && [ -z "$IRC_TARGET" ]; then
         [ -f "$state/irc-target" ] && IRC_TARGET=$(cat "$state/irc-target")
+    fi
+    # A shared IRC server without its summary is not ready (it is being set up again): never a move.
+    if [ -n "$IRC_TARGET" ] && [ ! -f "$home/targets/$IRC_TARGET/summary.env" ]; then
+        die "The shared IRC server '$IRC_TARGET' is not ready. Run this again once its setup has finished."
     fi
     if [ -n "$IRC_TARGET" ] && ! grep -qsFx "SUBSPACE_IRC_HOST=$SUBSPACE_IRC_HOST" "$home/targets/$IRC_TARGET/summary.env"; then
         IRC_TARGET=  # The fleet moved to another IRC server: its saved password and CA no longer apply.
@@ -1084,14 +1115,12 @@ do_install() {
     else
         [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
     fi
-    [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
-        die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
     lock_install_targets "$hosted"
     if [ -n "$irc_target" ]; then
         [ -f "$home/targets/$irc_target/summary.env" ] || die "No shared IRC server '$irc_target'. Run ./install.sh irc-server first."
     fi
     [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
-        die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
+        die "--database-url-file runs this VM's own Subspace API, which --api-target (given, or saved by an earlier run) leaves out."
     if "$local_demo"; then
         [ -z "$api_target" ] || die "--local-demo requires this VM's own API, not the saved --api-target."
         if [ -f "$state/target.env" ]; then
@@ -1118,8 +1147,8 @@ do_install() {
         fi
     fi
     case $mode in
-        local) lima_create 6>&- 7>&- 8>&-; load_target ;;
-        remote) remote_connect 6>&- 7>&- 8>&- ;;
+        local) lima_create; load_target ;;
+        remote) remote_connect ;;
         reuse) ;;
     esac
     vm true || die "Cannot reach the VM over SSH."
@@ -1212,7 +1241,7 @@ finish_install() {
     fi
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
         file=$(setup_result irc.password) || exit 1
-        install -m 0600 "$file" "$state/irc.password"
+        save_private "$file" "$state/irc.password" || die "Could not save $state/irc.password."
     elif [ -n "$irc_target" ]; then
         local bundle
         bundle=$(setup_result irc-bundle.json) || exit 1
@@ -1232,7 +1261,7 @@ finish_install() {
     fi
     if [ "$SUBSPACE_STARGATE_API" = 1 ]; then
         file=$(setup_result stargate-api.token) || exit 1
-        install -m 0600 "$file" "$state/stargate-api.token"
+        save_private "$file" "$state/stargate-api.token" || die "Could not save $state/stargate-api.token."
     fi
     if [ -n "$api_target" ]; then
         local registration
@@ -1262,26 +1291,21 @@ finish_install() {
 do_irc_server() {
     take_target_locks "$target"
     case $mode in
-        local) lima_create 6>&- 7>&- 8>&-; load_target ;;
-        remote) remote_connect 6>&- 7>&- 8>&- ;;
+        local) lima_create; load_target ;;
+        remote) remote_connect ;;
         '') load_target ;;
     esac
     open_upload
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    finish_setup_run finish_irc_server "subspace-setup irc-server failed on the VM; read its output above." -- "${args[@]}"
+    finish_setup_run --summary-last finish_irc_server "subspace-setup irc-server failed on the VM; read its output above." -- "${args[@]}"
 }
 
 finish_irc_server() {
-    local file temp
+    local file
     file=$(setup_result ca.pem) || exit 1
-    [ ! -d "$state/ca.pem" ] || die "Could not save $state/ca.pem: it is a directory."
-    temp=$(mktemp "$state/.ca.XXXXXXXX") || die 'Could not stage the IRC CA.'
-    if ! install -m 0644 "$file" "$temp" || ! mv -f -- "$temp" "$state/ca.pem"; then
-        rm -f -- "$temp"
-        die 'Could not save the IRC CA.'
-    fi
+    save_private "$file" "$state/ca.pem" 0644 || die 'Could not save the IRC CA.'
     say "Shared IRC server '$target' is ready. Add fleets with: ./install.sh --irc-server $target ..."
 }
 
@@ -1330,7 +1354,7 @@ local_demo_forward() {
     ssh_opts
     if ! curl --noproxy '*' --silent --fail --max-time 3 --cacert "$state/control.crt" \
         "https://127.0.0.1:$port/health" >/dev/null; then
-        ssh -O forward -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$port" "${ssh_args[@]}" 6>&- 7>&- 8>&-
+        ssh -O forward -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$port" "${ssh_args[@]}"
     fi
     curl --noproxy '*' --fail --silent --show-error --max-time 10 --retry 5 --retry-connrefused --retry-delay 1 \
         --cacert "$state/control.crt" \
@@ -1668,13 +1692,20 @@ case $command in
         fi
         IRC_TARGET=$irc_target write_desktop_config ;;
     ssh) load_target; ssh_opts; do_ssh ${passthrough[@]+"${passthrough[@]}"} ;;
-    audit|status) read_only_target "$command" ;;
+    audit) load_target; vm_fresh sudo -n subspace-setup audit ;;
+    status)
+        load_target
+        cat "$state/target.env"
+        if [ "$KIND" = lima ]; then limactl list "$VM"; fi
+        vm_fresh sudo -n subspace-setup status ;;
     stop|start)
+        take_target_locks "$target"
         load_target
         [ "$KIND" = lima ] || die "Only local VMs can be stopped or started here."
         limactl "$command" "$VM"
         if [ "$command" = start ] && [ -f "$state/local-demo-port" ]; then local_demo_forward; fi ;;
     destroy)
+        take_target_locks "$target"
         load_target
         [ "$KIND" = lima ] || die "Delete remote VMs with your cloud provider. This only removes local VMs."
         interactive || die "destroy asks for confirmation; run it in a terminal."

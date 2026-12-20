@@ -57,6 +57,30 @@ class PackerTests(PayloadFixture):
         self.assertIn("not world-readable", self.archive(fails=True))
         self.assertFalse(self.capture.exists())
 
+    def test_out_is_resolved_by_entering_it_before_the_checkout(self):
+        # Relative to the caller, through ./ and .., absolute, and a folder named like a drive: each is resolved by
+        # entering it (cd && pwd) before the packer changes into the checkout, as a drive-qualified C:/ path under
+        # Git for Windows' sh needs. Native Git for Windows is not run here.
+        drive = self.work / "C:" / "payload"
+        drive.mkdir(parents=True)
+        root = self.root / "subspace-installer"
+        env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"]}
+        for out, folder in (("direct-output", self.output), ("./direct-output", self.output),
+                            ("C:/payload/../../direct-output", self.output), (str(self.output), self.output),
+                            ("C:/payload", drive)):
+            with self.subTest(out=out):
+                for name in ("payload.tgz", "source.json", "receiver.sh"):
+                    (folder / name).unlink(missing_ok=True)
+                result = subprocess.run(["sh", root / "pack-payload.sh", out, self.root], cwd=self.work, env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                                 ["payload.tgz", "receiver.sh", "source.json"])
+        missing = subprocess.run(["sh", root / "pack-payload.sh", "no-such-folder", self.root], cwd=self.work, env=env,
+                                 capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("Could not enter the payload output directory no-such-folder.", missing.stderr)
+
     def test_clean_checkout_and_redacted_origin(self):
         commit = self.init()
         self.git("remote", "add", "origin", ORIGIN)

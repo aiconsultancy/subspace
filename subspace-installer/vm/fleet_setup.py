@@ -4242,20 +4242,28 @@ def privacy_audit(host, warning):
 DEMO_INSTALL_SECONDS, ARTIFACT_STEP_SECONDS = 600, 60
 
 
+def inner_deadline(seconds):
+    """The limit, just under seconds (the client's own), for a command run inside a container: killing the client
+    (docker compose exec, docker exec) cannot stop an exec already running there."""
+    return str(max(1, int(seconds) - 3))
+
+
 def demo_network_result(args):
     """The local demo's Headscale for the host: installed, with the desktop key and owner invite it asked for."""
     port = str(args.demo_network_port)
     script = HERE / "local-demo-network.sh"
-    run(script, "install", port, timeout=DEMO_INSTALL_SECONDS, keep_stdin=False)
+    run(script, "install", port, inner_deadline(DEMO_INSTALL_SECONDS), timeout=DEMO_INSTALL_SECONDS, keep_stdin=False)
+    step = inner_deadline(ARTIFACT_STEP_SECONDS)
     try:
-        result = {"address": run(script, "address", port, capture=True, timeout=ARTIFACT_STEP_SECONDS, keep_stdin=False),
+        result = {"address": run(script, "address", port, step, capture=True, timeout=ARTIFACT_STEP_SECONDS,
+                                 keep_stdin=False),
                   "controlCA": LOCAL_DEMO_CONTROL_CA.read_text(),
                   "fleetCA": (INPUTS / SECRETS_DIR / LOCAL_DEMO_CA[0]).read_text()}
     except (OSError, UnicodeError):
         raise SetupError("Cannot read the local demo's certificates.") from None
     for action, requested in (("desktop-key", args.demo_desktop_key), ("owner-invite", args.demo_owner_invite)):
         if requested:
-            result[action] = run(script, action, port, capture=True, timeout=ARTIFACT_STEP_SECONDS,
+            result[action] = run(script, action, port, step, capture=True, timeout=ARTIFACT_STEP_SECONDS,
                                  keep_stdin=False) + "\n"
     return json.dumps(result) + "\n"
 
@@ -4284,11 +4292,11 @@ def staged_configure(args):
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            host = host_upload.HostUpload.from_environment(SECRET_OWNER, live, INPUTS)
-            require(not args.demo_network_port or host.upload is not None,
-                    "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
-            host.import_(args)
-            host.finish(configure(args, None if args.dry_run else staging, host))
+            with host_upload.HostUpload.from_environment(SECRET_OWNER, live, INPUTS) as host:
+                require(not args.demo_network_port or host.upload is not None,
+                        "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
+                host.import_(args)
+                host.finish(configure(args, None if args.dry_run else staging, host))
         finally:
             INPUTS, GUARD = live, None
 

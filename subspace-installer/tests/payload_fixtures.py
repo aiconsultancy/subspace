@@ -164,10 +164,10 @@ remote = shlex.split(command)
 if log := os.environ.get('FIXTURE_SSH_LOG'):
     with open(log, 'a') as record:
         record.write(command + '\n')
-# A control master may outlive the installer: no ssh may hold the target's run lock.
+# A control master may outlive the installer: no ssh may hold a target's lock.
 held = [os.readlink(f'/proc/self/fd/{fd}') for fd in os.listdir('/proc/self/fd') if fd.isdecimal()
         and os.path.exists(f'/proc/self/fd/{fd}')]
-assert not any(path.endswith('/run.lock') for path in held), f'ssh was given the target lock: {held}'
+assert not any('/locks/' in path and path.endswith('.lock') for path in held), f'ssh was given a target lock: {held}'
 if '-O' in sys.argv or remote == ['true']:
     pass  # A control command for the shared connection, or a reachability check.
 elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'status']:
@@ -213,8 +213,9 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
     vm = os.environ['FIXTURE_VM']
     if os.environ.get('FIXTURE_PUBLISH') != 'yes':
         shutil.copyfile(os.environ['FIXTURE_RESULTS'], vm + upload + '/result.tgz')
-        Path(vm + upload + '/lockdown-confirmation').write_text(os.environ['FIXTURE_LOCKDOWN_RECEIPT'] + '\n')
-        sys.exit(0)
+        if 'FIXTURE_NO_RECEIPT' not in os.environ:
+            Path(vm + upload + '/lockdown-confirmation').write_text(os.environ['FIXTURE_LOCKDOWN_RECEIPT'] + '\n')
+        sys.exit(int(os.environ.get('FIXTURE_SETUP_EXIT', '0')))
     # Redirect the receiver's fixed system paths into the fake VM, then run the uploaded copy.
     code = patched(Path(vm + receiver).read_bytes(),
                    {path: vm.encode() + path for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup',
@@ -223,6 +224,8 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
     result = subprocess.run(['bash', vm + receiver, vm + upload, separator, *args],
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
     sys.exit(result.returncode)
+elif remote[:3] == ['sudo', '-n', 'cat'] and remote[-1].endswith('/lockdown-confirmation') and 'FIXTURE_RECEIPT_LOST' in os.environ:
+    sys.exit(255)  # The connection is lost as the receipt is read.
 elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith(('/result.tgz', '/lockdown-confirmation')):
     result = Path(os.environ['FIXTURE_VM'] + remote[-1]).read_bytes()
     sys.stdout.buffer.write(base64.b64encode(result) if remote[2] == 'base64' else result)

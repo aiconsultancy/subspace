@@ -7,10 +7,11 @@
 # Snapshot like git add -A, without writing the operator's Git index or objects. Only a tree without .git is a release.
 set -eu
 
-out=$1
-case $out in /*) ;; *) out=$(pwd)/$out ;; esac
 receiver=subspace-installer/vm/receive-payload.sh
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
+# OUT as the shell names it once entered, before changing into the checkout: relative or absolute, a drive-qualified
+# Windows path (C:/...) under Git's sh included, which no leading-slash test recognises.
+out=$(cd -- "$1" && pwd) || die "Could not enter the payload output directory $1."
 refuse() {
     die "$1 Fix that, install full Git (on Windows, Git for Windows, which includes sh), or install from a clean" \
         'release archive.'

@@ -112,7 +112,9 @@ class PayloadTests(PayloadFixture):
                 self.assertIn("ca.pem: fixture CA unavailable", run.stdout + run.stderr)
                 self.assertIn("the lockdown is confirmed, but it could not gather", run.stdout + run.stderr)
                 self.assertFalse((self.home / "targets/example/ca.pem").exists())
-                self.assertIn(f"SUBSPACE_LOCKDOWN_ID={LOCKDOWN_ID}", (self.home / "targets/example/summary.env").read_text())
+                # The summary is the shared IRC server's one commit point: gone before anything is replaced, and
+                # published only once its CA is, so no fleet discovers a server it cannot verify.
+                self.assertFalse((self.home / "targets/example/summary.env").exists())
 
     def test_confirming_lockdown_precedes_corrupt_results_and_a_failed_summary_publish(self):
         summary = self.home / "targets/example/summary.env"
@@ -161,6 +163,86 @@ class PayloadTests(PayloadFixture):
                 for forbidden in ("/result.tgz", "rm -rf", "lockdown confirm "):
                     self.assertNotIn(forbidden, log.read_text())
                 self.assertFalse((self.home / "targets/example/summary.env").exists())
+
+    def test_a_failure_before_the_lockdown_reports_it_and_removes_the_upload(self):
+        secret = self.work / "database-url"
+        secret.write_text("postgresql://fixture:secret@db.example.com/subspace\n")
+        secret.chmod(0o600)
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for case, extra in (("setup failed before its lockdown", {"FIXTURE_LOCKDOWN_RECEIPT": "none"}),
+                                ("no receipt at all", {"FIXTURE_LOCKDOWN_RECEIPT": "none", "FIXTURE_NO_RECEIPT": "1"})):
+                with self.subTest(powershell=powershell, case=case):
+                    command, env = self.archive_command(powershell=powershell)
+                    log = self.work / "failure.ssh"
+                    log.unlink(missing_ok=True)
+                    env.update(FIXTURE_SETUP_EXIT="1", FIXTURE_SSH_LOG=str(log), **extra)
+                    install = [*command[:-3], "install", "--target", "example", "--database-url-file", str(secret)]
+                    result = subprocess.run(install, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                    output = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertIn("subspace-setup failed on the VM; read its output above.", output)
+                    self.assertNotIn("Kept /root/", output)
+                    self.assertIn("database-url-file", log.read_text(), "the private input was uploaded")
+                    self.assertNotIn("lockdown confirm", log.read_text())
+                    self.assertEqual(list((self.vm / "root").iterdir()), [], "the upload is removed")
+
+    def test_a_receipt_lost_with_the_connection_keeps_the_upload(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                command, env = self.archive_command(powershell=powershell)
+                env["FIXTURE_RECEIPT_LOST"] = "1"
+                result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn("the connection failed", output)
+                self.assertIn("Kept /root/subspace-setup-run.", output)
+                self.assertEqual(len(list((self.vm / "root").iterdir())), 1, "only the VM can settle it")
+                for upload in (self.vm / "root").iterdir():
+                    shutil.rmtree(upload)
+
+    def test_destroy_waits_for_a_paused_install_and_a_lock_creates_no_target_folder(self):
+        spooling, release = self.work / "a.spooling", self.work / "a.release"
+        command, env = self.archive_command()
+        install = subprocess.Popen(command, cwd=self.work, env={**env, "FIXTURE_SPOOL_STARTED": str(spooling),
+                                                                 "FIXTURE_SPOOL_RELEASE": str(release)},
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        destroy = None
+        try:
+            deadline = time.monotonic() + 30
+            while not spooling.exists():
+                self.assertIsNone(install.poll(), "the install ended before it paused")
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.05)
+            destroy = subprocess.Popen(["bash", str(self.root / "install.sh"), "destroy", "--target", "example"],
+                                       cwd=self.work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(1.5)
+            self.assertIsNone(destroy.poll(), "destroy read the target while an install held it")
+            release.touch()
+            output = install.communicate(timeout=60)
+            self.assertEqual(install.returncode, 0, output)
+            output = destroy.communicate(timeout=60)
+            self.assertIn("Waiting for another installer run against target 'example' to finish.", output[0])
+            self.assertIn("Delete remote VMs with your cloud provider", output[1])
+            self.assertTrue((self.home / "targets/example/target.env").exists())
+        finally:
+            release.touch()
+            for run in (install, destroy):
+                if run is not None and run.poll() is None:
+                    run.kill()
+                    run.communicate()
+        fresh = subprocess.run(["bash", str(self.root / "install.sh"), "destroy", "--target", "fresh"], cwd=self.work,
+                               env=env, capture_output=True, text=True, timeout=30)
+        self.assertIn("No target 'fresh'", fresh.stderr)
+        self.assertFalse((self.home / "targets/fresh").exists(), "taking a lock creates no target folder")
+        self.assertTrue((self.home / "locks/fresh.lock").exists())
 
     def test_invalid_or_failed_upload_allocation_never_triggers_a_remote_delete(self):
         for powershell in (False, True):
@@ -274,7 +356,7 @@ class PayloadTests(PayloadFixture):
         original = receiver.read_bytes()
         try:
             receiver.write_bytes(b"#!/bin/bash\nexit 0\n" + original)
-            self.assertIn("Could not read the lockdown confirmation receipt", archive(publish=True, fails=True))
+            self.assertIn("Setup finished without recording its lockdown.", archive(publish=True, fails=True))
         finally:
             receiver.write_bytes(original)
 
