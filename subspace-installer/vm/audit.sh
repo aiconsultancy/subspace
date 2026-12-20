@@ -424,9 +424,14 @@ else
 fi
 
 # 9. The Chief Engineer's passwordless sudo: its own drop-in, exactly as the installer writes it, and only while
-# it is enabled in the installed definition and its service is installed.
-engineer_sudoers=/etc/sudoers.d/ss-fleet-engineer
+# it is enabled in the installed definition and its service is installed; then, separately, whether the Engineer
+# can run one harmless command through sudo without a password. The AUDIT_SUDOERS variables are for tests.
+sudoers=${AUDIT_SUDOERS:-/etc/sudoers}
+sudoers_d=${AUDIT_SUDOERS_D:-/etc/sudoers.d}
+sudoers_owner=${AUDIT_SUDOERS_OWNER:-root:root}
+engineer_sudoers=$sudoers_d/ss-fleet-engineer
 engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
+engineer_includedir='^[@#]includedir[[:blank:]]+/etc/sudoers\.d/?[[:blank:]]*$'
 if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
         fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Remove it or re-run the installer."
@@ -436,18 +441,21 @@ if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     else
         fail 'The Chief Engineer systemd service file is missing.'
     fi
-    if [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != 'root:root 440' ]] ||
+    if [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != "$sudoers_owner 440" ]] ||
             ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then
         fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
-    elif ! grep -Eq '^[@#]includedir[[:blank:]]+/etc/sudoers\.d/?[[:blank:]]*$' /etc/sudoers ||
-            ! rights=$(sudo -n -l -U ss-fleet-engineer 2>/dev/null) ||
-            ! grep -Eq '^[[:blank:]]*\(ALL[[:blank:]]*:[[:blank:]]*ALL\)[[:blank:]]+NOPASSWD:[[:blank:]]+ALL[[:blank:]]*$' <<<"$rights"; then
-        fail "sudo does not apply $engineer_sudoers. Check that /etc/sudoers includes /etc/sudoers.d."
+    elif ! grep -Eq "$engineer_includedir" "$sudoers"; then
+        fail "$sudoers does not include /etc/sudoers.d, so sudo never reads $engineer_sudoers."
     else
-        pass 'The Chief Engineer drop-in is included and sudo lists unrestricted passwordless rights.'
+        pass "$engineer_sudoers is the installer's rule, in a directory $sudoers includes."
+    fi
+    if runuser -u ss-fleet-engineer -- sudo -n /bin/true >/dev/null 2>&1; then
+        pass 'ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).'
+    else
+        fail 'ss-fleet-engineer cannot run sudo -n /bin/true without a password. A later sudoers rule may override its drop-in.'
     fi
 fi
-for leftover in /etc/sudoers.d/.ss-fleet-engineer.*; do
+for leftover in "$sudoers_d"/.ss-fleet-engineer.*; do
     [[ -e $leftover ]] && warn "$leftover is left over from an interrupted install. Remove it."
 done
 

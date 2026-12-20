@@ -26,6 +26,7 @@ lib/engineer_probes.py lib/engineer_probes.py 0755
 lib/engineer_journal.py lib/engineer_journal.py 0755
 lib/engineer_report.py lib/engineer_report.py 0755
 lib/engineer_install.py lib/engineer_install.py 0755
+lib/engineer_source.py lib/engineer_source.py 0755
 lib/sessions.py lib/sessions.py 0755
 lib/standard_channels.py lib/standard_channels.py 0755
 lib/fleet_records.py lib/fleet_records.py 0755

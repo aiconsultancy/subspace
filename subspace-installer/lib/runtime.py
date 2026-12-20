@@ -2,6 +2,7 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
+from contextlib import contextmanager
 from contextvars import ContextVar
 import difflib
 import fcntl
@@ -31,6 +32,7 @@ import agentsview
 import crew_mapping
 import engineer_install
 import engineer_model
+import engineer_source
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -38,6 +40,7 @@ from github_policy import github_repository, officer_github_repositories
 import memory
 import mockups
 import network
+from payload import PACKAGE, payload_entries
 import officer_code
 from roles import API_SKILL_MISSING, add_request_guidance, api_skill_path, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
@@ -2405,8 +2408,13 @@ def directory(path, mode, owner="root", group=None):
         path.chmod(mode)
 
 
+def account_collision(user):
+    return Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
+
+
 def account_matches(user, home, current):
-    """Whether this Linux account still matches its fleet registration."""
+    """Whether this Linux account still matches its fleet registration. A registration that cannot be read raises
+    OSError."""
     try:
         uid = (STATE / "identity" / user).read_text().strip()
     except FileNotFoundError:
@@ -2435,7 +2443,8 @@ def account(user, home, mode=0o700, group=None):
         run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
         current = pwd.getpwnam(user)
         write(registry / user, f"{current.pw_uid}\n")
-    require(account_matches(user, home, current), f"Linux user {user} is outside this fleet. Resolve the account collision.")
+    if not account_matches(user, home, current):
+        raise account_collision(user)
     directory(home, mode, user, group)
     return home
 
@@ -4940,6 +4949,7 @@ def engineer_units(cfg, extra, others):
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
                       extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
+                                         bootstrap=engineer_model.BOOTSTRAP_CHECKOUT,
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
     write(path, json_text(settings), 0o640, user)
     for name, text in files.items():
@@ -5233,53 +5243,81 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-class AccountCollision(Invalid):
-    pass
-
-
 def check_engineer_identity():
+    """Whether the Engineer's account exists and is this fleet's; another account under its name raises the
+    collision, and a registration that cannot be read raises Deferred, which only a plan may leave to the real run."""
     user, home = engineer_account()
     try:
-        ours = account_matches(user, home, pwd.getpwnam(user))
+        current = pwd.getpwnam(user)
     except KeyError:
         return False
-    except PermissionError:
+    try:
+        ours = account_matches(user, home, current)
+    except OSError:
         raise engineer_install.Deferred(f"Cannot read the registration of Linux user {user}.") from None
     if not ours:
-        raise AccountCollision(f"Linux user {user} is outside this fleet. Resolve the account collision.")
+        raise account_collision(user)
     return True
 
 
 def check_engineer_or_revoke():
+    """check_engineer_identity() for a run that changes things: the rule is removed unless the account is positively
+    verified as this fleet's, so an absent, foreign or unreadable account loses it before the run stops."""
+    ours = False
     try:
-        if check_engineer_identity():
-            return True
-    except AccountCollision:
+        ours = check_engineer_identity()
+        return ours
+    finally:
+        if not ours:
+            engineer_install.revoke_sudo()
+
+
+def bootstrap_problem(*, plan=False):
+    """Why the Engineer could not reapply the bootstrap once this payload is installed: it must be root's alone, run
+    install.sh directly and match, file for file, the manifest install.sh will write. A plan that cannot read the
+    bootstrap leaves it to the real run (Deferred)."""
+    bootstrap = engineer_model.BOOTSTRAP_CHECKOUT
+    if plan and os.geteuid():
+        errors = []
+        for top, _, files in os.walk(bootstrap, onerror=errors.append):
+            errors += [name for name in files if not os.access(Path(top, name), os.R_OK)]
+        if any(not isinstance(error, FileNotFoundError) for error in errors):
+            raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
+    with tempfile.NamedTemporaryFile("w", prefix="installer-payload.", suffix=".sha256") as manifest:
+        manifest.write(engineer_source.candidate_manifest(PACKAGE, payload_entries()))
+        manifest.flush()
+        problem = engineer_source.repair_source_problem(bootstrap, manifest.name, engineer_source.run, detail=True)
+    return problem and (f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching "
+                        f"root-owned bootstrap copy at {bootstrap}.")
+
+
+@contextmanager
+def engineer_sudo(cfg, install):
+    """The Chief Engineer's sudo across one render. Off, its rule is removed first. On, its account is checked
+    first, a re-render keeps only an unchanged rule, and an install checks sudo before anything is written and
+    grants the rule only after the render, once the account exists. A grant survives a later install failure, as
+    the Engineer needs it to repair that install, and so does a failed check of the published policy."""
+    if not cfg["engineer"]:
         engineer_install.revoke_sudo()
-        raise
-    engineer_install.revoke_sudo()
-    return False
+        yield
+        return
+    check_engineer_or_revoke()
+    if not install:
+        engineer_install.keep_sudo()
+        yield
+        return
+    engineer_install.check_sudo()
+    yield
+    require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
+    problem = bootstrap_problem()
+    require(not problem, problem)
+    engineer_install.grant_sudo(write)
+    engineer_install.verify_sudo()
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    if cfg["engineer"]:
-        check_engineer_or_revoke()
-        if install:
-            from engineer import Fleet, command
-
-            engineer_install.check_sudo()
-            problem = Fleet.repair_source_problem(engineer_model.BOOTSTRAP_CHECKOUT, APP, command)
-            require(not problem, f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching "
-                                 f"root-owned bootstrap copy at {engineer_model.BOOTSTRAP_CHECKOUT}.")
-        else:
-            engineer_install.keep_sudo()
-    else:
-        engineer_install.revoke_sudo()
-    render_fleet(cfg, extra, prune, install=install)
-    if cfg["engineer"] and install:
-        require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
-        # Keep the grant if a later install step fails: the Engineer needs it to repair that install.
-        engineer_install.grant_sudo(write)
+    with engineer_sudo(cfg, install):
+        render_fleet(cfg, extra, prune, install=install)
 
 
 def render_fleet(cfg, extra, prune, *, install):
@@ -5831,9 +5869,17 @@ def main(args):
                 engineer_install.preflight()
             except engineer_install.Deferred:
                 print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+            try:
+                problem = bootstrap_problem(plan=True)
+            except engineer_install.Deferred as deferred:
+                print(f"The real run checks the bootstrap: {deferred}")
+            else:
+                require(not problem, problem)
         if verb == "prepare" and cfg["engineer"]:
             check_engineer_or_revoke()
             engineer_install.preflight()
+            problem = bootstrap_problem()
+            require(not problem, problem)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

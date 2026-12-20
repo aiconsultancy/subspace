@@ -792,9 +792,8 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
             self.start(patch.object(runtime.engineer_install, name, value))
         self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
-        from engineer import Fleet
-
-        self.start(patch.object(Fleet, "repair_source_problem", return_value=None))
+        self.start(patch.object(runtime, "bootstrap_problem", return_value=None))
+        self.start(patch.object(runtime.engineer_install, "verify_sudo"))
         self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}

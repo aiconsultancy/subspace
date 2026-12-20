@@ -10,7 +10,6 @@ import stat
 import subprocess
 import sys
 
-import engineer_model
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
 
@@ -23,6 +22,9 @@ SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
 VISUDO = "/usr/sbin/visudo"
+RUNUSER = "/usr/sbin/runuser"
+# The harmless command that shows the Engineer can use sudo without a password.
+PROBE = "/bin/true"
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
 SETUP_INPUTS = Path("/root/fleet")
 
@@ -53,10 +55,15 @@ def rule():
     return path
 
 
+def includes_drop_ins(sudoers):
+    """Whether sudoers text includes SUDOERS_D, as vm/audit.sh's engineer_includedir checks for the real path."""
+    return re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers) is not None
+
+
 def check_sudoers():
     require(SUDOERS_D.is_dir() and not SUDOERS_D.is_symlink(), f"The Chief Engineer needs the directory {SUDOERS_D}.")
     sudoers = SUDOERS.read_text() if SUDOERS.is_file() else ""
-    require(re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers),
+    require(includes_drop_ins(sudoers),
             f"The Chief Engineer needs {SUDOERS} to include {SUDOERS_D} (@includedir {SUDOERS_D}).")
     rule()
 
@@ -108,6 +115,26 @@ def grant_sudo(write):
     write(rule(), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
 
 
+def verify_sudo():
+    """After the rule is published: sudo's whole policy still parses, and the Engineer runs one harmless command
+    through sudo without a password. That proves one command runs noninteractively, not that this drop-in gives
+    unrestricted access: a later rule could still narrow it. A failure keeps the rule, which an earlier step chose
+    to publish."""
+    def ran(*args):
+        try:
+            return subprocess.run(args, check=False, timeout=30, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    require(ran(VISUDO, "-c", "-q", "-f", str(SUDOERS)),
+            f"visudo -c refused the sudo policy in {SUDOERS} with the Chief Engineer's rule in place, which stays. "
+            "Fix the policy, then re-run the installer.")
+    require(ran(RUNUSER, "-u", USER, "--", *SUDO, PROBE),
+            f"{USER} cannot run sudo -n {PROBE}: a later sudoers rule may require a password. Its rule stays. Fix the "
+            "policy, then re-run the installer.")
+
+
 def unit_files(home, config, app):
     """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
     no sandbox that would stop sudo, so it runs whatever else has failed."""
@@ -127,9 +154,9 @@ def unit_files(home, config, app):
     }
 
 
-def payload_source():
+def payload_source(bootstrap):
     """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
-    path = engineer_model.BOOTSTRAP_CHECKOUT / "source.json"
+    path = bootstrap / "source.json"
     origin = {"repo": None, "ref": None}
     try:
         record = json.loads(path.read_text())
@@ -150,11 +177,11 @@ def payload_source():
     return origin
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout):
+def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch and the IRC sign-in."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
-        "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},
+        "subspace": {"checkout": str(bootstrap), **payload_source(bootstrap)},
         "stargate": {"checkout": str(stargate_checkout), "repo": stargate["repo"], "ref": stargate["ref"]},
     }
     if cfg["irc"]["mode"] == "local":

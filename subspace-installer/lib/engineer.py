@@ -8,9 +8,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
-import stat
 import subprocess
 import sys
 import time
@@ -22,6 +20,7 @@ from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDEN
                             RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
+from engineer_source import repair_source_problem
 from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
@@ -173,41 +172,12 @@ class Fleet:
         after = self.unit_properties(unit)
         return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
 
-    @staticmethod
-    def root_owned_tree(path, run):
-        """Whether root alone can change path: it and every directory above it are root's and writable by nobody
-        else, and nothing under it is another account's, writable by others or special. A writable ancestor could
-        replace the tree."""
-        paths = (*reversed(path.parents), path)
-        result = run("/usr/bin/stat", "--format=%u %f", "--", *paths, capture=True)
-        rows = (result.stdout or "").splitlines()
-        if result.returncode or len(rows) != len(paths):
-            return False
-        for row in rows:
-            owner, _, raw_mode = row.partition(" ")
-            mode = int(raw_mode, 16) if re.fullmatch(r"[0-9a-f]{1,6}", raw_mode) else 0
-            if owner != "0" or not stat.S_ISDIR(mode) or mode & 0o022:
-                return False
-        result = run("/usr/bin/find", "-P", path, "(", "!", "-uid", "0", "-o", "-perm", "/022", "-o",
-                           "!", "(", "-type", "d", "-o", "-type", "f", ")", ")", "-printf", "unsafe",
-                           "-quit", timeout=30, capture=True)
-        return result.returncode == 0 and not result.stdout
-
-    @staticmethod
-    def repair_source_problem(tree, app, run):
-        if not Fleet.root_owned_tree(tree, run):
-            return "installer checkout is not a protected root-owned tree"
-        if run("/usr/bin/env", "-C", tree / "subspace-installer", "/usr/bin/sha256sum", "--check", "--status",
-               app / "lib/installer-payload.sha256", timeout=30).returncode:
-            return "installer checkout does not match the installed payload"
-        return None
-
     def reapply(self):
         """Reapply the installer with the installed inputs. A failure's reason names no private detail."""
         # One source of truth: the configured installer tree, or the setup payload, must be root's alone and match
         # the installed payload's manifest file for file. Never fall back to another tree on a mismatch.
         tree = self.config.checkout or BOOTSTRAP_CHECKOUT
-        if problem := self.repair_source_problem(tree, APP, self.root):
+        if problem := repair_source_problem(tree, APP / "lib/installer-payload.sha256", self.root):
             return Repair(RepairStatus.FAILED, problem)
         installer = tree / "subspace-installer"
         # Do not run guided setup (it can resolve newer releases). Use installed inputs, without pruning.

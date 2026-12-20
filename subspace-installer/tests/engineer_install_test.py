@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
+from engineer_source_test import as_root, copy_payload  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -158,12 +159,11 @@ class SettingsTests(unittest.TestCase):
         cfg = enabled(LOCAL_IRC, deploymentRepository=url)
         home = Path("/var/lib/subspace-fleet/engineer")
         irc = runtime.service_irc(cfg, "example-engineer", "#example-fleet-starbase", "fixture-engineer-password")
-        with tempfile.TemporaryDirectory() as folder, \
-                patch.object(engineer_install.engineer_model, "BOOTSTRAP_CHECKOUT", Path(folder)):
+        with tempfile.TemporaryDirectory() as folder:
             payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
             (Path(folder) / "source.json").write_text(json.dumps(payload))
             settings = engineer_install.settings(cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"],
-                                                 etc=runtime.ETC, app=runtime.APP,
+                                                 etc=runtime.ETC, app=runtime.APP, bootstrap=Path(folder),
                                                  stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
@@ -177,7 +177,7 @@ class SettingsTests(unittest.TestCase):
                 with self.subTest(record=record):
                     (Path(folder) / "source.json").write_text(record if isinstance(record, str) else json.dumps(record))
                     with contextlib.redirect_stderr(io.StringIO()) as errors:
-                        self.assertEqual(engineer_install.payload_source(), origin)
+                        self.assertEqual(engineer_install.payload_source(Path(folder)), origin)
                     self.assertEqual(len(errors.getvalue().splitlines()), int(warned))
         self.assertEqual(settings["components"]["irc"], {
             "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.SUBSPACE_REPO, "ref": "1" * 40})
@@ -318,19 +318,32 @@ class SudoTests(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
                     runtime.check_engineer_identity()
                 self.assertTrue(self.rule.exists())
-                with self.assertRaisesRegex(runtime.AccountCollision, "outside this fleet"):
+                with self.assertRaisesRegex(Invalid, "outside this fleet"):
                     runtime.render(cfg, {})
+            self.assertFalse(self.rule.exists())
+
+    def test_a_registration_that_cannot_be_read_revokes_the_rule_before_the_run_stops(self):
+        self.rule.write_text(RULE)
+        (self.root / "identity/ss-fleet-engineer").mkdir(parents=True)  # a directory where the UID record belongs
+        account = SimpleNamespace(pw_uid=990, pw_dir=str(self.root / "engineer"))
+        with patch.object(runtime, "STATE", self.root), patch.object(runtime.pwd, "getpwnam", lambda _user: account):
+            with self.assertRaisesRegex(engineer_install.Deferred, "Cannot read the registration"):
+                runtime.check_engineer_identity()
+            self.assertTrue(self.rule.exists(), "a plan's check changes nothing")
+            with self.assertRaisesRegex(engineer_install.Deferred, "Cannot read the registration"):
+                runtime.render(enabled(), {})
             self.assertFalse(self.rule.exists())
 
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda: order.append("identity") or True), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
-             patch.object(engineer.Fleet, "repair_source_problem", return_value=None), \
+             patch.object(runtime, "bootstrap_problem", side_effect=lambda: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
-             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")):
+             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
+             patch.object(engineer_install, "verify_sudo", side_effect=lambda: order.append("verify")):
             runtime.render(enabled(), {})
-        self.assertEqual(order, ["identity", "sudoers", "render", "identity", "grant"])
+        self.assertEqual(order, ["identity", "sudoers", "render", "identity", "bootstrap", "grant", "verify"])
 
     def test_absent_account_loses_stale_rule_before_provisioning(self):
         self.rule.write_text(RULE)
@@ -339,7 +352,6 @@ class SudoTests(unittest.TestCase):
             self.assertFalse(self.rule.exists())
 
         with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError), \
-             patch.object(engineer.Fleet, "repair_source_problem", return_value=None), \
              patch.object(runtime, "render_fleet", side_effect=provision) as render, \
              patch.object(engineer_install, "grant_sudo") as grant:
             self.assertFalse(runtime.check_engineer_identity())
@@ -349,23 +361,36 @@ class SudoTests(unittest.TestCase):
             render.assert_called_once()
             grant.assert_not_called()
 
-    def test_install_refuses_missing_or_mismatched_bootstrap_before_grant(self):
-        bootstrap = self.root / "bootstrap"
+    def test_a_stale_bootstrap_stops_the_install_before_the_grant(self):
+        stale = "Chief Engineer cannot reapply: installer checkout does not match the installed payload"
         with patch.object(runtime, "check_engineer_identity", return_value=True), \
-             patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
-             patch.object(runtime, "render_fleet") as render, patch.object(engineer_install, "grant_sudo") as grant:
-            with self.assertRaisesRegex(Invalid, "protected root-owned tree.*Run guided setup"):
+             patch.object(runtime, "bootstrap_problem", return_value=stale), \
+             patch.object(runtime, "render_fleet"), patch.object(engineer_install, "grant_sudo") as grant:
+            with self.assertRaisesRegex(Invalid, "does not match"):
                 runtime.render(enabled(), {})
-            (bootstrap / "subspace-installer").mkdir(parents=True)
-            app = self.root / "app"
-            (app / "lib").mkdir(parents=True)
-            (app / "lib/installer-payload.sha256").write_text(f"{'0' * 64}  install.sh\n")
-            (bootstrap / "subspace-installer/install.sh").write_text("fixture\n")
-            with patch.object(engineer.Fleet, "root_owned_tree", return_value=True), patch.object(runtime, "APP", app):
-                with self.assertRaisesRegex(Invalid, "does not match the installed payload.*bootstrap copy"):
-                    runtime.render(enabled(), {})
-            render.assert_not_called()
             grant.assert_not_called()
+
+    def test_a_policy_that_overrides_the_rule_fails_the_install_and_keeps_the_rule(self):
+        """A later rule that wants a password for the Engineer: sudo still lists ours, but the probe fails. Real sudo
+        cannot run here, so a fixture runuser stands for it."""
+        probe = self.root / "runuser"
+        probe.write_text("#!/bin/sh\nexit 1\n")
+        probe.chmod(0o755)
+        self.rule.write_text(RULE)
+        (self.drop_ins / "zz-override").write_text("ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n")
+        with patch.object(engineer_install, "RUNUSER", str(probe)), \
+             patch.object(engineer_install, "VISUDO", "/bin/true"), \
+             self.assertRaisesRegex(Invalid, "cannot run sudo -n /bin/true: a later sudoers rule may require"):
+            engineer_install.verify_sudo()
+        self.assertEqual(self.rule.read_text(), RULE)
+        probe.write_text("#!/bin/sh\n[ \"$*\" = \"-u ss-fleet-engineer -- $SUDO /bin/true\" ]\n")
+        with patch.object(engineer_install, "RUNUSER", str(probe)), patch.dict(os.environ, SUDO=sys.executable):
+            with patch.object(engineer_install, "VISUDO", "/bin/true"):
+                engineer_install.verify_sudo()
+            with patch.object(engineer_install, "VISUDO", "/bin/false"), \
+                 self.assertRaisesRegex(Invalid, "visudo -c refused the sudo policy"):
+                engineer_install.verify_sudo()
+        self.assertEqual(self.rule.read_text(), RULE)
 
     def test_noninstall_render_keeps_only_an_identical_rule(self):
         cfg = enabled()
@@ -411,6 +436,57 @@ class SudoTests(unittest.TestCase):
 
 
 class PrepareTests(unittest.TestCase):
+    def setUp(self):
+        # A matching bootstrap; test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes checks one.
+        bootstrap = patch.object(runtime, "bootstrap_problem", return_value=None)
+        bootstrap.start()
+        self.addCleanup(bootstrap.stop)
+
+    def test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes(self):
+        self.addCleanup(patch.stopall)
+        patch.stopall()  # the real check, on a copy with the test user standing in for root
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            config = example_config()
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            (work / "fleet.json").write_text(json.dumps(config))
+            (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
+            (work / "fleet.secrets.json").chmod(0o600)
+            (work / "stage").mkdir()
+            bootstrap = copy_payload(work / "bootstrap")
+            (work / "secrets/engineer").mkdir(mode=0o700, parents=True)
+            (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
+            (work / "secrets/engineer/irc-password").chmod(0o600)
+            inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
+            prepare = ["prepare", *inputs, str(work / "stage"), str(work / "secrets"), "false"]
+            plan = ["plan", *inputs, str(work / "secrets"), "false", "no-systemd"]
+            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime, "readable_without_credentials", return_value=True), \
+                    patch.object(runtime, "require_officer_tool_sources"), \
+                    patch.object(runtime, "check_engineer_or_revoke", return_value=True), \
+                    patch.object(runtime, "check_engineer_identity", return_value=True), \
+                    patch.object(engineer_install, "preflight"), \
+                    patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
+                    patch.object(runtime.engineer_source, "run", as_root(work)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                for change, message in ((lambda: (bootstrap / "subspace-installer/lib/web.py").write_text("# old\n"),
+                                         "does not match the installed payload: lib/web.py differs"),
+                                        (lambda: (bootstrap / "subspace-installer/install.sh").chmod(0o644),
+                                         "install.sh is not executable")):
+                    with self.subTest(message=message):
+                        copy_payload(bootstrap)
+                        (bootstrap / "subspace-installer/install.sh").chmod(0o755)
+                        change()
+                        for argv in (plan, prepare):
+                            with self.assertRaisesRegex(Invalid, f"Chief Engineer cannot reapply: .*{message}"):
+                                runtime.main(argv)
+                        self.assertEqual(os.listdir(work / "stage"), [], "refused before anything is staged")
+                copy_payload(bootstrap)
+                (bootstrap / "subspace-installer/install.sh").chmod(0o755)
+                runtime.main(plan)
+                runtime.main(prepare)
+                self.assertTrue((work / "stage/engineer-sudo").exists())
+
     def test_prepare_asks_install_sh_for_sudo_only_when_the_engineer_is_on(self):
         for on in (True, False):
             with self.subTest(on=on), tempfile.TemporaryDirectory() as folder:
@@ -487,7 +563,7 @@ class PrepareTests(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
                     runtime.main(["plan", *inputs, "", "false", "no-systemd"])
                 self.assertEqual(rule.read_text(), RULE)
-                with self.assertRaisesRegex(runtime.AccountCollision, "outside this fleet"):
+                with self.assertRaisesRegex(Invalid, "outside this fleet"):
                     runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
                 self.assertFalse(rule.exists())
 

@@ -1013,12 +1013,12 @@ case ${0##*/} in
                    printf '%s\n' "$AUDIT_ENGINEER_UNIT"; fi ;;
     ip) exit 0 ;;
     curl|sshd) exit 1 ;;
-    sudo) [[ $* == '-n -l -U ss-fleet-engineer' ]] && test "$AUDIT_SUDO" = yes && echo '    (ALL : ALL) NOPASSWD: ALL' ;;
+    runuser) [[ $* == '-u ss-fleet-engineer -- sudo -n /bin/true' ]] && test "$AUDIT_SUDO" = yes ;;
 esac
 ''')
             mock.chmod(0o755)
             for command in ("ss", "jq", "nft", "id", "python3", "getent", "docker", "ip", "systemctl", "curl",
-                            "sshd", "openssl", "sudo"):
+                            "sshd", "openssl", "runuser"):
                 (bin_dir / command).symlink_to("fixture")
             answers = root / "answers.json"
             answers.touch(mode=0o600)
@@ -1058,13 +1058,8 @@ esac
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
             program = program.replace('/root/fleet', str(root)).replace('[[ $owner != root ]]',
                                                                          '[[ $owner != "$(id -un)" ]]')
-            for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc",
-                         "/etc/sudoers.d"):
+            for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc"):
                 program = program.replace(path, str(root / Path(path).name))
-            program = program.replace(" /etc/sudoers ||", f' "{root / "sudoers"}" ||')
-            # The fixture's files are the test user's, as the installer's are root's.
-            program = program.replace("'root:root 440'", f"'{pwd.getpwuid(os.getuid()).pw_name}:"
-                                                         f"{grp.getgrgid(os.getgid()).gr_name} 440'")
             script = root / "audit.sh"
             script.write_text(program)
             return subprocess.run(["bash", str(script)], text=True, capture_output=True, env={
@@ -1074,7 +1069,10 @@ esac
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
                 "AUDIT_FLEET_OUTPUT": fleet_output or "", "AUDIT_SUDO": "yes" if sudo_applies else "no",
-                "AUDIT_ENGINEER_UNIT": str(unit_file),
+                "AUDIT_ENGINEER_UNIT": str(unit_file), "AUDIT_SUDOERS": str(root / "sudoers"),
+                "AUDIT_SUDOERS_D": str(root / "sudoers.d"),
+                # The fixture's files are the test user's, as the installer's are root's.
+                "AUDIT_SUDOERS_OWNER": f"{pwd.getpwuid(os.getuid()).pw_name}:{grp.getgrgid(os.getgid()).gr_name}",
             })
 
     def test_only_the_chief_engineers_own_sudoers_rule_is_expected(self):
@@ -1087,10 +1085,22 @@ esac
         drop_in = str(runtime.engineer_install.SUDOERS_D / runtime.engineer_install.USER)
         install = (VM.parent / "install.sh").read_text()
         self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{\n +local path=(\S+)$", install, re.M).group(1), drop_in)
-        self.assertEqual(re.search(r"^engineer_sudoers=(\S+)$", (VM / "audit.sh").read_text(), re.M).group(1), drop_in)
-        expected = "PASS  The Chief Engineer drop-in is included and sudo lists unrestricted passwordless rights."
+        audit = (VM / "audit.sh").read_text()
+        directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
+        self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
+        # The installer and the audit agree on which lines include the drop-in directory.
+        includedir = re.search(r"^engineer_includedir='(.*)'$", audit, re.M).group(1)
+        for line in ("@includedir /etc/sudoers.d", "#includedir /etc/sudoers.d/", "@includedir\t/etc/sudoers.d \t",
+                     "@includedir /etc/sudoers.dx", "# includedir /etc/sudoers.d", " @includedir /etc/sudoers.d",
+                     "@include /etc/sudoers.d", "@includedir /etc/sudoers.d/extra"):
+            with self.subTest(line=line):
+                grep = subprocess.run(["grep", "-Eq", includedir], input=line + "\n", text=True)
+                self.assertEqual(grep.returncode == 0, runtime.engineer_install.includes_drop_ins(line + "\n"))
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
-        self.assertIn(expected, result.stdout)
+        self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in a directory \S+ "
+                                        r"includes\.")
+        self.assertIn("PASS  ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).",
+                      result.stdout)
         self.assertIn("PASS  The Chief Engineer has an installed systemd service file.", result.stdout)
         self.assertNotIn("left over", result.stdout)
         # Without the drop-in there is nothing to report.
@@ -1101,10 +1111,13 @@ esac
             with self.subTest(text=text):
                 result = self.audit("", choice="", sudoers={"ss-fleet-engineer": text}, engineer=True)
                 self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer differs from the installer's rule\.")
-        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_applies=False)
-        self.assertRegex(result.stdout, r"FAIL  sudo does not apply \S+/ss-fleet-engineer\.")
+        # A later rule that wants a password for the Engineer: its own file is intact, but the probe fails.
+        override = {"ss-fleet-engineer": rule, "zz-override": "ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n"}
+        result = self.audit("", choice="", sudoers=override, engineer=True, sudo_applies=False)
+        self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule")
+        self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password.", result.stdout)
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_includes=False)
-        self.assertRegex(result.stdout, r"FAIL  sudo does not apply \S+/ss-fleet-engineer\.")
+        self.assertRegex(result.stdout, r"FAIL  \S+/sudoers does not include /etc/sudoers\.d, so sudo never reads")
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_unit=False)
         self.assertIn("FAIL  The Chief Engineer systemd service file is missing.", result.stdout)
         # A rule left behind after the Engineer is turned off or uninstalled fails; an interrupted write warns.

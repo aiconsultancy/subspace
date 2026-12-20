@@ -142,9 +142,12 @@ class FleetVM:
             self.assert_root(root)
             tree = str(self.tree())
             paths = [arg for arg in args if arg.startswith("/") and arg != "/usr/bin/stat"]
-            assert paths[-1] == tree
-            output = "".join(f"{self.checkout_uid} {self.checkout_mode}\n" if path == tree else "0 41ed\n"
-                             for path in paths)
+            if paths == [f"{tree}/subspace-installer/install.sh"]:
+                output = "0 81ed\n"  # The reapply runs it directly: a root-owned regular file, mode 0755.
+            else:
+                assert paths[-1] == tree
+                output = "".join(f"{self.checkout_uid} {self.checkout_mode}\n" if path == tree else "0 41ed\n"
+                                 for path in paths)
         elif exe == "find":
             self.assert_root(root)
             output = "unsafe" if self.checkout_unsafe_entry else ""
