@@ -1,7 +1,10 @@
 """Transitions, the verification deadline, fleet-wide gating and escalation evidence."""
 
+import contextlib
 from dataclasses import replace
+import io
 import json
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -279,6 +282,133 @@ class TransitionTests(Fixture):
         self.assertIn(OTHER, status["faults"], "the verdict's deadline failure is the pass's too")
         self.assertIs(status["checks"][OTHER], False)
         self.assertNotIn("verificationPending", status)
+
+    def oneshot_overdue_after_restart(self, vm):
+        """OTHER, a oneshot left activating past its start timeout by its restart: a deadline verdict (STARTUP_OVERDUE)
+        on the next pass."""
+        self.real_fleet(vm)
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{OTHER}\n"
+        self.job.fleet.clock = lambda: 13
+        oneshot = "LoadState=loaded\nType=oneshot\nUnitFileState=enabled\nNRestarts=0\nTimeoutStartUSec=5s\n"
+        vm.unit_properties[OTHER] = oneshot + "ActiveState=failed\nStateChangeTimestampMonotonic=500000\n"
+        run = vm.run
+
+        def restart_leaves_it_activating(*args, **kwargs):
+            if "restart" in args and OTHER in args:
+                vm.unit_properties[OTHER] = oneshot + "ActiveState=activating\nStateChangeTimestampMonotonic=1000000\n"
+            return run(*args, **kwargs)
+
+        vm.run = self.job.fleet.run = restart_leaves_it_activating
+
+    def test_a_deadline_failure_shows_in_status_only_once_its_verdict_has_committed(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        self.oneshot_overdue_after_restart(vm)
+        write = self.job.journal.write_settlement
+        failed = []
+
+        def failing_write(run_id, settlement, status=None):
+            if settlement.deadline_faults and not failed:
+                failed.append(run_id)
+                raise sqlite3.OperationalError("disk I/O error")
+            return write(run_id, settlement, status)
+
+        with patch.object(self.job.journal, "write_settlement", side_effect=failing_write), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.passes(1000)
+        self.assertTrue(failed, "the deadline verdict was written, and its write failed")
+        status = self.job.journal.status(keys.LAST_PASS)
+        self.assertNotIn(OTHER, status["faults"], "a verdict that did not commit adds no failure")
+        self.assertIsNot(status["checks"].get(OTHER), False)
+
+    def test_journal_pending_never_hides_a_failure_another_scan_confirms(self):
+        self.pending_restart()  # The journal awaits GATEWAY.
+        self.fleet.unread.clear()
+        self.fleet.faults[GATEWAY] = fault(observed="failed")  # Confirmed by an unrelated scan.
+        view = self.job.status_view(self.fleet.scan())
+        self.assertEqual(list(view.verification_pending), [GATEWAY])
+        status = model.PassResult(model.LockState.FREE, model.LockState.FREE, view).to_status()
+        self.assertEqual(status["faults"], [GATEWAY])
+        self.assertIs(status["checks"][GATEWAY], False)
+        self.assertEqual(status["verificationPending"], {GATEWAY: view.verification_pending[GATEWAY]})
+        # Without a failure, pending leaves the unit unknown, not healthy.
+        self.fleet.faults.clear()
+        self.assertIsNone(self.job.status_view(self.fleet.scan()).health(GATEWAY))
+
+    def test_stability_sampling_follows_the_transition_model(self):
+        # Through Fleet.verify: active at the baseline, then inactive with a queued restart, is a transition, not a
+        # failure; a changed restart counter still is.
+        vm = FleetVM(self.path)
+        fleet = self.real_fleet(vm)
+        active = ("LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nNRestarts=0\n"
+                  "StateChangeTimestampMonotonic=1000000\nJob=0\n")
+        run = vm.run
+        for restarts, failures in (("0", {}), ("1", {GATEWAY: "restarted again"})):
+            with self.subTest(restarts=restarts):
+                vm.gateway_properties, vm.job_list, shown = active, (0, f"77 {GATEWAY} restart waiting\n"), []
+
+                def queued_after_baseline(*args, **kwargs):
+                    batched = args[1:2] == ("show",) and args[2].startswith("--property=Id,") and GATEWAY in args
+                    result = run(*args, **kwargs)
+                    if batched:
+                        shown.append(vm.gateway_properties)
+                        # After the baseline sample, the restart is queued for the final one.
+                        vm.gateway_properties = active.replace("ActiveState=active", "ActiveState=inactive") \
+                            .replace("Job=0", "Job=77").replace("NRestarts=0", f"NRestarts={restarts}")
+                    return result
+
+                vm.run = fleet.run = queued_after_baseline
+                scan = fleet.verify([GATEWAY], sample=True)
+                self.assertIn("ActiveState=active", shown[0], "active at the baseline")
+                self.assertIn("ActiveState=inactive", shown[1], "inactive, with its job, at the final sample")
+                self.assertEqual(scan.transitioning, {GATEWAY: model.Transition.STARTING})
+                self.assertEqual({unit: item.observed for unit, item in scan.stability_failures.items()}, failures)
+                vm.run = fleet.run = run
+
+    def test_overdue_is_judged_at_the_sample_even_if_the_job_lookup_crosses_the_deadline(self):
+        vm = FleetVM(self.path)
+        fleet = self.real_fleet(vm)
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{OTHER}\n"
+        vm.gateway_properties = ("LoadState=loaded\nUnitFileState=enabled\nActiveState=activating\nNRestarts=0\n"
+                                 "StateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=20s\n")
+        vm.unit_properties[OTHER] = ("LoadState=loaded\nUnitFileState=enabled\nActiveState=inactive\nNRestarts=0\n"
+                                     "StateChangeTimestampMonotonic=1000000\nJob=77\n")
+        vm.job_list = (0, f"77 {OTHER} start waiting\n")
+        clock = {"now": 3}  # Two seconds into the start; its timeout is 20.
+        run = vm.run
+
+        def slow_list_jobs(*args, **kwargs):
+            if "list-jobs" in args:
+                clock["now"] = 30  # The lookup returns past the start's deadline.
+            return run(*args, **kwargs)
+
+        vm.run = fleet.run = slow_list_jobs
+        fleet.clock = lambda: clock["now"]
+        scan = fleet.scan()
+        self.assertEqual(scan.overdue, frozenset(), "not overdue when sampled")
+        self.assertEqual(scan.transitioning, {GATEWAY: model.Transition.STARTING, OTHER: model.Transition.STARTING})
+
+    def test_a_queued_job_is_looked_up_by_the_canonical_name_of_an_alias(self):
+        vm = FleetVM(self.path)
+        fleet = self.real_fleet(vm)
+        canonical = "example-gateway-real.service"
+        vm.gateway_properties = ("LoadState=loaded\nUnitFileState=enabled\nActiveState=inactive\nNRestarts=0\n"
+                                 "StateChangeTimestampMonotonic=1000000\nJob=77\n")
+        vm.job_list = (0, f"77 {canonical} start waiting\n")  # list-jobs names units canonically.
+        run = vm.run
+
+        def aliased(*args, **kwargs):
+            result = run(*args, **kwargs)
+            if args[1:2] == ("show",) and args[2].startswith("--property=Id,"):
+                stdout = result.stdout.replace(f"Id={GATEWAY}\n", f"Id={canonical}\nNames={canonical} {GATEWAY}\n")
+                return engineer.CommandResult(result.returncode, stdout)
+            return result
+
+        vm.run = fleet.run = aliased
+        vm.commands.clear()
+        scan = fleet.scan()
+        self.assertEqual(scan.transitioning, {GATEWAY: model.Transition.STARTING}, "mapped back to the inventory name")
+        self.assertIn((model.SYSTEMCTL, "list-jobs", "--no-legend", "--full", "--", canonical), vm.commands)
 
     def test_an_escalation_carries_the_evidence_that_resolved_its_participant(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)

@@ -848,7 +848,8 @@ class ReapplyLaunchTest(unittest.TestCase):
             for before, after in ((sample, service_stable), (service_stable, sample), (sample, sample)):
                 with self.subTest(before=before, after=after):
                     self.assertEqual(engineer.sample_stability({service: before, timer: stable},
-                                                               {service: after, timer: stable}, [service, timer]),
+                                                               {service: after, timer: stable}, [service, timer],
+                                                               {}),
                                      ({timer}, {}))
 
 

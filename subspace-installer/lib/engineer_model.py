@@ -157,7 +157,10 @@ Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
 # unit's Outcome, decide what follows (Engineer.write_result) and are not stored apart from the verification.
-Settlement = namedtuple("Settlement", "outcome verification report climbs clears results", defaults=((), (), None))
+# deadline_faults, the confirmed failures its verification deadline added (verification_scan), are not stored either:
+# the pass folds them into its status once the settlement commits (Engineer.accepting).
+Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults",
+                        defaults=((), (), None, None))
 
 
 class Outcome(str, Enum):
@@ -379,12 +382,12 @@ class ScanResult:
         return replace(self.with_stability_failures({**kept, **self.stability_failures}), verification_pending={})
 
     def fault_of(self, key, *, include_unread):
-        """One fault assessment: terminal, pending and starting units do not fail without positive evidence."""
+        """One fault assessment: terminal and starting units do not fail without positive evidence."""
         if self.terminal_reason(key) is not None:
             return None
+        # Pending verification (the journal's, in the status view) is metadata: it can leave a pass unknown (health),
+        # never erase a confirmed failure.
         stability = self.stability_failures.get(key)
-        if key in self.verification_pending:
-            return stability
         system = self.system_faults.get(key) if key not in self.unread else None
         if key in self.transitioning:  # A fault seen mid-transition (an activation loop) stands; nothing else yet.
             return system or stability
@@ -525,8 +528,10 @@ def aggregate(results, *, evidence=Evidence.FULL):
             Outcome.UNVERIFIED if Outcome.UNVERIFIED in present else Outcome.RESTORED)
 
 
-def sample_stability(baseline, final, units):
-    """Units that stayed up and confirmed failures. A changed timestamp alone proves neither."""
+def sample_stability(baseline, final, units, assessments):
+    """Units that stayed up and confirmed failures, judged with each unit's final UnitAssessment (assessments): a
+    unit in transition (starting, stopping or waiting on a queued job) is not failed by a raw state change, though
+    independent evidence, a changed restart counter, still counts. A changed timestamp alone proves neither."""
     stable, failures = set(), {}
     stamp, restarts = "StateChangeTimestampMonotonic", "NRestarts"
     for unit in units:
@@ -536,7 +541,8 @@ def sample_stability(baseline, final, units):
         first, last = (number(props.get(restarts)) for props in (old, fresh))
         before_state, final_state = old.get("ActiveState"), fresh.get("ActiveState")
         counted = first is not None and last is not None
-        if before_state == "active" and final_state in {"failed", "inactive"}:
+        moving = (assessment := assessments.get(unit)) is not None and assessment.transition is not None
+        if before_state == "active" and final_state in {"failed", "inactive"} and not moving:
             failures[unit] = final_state
         elif service and before_state and final_state and counted and first != last:
             failures[unit] = "restarted again"

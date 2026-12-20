@@ -68,7 +68,7 @@ class VerificationTests(Fixture):
         self.assertEqual(requests, [False], "the only officer request runs after settling")
         self.assertIn(GATEWAY, verified.verified_units, "systemd stayed stable")
         self.assertIs(verified.health(GATEWAY), False)
-        self.assertIs(self.job.accept_settlement(run, verified, verified), model.Outcome.UNRESOLVED)
+        self.assertIs(self.job.accept_settlement(run, verified, verified)[0], model.Outcome.UNRESOLVED)
         self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action", (GATEWAY,)),
                          [("reload", "unresolved"), ("restart", "unresolved")])
 
@@ -344,7 +344,7 @@ class VerificationTests(Fixture):
         self.fleet.skipped.add(GATEWAY)
         self.fleet.starting.add(TIMER)
         verified = self.fleet.verify(run.units, sample=True)
-        self.assertIs(self.job.accept_settlement(run, verified, verified), model.Outcome.PENDING)
+        self.assertIs(self.job.accept_settlement(run, verified, verified)[0], model.Outcome.PENDING)
         self.assertEqual(self.job.journal.summary()["lastRun"]["verification"]["unitReasons"],
                          {GATEWAY: "stopped on purpose"})
         self.fleet.units.remove(GATEWAY)  # Its later state is now 'removed', not how the run settled it.
@@ -756,7 +756,7 @@ class VerificationTests(Fixture):
                   f"Id={GATEWAY}\nActiveState=active\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\n".encode())
         with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("systemctl", 8, output=output)) as run:
             after = fleet.show_all(names, engineer.PROPERTIES)
-            self.assertEqual(engineer.sample_stability(baseline, after, names), ({OTHER}, {}))
+            self.assertEqual(engineer.sample_stability(baseline, after, names, {}), ({OTHER}, {}))
         run.assert_called_once()
 
     def test_timeout_on_a_timer_job_line_ending_does_not_confirm_its_definition(self):
@@ -877,7 +877,7 @@ class VerificationTests(Fixture):
         self.assertEqual(self.rows("SELECT run FROM reports"), [])
         self.assertEqual(self.novel, [])
         self.db.execute("DROP TRIGGER blocked_watch")
-        self.assertIs(self.job.accept_settlement(run, scan, scan), model.Outcome.RESTORED)
+        self.assertIs(self.job.accept_settlement(run, scan, scan)[0], model.Outcome.RESTORED)
         self.assertEqual(self.rows("SELECT target FROM retry ORDER BY target"), [(GATEWAY,), (new_watch,)])
 
     def test_brokers_own_descriptors_can_disappear_before_the_committer_releases_the_lease(self):
