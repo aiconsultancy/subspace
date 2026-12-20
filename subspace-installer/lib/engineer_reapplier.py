@@ -94,7 +94,7 @@ def decode_receipt(data):
     A recorded refusal to spawn means no installer ran. Otherwise the exit is install.sh's, not the helper's:
     0 is APPLIED, anything else FAILED, even a reserved code."""
     try:
-        receipt = json.loads(data)
+        receipt = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
         return RECEIPT_UNREADABLE
     if isinstance(receipt, dict) and receipt.get("started") is False and receipt.keys() == {"started"}:

@@ -130,9 +130,10 @@ def write_receipt(path, record, *, prune=False):
     try:
         try:
             os.mkdir(path.parent.name, 0o755, dir_fd=state)
-            os.fsync(state)  # The new directory's entry is on disk before anything is recorded in it.
         except FileExistsError:
             pass
+        # A previous invocation may have been interrupted between mkdir and fsync.
+        os.fsync(state)
         receipts = os.open(path.parent.name, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW, dir_fd=state)
     finally:
         os.close(state)
@@ -145,7 +146,7 @@ def write_receipt(path, record, *, prune=False):
                 if other != path.name and RECEIPT.fullmatch(other.removesuffix(".new")):
                     os.unlink(other, dir_fd=receipts)
         with open(os.open(path.name + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, 0o644,
-                          dir_fd=receipts), "w") as stream:
+                          dir_fd=receipts), "w", encoding="utf-8") as stream:
             json.dump(record, stream)
             stream.flush()
             os.fsync(stream.fileno())  # Its contents, then the rename, are on disk before install.sh starts.
@@ -156,14 +157,14 @@ def write_receipt(path, record, *, prune=False):
 
 
 def main(name):
+    if not REAPPLY_UNIT.fullmatch(name):
+        return UNRECORDED
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
         with locked(INSTALL_LOCK) as install:
             if install is None:
                 return BUSY
-            if not REAPPLY_UNIT.fullmatch(name):
-                return UNRECORDED
             try:
                 data = mapping(json.loads(read_checked(ENGINEER_CONFIG, protected=True)), "Engineer configuration")
                 state, config, tree = reapply_paths(data)

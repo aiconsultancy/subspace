@@ -41,7 +41,7 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
     """(source, installed path, mode) rows to install: every required entry, and with optional, each optional one
     present under base (selected)."""
     return [(source, path, mode) for source, path, mode, maybe in parse(payload_text(text, base))
-            if not maybe or optional and selected(base, source, maybe)]
+            if (optional or not maybe) and selected(base, source, maybe)]
 
 
 if __name__ == "__main__":

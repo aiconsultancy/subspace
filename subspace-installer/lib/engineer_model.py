@@ -197,7 +197,7 @@ class ScanResult:
     units: dict
     endpoints: dict
     config_ok: bool | None
-    faults: dict
+    system_faults: dict  # Systemd and installed-state diagnoses, independent of endpoint probes.
     jobs: frozenset = frozenset()
     listed: frozenset | None = None
     runs_read: frozenset = frozenset()
@@ -209,9 +209,17 @@ class ScanResult:
     starting: frozenset = frozenset()
     unread: frozenset = frozenset()  # Units without usable systemd observations in this scan.
     verification_pending: dict[str, str] = field(default_factory=dict)
+    endpoint_faults: dict = field(default_factory=dict)
+
+    @property
+    def faults(self):
+        """Repair diagnoses keep systemd precedence; a starting unit gets no endpoint diagnosis."""
+        return {**self.system_faults, **{key: fault for key, fault in self.endpoint_faults.items()
+                                        if key not in self.system_faults and key not in self.starting}}
 
     def checks(self):
-        health = {unit: ok and not self.failing_dependents(unit) for unit, ok in self.units.items()}
+        health = {unit: ok and unit not in self.endpoint_faults and not self.failing_dependents(unit)
+                  for unit, ok in self.units.items()}
         return {**health, **dict.fromkeys(self.stability_failures, False), **dict.fromkeys(self.verification_pending),
                 **self.endpoints,
                 **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
@@ -223,7 +231,7 @@ class ScanResult:
 
     def stability_candidates(self, units):
         """The active units to sample and timer definitions verified without sampling."""
-        healthy = {unit for unit in units if self.units.get(unit) and not self.gone(unit)}
+        healthy = {unit for unit in units if self.units.get(unit) and unit not in self.endpoint_faults and not self.gone(unit)}
         return sorted(healthy - self.jobs), healthy & self.jobs
 
     def after_repair(self, units, verified, failures):
@@ -234,7 +242,7 @@ class ScanResult:
                 continue
             if unit in self.starting:
                 pending[unit] = "still starting" if verified is None else "still starting after the repair"
-            elif (unit not in self.faults or unit in self.unread) and not any(
+            elif not self.confirmed_fault(unit) and not any(
                     self.endpoints.get(check) is False for check in self.failing_dependents(unit)):
                 if verified is None:
                     pending[unit] = "stability not checked; repair did not run"
@@ -256,8 +264,14 @@ class ScanResult:
         return replace(self.with_stability_failures({**kept, **self.stability_failures}),
                        verification_pending={**pending, **self.verification_pending})
 
+    def confirmed_fault(self, key):
+        """Positive systemd or endpoint evidence. An unreadable unit is not itself a confirmed failure."""
+        system = self.system_faults.get(key) if key not in self.unread else None
+        endpoint = self.endpoint_faults.get(key) if key not in self.starting else None
+        return system or endpoint or self.stability_failures.get(key)
+
     def assessment_fault(self, key):
-        return self.faults.get(key) or self.stability_failures.get(key)
+        return self.confirmed_fault(key) or self.system_faults.get(key)
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs

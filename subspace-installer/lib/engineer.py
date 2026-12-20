@@ -230,7 +230,8 @@ class Fleet:
         units, listed = probes.inventory(self.config.units)
         properties = self.show_all(units, PROPERTIES)
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
-        faults, health, endpoints, jobs, runs_read, starting, unread = {}, {}, {}, set(), set(), set(), set()
+        faults, health, endpoints, endpoint_faults = {}, {}, {}, {}
+        jobs, runs_read, starting, unread = set(), set(), set(), set()
         now, installed_jobs = self.clock(), timer_jobs(units)
         for unit in units:
             props = properties.get(unit, {})
@@ -251,8 +252,8 @@ class Fleet:
                 probe = unit_probes[unit]()
                 if probe.ok is not None:
                     endpoints[probe.check] = probe.ok
-                if unit not in starting:
-                    fault = fault or probe.fault
+                if probe.fault is not None:
+                    endpoint_faults[probe.fault.key] = probe.fault
             health[unit] = (job or props.get("ActiveState") == "active") and (fault is None or fault.key != unit)
             if fault:
                 faults[fault.key] = fault
@@ -263,18 +264,19 @@ class Fleet:
         if installed and installed.api:
             endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
-            if api_ok and officer_applies(installed) and (health.get(GATEWAY, False) or not installed.enrolment):
+            gateway_up = health.get(GATEWAY, False) and GATEWAY not in endpoint_faults
+            if api_ok and officer_applies(installed) and (gateway_up or not installed.enrolment):
                 officer = probes.officer(installed)
                 endpoints[officer.check] = officer.ok
         endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
         for check in REPORTED_CHECKS:
             if endpoints.get(check) is False:
-                faults[check] = Fault(check, "unreachable", "request did not succeed")
+                endpoint_faults[check] = Fault(check, "unreachable", "request did not succeed")
         if probes.invalid:
             faults[CONFIG] = Fault(CONFIG, "invalid or unreadable", ", ".join(sorted(probes.invalid)))
-        return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, frozenset(jobs),
-                          listed, frozenset(runs_read), frozenset(required), properties=properties,
-                          starting=frozenset(starting), unread=frozenset(unread))
+        return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, jobs=frozenset(jobs),
+                          listed=listed, runs_read=frozenset(runs_read), required=frozenset(required), properties=properties,
+                          starting=frozenset(starting), unread=frozenset(unread), endpoint_faults=endpoint_faults)
 
     def repair(self, fault):
         if fault.action not in SYSTEMCTL_VERBS:
@@ -291,7 +293,7 @@ class Fleet:
             return Repair(RepairStatus.BUSY, BUSY_REASON)
         if result.returncode == 0:
             return Repair(RepairStatus.APPLIED)
-        return Repair(RepairStatus.FAILED, may_have_changed=getattr(result, "started", True))
+        return Repair(RepairStatus.FAILED, may_have_changed=result.started)
 
     def installer_lock(self):
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
@@ -322,16 +324,20 @@ class Fleet:
         self.sleep(SETTLE_SECONDS)
         after = self.show_all(units, PROPERTIES)
         for unit in units:
-            old, new = scan.properties.get(unit, {}), after.get(unit, {})
+            old, fresh = scan.properties.get(unit, {}), after.get(unit, {})
             service = unit.endswith(".service")
-            then, now = (number(props.get(stamp)) for props in (old, new))
-            first, last = (number(props.get(restarts)) for props in (old, new))
-            before, after_state = old.get("ActiveState"), new.get("ActiveState")
+            then, now = (number(props.get(stamp)) for props in (old, fresh))
+            first, last = (number(props.get(restarts)) for props in (old, fresh))
+            before, after_state = old.get("ActiveState"), fresh.get("ActiveState")
+            sampled = bool(then and now)
+            changed = sampled and then != now
+            counted = first is not None and last is not None
+            restarted = service and counted and first != last
             if before == "active" and after_state in {"failed", "inactive", "deactivating"}:
                 failures[unit] = after_state
-            elif (then and now and then != now or service and first is not None and last is not None and first != last):
+            elif changed or restarted:
                 failures[unit] = "restarted again"
-            elif before == after_state == "active" and then and now and (not service or first is not None and last is not None):
+            elif before == after_state == "active" and sampled and (not service or counted):
                 stable.add(unit)
         return stable, failures
 
@@ -388,9 +394,11 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
     return climbs, clears
 
 
-def participant(scan, unit):
+def participant(scan, unit, *, deferred=False):
     if scan.gone(unit):
         return Outcome.REMOVED
+    if deferred:
+        return Outcome.DEFERRED
     if unit in scan.verification_pending:
         return Outcome.PENDING
     return Outcome.RESTORED if scan.restored(unit) else Outcome.UNRESOLVED
@@ -412,15 +420,15 @@ class Engineer:
         the live inventory no longer lists (ScanResult.gone) is REMOVED: neither restored nor a failure."""
         fault = run.fault
         deferred = repair is not None and repair.status is RepairStatus.BUSY
-        results = {unit: participant(scan, unit) if not deferred or scan.gone(unit) else Outcome.UNRESOLVED
-                   for unit in run.units}
+        results = {unit: participant(scan, unit, deferred=deferred) for unit in run.units}
         unrestored = [unit for unit, result in results.items() if result is Outcome.UNRESOLVED]
         pending = {unit: scan.verification_pending[unit] for unit, result in results.items() if result is Outcome.PENDING}
         removed = bool(results) and all(result is Outcome.REMOVED for result in results.values())
         outcome = (Outcome.DEFERRED if deferred else Outcome.REMOVED if removed else
                    Outcome.OBSERVED if fault.action in OBSERVED else
                    Outcome.UNRESOLVED if unrestored else Outcome.PENDING if pending else Outcome.RESTORED)
-        if deferred or repair is not None and not repair.needs_stability_check:
+        not_run = deferred or (repair is not None and not repair.needs_stability_check)
+        if not_run:
             after = "repair not run"
         elif outcome is Outcome.REMOVED:
             after = "removed"
@@ -428,10 +436,14 @@ class Engineer:
             after = f"{restored_count(results)} restored"
             if pending:
                 after += f"; {len(pending)} awaiting verification"
+        elif fault.key in pending:
+            after = pending[fault.key]
+        elif fault.key in scan.starting:
+            after = "starting"
+        elif found := scan.assessment_fault(fault.key):
+            after = found.observed
         else:
-            found = scan.assessment_fault(fault.key)
-            after = (pending.get(fault.key) or ("starting" if fault.key in scan.starting else found.observed if found else
-                     "not checked" if not scan.covers(fault.key) else "responding"))
+            after = "responding" if scan.covers(fault.key) else "not checked"
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied,
                         "units": {unit: result.value for unit, result in results.items()}}
@@ -513,15 +525,16 @@ class Engineer:
         self.journal.settle(run.id, Settlement(Outcome.DEFERRED, verification, report, [climb]),
                             status={UNCONFIRMED_COUNT: count})
 
+    def verified(self, units, scan, *, sample=True):
+        """The new verification and the pass's scan that carries earlier evidence."""
+        verified = self.fleet.verify(units, sample=sample)
+        return verified, verified if scan is None else verified.carrying(scan)
+
     def reconcile(self, scan, started):
-        """Verify interrupted repairs with no replay or exit-status claim, then accept the scan and settle together."""
-        recovered = []
-        for run in started:
-            verified = self.fleet.verify(run.units, sample=True)
-            scan = verified if scan is None else verified.carrying(scan)
-            recovered.append((run, verified))
+        """Verify interrupted repairs together without replay, then accept the scan and settle each run."""
+        verified, scan = self.verified(sorted({unit for run in started for unit in run.units}), scan)
         with self.accepting(scan) as novel:
-            for run, verified in recovered:
+            for run in started:
                 novel.extend(self.write_result(run, verified, recovered=True)[1])
         return scan
 
@@ -533,8 +546,7 @@ class Engineer:
 
     def recheck(self, scan, pending):
         """Accept new evidence for charged repairs. Only confirmed failed reapplies escalate."""
-        verified = self.fleet.verify(sorted({unit for unit, _ in pending}), sample=True)
-        scan = verified if scan is None else verified.carrying(scan)
+        verified, scan = self.verified(sorted({unit for unit, _ in pending}), scan)
         with self.accepting(scan) as novel:
             for unit, action in pending:
                 result = participant(verified, unit)
@@ -608,8 +620,7 @@ class Engineer:
             self.journal.settle(run.id, self.settlement(run, scan, repair))
             return scan, True
         # The run settles from its own verification; the pass goes on with earlier stability failures carried.
-        verified = self.fleet.verify(units, sample=repair.needs_stability_check)
-        scan = verified.carrying(scan)
+        verified, scan = self.verified(units, scan, sample=repair.needs_stability_check)
         return scan, self.accept_settlement(run, verified, scan, repair) is Outcome.DEFERRED
 
     def attempt(self, fault, scan):
@@ -874,7 +885,7 @@ def main(argv=None):
     if args.verb != "status":
         require(args.config == ENGINEER_CONFIG and not ENGINEER_CONFIG.is_symlink(),
                 f"Engineer repairs require the installed configuration at {ENGINEER_CONFIG}")
-    config = load_config(args.config if args.verb == "status" else ENGINEER_CONFIG)
+    config = load_config(args.config)
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":

@@ -156,6 +156,39 @@ class ReapplyUnitTest(unittest.TestCase):
     def receipt_record(self):
         return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
 
+    def test_retry_after_interrupted_directory_creation_syncs_state_before_launch(self):
+        state = self.receipt.parent.parent.stat()
+        sync = os.fsync
+        synced = []
+
+        def interrupted(fd):
+            self.assertTrue(os.path.samestat(state, os.fstat(fd)))
+            raise OSError("fixture interrupted before the state directory was synced")
+
+        def retry_sync(fd):
+            sync(fd)
+            if os.path.samestat(state, os.fstat(fd)):
+                synced.append("state")
+
+        def launch(*_):
+            self.assertEqual(synced, ["state"])
+            self.assertEqual(self.receipt_record(), {"started": True})
+            return 0
+
+        with patch.object(os, "fsync", side_effect=interrupted), patch.object(reapply, "run_install") as never:
+            self.assertEqual(self.main(), model.UNRECORDED)
+        never.assert_not_called()
+        self.assertTrue(self.receipt.parent.is_dir())
+        self.assertIsNone(self.receipt_record())
+        with patch.object(os, "fsync", side_effect=retry_sync), patch.object(reapply, "run_install", side_effect=launch):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
+
+    def test_an_invalid_unit_name_never_takes_the_locks(self):
+        with patch.object(reapply, "locked") as locked:
+            self.assertEqual(reapply.main("not-a-reapply.service"), model.UNRECORDED)
+        locked.assert_not_called()
+
     def test_spawn_refusal_records_no_child_or_keeps_the_start_only_receipt(self):
         write = reapply.write_receipt
         for fail_record in (False, True):

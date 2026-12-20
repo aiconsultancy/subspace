@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
-from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import sys
@@ -101,7 +100,7 @@ class FleetVM:
         if root:
             args = args[2:]
         exe = Path(args[0]).name
-        rc, output, error = 0, "", ""
+        rc, output = 0, ""
         if exe == "flock":
             self.assert_root(root)
             assert args[:len(engineer.INSTALLER_LOCKS)] == engineer.INSTALLER_LOCKS
@@ -109,9 +108,9 @@ class FleetVM:
             args = args[len(engineer.INSTALLER_LOCKS):]
             if args == ("/usr/bin/true",):
                 code = self.lock_check_rc if self.lock_check_rc is not None else (75 if locked else 0)
-                return CompletedProcess(args, code, "", "")
+                return engineer.CommandResult(code, "")
             if locked:
-                return CompletedProcess(args, 75, "", "")
+                return engineer.CommandResult(75, "")
             if args[0] == "/bin/sh":
                 assert args[1:4] == ("-c", engineer.LOCKED_REPAIR, "engineer-unit-repair")
                 args = args[5:]
@@ -136,11 +135,11 @@ class FleetVM:
                 shown = [self.run(*single, name) for name in names]
                 del self.commands[logged:]  # The fake's own per-unit reads: systemctl ran once.
                 if self.show_stalls:
-                    return CompletedProcess(args, engineer.COMMAND_TIMEOUT, "", "")
+                    return engineer.CommandResult(engineer.COMMAND_TIMEOUT, "")
                 blocks = [f"Id={name}\n{part.stdout.strip(chr(10))}" for name, part in zip(names, shown)
                           if name not in self.show_omits]
                 rc = max([part.returncode for part in shown] + [1 if self.show_omits else 0])
-                return CompletedProcess(args, rc, "\n\n".join(blocks) + "\n", "")
+                return engineer.CommandResult(rc, "\n\n".join(blocks) + "\n")
             if args[1] == "show":
                 if args[-1].startswith(engineer_model.REAPPLY):
                     properties = "--property=" + reapplier.PROPERTIES
@@ -238,7 +237,7 @@ class FleetVM:
             rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
         else:
             raise AssertionError(args)
-        return CompletedProcess(args, rc, output, error)
+        return engineer.CommandResult(rc, output)
 
     @staticmethod
     def assert_root(root):
@@ -312,7 +311,7 @@ class FakeFleet:
                  for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults),
-                                   jobs, frozenset(self.units), frozenset(map(engineer_model.runs, jobs)),
+                                   jobs=jobs, listed=frozenset(self.units), runs_read=frozenset(map(engineer_model.runs, jobs)),
                                    starting=frozenset(self.starting), unread=frozenset(self.unread))
 
     def apply(self, action, targets):
@@ -390,16 +389,14 @@ class FakeFleet:
         finally:
             self.leased, lease.released = False, not self.abandoned
 
-    def verify(self, units, *, sample):
-        self.verified_leased.append(self.leased)
-        scan = self.scan()
-        if not sample:
-            return scan.after_repair(units, None, {})
-        candidates, definitions = scan.stability_candidates(units)
-        stable, failures = self.sample_stability(scan, candidates)
-        return scan.after_repair(units, stable | definitions, failures)
+    verify = engineer.Fleet.verify
+
+    @staticmethod
+    def sleep(_seconds):
+        pass
 
     def sample_stability(self, scan, units):
+        self.verified_leased.append(self.leased)
         failures = dict.fromkeys(set(units) & self.crashes, "restarted again")
         return set(units) - failures.keys() - self.missing_samples, failures
 

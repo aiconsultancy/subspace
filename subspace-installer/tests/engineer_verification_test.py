@@ -15,6 +15,24 @@ import engineer_probes
 
 
 class VerificationTests(Fixture):
+    def test_failed_dashboard_confirms_failure_when_the_gateway_systemd_sample_is_missing(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken, vm.dashboard = False, False, True
+        vm.show_omits.add(GATEWAY)
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
+        self.job.fleet = self.job.reapplies.fleet = engineer.Fleet(
+            self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lambda _: None, spawn=vm.spawn)
+        fault_ = model.Fault(model.FLEET, "1 unit", "fixture", Action.REAPPLY)
+        run = self.job.journal.begin(fault_, [GATEWAY])
+        vm.reapplies[unit_of(self.db, run.id)] = reapply_props(0)
+        verified = self.job.fleet.verify([GATEWAY], sample=True)
+        self.assertIn(GATEWAY, verified.unread)
+        self.assertIn(GATEWAY, verified.endpoint_faults)
+        self.passes(1000)
+        (outcome, evidence), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
+        self.assertEqual((outcome, json.loads(evidence)["units"]), ("unresolved", {GATEWAY: "unresolved"}))
+        self.assertEqual([(item.key, item.observed) for item in self.novel], [(GATEWAY, "dashboard not responding")])
+
     def test_partial_reapply_escalates_only_confirmed_failures_and_rechecks_pending_without_replaying(self):
         self.fleet.faults.update({unit: fault(unit, Action.REAPPLY) for unit in (GATEWAY, OTHER, TIMER)})
 
@@ -75,7 +93,7 @@ class VerificationTests(Fixture):
                 self.assertEqual(args[-1], GATEWAY)
                 vm.gateway_properties = ("LoadState=loaded\nActiveState=activating\nNRestarts=0\n"
                                          "StateChangeTimestampMonotonic=1000000\n")
-                return subprocess.CompletedProcess(args, engineer.COMMAND_TIMEOUT)
+                return engineer.CommandResult(engineer.COMMAND_TIMEOUT, None)
             return result
 
         vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{TIMER}\n"
@@ -106,10 +124,11 @@ class VerificationTests(Fixture):
     def test_a_busy_reapply_settles_under_the_lease_without_sampling_or_false_failures(self):
         vm = FleetVM(self.path)
         vm.gateway_up, vm.gateway_setting_broken = True, False
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
         fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, spawn=vm.spawn,
                                sleep=lambda _: self.fail("a busy reapply must not sample stability"))
         self.job.fleet = self.job.reapplies.fleet = fleet
-        run = self.job.journal.begin(engineer.Fault(model.FLEET, "1 unit", "fixture", Action.REAPPLY), [GATEWAY])
+        run = self.job.journal.begin(engineer.Fault(model.FLEET, "2 units", "fixture", Action.REAPPLY), [GATEWAY, OTHER])
         vm.reapplies[unit_of(self.db, run.id)] = reapply_props(model.BUSY)
         scan = fleet.scan
 
@@ -122,7 +141,7 @@ class VerificationTests(Fixture):
         scanned.assert_called_once()
         outcome, report = self.rows("SELECT outcome, verification FROM runs")[0]
         self.assertEqual((outcome, json.loads(report)["after"], json.loads(report)["units"]),
-                         ("deferred", "repair not run", {GATEWAY: "unresolved"}))
+                         ("deferred", "repair not run", {GATEWAY: "deferred", OTHER: "removed"}))
         self.assertTrue(self.job.journal.status(keys.LAST_PASS)["checks"][GATEWAY])
         self.assertEqual(self.rows("SELECT * FROM retry"), [])
 
@@ -215,7 +234,7 @@ class VerificationTests(Fixture):
     def test_an_alias_uses_the_block_with_its_canonical_id(self):
         alias = "example-alias.service"
         output = f"Id={OTHER}\nActiveState=inactive\n\nId={GATEWAY}\nNames={GATEWAY} {alias}\nActiveState=active\n"
-        fleet = engineer.Fleet(self.job.config, run=lambda *args, **_: subprocess.CompletedProcess(args, 1, output))
+        fleet = engineer.Fleet(self.job.config, run=lambda *args, **_: engineer.CommandResult(1, output))
         blocks = fleet.show_all([alias, OTHER], "ActiveState")
         self.assertEqual(blocks[alias]["Id"], GATEWAY)
         self.assertEqual(blocks[alias]["ActiveState"], "active")
@@ -368,8 +387,11 @@ class VerificationTests(Fixture):
         reapply = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY),
                                          [GATEWAY])
         crashed = self.job.journal.begin(fault(TIMER, Action.START), [TIMER])
-        self.assertEqual([run.id for run in self.job.journal.started_runs()], [crashed.id])
-        self.job.reconcile(None, [crashed])
+        another = self.job.journal.begin(fault(OTHER), [OTHER])
+        self.assertCountEqual([run.id for run in self.job.journal.started_runs()], [crashed.id, another.id])
+        with patch.object(self.fleet, "verify", wraps=self.fleet.verify) as verify:
+            self.job.reconcile(None, [crashed, another])
+        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True)
         self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
 
 

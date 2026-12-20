@@ -1,7 +1,6 @@
 """The Engineer's fleet-wide repairs, its reapply's launch and settlement, and timer jobs."""
 
 import json
-import subprocess
 from pathlib import Path
 import sqlite3
 import sys
@@ -291,10 +290,12 @@ class FleetWideTest(Fixture):
 
     def test_a_receipt_that_is_not_utf_8_is_not_evidence_of_a_start(self):
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
-        self.fleet.receipts[unit_of(self.db, run.id)] = b'{"started": true, "exit": 0, "note": "\xff"}'
-        self.passes(1000 + reapplier.LAUNCH_GRACE)
-        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("started",)])
-        self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], reapplier.RECEIPT_UNREADABLE)
+        text = '{"started": true, "exit": 0}'
+        for data in (text.encode("utf-16"), text.encode("utf-32"), b'{"started": true, "note": "\xff"}'):
+            self.fleet.receipts[unit_of(self.db, run.id)] = data
+            self.passes(1000 + reapplier.LAUNCH_GRACE)
+            self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("started",)])
+            self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], reapplier.RECEIPT_UNREADABLE)
 
     def test_an_unreadable_inventory_never_ends_the_ladders_its_settlement_kept(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -969,8 +970,8 @@ class ReapplyLaunchTest(unittest.TestCase):
                 self.assertEqual(calls[0], (engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES,
                                              "--", GATEWAY, engineer.PROXY))
         # Blocks are taken by the unit each names, never by their order.
-        shown = engineer.Fleet(self.job.fleet.config, run=lambda *args, **kwargs: subprocess.CompletedProcess(
-            args, 1, f"Id={engineer.PROXY}\nActiveState=failed\n\nId={GATEWAY}\nActiveState=active\n"))
+        shown = engineer.Fleet(self.job.fleet.config, run=lambda *args, **kwargs: engineer.CommandResult(
+            1, f"Id={engineer.PROXY}\nActiveState=failed\n\nId={GATEWAY}\nActiveState=active\n"))
         self.assertEqual({unit: props["ActiveState"] for unit, props in
                           shown.show_all([GATEWAY, engineer.PROXY, "example-gone.service"], "ActiveState").items()},
                          {GATEWAY: "active", engineer.PROXY: "failed"})
