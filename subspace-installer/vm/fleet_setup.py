@@ -730,7 +730,8 @@ def gather(args, saved):
         answers["ircHost"] = host
         if args.managed_shared_irc:
             answers["managedSharedIrc"] = True
-        elif args.irc_host and host != normalise_irc_host(saved.get("ircHost")):
+        elif ((args.irc_host and host != normalise_irc_host(saved.get("ircHost")))
+              or (args.irc_port is not None and args.irc_port != saved.get("ircPort", IRC_TLS))):
             answers.pop("managedSharedIrc", None)
         if args.irc_port is not None:
             answers["ircPort"] = args.irc_port
@@ -4415,6 +4416,7 @@ def inner_deadline(seconds):
 
 def install_demo_network(args, host):
     """Install the demo's Headscale and return the desktop pairing inputs as a best-effort result."""
+    host.start_demo_network()
     port = str(args.demo_network_port)
     script = HERE / "local-demo-network.sh"
     run(script, "install", port, inner_deadline(DEMO_INSTALL_SECONDS), timeout=DEMO_INSTALL_SECONDS, keep_stdin=False, host=host)

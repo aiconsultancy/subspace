@@ -717,6 +717,13 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 fleet, profile = self.irc_fleet()
                 binding = fleet / "irc-target"
                 binding.write_text("example\n")
+                config = profile / "irc/config.json"
+                config.parent.mkdir(parents=True)
+                config.write_text(json.dumps({"networks": [
+                    {"id": "example", "host": "irc.example.com", "port": 6697, "autoConnect": True},
+                    {"id": "manual", "host": "manual.example.com", "port": 6697, "autoConnect": True},
+                ]}))
+                before = config.read_bytes()
                 server = self.home / "targets/example/summary.env"
                 server.write_text("SUBSPACE_IRC_HOST=moved.example.com\nSUBSPACE_IRC_PORT=6697\n")
                 command, env = self.archive_command(powershell=powershell)
@@ -728,11 +735,11 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 self.assertEqual(binding.read_text(), "example\n")
                 desktop = self.desktop(powershell, profile)
                 output = "".join(desktop.communicate(timeout=30))
-                self.assertEqual(desktop.returncode, 0, output)
-                self.assertIn("desktop will not use the saved binding", output)
-                self.assertFalse(binding.exists())
-                self.assertFalse((profile / "irc/config.json").exists())
-                binding.write_text("example\n")
+                self.assertNotEqual(desktop.returncode, 0, output)
+                self.assertIn("run install with --irc-server", output)
+                self.assertEqual(binding.read_text(), "example\n")
+                self.assertEqual(config.read_bytes(), before)
+                config.unlink()
                 server.write_text("SUBSPACE_IRC_HOST=IRC.Example.COM\nSUBSPACE_IRC_PORT=06697\n")
                 upgraded = self.desktop(powershell, profile)
                 output = "".join(upgraded.communicate(timeout=30))
@@ -966,6 +973,35 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                     self.assertNotIn("irc-server hq", calls)
                     self.assertEqual((fleet / "summary.env").read_bytes(), summary)
 
+    def test_setup_result_stream_is_bounded_on_both_hosts(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for kind in ("oversized", "stall"):
+                with self.subTest(powershell=powershell, kind=kind):
+                    cmd, env = self.archive_command(powershell=powershell)
+                    log, pid = self.work / "stream.ssh", self.work / "stream.pid"
+                    log.unlink(missing_ok=True)
+                    pid.unlink(missing_ok=True)
+                    env.update(FIXTURE_SSH_LOG=str(log), FIXTURE_RESULT_STREAM=kind, FIXTURE_RESULT_PID=str(pid))
+                    start = time.monotonic()
+                    run = subprocess.run(cmd, cwd=self.work, env=env, capture_output=True, text=True, timeout=46)
+                    output = run.stdout + run.stderr
+                    self.assertNotEqual(run.returncode, 0, output)
+                    self.assertIn("32 MiB" if kind == "oversized" else "35 second", output)
+                    self.assertIn("Kept /root/subspace-setup-run.", output)
+                    self.assertLess(time.monotonic() - start, 46)
+                    self.assertIn("/result.tgz", log.read_text())
+                    self.assertNotIn("rm -rf", log.read_text())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(pid.read_text()), 0)
+                    # The target lock is available again, and the next run can retrieve a normal result.
+                    env.pop("FIXTURE_RESULT_STREAM")
+                    run = subprocess.run(cmd, cwd=self.work, env=env, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_noncanonical_dry_run_is_refused_before_any_ssh(self):
         for powershell in (False, True):
             if powershell and not (shutil.which("pwsh") and BSDTAR):
@@ -999,9 +1035,7 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
         self.assertIn("Install Lima", result.stderr, result.stdout + result.stderr)
         self.assertNotIn("limactl: command not found", result.stderr)
 
-    def test_local_demo_runs_the_host_path_and_finishes_from_this_runs_summary(self):
-        # install.sh --local-demo against the fake VM, on a fake Mac with a running Lima VM: setup gets the demo's
-        # network options as flags, and the desktop profile, its universe included, comes from this run's results.
+    def local_demo_command(self):
         host_home, profile = self.work / "host-home", self.work / "profile"
         state = self.home / "targets/demo"
         state.mkdir()
@@ -1013,6 +1047,31 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                            ("uname", "if [ \"$1\" = -m ]; then echo arm64; else echo Darwin; fi"), ("curl", "exit 0")):
             (self.tools / name).write_text(f"#!/bin/sh\n{body}\nexit 0\n")
             (self.tools / name).chmod(0o755)
+        _, env = self.archive_command()
+        env.update(HOME=str(host_home), SUBSPACE_DESKTOP_DIR=str(profile), FIXTURE_SETUP_ARGS=str(self.work / "args"))
+        return ["bash", str(self.root / "install.sh"), "--local-demo", "--target", "demo"], env, state, profile
+
+    def test_demo_port_reservation_is_removed_only_when_the_network_cannot_have_used_it(self):
+        command, env, state, _ = self.local_demo_command()
+        port = state / "local-demo-port"
+        for flags, kept in (({"FIXTURE_SPOOL_FAIL": "1"}, False),
+                            ({"FIXTURE_SETUP_EXIT": "1", "FIXTURE_LOCKDOWN_RECEIPT": "none"}, False),
+                            ({"FIXTURE_SETUP_EXIT": "1", "FIXTURE_LOCKDOWN_RECEIPT": "none",
+                              "FIXTURE_DEMO_NETWORK_STARTED": "1"}, True)):
+            with self.subTest(flags=flags):
+                run = subprocess.run(command, cwd=self.work, env={**env, **flags}, capture_output=True,
+                                     text=True, timeout=30)
+                self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(port.exists(), kept, run.stdout + run.stderr)
+        old = port.read_text()
+        run = subprocess.run(command, cwd=self.work, env={**env, "FIXTURE_SPOOL_FAIL": "1"},
+                             capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(port.read_text(), old)
+
+    def test_local_demo_runs_the_host_path_and_finishes_from_this_runs_summary(self):
+        # The network options go to setup; the desktop profile comes from this run's results.
+        command, env, state, profile = self.local_demo_command()
         demo = {"address": "100.64.0.1", "controlCA": "fixture control CA\n", "fleetCA": "fixture fleet CA\n",
                 "desktop-key": "fixture key\n", "owner-invite": "fixture invite\n"}
         with tarfile.open(self.results, "w:gz") as result:
@@ -1022,9 +1081,7 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 entry = tarfile.TarInfo(name)
                 entry.size = len(text.encode())
                 result.addfile(entry, io.BytesIO(text.encode()))
-        _, env = self.archive_command()
-        env.update(HOME=str(host_home), SUBSPACE_DESKTOP_DIR=str(profile), FIXTURE_SETUP_ARGS=str(self.work / "args"))
-        run = subprocess.run(["bash", str(self.root / "install.sh"), "--local-demo", "--target", "demo"],
+        run = subprocess.run(command,
                              cwd=self.work, env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         args = (self.work / "args").read_text().split()

@@ -211,6 +211,8 @@ elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and (spool := re.fullmatch(r'umask
     target = Path(os.environ['FIXTURE_VM'] + spool[1])
     data = sys.stdin.buffer.read()
     if target.name == 'payload.tgz':
+        if os.environ.get('FIXTURE_SPOOL_FAIL'):
+            sys.exit(1)
         if marker := os.environ.get('FIXTURE_SPOOL_STARTED'):
             Path(marker).touch()
             deadline = time.monotonic() + 8
@@ -239,6 +241,8 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
             Path(vm + upload + '/lockdown-confirmation').write_text(receipt + '\n')
         if 'FIXTURE_WATCHDOG_STOPPED' in os.environ:
             Path(vm + upload + '/setup-stopped').touch()
+        if 'FIXTURE_DEMO_NETWORK_STARTED' in os.environ:
+            Path(vm + upload + '/demo-network-started').touch()
         if 'FIXTURE_SETUP_LOST' in os.environ:
             sys.exit(255)  # The setup connection is lost; the receipt is read over a new one.
         fixture_exit(os.environ.get('FIXTURE_SETUP_EXIT', '0'))
@@ -273,7 +277,20 @@ elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and 'cat ' in remote[4] and '/lock
         race()
         if marker.exists():
             sys.stdout.buffer.write(b'watchdog-stopped\n')
+elif remote[:5] == ['sudo', '-n', 'test', '!', '-e'] and remote[-1].endswith('/demo-network-started'):
+    sys.exit(Path(os.environ['FIXTURE_VM'] + remote[-1]).exists())
 elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith(('/result.tgz', '/lockdown-confirmation')):
+    if remote[-1].endswith('/result.tgz') and (case := os.environ.get('FIXTURE_RESULT_STREAM')):
+        Path(os.environ['FIXTURE_RESULT_PID']).write_text(str(os.getpid()))
+        if case == 'stall':
+            sys.stdout.buffer.write(b'AAAA')
+            sys.stdout.buffer.flush()
+            time.sleep(48)
+        else:
+            chunk = b'A' * (1024 * 1024)
+            for _ in range(44):
+                sys.stdout.buffer.write(chunk)
+        sys.exit()
     result = Path(os.environ['FIXTURE_VM'] + remote[-1]).read_bytes()
     sys.stdout.buffer.write(base64.b64encode(result) if remote[2] == 'base64' else result)
 else:
