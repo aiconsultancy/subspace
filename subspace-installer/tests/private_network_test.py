@@ -27,7 +27,7 @@ import setup_stubs  # noqa: E402
 def setUpModule():
     # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
     # setup_test covers.
-    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
+    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate", "read_prepared")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
@@ -196,7 +196,7 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                 for target, attribute, value in (
                         (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
                         (fleet_setup, "say", {"side_effect": said.append}), (fleet_setup, "print", {"create": True}),
-                        (fleet_setup, "installer", {}),
+                        (fleet_setup, "installer", {"side_effect": setup_stubs.write_empty_plan}),
                         (fleet_setup.runtime, "provision_selected_accounts", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),

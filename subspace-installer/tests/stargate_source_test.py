@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,6 +20,7 @@ runtime = setup.runtime
 run_installer = setup.installer
 REPO = "https://git.example.com/team/stargate.git"
 FORK = "https://git.example.com/other/stargate.git"
+BUN_ASSET = "a" * 64
 
 
 def setUpModule():
@@ -40,7 +42,10 @@ class SourcePreflightTest(unittest.TestCase):
         self.git(self.repo, "config", "user.name", "Fixture")
         self.git(self.repo, "config", "user.email", "fixture@example.com")
         (self.repo / "fixture").write_text("Fixture source\n")
-        self.git(self.repo, "add", "fixture")
+        (self.repo / "src").mkdir()
+        (self.repo / "src/main.ts").write_text("export {};\n")
+        (self.repo / "bun.lock").write_text("fixture lock\n")
+        self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "--quiet", "-m", "Fixture source")
         self.commit = self.git(self.repo, "rev-parse", "HEAD")
         self.git(self.repo, "tag", "-a", "fixture", "-m", "Fixture tag")
@@ -78,16 +83,21 @@ class SourcePreflightTest(unittest.TestCase):
         return {path: path.read_bytes() for root in (self.inputs, self.etc) for path in root.rglob("*") if path.is_file()}
 
     def dependencies(self, bun, checkout, cache):
-        (checkout / "node_modules").mkdir()
-        (checkout / "node_modules/fixture.js").touch()
-        (checkout / ".subspace-deps").write_text(checkout.name + "\n")
+        for name in ("one", "two"):
+            path = checkout / "node_modules" / name
+            path.mkdir(parents=True)
+            (path / "package.json").write_text("{}\n")
 
-    def build(self, source):
-        with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies):
-            return source_tools.build_candidate(self.root / "bun", source, self.root / "bun-cache")
+    def build(self, source, asset=BUN_ASSET):
+        lock = {"workspaces": {"": {"dependencies": {"one": "1.0.0", "two": "1.0.0"}}},
+                "packages": {name: [f"{name}@1.0.0", "", {}] for name in ("one", "two")}}
+        with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
+             patch.object(source_tools, "inspect_build", return_value={"lock": lock, "cpu": "x64"}):
+            return source_tools.build_candidate(self.root / "bun", source, self.root / "bun-cache", asset)
 
     def publish(self, source):
-        return source_tools.publish(runtime.APP, self.pending, source)
+        source_tools.publish(runtime.APP, self.pending, source)
+        return source_tools.selected_checkout(runtime.APP, source.repo, source.ref)
 
     def installed_fleet(self, ref, *options):
         args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", ref, *options])
@@ -254,6 +264,50 @@ class SourcePreflightTest(unittest.TestCase):
             self.assertEqual(source_tools.read_checkout(receipt / "stargate").ref, newer)
             self.assertEqual(len(self.fetches), count)
 
+    def test_build_and_publish_use_the_validated_receipt_not_raw_fleet_json(self):
+        scratch = self.root / "stage"
+        scratch.mkdir(mode=0o700)
+        source = runtime.stage_stargate(REPO, self.commit, scratch / "stargate")
+        metadata = scratch / "stargate.json"
+        metadata.write_text(json.dumps({**source.pin(), "path": str(source.path), "prepared": False}))
+        metadata.chmod(0o600)
+        # A legacy unpinned config need not resolve to the default ref when validated.
+        (scratch / "fleet.json").write_text('{"stargate": {}}\n')
+        prepared = self.build(source)
+        with patch.object(source_tools, "build_candidate") as build:
+            runtime.main(["build-stargate", str(scratch), str(self.root / "bun"), BUN_ASSET])
+            self.assertEqual(build.call_args.args[1], source)
+        with patch.object(runtime, "STATE", self.root):
+            runtime.main(["publish-stargate", str(scratch), BUN_ASSET])
+        self.assertEqual(runtime.selected_stargate({"stargate": source.pin()}).lock_digest, prepared.lock_digest)
+
+    def test_plan_result_requires_teams_user_and_validates_every_section(self):
+        result = runtime.PlanResult("ss-atlas", (), ({"upstream": "api"},), True, False)
+        self.assertEqual(runtime.PlanResult.parse(result.wire()), result)
+        for key in result.wire():
+            missing = result.wire()
+            del missing[key]
+            with self.subTest(key=key), self.assertRaisesRegex(runtime.Invalid, "plan result"):
+                runtime.PlanResult.parse(missing)
+
+    @unittest.skipUnless(shutil.which("bun"), "needs the pinned Bun to check resolution")
+    def test_bun_resolves_the_entrypoint_without_importing_it(self):
+        (self.repo / "src/main.ts").write_text("throw new Error('an import would fail');\n")
+        (self.repo / "bun.lock").write_text('{ "workspaces": {"": {}}, "packages": {}, }\n')
+        observed = source_tools.inspect_build(Path(shutil.which("bun")), self.repo)
+        self.assertEqual(source_tools.locked_packages(self.repo, observed), [])
+
+    def test_prepare_cli_does_not_accept_apply_or_dry_run_flags(self):
+        script = Path(setup.INSTALLER) / "install.sh"
+        for args in (["prepare-stargate", "--dry-run"],
+                     ["prepare-stargate", "--stargate-candidate", str(self.root)],
+                     ["--dry-run", "--stargate-candidate", str(self.root)],
+                     ["--stargate-checkout", str(self.root), "--stargate-candidate", str(self.root)]):
+            with self.subTest(args=args):
+                failed = subprocess.run(["bash", script, *args], capture_output=True, text=True, timeout=5)
+                self.assertEqual(failed.returncode, 1)
+                self.assertRegex(failed.stderr, "needs a staged source|needs a staged checkout|not planning|only one Stargate")
+
     def test_rename_checks_assignment_requests_before_writing(self):
         bridge = self.repo / runtime.SUBSPACE_AGENTS_FILE
         bridge.parent.mkdir(parents=True)
@@ -322,6 +376,7 @@ class SourcePreflightTest(unittest.TestCase):
             dispatch = json.loads(path.read_text())["agentDispatch"]
             self.assertFalse(dispatch.get("decisionOutcomeDms", False))
             self.assertEqual(dispatch["morningSummary"]["scope"], "initiative")
+            kwargs["result"].write_text(json.dumps(runtime.PlanResult(None, (), (), False, False).wire()))
 
         self.install.side_effect = installer
         with patch.object(setup, "planned_api_block", return_value={"url": "http://127.0.0.1:8000", "enrolment": True}):
@@ -364,7 +419,7 @@ class SourcePreflightTest(unittest.TestCase):
         second = runtime.stage_stargate(FORK, self.commit, self.root / "second")
         receipt = (active / source_tools.RECEIPT).read_bytes()
         with patch.object(source_tools, "install_dependencies", side_effect=InterruptedError), self.assertRaises(InterruptedError):
-            source_tools.build_candidate(self.root / "bun", second, self.root / "cache")
+            source_tools.build_candidate(self.root / "bun", second, self.root / "cache", BUN_ASSET)
         self.assertEqual((active / source_tools.RECEIPT).read_bytes(), receipt)
         self.assertEqual(self.git(active, "tag", "--list", "v*"), "v1.2.3")
         with self.assertRaisesRegex(runtime.Invalid, "not installed"):
@@ -374,14 +429,37 @@ class SourcePreflightTest(unittest.TestCase):
         self.assertEqual(self.git(destination, "tag", "--list", "v*"), "v1.2.4")
         self.assertEqual(self.git(active, "tag", "--list", "v*"), "v1.2.3")
 
+    def test_fork_with_capability_markers_but_without_the_entrypoint_is_refused(self):
+        self.git(self.repo, "rm", "src/main.ts")
+        marker = self.repo / runtime.SUBSPACE_AGENTS_FILE
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Fixture omits main")
+        ref = self.git(self.repo, "rev-parse", "HEAD")
+        self.remotes[FORK] = self.repo
+        with self.assertRaisesRegex(runtime.Invalid, "gateway entrypoint src/main.ts"):
+            runtime.stage_stargate(FORK, ref, self.root / "stage")
+
+    def test_applied_gateway_accepts_a_pre_generation_checkout_without_a_receipt(self):
+        legacy = runtime.APP / "src" / f"stargate-{self.commit}"
+        self.git(self.root, "clone", "--quiet", str(self.repo), str(legacy))
+        self.assertFalse((legacy / source_tools.RECEIPT).exists())
+        settings = self.etc / "gateway.json"
+        settings.write_text(json.dumps({"entrypoint": str(legacy / runtime.STARGATE_MAIN)}))
+        settings.chmod(0o600)
+        with patch.object(runtime, "ETC", self.etc):
+            self.assertEqual(runtime.applied_stargate(), legacy)
+
     def test_repair_uses_local_objects_and_requires_dependencies_and_release(self):
         staged = runtime.stage_stargate(REPO, self.commit, self.root / "first")
         complete = self.build(staged)
         active = self.publish(complete)
-        (active / "node_modules/fixture.js").unlink()
-        (active / "node_modules").rmdir()
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete))
-        self.assertTrue((active / ".subspace-deps").exists())
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, "b" * 64))
+        (active / "node_modules/one/package.json").unlink()
+        self.assertTrue((active / "node_modules/two/package.json").exists())
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_ASSET))
+        self.assertTrue((active / source_tools.BUILD_RECEIPT).exists())
         (active / "fixture").write_text("damaged\n")
         self.remotes[REPO] = self.root / "unreachable"
         with patch.object(source_tools, "CA_BUNDLE", self.root / "no-trust"):
@@ -393,11 +471,11 @@ class SourcePreflightTest(unittest.TestCase):
         self.assertEqual((active / "fixture").read_text(), "damaged\n")
         self.assertEqual(self.publish(rebuilt), replacement)
         (replacement / "unexpected").touch()
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete))
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_ASSET))
         (replacement / "unexpected").unlink()
         self.git(replacement, "tag", "v2.0.0", self.commit)
         (replacement / source_tools.RECEIPT).write_text(f"{REPO}\n{self.commit}\nv2.0.0\n")
-        self.assertIsNone(source_tools.reusable(runtime.APP, complete))
+        self.assertIsNone(source_tools.reusable(runtime.APP, complete, BUN_ASSET))
 
     def test_pending_precedes_the_selector_and_applied_gateway_keeps_its_generation(self):
         first = self.build(runtime.stage_stargate(REPO, self.commit, self.root / "first"))
@@ -418,8 +496,8 @@ class SourcePreflightTest(unittest.TestCase):
         with patch.object(Path, "replace", interrupted), self.assertRaises(InterruptedError):
             self.publish(second)
         with patch.object(runtime, "ETC", self.etc):
-            self.assertNotEqual(runtime.installed_stargate({"stargate": first.pin()}).path, applied)
-            self.assertEqual(runtime.installed_stargate({"stargate": first.pin()}, applied=True).path, applied)
+            self.assertNotEqual(runtime.selected_stargate({"stargate": first.pin()}).path, applied)
+            self.assertEqual(runtime.applied_stargate(), applied)
         self.assertTrue(self.pending.exists())
 
     def test_guided_candidate_failure_does_not_change_live_inputs_ingress_or_gateway(self):

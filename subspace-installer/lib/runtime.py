@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import difflib
 import fcntl
+from functools import cache
 import grp
 import hashlib
 import hmac
@@ -134,7 +135,7 @@ STARGATE_API_PORT = 8484
 # The mockup publisher's service (subspace-fleet-preview-publisher.service).
 PREVIEW_PUBLISHER = "preview-publisher"
 # The gateway runs this file of the checkout (gateway.json entrypoint).
-STARGATE_MAIN = "src/main.ts"
+STARGATE_MAIN = stargate_source_tools.ENTRYPOINT
 # The OpenCode engines' allocated loopback ports, under STATE.
 ENGINE_PORTS = "engine-ports.json"
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
@@ -1409,21 +1410,36 @@ def require_officer_tool_sources(cfg, features):
     first = next((path for path in paths if path not in features.scripts), None)
     hint = " Use --no-mockup-previews to keep a pin without preview support." if first == f"scripts/{mockups.SCRIPT}" else ""
     require(first is None, f"Stargate {ref[:12]} lacks {first}. Select a newer compatible --stargate-ref.{hint}")
-    require(all((key, value) in features.contract for key, value in capabilities.items()),
+    require(all(features.contract.get(key) == value for key, value in capabilities.items()),
             f"Stargate {ref[:12]} has incompatible officer tool interfaces. Select a compatible --stargate-ref."
             + (" Use an HTTPS origin or --preview-url tunnel to keep an older pin." if "mockupPreviewsHttp" in capabilities else ""))
 
 
-def installed_stargate(cfg, *, applied=False):
+def selected_stargate(cfg):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
-    if applied:
-        entry = Path(read_json(ETC / "gateway.json", private=True)["entrypoint"])
-        path = entry.parents[len(Path(STARGATE_MAIN).parts) - 1]
-        installed = stargate_source_tools.read_checkout(path)
-        repo, ref = installed.repo, installed.ref
-    else:
-        path = stargate_source_tools.selected_checkout(APP, repo, ref)
+    path = stargate_source_tools.selected_checkout(APP, repo, ref)
     return stargate_source_tools.verify_installed(repo, ref, path)
+
+
+def applied_stargate():
+    """The gateway's rendered entrypoint, including a pre-generation installation."""
+    try:
+        # Render writes this root-owned runtime file mode 0640 for the gateway group.
+        entry = Path(read_json(ETC / "gateway.json")["entrypoint"])
+        path = entry.parent.parent
+        require(entry == path / STARGATE_MAIN and path.parent == APP / "src" and not path.is_symlink(),
+                "Invalid installed Stargate gateway entrypoint.")
+        legacy = re.fullmatch(r"stargate-([0-9a-f]{40})", path.name)
+        if legacy:
+            require(stargate_source_tools.git(path, "rev-parse", "HEAD") == legacy[1],
+                    "The old Stargate checkout no longer matches the applied revision.")
+            stargate_source_tools.require_entrypoint(path)
+        else:
+            installed = stargate_source_tools.read_checkout(path)
+            stargate_source_tools.verify_installed(installed.repo, installed.ref, path)
+        return path
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, subprocess.SubprocessError) as error:
+        raise Invalid("Could not inspect the applied Stargate gateway. Check the installed gateway or rerun the installer.") from error
 
 
 def stage_stargate(repo, ref, directory, release=None):
@@ -2506,66 +2522,48 @@ MORNING_SUMMARY_SOURCE = COMPOSITION
 MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
 MORNING_APP = "src/app/morning-summary.ts"
 
-# name: (relative path or glob, marker or None for existence, alternate paths, additional required markers).
-# A leading ! requires the file but not that marker.
+Feature = stargate_source_tools.Feature
 STARGATE_FEATURES = {
-    "subspace_agents": (SUBSPACE_AGENTS_FILE, None, (), ()),
-    "usage_guard": (USAGE_GUARD_SOURCE, None, (), ()),
-    "usage_collector": ("src/backends/quota/collector-snapshot.ts", None, (), ()),
-    "officer_model": (IRC_SCHEMA, "officerModel: Schema.optional", (), ()),
-    "pr_close": ("scripts/github-officer.ts", '"pr-close": [', (), ()),
-    "fleet_api": ("src/**/api/v1/server.ts", None, (), ()),
-    "pull_request_repositories": ("src/**/api/v1/config.ts", "pullRequestRepositories", (), ()),
-    "assignment_requests": (COMPOSITION, ASSIGNMENT_REQUESTS_MARKER, (), ()),
-    "ready_offer_parent": (COMPOSITION, "readyOfferParentId: Schema.optional", (), ()),
-    "morning_summary": (COMPOSITION, MORNING_SUMMARY_MARKER, (), ()),
-    "summary_active": (MORNING_APP, 'options.scope === "initiative"', (), ()),
-    "summary_inactive": (MORNING_APP, '"socketPath" in dispatch.api', (), ()),
-    "irc_checkins": ("src/gateway/irc-timers.ts", None, (), ()),
-    "crew_names_free": ("src/coordination/crew/team.ts", "!Agent IDs must match assigned names", (), ()),
-    "incident_monitoring": (SCHEMA, "incidentMonitoringFields", (), ()),
-    "fleet_chat": ("src/coordination/fleet/fleet-policy.ts", "permissionSource: Schema.optional", (), ()),
-    "project_chat": (SCHEMA, "projectChatAccess = settingsStruct", (), ()),
-    "peer_messages": ("plugins/opencode/fleet/plugin.ts", "options.peerMessages", (), ()),
-    "slack_participants": ("src/transports/slack/participants.ts", "isDecisionParticipant", (), ()),
-    "slack_decision_relay": ("src/chat/questions/slack-decision-questions.ts", "STARGATE_SLACK_DECISION_RELAY_TOKEN", (), ()),
-    "crew_scheduling": (COMPOSITION, "humanDirectedCaptains", (), (("src/coordination/crew/team.ts", "scheduling: Schema.optional"),)),
-    "decision_dms": (COMPOSITION, "decisionOutcomeDms: Schema.optional", (SCHEMA,), (
+    "subspace_agents": Feature(SUBSPACE_AGENTS_FILE),
+    "usage_guard": Feature(USAGE_GUARD_SOURCE),
+    "usage_collector": Feature("src/backends/quota/collector-snapshot.ts"),
+    "officer_model": Feature(IRC_SCHEMA, "officerModel: Schema.optional"),
+    "pr_close": Feature("scripts/github-officer.ts", '"pr-close": ['),
+    "fleet_api": Feature("src/**/api/v1/server.ts"),
+    "pull_request_repositories": Feature("src/**/api/v1/config.ts", "pullRequestRepositories"),
+    "assignment_requests": Feature(COMPOSITION, ASSIGNMENT_REQUESTS_MARKER),
+    "ready_offer_parent": Feature(COMPOSITION, "readyOfferParentId: Schema.optional"),
+    "morning_summary": Feature(COMPOSITION, MORNING_SUMMARY_MARKER),
+    "summary_active": Feature(MORNING_APP, 'options.scope === "initiative"'),
+    "summary_inactive": Feature(MORNING_APP, '"socketPath" in dispatch.api'),
+    "irc_checkins": Feature("src/gateway/irc-timers.ts"),
+    "crew_names_free": Feature("src/coordination/crew/team.ts", absent="Agent IDs must match assigned names"),
+    "incident_monitoring": Feature(SCHEMA, "incidentMonitoringFields"),
+    "fleet_chat": Feature("src/coordination/fleet/fleet-policy.ts", "permissionSource: Schema.optional"),
+    "project_chat": Feature(SCHEMA, "projectChatAccess = settingsStruct"),
+    "peer_messages": Feature("plugins/opencode/fleet/plugin.ts", "options.peerMessages"),
+    "slack_participants": Feature("src/transports/slack/participants.ts", "isDecisionParticipant"),
+    "slack_decision_relay": Feature("src/chat/questions/slack-decision-questions.ts", "STARGATE_SLACK_DECISION_RELAY_TOKEN"),
+    "crew_scheduling": Feature(COMPOSITION, "humanDirectedCaptains",
+                               also=(("src/coordination/crew/team.ts", "scheduling: Schema.optional"),)),
+    "decision_dms": Feature(COMPOSITION, "decisionOutcomeDms: Schema.optional", (SCHEMA,), (
         (SCHEMA, "settingsStruct({ socketPath: absolutePath })"), (IRC_SCHEMA, "decisionOutcomeSender: Schema.optional"),
         (COMPOSITION, ASSIGNMENT_REQUESTS_MARKER))),
-    "signed_publication": (f"{SIGNED_CREW_PLUGIN}/plugin.ts", "createSignedCrewPlugin", (), (
+    "signed_publication": Feature(f"{SIGNED_CREW_PLUGIN}/plugin.ts", "createSignedCrewPlugin", also=(
         (f"{SIGNED_CREW_PLUGIN}/package.json", "stargate-signed-github-publication"),
         (f"{SIGNED_CREW_PLUGIN}/local-app.ts", "createCrewAdapter"))),
-    "channel_status": (SCHEMA, "channelStatus: Schema.optional(subspaceAgentsChannelStatus)", (), (
+    "channel_status": Feature(SCHEMA, "channelStatus: Schema.optional(subspaceAgentsChannelStatus)", also=(
         (SCHEMA, "statusRegistrations: Schema.optional("), ("src/app/cli.ts", 'briefing: ["socket", "input"]'),
         ("src/subspace/cli.ts", 'case "briefing":'), ("src/subspace/start.ts", "new BriefingOutbox("),
         ("src/subspace/briefing.ts", "workVersion: Schema.String"))),
-    "independent_status_fleet": ("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet", (), ()),
+    "independent_status_fleet": Feature("src/subspace/start.ts", "host.expectedFleet ?? section.channelStatus?.fleet"),
 }
 
 
-@dataclass(frozen=True)
-class StargateFeatures:
-    path: Path
-    supported: frozenset
-    scripts: frozenset
-    contract: tuple
-
-    @property
-    def entry(self):
-        return self.path / STARGATE_MAIN
-
-    def tool(self, script):
-        return [str(APP / "bin/bun"), "--config=/dev/null", "--no-env-file", "--no-install",
-                str(self.path / "scripts" / script)]
-
-    def has(self, name):
-        return name in self.supported
+StargateFeatures = stargate_source_tools.StargateFeatures
 
 
 def stargate_features(source):
-    from functools import cache
-
     @cache
     def text(file):
         try:
@@ -2573,25 +2571,27 @@ def stargate_features(source):
         except (OSError, UnicodeError):
             return None
 
-    def matches(path, marker):
+    def matches(path, marker, absent=None):
         for file in source.glob(path):
-            if marker is None:
+            if marker is None and absent is None:
                 if file.is_file():
                     return True
             elif (content := text(file)) is not None:
-                if (marker.removeprefix("!") in content) != marker.startswith("!"):
+                if (marker is None or marker in content) and (absent is None or absent not in content):
                     return True
         return False
 
-    supported = frozenset(name for name, (path, marker, alternates, also) in STARGATE_FEATURES.items()
-                          if any(matches(p, marker) for p in (path, *alternates)) and all(matches(*r) for r in also))
+    supported = frozenset(name for name, feature in STARGATE_FEATURES.items()
+                          if any(matches(p, feature.marker, feature.absent) for p in (feature.path, *feature.alternates))
+                          and all(matches(*r) for r in feature.also))
     try:
         contract = json.loads(text(source / "scripts/officer-tools-contract.json"))
     except (TypeError, ValueError):
         contract = None
     scripts = frozenset(str(file.relative_to(source)) for file in (source / "scripts").glob("*.ts") if file.is_file())
-    return StargateFeatures(source, supported, scripts, tuple((key, value) for key, value in contract.items()
-                            if type(value) is int) if isinstance(contract, dict) else ())
+    return StargateFeatures(source, supported, scripts, {key: value for key, value in contract.items()
+                            if type(value) is int} if isinstance(contract, dict) else {},
+                            frozenset(STARGATE_FEATURES), APP / "bin/bun")
 
 
 def needs_assignment_requests(dispatch):
@@ -2600,8 +2600,12 @@ def needs_assignment_requests(dispatch):
 
 
 def decision_dms_supported(features, summary=None):
-    return features.has("decision_dms") and (summary is None or features.has("morning_summary" if summary is False
-                                                                            else "summary_active"))
+    # This is the dispatch portion of the plan with DMs on, checked by the same requirements as prepare.
+    dispatch = {"decisionOutcomeDms": True}
+    if summary is not None:
+        dispatch["morningSummary"] = summary
+    return all(features.has(feature) for enabled, feature, _, _ in stargate_requirements({"agentDispatch": dispatch})
+               if enabled and feature not in {"assignment_requests"})  # Already required by the decision_dms feature.
 
 
 def stargate_requirements(cfg):
@@ -2613,7 +2617,9 @@ def stargate_requirements(cfg):
     summary_feature = ("morning_summary" if summary is False else "summary_active"
                        if dispatch.get("enabled") or dispatch.get("decisionOutcomeDms") else "summary_inactive")
     fleet_chat = cfg.get("irc", {}).get("permissionSource") == "subspace"
-    return (
+    crew_mismatches = [f"{person['id']} {worker['slot']}" for person in members for worker in person.get("crew", [])
+                       if crew_id(worker["name"]) != worker["id"]]
+    requirements = (
         (enrolled(cfg), "subspace_agents", "api.enrolment needs a Stargate with its subspaceAgents section; this pin has not got it."),
         (dispatch and needs_assignment_requests(dispatch), "assignment_requests", "Agent dispatch needs a Stargate revision with assignment requests."),
         (dispatch.get("enabled") and dispatch.get("readyOfferParentId"), "ready_offer_parent", "Tracker-scoped Ready offers need a compatible Stargate revision."),
@@ -2624,7 +2630,7 @@ def stargate_requirements(cfg):
         (any("participants" in p.get("slack", {}) for p in members), "slack_participants", "Slack participants need a compatible Stargate revision."),
         (any("decisionRelay" in p.get("slack", {}) for p in members), "slack_decision_relay", "The Slack decision relay needs a compatible Stargate revision."),
         (cfg.get("incidentMonitoring"), "incident_monitoring", "Incident monitoring requires a compatible Stargate revision."),
-        (any(crew_id(w["name"]) != w["id"] for p in members for w in p.get("crew", [])), "crew_names_free", "This Stargate crew plugin requires a crew member's name to match its ID."),
+        (crew_mismatches, "crew_names_free", "This Stargate crew plugin requires a crew member's name to match its ID."),
         (any("scheduling" in w for p in members for w in p.get("crew", [])), "crew_scheduling", "crewScheduling requires a compatible Stargate revision."),
         (any(p.get("signedPublicationRepos") for p in members), "signed_publication", "Signed crew publication requires a compatible Stargate revision."),
         (status, "channel_status", "Channel status needs a compatible Stargate revision."),
@@ -2632,12 +2638,21 @@ def stargate_requirements(cfg):
         ("morningSummary" in dispatch, summary_feature, "The morning summary setting needs a compatible Stargate revision."),
         (dispatch.get("decisionOutcomeDms"), "decision_dms", "Decision outcome DMs require a Stargate revision with signed dispatch and IRC decision DMs."),
     )
+    remedies = {
+        "crew_names_free": f"Affected crew: {', '.join(crew_mismatches)}. See crewIds in the installer README, 'Crew names'.",
+        "usage_guard": "Set usageGuard.enabled=false, or pass --no-usage-guard in guided setup.",
+        "decision_dms": "Disable decisionOutcomeDms, or pass --no-decision-outcome-dms in guided setup.",
+        "assignment_requests": "Disable agent dispatch and its assignment options, or choose a compatible pin.",
+        "incident_monitoring": "Disable incidentMonitoring, or choose a compatible pin.",
+    }
+    return tuple((enabled, feature, message, remedies.get(feature, "Choose a compatible stargate.ref in the fleet config."))
+                 for enabled, feature, message in requirements)
 
 
 def require_stargate_capabilities(cfg, features):
-    for enabled, feature, message in stargate_requirements(cfg):
+    for enabled, feature, message, remedy in stargate_requirements(cfg):
         if enabled:
-            require(features.has(feature), f"{message} Select a compatible --stargate-ref.")
+            require(features.has(feature), f"{message} {remedy}")
     require_officer_tool_sources(cfg, features)
 
 
@@ -4327,7 +4342,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     sources = ETC / "repository-sources.json"
     reservations = read_json(sources, private=True) if sources.exists() else {}
 
-    source = stargate_features(installed_stargate(cfg, applied=True).path)
+    source = stargate_features(applied_stargate())
     request = ["runuser", "-u", user, "--", *subspace_request(cfg, source, rear["id"])]
 
     def report(outcome, summary, repository=None):
@@ -5285,7 +5300,7 @@ def commission(prune, existing=False, *, restart_marker=None):
     reaches the session before the gateway restarts with it. That pass is best effort and renders nothing.
     """
     cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True))
-    stargate = stargate_features(installed_stargate(cfg).path)
+    stargate = stargate_features(selected_stargate(cfg).path)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pinned, failed = [], []
     for person in cfg["members"]:
@@ -5668,47 +5683,82 @@ def print_plan(cfg, saved_config, bundles, source, managed):
     print("\n".join(irc_sign_in(cfg, bundles, installed=False)))
 
 
-def stargate_plan_result(cfg):
+@dataclass(frozen=True)
+class PlanResult:
+    teams_user: str | None
+    crew: tuple
+    sites: tuple
+    web: bool
+    history: bool
+
+    def wire(self):
+        return {"teamsUser": self.teams_user, "crew": list(self.crew), "sites": list(self.sites),
+                "web": self.web, "history": self.history}
+
+    @classmethod
+    def parse(cls, raw):
+        try:
+            require(isinstance(raw, dict) and set(raw) == {"teamsUser", "crew", "sites", "web", "history"},
+                    "The installer plan result is incomplete or invalid.")
+            user, crew, sites, enabled, history = (raw[name] for name in ("teamsUser", "crew", "sites", "web", "history"))
+            require((user is None or isinstance(user, str) and bool(re.fullmatch(r"[a-z][a-z0-9-]*", user)))
+                    and type(enabled) is bool and type(history) is bool and isinstance(crew, list)
+                    and isinstance(sites, list), "The installer plan result has invalid values.")
+            require(all(isinstance(site, dict) and set(site) == {"upstream"} and isinstance(site["upstream"], str)
+                        for site in sites), "The installer plan result has invalid sites.")
+            for person in crew:
+                require(set(person) == {"name", "crew"} and isinstance(person["name"], str)
+                        and isinstance(person["crew"], list) and all(set(worker) == {"id", "name", "slot"}
+                        and all(isinstance(worker[key], str) for key in worker) for worker in person["crew"]),
+                        "The installer plan result has invalid crew.")
+            return cls(user, tuple(crew), tuple(sites), enabled, history)
+        except (KeyError, TypeError) as error:
+            raise Invalid("The installer plan result is invalid.") from error
+
+
+def plan_result(cfg):
     rear, *captains = cfg["members"]
-    return {
-        "teamsUser": gateway_account(rear)[0] if cfg["integrations"]["teams"] else None,
-        "crew": [{"name": p["name"], "crew": p["crew"]} for p in captains if p["crew"]],
-        "sites": [{"upstream": site["upstream"]} for site in cfg["sites"]],
-        "web": web.enabled(cfg), "history": bool(officer_history_enabled(cfg)),
-    }
+    return PlanResult(gateway_account(rear)[0] if cfg["integrations"]["teams"] else None,
+                      tuple({"name": p["name"], "crew": [{key: worker[key] for key in ("id", "name", "slot")}
+                             for worker in p["crew"]]} for p in captains if p["crew"]),
+                      tuple({"upstream": site["upstream"]} for site in cfg["sites"]),
+                      web.enabled(cfg), bool(officer_history_enabled(cfg)))
 
 
 def main(args):
     verb, *tail = args
-    checkout = plan_result = None
-    complete = False
+    checkout = result = None
+    prepared = False
     if verb in {"plan", "prepare"}:
         while tail[:1] in (["--stargate-checkout"], ["--stargate-candidate"], ["--plan-result"]):
             flag, value, *tail = tail
             if flag == "--plan-result":
-                plan_result = Path(value)
+                require(result is None, "Only one --plan-result is accepted.")
+                result = Path(value)
             else:
-                checkout, complete = Path(value), flag == "--stargate-candidate"
+                require(checkout is None, "Specify only one Stargate checkout or candidate.")
+                checkout, prepared = Path(value), flag == "--stargate-candidate"
+                require(not prepared or verb == "prepare", "A prepared candidate is for apply, not planning.")
     if verb in {"build-stargate", "publish-stargate"}:
         scratch = Path(tail[0])
-        raw = read_json(scratch / "fleet.json")
-        pin = stargate_source(raw.get("stargate", {}), STARGATE_REF, "Stargate")
-        repo, ref = pin["repo"], pin["ref"]
-        path = scratch / "stargate"
+        recorded = read_json(scratch / "stargate.json", private=True)
+        repo, ref, path = recorded["repo"], recorded["ref"], Path(recorded["path"])
+        source = stargate_source_tools.read_checkout(path)
+        require(source.pin() == {"repo": repo, "ref": ref}, "The Stargate checkout disagrees with the validated pin.")
         if verb == "publish-stargate":
-            source = stargate_source_tools.verify_installed(repo, ref, path)
-            stargate_source_tools.publish(APP, STATE / "pending", source)
+            asset = tail[1]
+            if not stargate_source_tools.reusable(APP, source, asset):
+                built = stargate_source_tools.verify_installed(repo, ref, path, bun_asset=asset)
+                stargate_source_tools.publish(APP, STATE / "pending", built)
         else:
-            source = stargate_source_tools.read_checkout(path)
-            require(source.pin() == {"repo": repo, "ref": ref}, "The Stargate candidate pin does not match fleet.json.")
-            if not (path / ".subspace-deps").exists():
-                if existing := stargate_source_tools.reusable(APP, source):
-                    shutil.rmtree(path)
-                    stargate_source_tools.import_checkout(repo, ref, existing.path, path, complete=True)
-                else:
-                    stargate_source_tools.build_candidate(Path(tail[1]), source, scratch / "bun-cache")
-            if len(tail) == 3:
-                shutil.copytree(path, tail[2], symlinks=True)
+            bun, asset = Path(tail[1]), tail[2]
+            if recorded["prepared"]:
+                stargate_source_tools.verify_installed(repo, ref, path, bun_asset=asset)
+            elif len(tail) == 4 or not stargate_source_tools.reusable(APP, source, asset):
+                stargate_source_tools.build_candidate(bun, source, scratch / "bun-cache", asset)
+            if len(tail) == 4:
+                require(not recorded["prepared"], "Cannot build a candidate from another prepared candidate.")
+                shutil.copytree(path, tail[3], symlinks=True)
         return
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
@@ -5737,14 +5787,14 @@ def main(args):
         if saved_config is not None or not installed.exists():
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
-        repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
         if verb == "render":
             # Say once per install which captains keep a root other than the workspace, and why.
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), stargate_features(installed_stargate(cfg).path), prune)
+            render(cfg, read_json(cache, private=True), stargate_features(selected_stargate(cfg).path), prune)
             return
+        repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
         stargate_source_tools.require_git()
         working_stage = Path(tail[2]) if verb == "prepare" else None
         directory = Path(tail[-2]) if tail[-2] else None
@@ -5752,21 +5802,26 @@ def main(args):
             scratch = (working_stage if working_stage else
                        Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-stargate-plan-"))))
             target = scratch / "stargate"
-            if complete:
+            if prepared:
                 owner = checkout.parent.stat()
                 require(owner.st_uid == os.geteuid() and not owner.st_mode & 0o077 and not checkout.is_symlink(),
                         "The prepared Stargate candidate must be in a private installer directory.")
-            source = (stargate_source_tools.import_checkout(repo, ref, checkout, target, complete=complete) if checkout is not None
-                      else stage_stargate(repo, ref, target))
+                source = stargate_source_tools.verify_installed(repo, ref, checkout)
+            elif checkout is not None:
+                source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
+            else:
+                source = stage_stargate(repo, ref, target)
             features = stargate_features(source.path)
             require_stargate_capabilities(cfg, features)
             inputs = collect_install_inputs(cfg, directory, saved_config, prune)
             if working_stage:
                 write_prepare_stage(working_stage, cfg, config, private, inputs)
+                (scratch / "stargate.json").write_text(json_text({**source.pin(), "path": str(source.path),
+                                                                "prepared": prepared}))
             else:
                 print_plan(cfg, saved_config, inputs.bundles, features, managed)
-            if plan_result:
-                plan_result.write_text(json_text(stargate_plan_result(cfg)))
+            if result:
+                result.write_text(json_text(plan_result(cfg).wire()))
     elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,

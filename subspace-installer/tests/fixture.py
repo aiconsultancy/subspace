@@ -70,7 +70,7 @@ def require_feature(cfg, source, *names):
     import runtime
 
     features = source if isinstance(source, runtime.StargateFeatures) else runtime.stargate_features(source)
-    for enabled, name, message in runtime.stargate_requirements(cfg):
+    for enabled, name, message, _ in runtime.stargate_requirements(cfg):
         if enabled and name in names:
             runtime.require(features.has(name), message)
 

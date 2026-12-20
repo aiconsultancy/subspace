@@ -2494,7 +2494,7 @@ class AgentDispatchTests(unittest.TestCase):
                                 "crew": {"claude": {"count": 0}, "codex": {"count": 0}}}
         with self.assertRaisesRegex(Invalid, "shared OpenCode gateway"):
             validate(mixed, self.secrets)
-        _, marker, _, also = runtime.STARGATE_FEATURES["channel_status"]
+        _, marker, _, also, _ = runtime.STARGATE_FEATURES["channel_status"]
         also += (runtime.STARGATE_FEATURES["independent_status_fleet"][:2],)
         self.assertIn('briefing --socket "$socket" "$@"', runtime.subspace_request_script(cfg, fixture.stargate_features(cfg)))
         with tempfile.TemporaryDirectory() as directory:
@@ -4275,7 +4275,7 @@ class PayloadInstallTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
-        self.assertIn("\nacquire_install_lock /run/lock/subspace-fleet.lock\n", script)
+        self.assertIn("\n    acquire_install_lock /run/lock/subspace-fleet.lock\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:

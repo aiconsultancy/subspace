@@ -123,20 +123,28 @@ kill "$holder"
 wait "$holder" 2>/dev/null || true
 grep -Fq "Site sessions: python3 already listens on $site_address:443" "$work/taken.log"
 python3 -B /installer/tests/medical_test.py
-(
-    cd -- /
-    find etc/subspace-fleet opt/subspace-fleet/bin etc/systemd/system -type f -print0 | sort -z | xargs -0 sha256sum
-) > "$work/before"
 crew_checkout=$state/agents/ouzel/worktrees/claude-1/sample
 runuser -u ss-ouzel -- touch "$crew_checkout/worker-draft"
 
-# Upgrades restore an older install's modified watcher without disturbing dependencies.
+# Repair publishes a clean generation; the previous gateway's checkout stays intact.
 stargate=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
 watcher="$stargate/src/backends/quota/quota-watch.ts"
 [[ -f "$watcher" ]] || watcher="$stargate/src/quota-watch.ts"
 printf '\n// Old installer quota extension\n' >> "$watcher"
+sha256sum "$watcher" > "$work/old-watcher"
+"$installer" upgrade --no-systemd > "$work/repair"
+repaired=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
+[[ $repaired != "$stargate" && -f $repaired/src/main.ts ]]
+git -C "$repaired" diff --exit-code HEAD
+sha256sum --check "$work/old-watcher"
+(
+    cd -- /
+    find etc/subspace-fleet opt/subspace-fleet/bin etc/systemd/system -type f -print0 | sort -z | xargs -0 sha256sum
+) > "$work/before"
 "$installer" upgrade --no-systemd > "$work/repeat"
-git -C "$stargate" diff --exit-code HEAD
+[[ $(jq -r .entrypoint "$etc/gateway.json") == "$repaired/src/main.ts" ]]
+git -C "$repaired" diff --exit-code HEAD
+sha256sum --check "$work/old-watcher"
 if grep -Eq '(^Installed|bun install|apt-get)' "$work/repeat"; then
     cat "$work/repeat" >&2
     exit 1

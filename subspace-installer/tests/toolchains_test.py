@@ -34,7 +34,7 @@ import setup_stubs  # noqa: E402
 
 def setUpModule():
     # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
+    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate", "read_prepared")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1610,6 +1610,7 @@ class SetupRecordTests(unittest.TestCase):
         def installer(config_path, dry_run=False, secrets_dir=None, **_):
             self.assertTrue(dry_run)
             planned.append(json.loads(Path(config_path).read_text()))
+            setup_stubs.write_empty_plan(**_)
 
         output = io.StringIO()
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "say", side_effect=said.append), \
@@ -1639,10 +1640,14 @@ class SetupRecordTests(unittest.TestCase):
         def run(*command, **_options):
             order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
             return ""
+
+        def installer(*args, result=None, **kwargs):
+            order.append("check" if result else "install")
+            setup_stubs.write_empty_plan(*args, result=result, **kwargs)
+
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                 patch.object(fleet_setup, "say", side_effect=said.append), \
-                patch.object(fleet_setup, "installer", side_effect=lambda *a, dry_run=False, **k: order.append(
-                    "check" if dry_run else "install")), \
+                patch.object(fleet_setup, "installer", side_effect=installer), \
                 patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
