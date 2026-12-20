@@ -4,12 +4,10 @@
 #   subspace-setup [setup] [options]   set up or update this fleet (see --help)
 #   subspace-setup irc-server ...      run a shared IRC server on this host instead
 #   subspace-setup providers [login P] model provider accounts (agents need one)
-#   subspace-setup status              summary, service state and memory
 #   subspace-setup audit               check that the VM is private
-#   subspace-setup lockdown apply|confirm|rollback|status
+#   subspace-setup lockdown apply     apply the VM's privacy rules
 #   subspace-setup secret irc-admin    print your IRC password (local IRC)
 #   subspace-setup token               print a development API token for the admin
-#   subspace-setup stargate-token      print the Stargate Fleet API token
 #   subspace-setup irc-bundle          print this fleet's accounts for a shared IRC server
 #   subspace-setup fleet-registration  print this fleet's details for another fleet's API
 #   subspace-setup register-fleet -    register a further fleet (from stdin) with this VM's API
@@ -28,10 +26,13 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 here=$(cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")" && pwd)
 die() { printf 'subspace-setup: %s\n' "$*" >&2; exit 1; }
 helper() { "$@" 8>&-; }
-setup_fd=''
-if [[ -e /proc/$$/fd/8 ]]; then setup_fd=8; fi
-
 (( EUID == 0 )) || die 'Run with sudo.'
+if [[ ! -v SUBSPACE_SETUP_LOCK_FD ]]; then
+    # An older setup already in flight can relink the public command to setup.sh. Do not enter the tree directly.
+    launcher=${here%/subspace-installer/vm}.setup
+    [[ -x $launcher ]] || die 'The stable launcher is missing. Run the host installer again.'
+    exec "$launcher" "$@"
+fi
 # shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}:${VERSION_ID:-}" in
@@ -55,10 +56,10 @@ if (( ${#need[@]} )); then
 fi
 command=${1:-setup}
 case $command in
-    irc-server) shift; SUBSPACE_SETUP_LOCK_FD=$setup_fd exec python3 -B "$here/irc_server.py" "$@" ;;
+    irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;
     lockdown) shift; helper "$here/lockdown.sh" "$@"; exit ;;
     providers) shift; helper "$here/providers.sh" "$@"; exit ;;
     audit) helper "$here/audit.sh"; exit ;;
-    -h|--help|help) helper sed -n '2,21p' "${BASH_SOURCE[0]}"; set -- --help ;;
+    -h|--help|help) helper sed -n '2,19p' "${BASH_SOURCE[0]}"; set -- --help ;;
 esac
-SUBSPACE_SETUP_LOCK_FD=$setup_fd exec python3 -B "$here/fleet_setup.py" "$@"
+exec python3 -B "$here/fleet_setup.py" "$@"

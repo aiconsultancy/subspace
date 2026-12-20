@@ -2,6 +2,7 @@
 it prints the rows to install, as <source> <installed path> <mode>."""
 
 from pathlib import Path
+import re
 import sys
 
 PAYLOAD_MODES = {"-", "0644", "0755"}
@@ -18,11 +19,13 @@ def parse(text):
     """(source, installed path, mode, optional) for each entry, skipping blank lines and comments as install.sh's
     read would."""
     entries = []
-    for number, line in enumerate(text.splitlines(), 1):
-        words = line.split()
+    # Keep the byte-oriented receiver (which runs before Python is installed) on this same portable grammar.
+    for number, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
+        words = re.findall(r"[^ \t]+", line)
         if not words or words[0].startswith("#"):
             continue
-        if (len(words) not in (3, 4) or words[2] not in PAYLOAD_MODES or (words[1] == "-") != (words[2] == "-")
+        if (len(words) not in (3, 4) or any(re.search(r"[\x00-\x1f\x7f]", word) for word in words)
+                or words[2] not in PAYLOAD_MODES or (words[1] == "-") != (words[2] == "-")
                 or words[3:] not in ([], ["optional"])):
             raise ValueError(f"lib/payload.list line {number}: expected <source> <installed path> <mode> [optional], "
                              "with a mode of 0644 or 0755, or - - for a file the installer reads where it is.")

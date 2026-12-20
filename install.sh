@@ -534,14 +534,17 @@ send_payload() {
     local destination=${1:-$payload_dir} publish=${2:-install}
     say "Copying the installer to $destination on the VM."
     (
-        local scratch receiver source_b64 receipt
+        local scratch receiver source_b64 receipt listing member=subspace-installer/vm/receive-payload.sh
         scratch=$(mktemp -d)
         trap 'rm -rf -- "$scratch"' EXIT
         cd "$root"
         # The archive and source record are built in full before anything reaches the VM (pack-payload.sh).
         sh "$root/subspace-installer/pack-payload.sh" "$scratch" "$root" || exit 1
-        receiver=$(tar -xOzf "$scratch/payload.tgz" subspace-installer/vm/receive-payload.sh | base64 | tr -d '\n') ||
-            die 'The installer archive has no payload receiver.'
+        listing=$(LC_ALL=C tar -tvzf "$scratch/payload.tgz" -- "$member") &&
+            [[ $listing == -*" $member" && $listing != *$'\n'* ]] ||
+            die 'The installer archive must contain exactly one regular payload receiver.'
+        receiver=$(tar -xOzf "$scratch/payload.tgz" -- "$member" | base64 | tr -d '\n') ||
+            die 'Could not read the payload receiver from the installer archive.'
         source_b64=$(base64 < "$scratch/source.json" | tr -d '\n')
         # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive. install.ps1's Send-Payload
         # sends the same loader.

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -47,30 +48,28 @@ LAUNCHER = (REPO / "subspace-installer/vm/setup-launcher.sh").read_text()
 PACKER = REPO / "subspace-installer/pack-payload.sh"
 LISTS = REPO / "subspace-installer/host-payload"
 EXECUTABLES = LISTS / "executables"
+sys.path.insert(0, str(REPO / "subspace-installer/lib"))
+from payload import parse as parse_manifest
+
+
+def listed_paths(path):
+    return [line for line in path.read_text().splitlines() if line and not line.startswith("#")]
 
 
 def seed_contract(root):
     """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run."""
     listing = (REPO / "subspace-installer/lib/payload.list").read_text()
-    for line in listing.splitlines():
-        words = line.split()
-        if len(words) == 3 and not words[0].startswith("#"):
-            path = root / "subspace-installer" / words[0]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if not path.exists():
-                path.write_text("# fixture\n")
-    (root / "subspace-installer/lib/payload.list").write_text(listing)
-    for name in ("install.sh", "vm/audit.sh", "vm/docker.sh", "vm/lockdown.sh", "vm/providers.sh"):
-        path = root / "subspace-installer" / name
-        path.write_text("#!/bin/sh\nexit 0\n")
-        path.chmod(0o755)
-    for name in ("subspace-installer/vm/fleet_setup.py", "subspace-installer/vm/irc_server.py",
-                 "subspace-installer/vm/private_network.py", "subspace-api/compose.yaml", "subspace-api/Dockerfile",
-                 "subspace-api/package.json", "subspace-api/src/main.ts", "subspace-web/package.json", "subspace-web/index.html",
-                 "subspace-irc/compose.yaml", "subspace-irc/Dockerfile", "subspace-irc/entrypoint.sh", "subspace-irc/check-api-accounts.py"):
+    required = {f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(listing) if not optional}
+    for name in required.union(listed_paths(LISTS / "required")):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# fixture\n")
+        if not path.exists():
+            path.write_text("# fixture\n")
+    (root / "subspace-installer/lib/payload.list").write_text(listing)
+    for name in listed_paths(EXECUTABLES):
+        path = root / name
+        if path.is_file():
+            path.chmod(0o755)
 
 
 def supports(command, text):
@@ -197,7 +196,9 @@ else:
         self.outside.write_text("outside the payload\n")
         shutil.copyfile(REPO / "install.sh", self.root / "install.sh")
         (self.root / "subspace-installer/vm/receive-payload.sh").write_text(RECEIVER)
-        shutil.copyfile(PACKER, self.root / "subspace-installer/pack-payload.sh")
+        packer = self.root / "subspace-installer/pack-payload.sh"
+        shutil.copyfile(PACKER, packer)
+        packer.chmod(0o755)
         shutil.copytree(LISTS, self.root / "subspace-installer/host-payload", copy_function=shutil.copyfile)
         (self.root / "subspace-installer/host-payload").chmod(0o755)
 
@@ -583,6 +584,56 @@ exit $LASTEXITCODE
     @receiver_tools
     def test_bash_does_not_accept_a_noop_receiver(self):
         self.assert_noop_receiver_refused(self.archive)
+
+    def receiver_archive(self, types):
+        path = self.work / "receiver-fixture.tgz"
+        name = "subspace-installer/vm/receive-payload.sh"
+        with tarfile.open(path, "w:gz") as archive:
+            for kind in types:
+                entry = tarfile.TarInfo(name)
+                entry.type = kind
+                if entry.isreg():
+                    # Check the bytes despite the PowerShell host's text-output encoding.
+                    data = b"# fixture receiver \xc3\xa9\r\n"
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
+                else:
+                    entry.linkname = "other-member"
+                    archive.addfile(entry)
+        return path
+
+    def test_bash_requires_exactly_one_regular_receiver_member(self):
+        for types in ((tarfile.REGTYPE, tarfile.REGTYPE), (tarfile.SYMTYPE,), (tarfile.LNKTYPE,), ()):
+            with self.subTest(types=types):
+                archive = self.receiver_archive(types)
+                packer = self.root / "subspace-installer/pack-payload.sh"
+                packer.write_text(f'''cp {shlex.quote(str(archive))} "$1/payload.tgz"
+printf '%s\\n' '{{"repo":null,"commit":null,"localChanges":null}}' > "$1/source.json"
+''')
+                self.assertIn("must contain exactly one regular payload receiver", self.archive(fails=True))
+                self.assertFalse(self.capture.exists())
+
+    @unittest.skipUnless(BSDTAR and shutil.which("pwsh"), "requires pwsh and bsdtar")
+    def test_powershell_requires_one_regular_receiver_and_reads_its_exact_bytes(self):
+        (self.tools / "tar.exe").symlink_to(BSDTAR)
+        source = (REPO / "install.ps1").read_text()
+        functions = [re.search(rf"(?ms)^function {name}\b.*?^\}}", source)[0]
+                     for name in ("Format-Arguments", "Read-PayloadReceiver")]
+        fixture = self.work / "archive-reader.ps1"
+        member = re.search(r"(?m)^\$PayloadReceiverMember = .*", source)[0]
+        fixture.write_text('param($Archive)\nfunction Die($Message) { throw $Message }\n' + member + '\n' + '\n'.join(functions)
+                           + '\nRead-PayloadReceiver $Archive\n')
+        for types in ((tarfile.REGTYPE,), (tarfile.REGTYPE, tarfile.REGTYPE), (tarfile.SYMTYPE,), (tarfile.LNKTYPE,), ()):
+            with self.subTest(types=types):
+                archive = self.receiver_archive(types)
+                result = subprocess.run(["pwsh", "-NoProfile", "-File", str(fixture), str(archive)], capture_output=True,
+                                        env={**os.environ, "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}"})
+                if types == (tarfile.REGTYPE,):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(base64.b64decode(result.stdout.strip()), b"# fixture receiver \xc3\xa9\r\n")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"must contain exactly one regular payload receiver", result.stderr)
 
     def assert_noop_receiver_refused(self, archive):
         receiver = self.setup.with_name("receive-payload.sh")

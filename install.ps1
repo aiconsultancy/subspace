@@ -50,6 +50,7 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SubspaceHome = if ($env:SUBSPACE_HOME) { $env:SUBSPACE_HOME } else { Join-Path $HOME '.subspace' }
 $PayloadDir = '/opt/subspace/bootstrap'
 $SetupCmd = '/opt/subspace/bootstrap.setup'
+$PayloadReceiverMember = 'subspace-installer/vm/receive-payload.sh'
 
 $FleetConsole = 'fleet-console'; $AgentsViewUrl = ''; $AgentsViewKeyFile = ''; $AgentsViewClearKey = $false
 $Command = 'install'; $Mode = ''; $Target = ''; $Remote = ''; $Identity = ''; $SshPort = 22; $HostKey = ''; $SshProxy = ''
@@ -467,9 +468,8 @@ function Read-PayloadList([string]$Name) {
         Where-Object { $_ -and -not $_.StartsWith('#') }
 }
 
-function Test-PlainPayloadPath([string]$Entry, [switch]$File) {
+function Get-PlainPayloadPath([string]$Entry, [switch]$Optional) {
     # Like pack-payload.sh: a relative slash-separated path, with no empty, dot, dot-dot or option-like parts.
-    if ($File -and $Entry -cnotmatch '\A[A-Za-z0-9._/-]+\z') { Die "Invalid mtree path: $Entry" }
     $parent = $Root
     $parts = $Entry.Split('/')
     for ($i = 0; $i -lt $parts.Count; $i++) {
@@ -480,18 +480,29 @@ function Test-PlainPayloadPath([string]$Entry, [switch]$File) {
         $parent = Join-Path $parent $part
         try { $item = Get-Item -LiteralPath $parent -Force -ErrorAction Stop }
         catch [Management.Automation.ItemNotFoundException] {
-            if ($File) { return $false }
+            if ($Optional) { return }
             throw
         }
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             Die "Installer payload path contains a symbolic link or reparse point: $parent"
         }
-        if ($File -and $i -eq $parts.Count - 1) {
-            if ($item -isnot [IO.FileInfo]) { Die "Installer payload executable is not a regular file: $parent" }
-        } elseif (-not $item.PSIsContainer) {
+        if ($i -lt $parts.Count - 1 -and -not $item.PSIsContainer) {
             Die "Installer payload root must use real directories: $parent"
         }
     }
+    return $item
+}
+
+function Assert-PayloadRoot([string]$Entry) {
+    $item = Get-PlainPayloadPath $Entry
+    if (-not $item.PSIsContainer) { Die "Installer payload root must use real directories: $Entry" }
+}
+
+function Test-PayloadExecutable([string]$Entry) {
+    if ($Entry -cnotmatch '\A[A-Za-z0-9._/-]+\z') { Die "Invalid mtree path: $Entry" }
+    $item = Get-PlainPayloadPath $Entry -Optional
+    if ($null -eq $item) { return $false }
+    if ($item -isnot [IO.FileInfo]) { Die "Installer payload executable is not a regular file: $Entry" }
     return $true
 }
 
@@ -502,15 +513,41 @@ function New-ReleasePayload([string]$Scratch) {
     $roots = @(Read-PayloadList 'roots')
     if (-not $roots.Count) { Die 'The payload roots list names no directory.' }
     foreach ($entry in $roots) {
-        Test-PlainPayloadPath $entry | Out-Null
+        Assert-PayloadRoot $entry
+    }
+    if ((Get-PlainPayloadPath $PayloadReceiverMember) -isnot [IO.FileInfo]) {
+        Die 'The installer payload receiver is not a regular file.'
     }
     $manifest = Join-Path $Scratch 'executables.mtree'
-    $lines = @('#mtree') + @(Read-PayloadList 'executables' | Where-Object { Test-PlainPayloadPath $_ -File } |
+    $lines = @('#mtree') + @(Read-PayloadList 'executables' | Where-Object { Test-PayloadExecutable $_ } |
         ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
     [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
     & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @roots "@$manifest"
     if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
     [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
+}
+
+function Read-PayloadReceiver([string]$Tarball) {
+    $member = $PayloadReceiverMember
+    # A verbose listing distinguishes regular files from links (including archived Windows reparse points).
+    $listing = @(& tar.exe -tvzf $Tarball -- $member)
+    if ($LASTEXITCODE -ne 0 -or $listing.Count -ne 1 -or $listing[0] -cnotlike "-* $member") {
+        Die 'The installer archive must contain exactly one regular payload receiver.'
+    }
+    # Read the member's stdout as bytes, including in Windows PowerShell, without extracting any path to disk.
+    $start = New-Object Diagnostics.ProcessStartInfo
+    $start.FileName = (Get-Command tar.exe -CommandType Application -ErrorAction Stop).Source
+    $start.Arguments = (Format-Arguments @('-xOzf', $Tarball, '--', $member)) -join ' '
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $bytes = New-Object IO.MemoryStream
+    try {
+        $process.StandardOutput.BaseStream.CopyTo($bytes)
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { Die 'Could not read the payload receiver from the installer archive.' }
+        return [Convert]::ToBase64String($bytes.ToArray())
+    } finally { $process.Dispose(); $bytes.Dispose() }
 }
 
 function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish = 'install') {
@@ -539,10 +576,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
             }
         } finally { Pop-Location }
-        $receiverFile = 'subspace-installer/vm/receive-payload.sh'
-        & tar.exe -xzf $tarball -C $scratch $receiverFile
-        if ($LASTEXITCODE -ne 0) { Die 'The installer archive has no payload receiver.' }
-        $scriptB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $scratch $receiverFile)))
+        $scriptB64 = Read-PayloadReceiver $tarball
         $sourceB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($record))
         # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive. install.sh's send_payload
         # sends the same loader.

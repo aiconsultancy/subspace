@@ -1,0 +1,21 @@
+# Bootstrap files not required by the fleet installer's own payload list.
+subspace-installer/vm/setup-launcher.sh
+subspace-installer/vm/setup.sh
+subspace-installer/vm/setup_inputs.py
+subspace-installer/vm/private_network.py
+subspace-installer/vm/fleet_setup.py
+subspace-installer/vm/irc_server.py
+subspace-installer/vm/audit.sh
+subspace-installer/vm/docker.sh
+subspace-installer/vm/lockdown.sh
+subspace-installer/vm/providers.sh
+subspace-api/compose.yaml
+subspace-api/Dockerfile
+subspace-api/package.json
+subspace-api/src/main.ts
+subspace-web/package.json
+subspace-web/index.html
+subspace-irc/compose.yaml
+subspace-irc/Dockerfile
+subspace-irc/entrypoint.sh
+subspace-irc/check-api-accounts.py

@@ -32,41 +32,52 @@ umask 022
 mkdir -p -- "${dest%/*}"
 
 restore_previous() {
-    local previous=$1
-    if [[ $mode == install && -L $previous.link ]]; then
+    local previous=$1 state=$1.state
+    if [[ -f $state/launcher ]]; then
+        if [[ ! $state/launcher -ef $dest.setup ]]; then
+            ln -fT -- "$state/launcher" "$dest.setup.new" && mv -Tf -- "$dest.setup.new" "$dest.setup" || return
+        fi
+    else
+        rm -f -- "$dest.setup" || return
+    fi
+    if [[ $mode == install && -L $state/link ]]; then
         local target
-        target=$(readlink -- "$previous.link") || return
+        target=$(readlink -- "$state/link") || return
         if [[ $(readlink -- "$command_path" || true) != "$target" ]]; then
             ln -sfnT -- "$target" "$command_path.new" && mv -Tf -- "$command_path.new" "$command_path" || return
         fi
-    elif [[ $mode == install && -f $previous.link ]]; then
+    elif [[ $mode == install && -f $state/link ]]; then
         rm -f -- "$command_path" || return
     fi
-    mv -T -- "$previous" "$dest"
+    if [[ -d $previous ]]; then mv -T -- "$previous" "$dest" || return; fi
+    rm -rf -- "$state"
 }
 
 if [[ ! -e $dest && ! -L $dest ]]; then
-    for previous in "$dest".old.*; do
-        if [[ -d $previous && ! -L $previous ]]; then
-            restore_previous "$previous" || die "could not restore $dest from $previous."
+    for state in "$dest".old.*.state; do
+        if [[ -f $state/ready && ! -L $state ]]; then
+            restore_previous "${state%.state}" || die "could not restore $dest from ${state%.state}."
             break
         fi
     done
 fi
 rm -rf -- "$dest.new" "$dest".new.* "$dest".old.* "$dest.setup.new"
 if [[ $mode == install ]]; then rm -f -- "$command_path.new"; fi
-stage=$(mktemp -d -- "$dest.new.XXXXXX") old=''
+stage=$(mktemp -d -- "$dest.new.XXXXXX") old='' backup=''
 restore() {
-    if [[ -n $old && -d $old && ! -e $dest && ! -L $dest ]]; then
+    # The staged tree's rename is the last required operation and the commit point.
+    if [[ -n $old && -d $stage ]]; then
         restore_previous "$old" || echo "receive-payload: could not put the previous payload back from $old." >&2
     fi
-    rm -rf -- "$stage"
+    rm -rf -- "$stage" "$dest.setup.new"
+    if [[ -n $backup && -z $old ]]; then rm -rf -- "$backup"; fi
 }
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
 
 require_file() {
     local path=$1 parent=$1
+    case /$path/ in *//*|*/./*|*/../*) die "Invalid installer payload path: $path." ;; esac
     while [[ $parent == */* ]]; do
         parent=${parent%/*}
         [[ -d $stage/$parent && ! -L $stage/$parent ]] || die "The payload has no real $parent directory."
@@ -74,45 +85,38 @@ require_file() {
     [[ -f $stage/$path && ! -L $stage/$path ]] || die "The payload has no $path."
 }
 
-check_payload() {
-    local root=subspace-installer rows source target file_mode optional extra path
-    local manifest=false reader=false runtime=false
-    # payload.list is the installer manifest. Parse it without executing a staged program or needing Python.
-    require_file "$root/lib/payload.list"
-    rows=$(cat -- "$stage/$root/lib/payload.list") || die 'Could not read the installer payload list.'
-    while IFS=$' \t\r\n' read -r source target file_mode optional extra; do
-        case $source in ''|'#'*) continue ;; esac
-        [[ -n $target && -z $extra && ( -z $optional || $optional == optional ) ]] || die 'Malformed installer payload list.'
-        case $file_mode in -|0644|0755) ;; *) die 'Malformed installer payload mode.' ;; esac
-        [[ $optional != optional ]] || continue
-        case /$source/ in *//*|*/./*|*/../*) die "Invalid installer payload path: $source." ;; esac
-        require_file "$root/$source"
-        case $source in
-            lib/payload.list) manifest=true ;;
-            lib/payload.py) reader=true ;;
-            lib/runtime.py) runtime=true ;;
-        esac
-    done <<< "$rows"
-    [[ $manifest == true && $reader == true && $runtime == true ]] ||
-        die 'The installer payload list must require its manifest, reader and runtime.'
-    # Bootstrap entry points that are not copied as part of the installed fleet payload.
-    for path in vm/setup-launcher.sh vm/setup_inputs.py vm/private_network.py vm/fleet_setup.py vm/irc_server.py; do
-        require_file "$root/$path"
-    done
-    for path in install.sh vm/setup.sh vm/audit.sh vm/docker.sh vm/lockdown.sh vm/providers.sh; do
-        require_file "$root/$path"
-        [[ -x $stage/$root/$path ]] || die "The payload's ${path##*/} is not executable."
-    done
-    for path in subspace-api/compose.yaml subspace-api/Dockerfile subspace-api/package.json subspace-api/src/main.ts \
-                subspace-web/package.json subspace-web/index.html \
-                subspace-irc/compose.yaml subspace-irc/Dockerfile subspace-irc/entrypoint.sh subspace-irc/check-api-accounts.py; do
-        require_file "$path"
-    done
+manifest_required() {
+    # Same row grammar as lib/payload.py, without depending on Python before bootstrap.
+    LC_ALL=C awk 'BEGIN { RS = "\r\n|\r|\n"; FS = "[ \t]+" }
+        { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+        !NF || /^#/ { next }
+        NF < 3 || NF > 4 || (NF == 4 && $4 != "optional") ||
+          ($3 != "-" && $3 != "0644" && $3 != "0755") || (($2 == "-") != ($3 == "-")) { exit 1 }
+        { for (i = 1; i <= NF; i++) if ($i ~ /[[:cntrl:]]/) exit 1 }
+        NF == 3 { print "subspace-installer/" $1 }' "$1"
 }
 
-publish_launcher() {
-    install -m 755 -- "$1/subspace-installer/vm/setup-launcher.sh" "$dest.setup.new" &&
-        mv -Tf -- "$dest.setup.new" "$dest.setup"
+listed_paths() {
+    LC_ALL=C awk '{ sub(/\r$/, "") } length && !/^#/ { if (/[[:cntrl:]]/) exit 1; print }' "$1"
+}
+
+check_payload() {
+    local root=subspace-installer lists=subspace-installer/host-payload rows required executables path
+    require_file "$root/lib/payload.list"
+    require_file "$lists/required"
+    require_file "$lists/executables"
+    rows=$(manifest_required "$stage/$root/lib/payload.list") || die 'Malformed installer payload list.'
+    required=$(listed_paths "$stage/$lists/required") || die 'Could not read required payload paths.'
+    executables=$(listed_paths "$stage/$lists/executables") || die 'Could not read executable payload paths.'
+    while IFS= read -r path; do
+        [[ -n $path ]] || continue
+        require_file "$path"
+    done <<< "$rows"$'\n'"$required"
+    while IFS= read -r path; do
+        [[ -n $path && ( -e $stage/$path || -L $stage/$path ) ]] || continue
+        require_file "$path"
+        [[ -x $stage/$path ]] || die "The payload's ${path##*/} is not executable."
+    done <<< "$executables"
 }
 
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C "$stage" || die 'could not unpack the payload.'
@@ -124,35 +128,41 @@ chown -hR root:root "$stage"
 chmod -R go-w "$stage"
 chmod 755 "$stage"
 
+install -m 755 -- "$stage/subspace-installer/vm/setup-launcher.sh" "$dest.setup.new" ||
+    die "could not prepare the launcher $dest.setup."
+
 migrate=false
 if [[ $mode == install && $(readlink -- "$command_path" || true) != "$dest.setup" ]]; then
     [[ -L $command_path || ! -e $command_path ]] || die "$command_path is not a symbolic link."
     migrate=true
 fi
-if [[ -e $dest || -L $dest ]]; then
-    [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
-    old=$dest.old.$$
-    if "$migrate"; then
-        if [[ -L $command_path ]]; then
-            previous_link=$(readlink -- "$command_path")
-            ln -s -- "$previous_link" "$old.link"
-        else
-            : > "$old.link"
-        fi
-    fi
-    mv -T -- "$dest" "$old" || die "could not move $dest aside."
+aside=$dest.old.$$
+backup=$aside.state
+mkdir -m 0700 -- "$backup"
+if [[ -e $dest.setup || -L $dest.setup ]]; then
+    [[ -f $dest.setup && ! -L $dest.setup ]] || die "$dest.setup is not a regular file."
+    ln -- "$dest.setup" "$backup/launcher"
 fi
 if "$migrate"; then
+    if [[ -L $command_path ]]; then
+        ln -s -- "$(readlink -- "$command_path")" "$backup/link"
+    else
+        : > "$backup/link"
+    fi
+fi
+[[ ! -e $dest && ! -L $dest || -d $dest && ! -L $dest ]] || die "$dest is not a directory."
+: > "$backup/ready"
+old=$aside
+if [[ -d $dest ]]; then
+    mv -T -- "$dest" "$old" || die "could not move $dest aside."
+fi
+mv -Tf -- "$dest.setup.new" "$dest.setup" || die "could not publish the launcher $dest.setup."
+if "$migrate"; then
     # A legacy direct link must never see the new tree. Switch it while the destination is absent.
-    publish_launcher "$stage" || die "could not publish the launcher $dest.setup."
     if ! { ln -sfnT -- "$dest.setup" "$command_path.new" && mv -Tf -- "$command_path.new" "$command_path"; }; then
         die "could not point $command_path at $dest.setup."
     fi
 fi
 mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
-if [[ -n $old ]]; then rm -rf -- "$old" "$old.link"; fi
-# An already stable launcher remains usable if refreshing it fails after the tree commit.
-if ! "$migrate"; then
-    publish_launcher "$dest" || die "could not publish the launcher $dest.setup."
-fi
+rm -rf -- "$old" "$backup" || echo "receive-payload: published $dest; could not clean up the previous payload." >&2
 printf 'SUBSPACE-PAYLOAD-PUBLISHED-1:%s\n' "$mode"
