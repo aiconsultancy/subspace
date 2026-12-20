@@ -4628,7 +4628,7 @@ class HostedApiSetupTests(unittest.TestCase):
         live = fleet_setup.INPUTS / "fleet.json"
         stage = self.root / "scratch"
         stage.mkdir()
-        (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755\n")
+        rows = [("lib/runtime.py", "lib/runtime.py", "0755", "present")]
         manifest = stage / payload.MANIFEST
         manifest.write_text(payload.MANIFEST_HEADER + "\n")
         app, elsewhere = self.root / "app", self.root / "elsewhere"
@@ -4638,10 +4638,10 @@ class HostedApiSetupTests(unittest.TestCase):
             # install.sh --dry-run: its destination check right after the payload snapshot, then its plan.
             self.assertTrue(dry_run)
             try:
-                payload.main(["--check-destination", str(stage), str(app)])
+                payload.preflight_destination(rows, app)
                 runtime.main(["plan", "--payload-manifest", str(manifest), str(path),
                               str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
-            except (runtime.Invalid, SystemExit) as error:
+            except (runtime.Invalid, ValueError, SystemExit) as error:
                 raise fleet_setup.SetupError(str(error)) from None
 
         def linked():

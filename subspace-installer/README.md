@@ -108,11 +108,12 @@ installed fleet. `--no-systemd` prepares units and validates configuration and
 Compose without activating systemd services or writing to the Subspace API.
 On a systemd host, the `--no-systemd` check needs `python3`: an install or
 upgrade installs it first, so only `uninstall` and a dry run need it present.
-An install, upgrade or `uninstall` with `--no-systemd` is refused before
-anything changes if the [Chief Engineer](#chief-engineer) is installed or the
-config enables it: a running Engineer would act on the staged files. Run without `--no-systemd`, or
-turn the Engineer off with a normal run first. With the Engineer neither
-installed nor enabled, `--no-systemd` works as it always has.
+When PID 1 is systemd, an install, upgrade or `uninstall` with `--no-systemd` is
+refused before anything changes if the [Chief Engineer](#chief-engineer) is
+installed or the config enables it: a running Engineer would act on the staged
+files. Run without `--no-systemd`, or turn the Engineer off with a normal run
+first. With the Engineer neither installed nor enabled, `--no-systemd` works as
+it always has.
 
 ### Model provider sign-in
 
@@ -2386,7 +2387,7 @@ replacing them, then restarts CLIProxyAPI and the collector timer together.
 
 On an existing systemd fleet without the Chief Engineer, a successful
 `--no-systemd` run leaves the new proxy and collector configuration staged
-(with the Engineer installed or enabled, `--no-systemd` is refused). To
+(see [Quick start](#quick-start) for when `--no-systemd` is refused). To
 activate it manually,
 reload the unit definitions, apply the staged files, and restart the
 firewall, proxy, collector timer and gateway in one operation. This loads
@@ -3175,11 +3176,9 @@ dedicated primary group, and verifies that the Engineer can run one command
 through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the
 Engineer its components' sources, its units and its IRC sign-in. Only root and
 the Engineer's dedicated group can read it: the installer publishes it without
-any access ACL, and replaces an installed copy that has one. When PID 1 is
-systemd, `--no-systemd` (install, upgrade or uninstall) is refused before
-anything changes while the Engineer is installed or the config enables it, as a
-running Engineer would act on the staged files. Run without `--no-systemd`, or
-turn the Engineer off with a normal run first.
+any access ACL, and replaces an installed copy that has one. With the Engineer
+installed or enabled, `--no-systemd` is refused, as [Quick start](#quick-start)
+explains.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. The installer starts its units right
 after verifying sudo, or stops, disables and removes them when the Engineer is

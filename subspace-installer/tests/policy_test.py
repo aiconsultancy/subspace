@@ -1468,12 +1468,12 @@ class FleetPolicyTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual((result.returncode != 0, result.stderr.strip()),
                              (True, f"subspace-fleet: {roles.API_SKILL_MISSING}"))
-            self.assertFalse(roles.api_skill_source(copy).is_file())
+            self.assertFalse((copy / roles.API_SKILL_SOURCE).is_file())
             # The incoming source is the payload's own row for that path.
             installer = Path(__file__).resolve().parents[1]
             row, = [source for source, target, _, _ in parse(payload_text(None, installer))
                     if target == roles.API_SKILL_INSTALLED]
-            self.assertEqual((installer / row).resolve(), roles.api_skill_source(installer).resolve())
+            self.assertEqual((installer / row).resolve(), (installer / roles.API_SKILL_SOURCE).resolve())
             # Without the agent listener, the missing skill is not needed.
             fleet.write_text(json.dumps({**config, "api": {"url": "http://127.0.0.1:3000"}}))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -4630,7 +4630,13 @@ python3() {
             def install():
                 subprocess.run(["bash", "-c", program], check=True, capture_output=True, text=True)
 
+            # Bytecode from before the publication (a service's, beside a source it replaces) never survives it.
+            stale = [app / "lib/__pycache__/runtime.cpython-313.pyc", app / "src/example/__pycache__/x.cpython-313.pyc"]
+            for path in stale:
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"stale bytecode")
             install()
+            self.assertFalse(any((app / "lib").rglob("__pycache__")) or (app / "src/example/__pycache__").exists())
             self.assertTrue((state / "pending").exists())
             self.assertIn(f"# absent ../{skill}\n", manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
@@ -4798,6 +4804,27 @@ except runtime.Invalid as error:
             self.assertEqual(len(staged), len(set(staged)), "each distinct source once")
             self.assertEqual(manifest.count("  lib/web.py\n"), 1)
             self.assertEqual([row[1] for row in rows if row[0] == "lib/web.py"], ["lib/web.py", "lib/web-copy.py"])
+            # A managed file where a directory is needed: an installer directory, or the parent of another managed
+            # path, the generated manifest's included.
+            shutil.rmtree(tree.parent)
+            for row, path in (("lib/web.py bin 0644", "bin"), (f"lib/web.py lib/{payload.MANIFEST}/child 0644",
+                                                                 f"lib/{payload.MANIFEST}"),
+                              ("lib/web.py lib/runtime.py/child 0644", "lib/runtime.py")):
+                with self.subTest(row=row):
+                    listing.write_text(original + row + "\n")
+                    with self.assertRaisesRegex(ValueError, f"a file where it needs a directory: {re.escape(path)}"):
+                        payload.snapshot(base, tree=tree)
+                    self.assertFalse(tree.parent.exists(), "refused before anything is staged")
+            # One open reads each source: an optional one's absence is that open's, and a FIFO is refused unread.
+            listing.write_text(original)
+            with patch.object(Path, "is_file", side_effect=AssertionError("a separate existence check")):
+                rows, _ = payload.snapshot(base, tree=tree)
+            self.assertIn(("../agent-skills/opencode/subspace-tracker/SKILL.md",
+                           "lib/agent-skills/subspace-tracker/SKILL.md", "0644", "absent"), rows)
+            (base / "lib/web.py").unlink()
+            os.mkfifo(base / "lib/web.py")
+            with self.assertRaisesRegex(ValueError, "not a regular file: .*lib/web.py"):
+                payload.snapshot(base, tree=tree)
 
     def test_after_the_snapshot_every_helper_runs_from_the_staged_payload(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4932,42 +4959,44 @@ systemctl() {
             (app / "lib").mkdir(parents=True)
             app.chmod(0o755)
             (app / "lib").chmod(0o755)
-            (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755 present\n"
-                                              "lib/extra.js lib/extra.js 0644 absent\n")
-            check = ["--check-destination", str(stage), str(app)]
+            rows = [("lib/runtime.py", "lib/runtime.py", "0755", "present"),
+                    ("lib/extra.js", "lib/extra.js", "0644", "absent")]
+
+            def check():
+                payload.preflight_destination(rows, app)
             with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
-                payload.main(check)
+                check()
                 (app / "lib").chmod(0o775)
-                with self.assertRaisesRegex(SystemExit, "Installer payload directory is not protected: .*/lib"):
-                    payload.main(check)
+                with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected: .*/lib"):
+                    check()
                 (app / "lib").chmod(0o755)
                 # A directory install.sh makes outside the payload list, here bin, that is a regular file instead.
                 (app / "bin").write_text("not a directory\n")
-                with self.assertRaisesRegex(SystemExit, "Installer payload directory is not protected: .*/bin"):
-                    payload.main(check)
+                with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected: .*/bin"):
+                    check()
                 (app / "bin").unlink()
                 # A real directory at any managed file path, absent ones and the manifest included, is refused; a
                 # symlink there is replaced or removed without being followed.
                 for name in ("runtime.py", "extra.js", payload.MANIFEST):
                     with self.subTest(directory=name):
                         (app / "lib" / name).mkdir()
-                        with self.assertRaisesRegex(SystemExit, f"A directory is in the way .*/lib/{re.escape(name)}"):
-                            payload.main(check)
+                        with self.assertRaisesRegex(ValueError, f"A directory is in the way .*/lib/{re.escape(name)}"):
+                            check()
                         (app / "lib" / name).rmdir()
                         (app / "lib" / name).symlink_to(root, target_is_directory=True)
-                        payload.main(check)
+                        check()
                         (app / "lib" / name).unlink()
                 (app / "lib").chmod(0o775)
                 denied = PermissionError(13, "Permission denied", str(app / "lib"))
-                with patch.object(payload, "check_destination", side_effect=denied), \
-                        contextlib.redirect_stdout(io.StringIO()) as output:
-                    with patch.object(payload.installer_io.os, "geteuid", return_value=1000):
-                        payload.main(check)
-                    self.assertIn("The real run checks: Cannot check the installer payload destination: cannot read "
-                                  f"{app / 'lib'}.", output.getvalue())
+                with patch.object(payload, "check_destination", side_effect=denied):
+                    with patch.object(payload.installer_io.os, "geteuid", return_value=1000), \
+                            self.assertRaisesRegex(payload.installer_io.Deferred,
+                                                   f"Cannot check the installer payload destination: cannot read "
+                                                   f"{re.escape(str(app / 'lib'))}."):
+                        check()
                     with patch.object(payload.installer_io.os, "geteuid", return_value=0), \
-                            self.assertRaisesRegex(SystemExit, "Cannot check the installer payload destination"):
-                        payload.main(check)
+                            self.assertRaisesRegex(ValueError, "Cannot check the installer payload destination"):
+                        check()
 
     def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

@@ -2,6 +2,7 @@
 
 import json
 import os
+from enum import Enum
 from pathlib import Path
 import grp
 import pwd
@@ -132,17 +133,23 @@ def check_account(state):
     return current.pw_gid
 
 
+class Policy(Enum):
+    """What preflight() could tell of sudo's policy before anything changes."""
+    PROVED = "proved"  # It includes the drop-in directory.
+    UNPROVABLE = "unprovable"  # Sudo is installed, but only the real run's probe can prove the inclusion.
+    SUDO_MISSING = "sudo missing"  # Sudo or visudo is still to be installed: install.sh checks it then (check-sudo).
+
+
 def preflight():
-    """Check sudo's policy before anything changes, and return whether that proved it includes the drop-in
-    directory. Only when sudo or visudo is still to be installed is it left to install.sh, which checks it once they
-    are (check-sudo); a dry run without root leaves only what it cannot read."""
+    """Check sudo's policy before anything changes, and return what that told (Policy). Only when sudo or visudo is
+    still to be installed is it left to install.sh; a dry run without root leaves only what it cannot read."""
     if needs_sudo():
-        return False
+        return Policy.SUDO_MISSING
     # A missing policy is check_sudoers()'s to report, here and after sudo is reinstalled.
     if (SUDOERS.exists() and not os.access(SUDOERS, os.R_OK)
             or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK)):
         raise unreadable(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
-    return check_sudoers()
+    return Policy.PROVED if check_sudoers() else Policy.UNPROVABLE
 
 
 def needs_sudo():

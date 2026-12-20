@@ -271,6 +271,9 @@ install_payload_files() {
             *) die 'Invalid staged payload presence state.' ;;
         esac
     done < "$scratch/payload.rows"
+    # No bytecode from before this publication may be imported in place of the published sources. Installer runs
+    # write none (PYTHONDONTWRITEBYTECODE); a service may have, beside a file this run has replaced.
+    find "$app" -name __pycache__ -type d -prune -exec rm -rf -- {} +
 }
 
 # The manifest lists every payload file, so an unattended repair can check a bootstrap against it before reusing that
@@ -284,7 +287,8 @@ install_payload_manifest() {
     fi
 }
 
-# Keep revocation in Bash so disabling or uninstalling needs no installed Python payload.
+# Revocation is plain Bash: a guard that fails, an Engineer turned off and an uninstall all revoke the rule without
+# running any Python.
 engineer_rule=/etc/sudoers.d/ss-fleet-engineer
 revoke_engineer_sudo() {
     [[ -L $engineer_rule || ! -d $engineer_rule ]] || die "$engineer_rule is a directory, not the Chief Engineer's rule."
@@ -658,6 +662,8 @@ start_engineer() {
         # earlier retirement still owes (its marker) is finished first, so systemd has unloaded the units that read
         # them; a marker with no Engineer settings left waits for fleet activation as before.
         retire_unit_files "${engineer_unit_names[@]}"
+        # Not reload_pending_units: it also reloads a pending install, which would load fleet unit changes before
+        # runtime.py check (only Engineer work reloads early).
         if [[ -e $etc/engineer.json || -L $etc/engineer.json ]] && ! "$no_systemd" &&
             [[ -e $state/pending-unit-reload ]]; then
             reload_unit_files
@@ -816,6 +822,8 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
+# installer_lib ends here. From render on, every helper runs from $app/lib: the published, verified, root-owned copy
+# that units and runuser'd officers run too, never the staged tree in this run's scratch directory.
 python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
 start_engineer
 python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2

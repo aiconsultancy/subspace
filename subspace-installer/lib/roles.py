@@ -130,12 +130,8 @@ def add_request_guidance(documents, command):
     documents["claudePrompt"] += guidance
 
 
-def api_skill_source(root):
-    """The skill beside an incoming installer, or its installed path under the application directory."""
-    return root / (API_SKILL_INSTALLED if root == APP else API_SKILL_SOURCE)
-
-
-API_SKILL_PATH = api_skill_source(PACKAGE)
+# The skill beside this installer: its installed path under the application directory, or beside an incoming tree.
+API_SKILL_PATH = PACKAGE / (API_SKILL_INSTALLED if PACKAGE == APP else API_SKILL_SOURCE)
 
 
 def api_skill_path():

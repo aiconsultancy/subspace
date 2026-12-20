@@ -388,10 +388,11 @@ else:
         with self.assertRaisesRegex(Invalid, "needs the directory"):
             engineer_install.preflight()
         self.drop_ins.mkdir()
-        self.assertIs(engineer_install.preflight(), False, "a policy without the rule does not prove inclusion")
+        self.assertIs(engineer_install.preflight(), engineer_install.Policy.UNPROVABLE,
+                      "a policy without the rule does not prove inclusion")
         self.rule.write_text(RULE)
         with patch.object(engineer_install, "parsed_policy", return_value={str(self.rule)}):
-            self.assertIs(engineer_install.preflight(), True, "the installed rule does")
+            self.assertIs(engineer_install.preflight(), engineer_install.Policy.PROVED, "the installed rule does")
         self.rule.unlink()
         text = sudoers.read_text()
         sudoers.unlink()
@@ -417,7 +418,7 @@ else:
             with self.subTest(missing=name), patch.object(engineer_install, name, missing), \
                     patch.object(engineer_install, "check_sudoers") as check:
                 self.assertTrue(engineer_install.needs_sudo())
-                self.assertIs(engineer_install.preflight(), False)
+                self.assertIs(engineer_install.preflight(), engineer_install.Policy.SUDO_MISSING)
                 check.assert_not_called()
 
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):

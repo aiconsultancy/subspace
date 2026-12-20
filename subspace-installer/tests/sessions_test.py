@@ -1597,6 +1597,23 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
         self.assertEqual(key_file.read_text(), previous_key)
         self.assertTrue(collector.exists())
+        # The cutover is interrupted after it removed the collector's files, before it wrote proxy.json.
+        write = runtime.write
+
+        def interrupted(path, *args, **kwargs):
+            if path == proxy:
+                raise OSError("fixture interruption")
+            return write(path, *args, **kwargs)
+
+        with patch.object(runtime, "write", side_effect=interrupted), self.assertRaises(OSError):
+            runtime.main(["activate-proxy"])
+        self.assertFalse(collector.exists() or key_file.exists())
+        # A retry, whose enable or reload then fails, restages the cutover: render never publishes the live proxy
+        # config, which only activate-proxy does after enable and reload.
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
+        self.assertEqual(runtime.read_json(stage / proxy.name)["management"]["secret-key"], old_key)
         runtime.main(["activate-proxy"])
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
         self.assertFalse(key_file.exists())

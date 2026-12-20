@@ -5413,9 +5413,12 @@ def render_fleet(cfg, extra, prune, *, install):
         # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
         stage = ETC / "staged-proxy"
+        # A cutover activate-proxy has not finished (its staged proxy.json, removed only once the live one is
+        # written) is restaged, decided before the old stage goes: it may already have removed the collector's files.
+        outstanding = (stage / "proxy.json").exists()
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
-        staged = snapshot_key is not None or (ETC / USAGE_COLLECTOR_CONFIG).exists()
+        staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()
         if staged:
             directory(stage, 0o700)
         units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
@@ -5931,9 +5934,9 @@ def engineer_preflight(cfg, verb, bootstrap, manifest):
     if not cfg["engineer"] or verb not in {"plan", "prepare"}:
         return
     read_or_defer(verb, engineer_install.check_account, STATE)
-    proved = read_or_defer(verb, engineer_install.preflight)
+    policy = read_or_defer(verb, engineer_install.preflight)
     # Only an installed sudo's policy can be proved; without sudo, the real run installs it and checks it then.
-    if proved is False and verb == "plan" and not engineer_install.needs_sudo():
+    if policy is engineer_install.Policy.UNPROVABLE and verb == "plan":
         print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
               "read-only plan cannot.")
     if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:
@@ -6047,9 +6050,9 @@ def main(args):
         accounts = proxy_accounts()
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
-        stage = Path(tail[2]) if verb == "prepare" else None
         engineer_notes(cfg, verb)
-        if stage is not None:
+        if verb == "prepare":
+            stage = Path(tail[2])
             if cfg["engineer"]:
                 (stage / "engineer-enabled").touch()  # install.sh's stage marker: grant sudo and start the Engineer.
             if cfg["irc"]["mode"] == "local":
