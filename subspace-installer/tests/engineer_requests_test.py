@@ -674,9 +674,10 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()
         _, accepted = intake.exchange(submission(), path=self.socket)
-        fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
+        from contextlib import nullcontext
+        fleet = SimpleNamespace(lease=lambda: nullcontext(SimpleNamespace(lock=engineer.LockState.FREE)), installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
-                                scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}), root=Mock(),
+                                scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}, sampled_at=None), root=Mock(),
                                 run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\n"))
         config = SimpleNamespace(state_dir=self.path, pins={}, irc=SimpleNamespace(channel="#example-engineering"))
 

@@ -37,9 +37,10 @@ MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "prox
 class Fleet(engineer.Fleet):
     def __init__(self, path):
         self.path = path
+        self.boot_clock = lambda: engineer.BootTime("fixture", 1000)
         irc = IrcSettings("irc.example.com", 6697, True, "example-engineer", "fixture-password", "#example-engineering")
         self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, irc,
-                                              None, (GATEWAY,), (),
+                                              (GATEWAY,), (),
                                               {"subspace": "a" * 40, "fixture-component": None})
         self.action = Action.ESCALATE
         self.repairs = []
@@ -51,7 +52,7 @@ class Fleet(engineer.Fleet):
         healthy = (self.path / "healthy").exists()
         fault = Fault(GATEWAY, "stopped", "gateway did not settle", self.action)
         return ScanResult({GATEWAY: healthy}, {"gateway endpoint": healthy, PROXY_CHECK: self.proxy_up, "IRC": True},
-                          True, {GATEWAY: fault} if not healthy else {})
+                          True, {GATEWAY: fault} if not healthy else {}, sampled_at=self.boot_clock())
 
     def installer_lock(self):
         return self.lock
@@ -69,7 +70,7 @@ class Fleet(engineer.Fleet):
         (self.path / "healthy").touch()
         return engineer.Repair(engineer.RepairStatus.APPLIED)
 
-    def verify(self, fault, repair):
+    def verify(self, units, *, sample):
         return self.scan()
 
     def root(self, *args, **kwargs):
@@ -98,6 +99,7 @@ class JobsTest(unittest.TestCase):
 
         self.engineer = engineer.Engineer(self.db, self.fleet, self.fleet.config, connect=disconnected,
                                           clock=lambda: self.now)
+        self.engineer.sweep_due = False
         self.journal = self.engineer.journal
 
     def rows(self, sql):
@@ -140,7 +142,7 @@ class JobsTest(unittest.TestCase):
         self.fleet.action = Action.ESCALATE
         self.db.execute("CREATE TRIGGER reject_job BEFORE INSERT ON model_jobs BEGIN SELECT raise(ABORT, 'fixture'); END")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.enqueue()
+            self.engineer.record_observed(self.fleet.scan().faults[GATEWAY], self.fleet.scan())
         self.assertEqual(self.rows("SELECT action FROM runs"), [("observe",)])
         self.db.execute("DROP TRIGGER reject_job")
         self.enqueue()
@@ -153,7 +155,7 @@ class JobsTest(unittest.TestCase):
 
         def launch(*_):
             private.mkdir(parents=True)
-            (private / "result.json").write_text('{"status":"verified","answer":null}')
+            write_receipt(private, VERIFIED)
             self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("running", 1)])
             (self.path / "healthy").touch()
             return VERIFIED
@@ -188,7 +190,8 @@ class JobsTest(unittest.TestCase):
             with self.subTest(at=at, active=active):
                 self.now, self.fleet.active = at, active
                 runs = self.rows("SELECT count(*) FROM runs")
-                self.assertIs(self.engineer.attempt(restart, self.fleet.scan())[1], engineer.SKIPPED)
+                self.engineer.attempt(restart, self.fleet.scan())
+                self.assertIn(PROXY, self.engineer.skipped)
                 if at == claimed.started + 16:
                     continue
                 self.engineer.check()
@@ -203,8 +206,8 @@ class JobsTest(unittest.TestCase):
     def test_admission_launches_only_with_a_scan_a_live_target_and_a_healthy_proxy(self):
         up = self.fleet.scan()
         proxy = {PROXY: Fault(PROXY, "failed", "fixture", Action.RESTART)}
-        cleared = ScanResult({GATEWAY: True}, {"gateway endpoint": True, PROXY_CHECK: True}, True, {})
-        clear = ScanResult({GATEWAY: True}, {"gateway endpoint": False, PROXY_CHECK: True}, True, {})
+        cleared = ScanResult({GATEWAY: True}, {"gateway endpoint": True, PROXY_CHECK: True}, True, {}, sampled_at=None, required={GATEWAY: ("gateway endpoint",)})
+        clear = ScanResult({GATEWAY: True}, {"gateway endpoint": False, PROXY_CHECK: True}, True, {}, sampled_at=None, required={GATEWAY: ("gateway endpoint",)})
         fault = Job(1, JobKind.FAULT, GATEWAY, None, JobState.QUEUED, 0, None, 0, version=0)
         request = Job(2, JobKind.REQUEST, None, "Why?", JobState.QUEUED, 0, None, 0, version=0)
         for job, scan, stale, expected in (
@@ -216,7 +219,7 @@ class JobsTest(unittest.TestCase):
                  Defer(PRELAUNCH_DELAY, "model proxy down or unknown")),
                 (fault, replace(up, endpoints={**up.endpoints, PROXY_CHECK: None}), False,
                  Defer(PRELAUNCH_DELAY, "model proxy down or unknown")),
-                (fault, replace(up, faults={**up.faults, **proxy}), False,
+                (fault, replace(up, system_faults={**up.faults, **proxy}), False,
                  Defer(PRELAUNCH_DELAY, "model proxy down or unknown")),
                 (request, up, True, Defer(PRELAUNCH_DELAY, "an earlier attempt's state could not be removed"))):
             with self.subTest(job=job.kind, expected=expected):
@@ -280,7 +283,7 @@ class JobsTest(unittest.TestCase):
 
     def test_a_started_repair_holds_the_worker_without_a_scan(self):
         self.enqueue()
-        self.journal.begin(Fault(GATEWAY, "stopped", "fixture failed", Action.RESTART))
+        self.journal.begin(Fault(GATEWAY, "stopped", "fixture failed", Action.RESTART), [GATEWAY])
         self.now += 60
         with patch.object(self.fleet, "scan", side_effect=AssertionError("scanned")):
             self.step()
@@ -303,7 +306,7 @@ class JobsTest(unittest.TestCase):
         self.assertIsNone(json.loads(verification)["checks"])
         message, = self.rows("SELECT message FROM reports ORDER BY run DESC LIMIT 1")[0]
         self.assertIn("(not re-scanned)", message)
-        self.assertIn("impact: unknown, fleet not re-scanned", message)
+        self.assertIn("impact: not checked", message)
 
     def test_persistent_prelaunch_scan_failure_requeues_without_runs_reports_or_attempts(self):
         self.enqueue()
@@ -318,17 +321,17 @@ class JobsTest(unittest.TestCase):
 
     def test_an_active_health_repair_prevents_a_model_claim(self):
         self.enqueue()
-        self.journal.begin(Fault(GATEWAY, "stopped", "fixture failed", Action.RESTART))
+        self.journal.begin(Fault(GATEWAY, "stopped", "fixture failed", Action.RESTART), [GATEWAY])
         self.step()
         self.assertFalse(self.calls)
         self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("queued", 0)])
 
-    def test_activating_gateway_defers_and_can_escalate_again(self):
+    def test_activating_gateway_defers_and_keeps_its_open_escalation(self):
         self.enqueue()
         self.now += 60
         props = {"LoadState": "loaded", "ActiveState": "activating", "UnitFileState": "enabled"}
-        self.assertIsNone(engineer.classify(GATEWAY, props, self.now))
-        activating = ScanResult({GATEWAY: True}, {"gateway endpoint": False}, True, {})
+        self.assertIsNone(engineer.classify(GATEWAY, props, self.now, False).fault)
+        activating = ScanResult({GATEWAY: True}, {"gateway endpoint": False}, True, {}, sampled_at=None, required={GATEWAY: ("gateway endpoint",)})
         with patch.object(self.fleet, "scan", return_value=activating):
             self.step()
             self.engineer.check()
@@ -337,7 +340,7 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.now += 60
         self.enqueue()
-        self.assertEqual(self.rows("SELECT action FROM runs"), [("escalate",), ("escalate",)])
+        self.assertEqual(self.rows("SELECT action FROM runs"), [("escalate",)])
         self.step()
         self.assertEqual(self.calls, [(1, None)])
 
@@ -394,11 +397,11 @@ class JobsTest(unittest.TestCase):
 
     def test_job_for_an_unwatched_target_is_retired_without_inference(self):
         self.enqueue()
-        with patch.object(self.fleet, "scan", return_value=ScanResult({}, {}, False, {})):
+        with patch.object(self.fleet, "scan", return_value=ScanResult({}, {}, False, {}, sampled_at=None)):
             self.step()
         self.assertEqual(self.rows("SELECT state FROM model_jobs"), [("queued",)])
         self.now += 60
-        with patch.object(self.fleet, "scan", return_value=ScanResult({}, {}, True, {})):
+        with patch.object(self.fleet, "scan", return_value=ScanResult({}, {}, True, {}, sampled_at=None, listed=frozenset())):
             self.step()
         self.assertEqual(self.rows("SELECT state, attempts, cause FROM model_jobs"),
                          [("done", 0, "target no longer watched")])
@@ -420,13 +423,13 @@ class WorkerSettingsTest(unittest.TestCase):
     def test_worker_is_observed_even_when_disabled_or_missing(self):
         for props in ({}, {"ActiveState": "inactive", "UnitFileState": "disabled"},
                       {"ActiveState": "failed", "NeedDaemonReload": "yes"}):
-            self.assertIs(engineer.classify(MODEL_WORKER, props, 1000).action, Action.OBSERVE)
-        self.assertIsNone(engineer.classify(MODEL_WORKER, {"ActiveState": "active"}, 1000))
+            self.assertIs(engineer.classify(MODEL_WORKER, props, 1000, False).fault.action, Action.WATCH)
+        self.assertIsNone(engineer.classify(MODEL_WORKER, {"ActiveState": "active"}, 1000, False).fault)
 
     def test_only_the_model_worker_requires_the_model_group(self):
         fields = {"opencodeConfig": "opencodeConfig must be an absolute path", "proxyKey": "proxyKey must be set",
                   "sessionModel": "sessionModel must be an object"}
-        with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"):
+        with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"), patch.object(engineer, "ENGINEER_CONFIG", Path(folder) / "engineer.json"):
             path = Path(folder) / "engineer.json"
             valid = {**CONFIG, **MODEL_SETTINGS, "stateDir": str(Path(folder) / "engineer")}
             for key, message in fields.items():

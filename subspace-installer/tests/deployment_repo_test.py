@@ -244,7 +244,8 @@ class ScaffoldTest(unittest.TestCase):
                   "fleet/vm/database-ca.pem", "fleet/vm/irc-bundle.json", "fleet/irc/operator-password",
                   "fleet/irc/compose.env", "fleet/irc/generated-secrets.json", "fleet/irc/privkey.pem", "admin-token",
                   "fleet/api-admin-token", "fleet/local/irc.password", "fleet/local/api-token.json",
-                  "fleet/local/example-person.password", "hosting/terraform.tfstate", "hosting/.env.production"]
+                  "fleet/local/example-person.password", "hosting/terraform.tfstate", "hosting/.env.production",
+                  "fleet/vm/engineer.json"]
         kept = ["fleet/vm/fleet.json", "fleet/vm/answers.json", "fleet/vm/summary.example.env", "fleet/install.md"]
         scaffolded = {path.relative_to(target).as_posix() for path in target.rglob("*")
                       if path.is_file() and ".git" not in path.relative_to(target).parts}

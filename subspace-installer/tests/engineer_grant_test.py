@@ -92,7 +92,7 @@ class GrantTests(unittest.TestCase):
         isolated = self.root / "minimal"
         isolated.mkdir()
         for name in ("durable_file.py", "engineer_admission.py", "engineer_grant.py", "fleet_validate.py",
-                     "engineer_model.py", "people.py", "agent_files.py", "engineer-admission.guard",
+                     "engineer_model.py", "systemd_show.py", "people.py", "agent_files.py", "engineer-admission.guard",
                      "staged-input.bytes"):
             shutil.copyfile(LIB / name, isolated / name)
         runner = """
@@ -275,7 +275,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg = enabled(requestUsers=["departed"])
         for install in (False, True):
             with (patch.object(runtime, "check_crew_ids"),
-                  patch.object(runtime, "check_engineer_identity"), patch.object(runtime.engineer_install, "check_sudo"),
+                  patch.object(runtime.engineer_install, "verified_identity_or_revoke"), patch.object(runtime.engineer_install, "check_sudo"),
                   patch.object(admission, "pinned", wraps=admission.pinned) as pinned,
                   patch.object(admission, "fresh", side_effect=AssertionError("resolved a requester")),
                   patch.object(people, "resolve", return_value=people.HostPeople(
@@ -583,7 +583,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg["operators"] = ["fixture-shared"]
         cfg["members"][0]["slack"] = {"participants": {"modelProxyUser": "fixture-shared"}}
         with (passwd({"fixture-shared": 1700}), patch.object(runtime, "check_crew_ids"),
-              patch.object(runtime, "check_engineer_identity"), patch.object(runtime.engineer_install, "check_sudo"),
+              patch.object(runtime.engineer_install, "verified_identity_or_revoke"), patch.object(runtime.engineer_install, "check_sudo"),
               patch.object(runtime, "provision_accounts") as provision, patch.object(runtime, "write") as write,
               self.assertRaisesRegex(Invalid, "cannot be operators")):
             runtime.render(cfg, {})
@@ -711,11 +711,13 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
             self.assertEqual((etc / grant.FILENAME).read_text(), GRANT_TEXT)
 
     def test_snapshot_and_real_grant_commands_across_install_failures_and_reapply(self):
-        installer = (LIB.parent / "install.sh").read_text()
         lifecycle = shell_lifecycle("clean_scratch", "request_files_present", "revoke_request_grant",
                                     "prepare_request_grant", "finalise_install", "snapshot_config")
-        start = installer.index("    scratch=$(mktemp -d) ||")
-        stage_config = dedent(installer[start:installer.index("    check_secrets_directory\n", start)])
+        stage_config = shell_lifecycle("snapshot_inputs") + """
+dry_run=false
+snapshot_inputs
+prepare_request_grant || exit
+"""
         for failure, reapply in (("bootstrap", False), ("check", False), ("activation", False),
                                  ("reader", False), ("malformed", False), ("oversize", False),
                                  ("commission", False), ("grant", False), ("none", False), ("none", True),
@@ -751,7 +753,7 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
                 write_json(root / "edited.json", {**config, "engineer": {**config["engineer"], "requestUsers": ["removed"]}})
                 write_json(etc / "fleet.json", config)
                 write_json(etc / "secrets.json", officer_secrets())
-                supplied = root / "supplied/engineer"
+                supplied = root / "supplied/fleet-engineer"
                 supplied.mkdir(mode=0o700, parents=True)
                 password = supplied / "irc-password"
                 password.write_text("fixture-engineer-password\n")
@@ -942,7 +944,7 @@ finalise_install "${{options[@]}}"
                 if failure.startswith("unreadable-"):
                     self.assertIn(b"identity registry is unreadable", result.stderr)
                 if failure.startswith("engineer-registration-"):
-                    self.assertIn(b"Malformed registration of Linux user ss-fleet-engineer", result.stderr)
+                    self.assertIn(b"Linux user ss-fleet-engineer has an unprotected registration", result.stderr)
                 if failure == "off":
                     self.assertFalse(grant.lock_path(path).exists(), "an Engineer-off fleet never touches admission")
 

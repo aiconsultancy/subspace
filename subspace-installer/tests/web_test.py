@@ -532,66 +532,186 @@ class MigrationTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
-    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False):
+    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, reload_pending=False,
+                 engineer_off=False, assert_intact=False, direct=False, links=False, lost_link=False, retry=False,
+                 unit_read=0):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+        names = ("reload_unit_files", "reload_pending_units", "activate_units", "prepare_fleet_cutover",
+                 "contains", "start_services", "start_engineer", "retire_unit_files", "stop_loaded",
+                 "loaded_units", "unit_enablement_links", "validate_unit_names")
+        functions = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0) for name in names)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "etc").mkdir()
+            unit_dir = root / "systemd"
+            unit_dir.mkdir()
+            live_proxy = root / "etc/proxy.json"
+            collector = root / "collector-running"
+            engineer_unit = "subspace-fleet-engineer.service"
+            if engineer_off:
+                (unit_dir / engineer_unit).touch()
+                (root / "etc/engineer.json").touch()
             units = ["subspace-fleet-firewall.service", "subspace-fleet-web.service"]
+            wants = unit_dir / "multi-user.target.wants" / units[0]
+            if lost_link:
+                already = unit_dir / "fixture.target.requires" / units[0]
+                already.parent.mkdir()
+                already.symlink_to(unit_dir / units[0])
+            if retry:
+                (unit_dir / "subspace-fleet-old.service").touch()
+                (root / "etc/retired-units").write_text("subspace-fleet-old.service\n")
             if snapshot:
                 units += ["subspace-fleet-proxy.service", "subspace-fleet-usage-collect.timer"]
                 stage = root / "etc/staged-proxy"
                 stage.mkdir()
-                (stage / "proxy.json").touch()
+                (stage / "proxy.json").write_text("replacement")
+                live_proxy.write_text("serving")
+                collector.touch()
+            collector_units = ("subspace-fleet-usage-collect.service", "subspace-fleet-usage-collect.timer")
+            if direct:
+                # Snapshots to direct: the collector retires, still running until the cutover quiesces it.
+                units.append("subspace-fleet-proxy.service")
+                (root / "systemd").mkdir(exist_ok=True)
+                for unit in (*collector_units, "subspace-fleet-old.service"):
+                    (root / "systemd" / unit).write_text("[Install]\nWantedBy=timers.target\n")
+                retired = (*collector_units, "subspace-fleet-old.service")
+                (root / "etc/retired-units").write_text("\n".join(retired) + "\n")
+                stage = root / "etc/staged-proxy"
+                stage.mkdir()
+                (stage / "proxy.json").write_text("replacement")
+                live_proxy.write_text("serving")
+                collector.touch()
             (root / "etc" / "units").write_text("\n".join(units) + "\n")
             if pending:
                 (root / "pending").touch()
+            if reload_pending:
+                (root / "pending-unit-reload").touch()
             program = f"""set -euo pipefail
-no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app
-systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
+no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} scratch={root} app={root}/app unit_files_reloaded=false
+die() {{ printf 'subspace-fleet: %s\\n' "$*" >&2; exit 1; }}
+engineer_unit_names=({engineer_unit})
+systemctl() {{
+    if [[ $1 == list-jobs || $1 == list-units ]]; then return 0; fi
+    echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi
+    if [[ $1 == enable ]] && {str(links).lower()}; then
+        mkdir -p -- "{wants.parent}"
+        ln -sfn -- "{unit_dir / units[0]}" "{wants}"
+    fi
+}}
 python3() {{
     if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi
+    if [[ $2 == collector-units ]]; then printf '%s\n' {' '.join(collector_units)}; return 0; fi
     echo "python3 $2"
-    if [[ $2 == activate-proxy ]]; then [[ $2 != "{failing}" ]]; else return {share}; fi
+    if [[ $2 == activate-proxy ]]; then
+        [[ $2 != "{failing}" ]] || return 1
+        rm -- "$state/collector-running"
+        mv -- "$etc/staged-proxy/proxy.json" "$etc/proxy.json"
+    else
+        return {share}
+    fi
 }}
-grep() {{ return 0; }}
-disable_units() {{ :; }}
-{function}
+grep() {{ if [[ $3 == */subspace-fleet-web.service ]]; then return {unit_read}; fi; return 0; }}
+{functions.replace('/etc/systemd/system', str(root / 'systemd'))}
+{'start_engineer' if engineer_off else ':'}
 start_services
 echo activated
 """
-            return subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+            result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+            if links:
+                self.assertTrue(wants.is_symlink())
+            if retry:
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn("systemctl daemon-reload", result.stdout)
+                self.assertFalse((unit_dir / "subspace-fleet-old.service").exists())
+                marker = root / "pending-unit-reload"
+                self.assertTrue(marker.exists())
+                again = program.rsplit("start_services\necho activated", 1)[0]
+                again += "start_engineer\necho fleet-check\nexit 74\n"
+                result = subprocess.run(["bash", "-c", again], capture_output=True, text=True)
+                self.assertTrue(marker.exists(), "a failing fleet check keeps the old obligation")
+            if assert_intact:
+                self.assertEqual(live_proxy.read_text(), "serving")
+                self.assertTrue(collector.exists(), "the collector was stopped")
+                self.assertEqual((stage / "proxy.json").read_text(), "replacement")
+            if direct:
+                result.collector_files = [(root / "systemd" / unit).exists() for unit in collector_units]
+                result.retired_list = (root / "etc/retired-units").exists()
+            if engineer_off and no_systemd:
+                self.assertTrue((unit_dir / engineer_unit).is_file())
+                self.assertTrue((root / "etc/engineer.json").is_file())
+            return result
 
     def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
         result = self.activate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "systemctl is-enabled --quiet subspace-fleet-firewall.service",
-            "systemctl is-enabled --quiet subspace-fleet-web.service",
-            "systemctl reload-or-restart subspace-fleet-firewall.service", "python3 share-previews",
-            "systemctl start subspace-fleet-firewall.service subspace-fleet-web.service", "activated"])
+            "python3 share-previews",
+            "systemctl enable --no-reload -- subspace-fleet-firewall.service subspace-fleet-web.service",
+            "systemctl reload-or-restart subspace-fleet-firewall.service",
+            "systemctl start -- subspace-fleet-firewall.service subspace-fleet-web.service", "activated"])
         self.assertIn("warning: earlier previews could not be shared", result.stderr)
+
+    def test_retired_unit_files_reload_systemd_without_a_pending_change(self):
+        result = self.activate(share=0, reload_pending=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index("systemctl enable"), result.stdout.index("systemctl daemon-reload"))
+        self.assertEqual(result.stdout.count("daemon-reload"), 1)
+        self.assertNotIn("systemctl restart", result.stdout, "nothing pending: the units are started, not restarted")
+
+    def test_engineer_retirement_and_fleet_activation_share_one_reload(self):
+        result = self.activate(share=0, pending=True, reload_pending=True, engineer_off=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("daemon-reload"), 1)
+        self.assertIn("systemctl disable --no-reload -- subspace-fleet-engineer.service", result.stdout)
+        self.assertIn("systemctl restart -- subspace-fleet-firewall.service subspace-fleet-web.service", result.stdout)
+
+    def test_offline_render_leaves_engineer_retirement_to_the_next_systemd_run(self):
+        result = self.activate(no_systemd=True, engineer_off=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("systemctl", result.stdout)
+
+    def test_only_a_readable_unit_without_install_metadata_can_be_skipped(self):
+        missing_section = self.activate(share=0, snapshot=True, unit_read=1)
+        self.assertEqual(missing_section.returncode, 0, missing_section.stderr)
+        self.assertNotIn("subspace-fleet-web.service", missing_section.stdout)
+        self.assertIn("activate-proxy", missing_section.stdout)
+        unreadable = self.activate(share=0, snapshot=True, unit_read=2, assert_intact=True)
+        self.assertNotEqual(unreadable.returncode, 0)
+        self.assertRegex(unreadable.stderr, r"Could not read unit file .*/systemd/subspace-fleet-web\.service\.")
+        self.assertNotIn("activate-proxy", unreadable.stdout)
+        self.assertNotIn("systemctl enable", unreadable.stdout)
+
+    def test_a_pending_install_without_the_marker_reloads_once_before_it_restarts(self):
+        # An upgrade from a pending install that failed before the marker existed: a changed timer is already on
+        # disk, and only the pending install says so.
+        result = self.activate(share=0, pending=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("systemctl daemon-reload"), 1)
+        self.assertLess(result.stdout.index("systemctl enable"), result.stdout.index("systemctl daemon-reload"))
+        self.assertIn("systemctl restart -- subspace-fleet-firewall.service subspace-fleet-web.service", result.stdout)
 
     def test_a_failed_firewall_reload_stops_an_unchanged_install(self):
         result = self.activate(failing="reload-or-restart", share=0)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.splitlines()[-1], "systemctl reload-or-restart subspace-fleet-firewall.service")
+        self.assertIn("systemctl reload-or-restart subspace-fleet-firewall.service", result.stdout)
+        self.assertNotIn("systemctl start --", result.stdout)
 
-    def test_the_publisher_is_stopped_only_after_the_units_are_enabled_and_started_again_if_they_fail(self):
-        # Enabling fails: activation stops before share-previews touches the publisher.
-        result = self.activate(failing="enable", share=0, pending=True)
+    def test_the_publisher_is_started_again_if_activating_the_units_fails(self):
+        units = "subspace-fleet-firewall.service subspace-fleet-web.service"
+        # Enabling fails after share-previews stopped the publisher: it is started again.
+        result = self.activate(failing="enable", share=0, pending=True, reload_pending=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.splitlines(), ["systemctl daemon-reload",
-            "systemctl enable subspace-fleet-firewall.service subspace-fleet-web.service"])
-        # Starting the units fails after the publisher was stopped: it is started again.
-        result = self.activate(failing="restart", share=0, pending=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.splitlines()[2:], [
-            "python3 share-previews", "systemctl restart subspace-fleet-firewall.service subspace-fleet-web.service",
+        self.assertEqual(result.stdout.splitlines(), [
+            "python3 share-previews", f"systemctl enable --no-reload -- {units}",
             "systemctl start subspace-fleet-preview-publisher.service"])
+        # So does a failed restart, after the one reload.
+        result = self.activate(failing="restart", share=0, pending=True, reload_pending=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.splitlines(), [
+            "python3 share-previews", f"systemctl enable --no-reload -- {units}", "systemctl daemon-reload",
+            f"systemctl restart -- {units}", "systemctl start subspace-fleet-preview-publisher.service"])
 
     def test_staged_proxy_is_applied_only_when_activating_services(self):
         manual = self.activate(pending=True, snapshot=True, no_systemd=True)
@@ -599,18 +719,62 @@ echo activated
         self.assertNotIn("activate-proxy", manual.stdout)
         self.assertNotIn("systemctl", manual.stdout)
 
-        automatic = self.activate(pending=True, snapshot=True)
+        automatic = self.activate(pending=True, snapshot=True, reload_pending=True)
         self.assertEqual(automatic.returncode, 0, automatic.stderr)
-        self.assertEqual(automatic.stdout.splitlines()[-3:], [
-            "python3 activate-proxy",
-            "systemctl restart subspace-fleet-firewall.service subspace-fleet-web.service "
-            "subspace-fleet-proxy.service subspace-fleet-usage-collect.timer",
-            "activated"])
+        units = ("subspace-fleet-firewall.service subspace-fleet-web.service subspace-fleet-proxy.service "
+                 "subspace-fleet-usage-collect.timer")
+        self.assertEqual(automatic.stdout.splitlines()[-5:], [
+            f"systemctl enable --no-reload -- {units}", "systemctl daemon-reload", "python3 activate-proxy",
+            f"systemctl restart -- {units}", "activated"])
 
         failed = self.activate(pending=True, snapshot=True, failing="activate-proxy")
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("activate-proxy", failed.stdout)
         self.assertNotIn("systemctl restart", failed.stdout)
+
+    def test_snapshots_to_direct_retires_the_collector_only_after_the_cutover(self):
+        for failing in ("daemon-reload", "enable"):
+            with self.subTest(failing=failing):
+                result = self.activate(pending=True, direct=True, failing=failing, assert_intact=True)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.collector_files, [True, True], "its unit files stay")
+                self.assertNotIn("usage-collect", result.stdout, "the collector was never stopped or disabled")
+                self.assertTrue(result.retired_list)
+        result = self.activate(pending=True, direct=True, share=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("systemctl disable --no-reload -- subspace-fleet-old.service", lines[:3], "other units go first")
+        cutover = lines.index("python3 activate-proxy")
+        retire = lines.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service "
+                             "subspace-fleet-usage-collect.timer")
+        self.assertLess(cutover, retire)
+        self.assertEqual(result.collector_files, [False, False])
+        self.assertFalse(result.retired_list)
+
+    def test_reload_or_enable_failure_leaves_the_live_proxy_and_collector_alone(self):
+        for failing in ("daemon-reload", "enable"):
+            with self.subTest(failing=failing):
+                result = self.activate(pending=True, snapshot=True, reload_pending=True, failing=failing,
+                                       assert_intact=True)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"systemctl {failing}", result.stdout)
+                self.assertNotIn("python3 activate-proxy", result.stdout)
+                self.assertNotIn("systemctl restart --", result.stdout)
+
+    def test_enablement_links_are_loaded_before_units_start(self):
+        for lost_link in (False, True):
+            with self.subTest(lost_link=lost_link):
+                result = self.activate(share=0, pending=not lost_link, links=True, lost_link=lost_link)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.count("daemon-reload"), 1)
+                self.assertLess(result.stdout.index("enable --no-reload"), result.stdout.index("daemon-reload"))
+                verb = "start --" if lost_link else "restart --"
+                self.assertLess(result.stdout.index("daemon-reload"), result.stdout.index(verb))
+
+    def test_a_retry_without_the_engineer_does_not_reload_before_a_failing_fleet_check(self):
+        result = self.activate(share=0, pending=True, failing="daemon-reload", retry=True)
+        self.assertEqual(result.returncode, 74, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["fleet-check"])
 
 
 class PlanTests(unittest.TestCase):

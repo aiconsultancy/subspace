@@ -1,21 +1,24 @@
-"""The installer's side of the Chief Engineer: its IRC credential, settings, units and sudoers rule. Like web.py,
-it returns what to install and runtime.py makes the account and writes the files."""
+"""Build the Engineer's settings and manage its sudoers rule; runtime.py provisions the account and units."""
 
 import json
 import os
+from enum import Enum
 from pathlib import Path
-import re
-import secrets
-import subprocess
+import grp
+import pwd
+import stat
 import sys
+from uuid import uuid4
 
-import engineer_model
 from engineer_grant import LOCK_GROUP
-from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER,
-                            MODEL_AGENT, MODEL_STEPS, MODEL_WORKER, SUDO)
-from fleet_validate import COMMIT_SHA, GIT_URL, require, secret_text
+from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, MODEL_AGENT, MODEL_STEPS
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, UNITS
+from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
+import installer_io
+from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
-IRC_PASSWORD = ("engineer", "irc-password")
+# One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
+USER = ENGINEER_USER
 # Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both
 # root's and readable by the Engineer's group alone.
 SETTINGS = "engineer"
@@ -35,76 +38,227 @@ SUDO_RULE = f"{ENGINEER_USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
 VISUDO = "/usr/sbin/visudo"
-# Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
-SETUP_INPUTS = Path("/root/fleet")
+# visudo -c checks a policy's owner (root:root) and mode (0440) as well as its syntax only by default, for
+# /etc/sudoers; -f alone skips them, so they are asked for explicitly, for the policy and every file it includes.
+POLICY_CHECKS = ("-O", "-P")
+# The harmless command that shows the Engineer can use sudo without a password.
+PROBE = "/bin/true"
+# What a failed effective-access probe (probe_sudo) says, wherever it runs.
+PROBE_FAILED = (f"{USER} cannot run sudo -n {PROBE} without a password or a terminal: a later sudoers rule may require "
+                "one or override its drop-in.")
+PROBE_TIMEOUT = 30
+# The comment-only inclusion probe's name in sudoers.d: staged with a dot first, which sudo ignores (vm/audit.sh
+# reports a leftover under either name).
+INCLUSION_PROBE = "subspace-engineer-check-"
 
 
-def credentials(cfg, supplied, previous, prune):
-    """The Engineer's IRC credential, using the supplied bytes when present. Without them, a local
-    server's generated password is kept, or made; a remote server takes only a supplied one. A prune keeps only a
-    generated password. runtime.py checks the password against the server's rules."""
-    if not cfg["engineer"]:
-        return {} if prune else dict(previous)
-    key = IRC_PASSWORD[-1]
-    engineer = {} if prune and not previous.get("generated") else dict(previous)
-    local = cfg["irc"]["mode"] == "local"
-    if supplied is not None:
-        engineer = {key: secret_text(supplied, f"engineer/{key}"), "generated": False}
-    elif engineer.get("generated") and not local:
-        engineer = {}
-    if local and key not in engineer:
-        engineer = {key: secrets.token_urlsafe(32), "generated": True}
-    require(key in engineer, f"Supply {key} in the engineer secrets directory.")
-    return engineer
-
-
-def rule():
+def rule(drop_ins=None):
     """The rule's path, refused if a directory holds it."""
-    path = SUDOERS_D / ENGINEER_USER
+    path = (SUDOERS_D if drop_ins is None else drop_ins) / USER
     require(path.is_symlink() or not path.is_dir(), f"{path} is a directory, not the Chief Engineer's rule.")
     return path
 
 
-def check_sudoers():
-    require(SUDOERS_D.is_dir() and not SUDOERS_D.is_symlink(), f"The Chief Engineer needs the directory {SUDOERS_D}.")
-    sudoers = SUDOERS.read_text() if SUDOERS.is_file() else ""
-    require(re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers),
-            f"The Chief Engineer needs {SUDOERS} to include {SUDOERS_D} (@includedir {SUDOERS_D}).")
-    rule()
+def check_drop_ins(drop_ins=None):
+    path = SUDOERS_D if drop_ins is None else drop_ins
+    message = f"The Chief Engineer needs the directory {path}."
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise Invalid(message) from None
+    require(stat.S_ISDIR(info.st_mode), message)
+    require(info.st_uid == installer_io.ROOT_UID and not info.st_mode & 0o022,
+            f"The Chief Engineer needs {path} to be root-owned and not group- or world-writable.")
 
 
-def preflight(*, real):
-    """Check sudoers now if /etc/sudoers exists (render checks one sudo installs later). Return True when a path
-    exists but can't be read, deferring the check to the real run, which refuses instead."""
-    if not SUDOERS.exists():
-        return False
-    if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):
-        require(not real, f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
+def parsed_policy(sudoers):
+    checked = run("/usr/bin/env", "LC_ALL=C", VISUDO, "-c", *POLICY_CHECKS, "-f", sudoers, capture=True, timeout=30)
+    require(checked.returncode == 0, f"visudo -c refused the sudo policy in {sudoers}: its syntax, owner or mode.")
+    return {os.path.normpath(line.removesuffix(": parsed OK")) for line in (checked.stdout or "").splitlines()
+            if line.endswith(": parsed OK")}
+
+
+def require_included(sudoers, path):
+    require(os.path.normpath(path) in parsed_policy(sudoers), f"The Chief Engineer needs {sudoers} to include {path}.")
+
+
+def check_sudoers(*, prove=False):
+    """Check sudo's policy and inclusion, using a comment-only probe only on a real run."""
+    require(SUDOERS.exists(), f"The Chief Engineer needs sudo's policy {SUDOERS}, which is missing.")
+    check_drop_ins()
+    path = rule()
+    if os.path.lexists(path):
+        require_included(SUDOERS, path)
         return True
-    check_sudoers()
+    if prove:
+        # visudo does not report an empty includedir. Never use an access rule as its probe. The comment is written
+        # under a dotted name ignored by sudo, then published under the random included name with its final mode.
+        probe = SUDOERS_D / (INCLUSION_PROBE + uuid4().hex)
+        try:
+            installer_io.install_text(probe, "# Check inclusion of the Chief Engineer's drop-in directory.\n",
+                                      0o440, installer_io.ROOT_UID, installer_io.ROOT_GID, durable=True)
+            require_included(SUDOERS, probe)
+        finally:
+            probe.unlink(missing_ok=True)
+        return True
+    parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
     return False
+
+
+def check_identity(state):
+    """Return the registered passwd entry, or None if absent. Refuse a foreign account or unreadable registration."""
+    try:
+        current = pwd.getpwnam(USER)
+    except KeyError:
+        return None
+    try:
+        uid = read_protected_record(state / "identity" / USER, uid=installer_io.ROOT_UID)
+    except FileNotFoundError:
+        uid = None
+    except PermissionError:
+        raise unreadable(f"Cannot read the registration of Linux user {USER} as a protected file.") from None
+    except (OSError, ValueError):
+        raise Invalid(f"Linux user {USER} has an unprotected registration. Resolve it before installing.") from None
+    require(registration_matches(uid, state / "engineer", current),
+            ACCOUNT_COLLISION.format(user=USER))
+    return current
+
+
+GROUP_COLLISION = (f"Linux group {USER} exists without its user. The installer does not adopt it: remove the group or "
+                   "resolve the account collision.")
+
+
+def check_account(state):
+    """Return the registered user's verified primary GID, or None if neither user nor group exists."""
+    current = check_identity(state)
+    try:
+        group = grp.getgrnam(USER)
+    except KeyError:
+        group = None
+    if current is None:
+        require(group is None, GROUP_COLLISION)
+        return None
+    require(group is not None and group.gr_gid == current.pw_gid,
+            f"Linux group {USER} must be the primary group of its registered user. Resolve the group mismatch.")
+    # A different group name with this GID grants the same access to the settings file.
+    groups = [group, *(entry for entry in grp.getgrall() if entry.gr_gid == group.gr_gid and entry != group)]
+    require(all(name == USER for entry in groups for name in entry.gr_mem)
+            and all(entry.pw_gid != group.gr_gid or entry.pw_name == USER for entry in pwd.getpwall()),
+            f"Linux group {USER} must be dedicated to the Chief Engineer. Remove its other members.")
+    return current.pw_gid
+
+
+class Policy(Enum):
+    """What preflight() could tell of sudo's policy before anything changes."""
+    PROVED = "proved"  # It includes the drop-in directory.
+    UNPROVABLE = "unprovable"  # Sudo is installed, but only the real run's probe can prove the inclusion.
+    SUDO_MISSING = "sudo missing"  # Sudo or visudo is still to be installed: install.sh checks it then (check-sudo).
+
+
+def preflight():
+    """Check sudo's policy before anything changes, and return what that told (Policy). Only when sudo or visudo is
+    still to be installed is it left to install.sh; a dry run without root leaves only what it cannot read."""
+    if needs_sudo():
+        return Policy.SUDO_MISSING
+    # A missing policy is check_sudoers()'s to report, here and after sudo is reinstalled.
+    if (SUDOERS.exists() and not os.access(SUDOERS, os.R_OK)
+            or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK)):
+        raise unreadable(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
+    return Policy.PROVED if check_sudoers() else Policy.UNPROVABLE
+
+
+def needs_sudo():
+    return any(not os.access(program, os.X_OK) for program in (SUDO[0], VISUDO))
 
 
 def check_sudo():
     for program in (VISUDO, SUDO[0]):
         require(os.access(program, os.X_OK), f"The Chief Engineer needs sudo: {program} is not executable.")
-    check_sudoers()
+    check_sudoers(prove=True)
 
 
 def revoke_sudo():
     """Remove the rule. sudo reads it at each use, so nothing needs a restart."""
-    rule().unlink(missing_ok=True)
+    path = rule()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    installer_io.fsync_directory(path.parent)
 
 
-def grant_sudo(write):
-    """Install the rule through runtime.py's write(), checked by visudo under its dotted temporary name, which
-    sudo's includedir skips."""
+def keep_sudo():
+    """Only a controlled, byte-exact drop-in survives another mutating operation."""
+    path = rule()
+    if not os.path.lexists(path):
+        return
+    exact = False
+    try:
+        check_drop_ins()
+        exact = installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID)
+    finally:
+        if not exact:
+            revoke_sudo()
+
+
+def guard_existing(state):
+    """Verify an existing sudoers rule, without requiring an account when there is no rule."""
+    if os.path.lexists(rule()):
+        verified_identity_or_revoke(state)
+
+
+def verified_identity_or_revoke(state):
+    """Return whether the account is registered, revoking any rule if the account is absent or unverified."""
+    ours = False
+    try:
+        ours = bool(check_identity(state))
+        if ours:
+            keep_sudo()
+        return ours
+    finally:
+        if not ours:
+            revoke_sudo()
+
+
+def grant_sudo():
+    """Install the rule after visudo checks its dotted temporary file, which sudo's includedir skips."""
     def visudo(path):
-        checked = subprocess.run([VISUDO, "-c", "-q", "-f", str(path)], check=False,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        checked = run(VISUDO, "-c", "-q", "-f", str(path), timeout=30)
         require(checked.returncode == 0, "visudo refused the Chief Engineer's sudoers rule.")
 
-    write(rule(), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
+    check_drop_ins()
+    installer_io.install_text(rule(), SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID,
+                              durable=True, before_publish=visudo)
+
+
+def inspect_sudo(sudoers, drop_ins):
+    """Read-only inspection of the drop-in, independent of sudo's effective policy."""
+    check_drop_ins(drop_ins)
+    path = rule(drop_ins)
+    require(os.path.lexists(path), f"The Chief Engineer sudo rule is missing: {path}.")
+    require(installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID),
+            f"{path} differs from the installer's rule. Re-run the installer to restore it.")
+    require_included(sudoers, path)
+    return f"{path} is the installer's rule, in the policy {sudoers} includes."
+
+
+def verify_sudo():
+    """After the rule is published: sudo's whole policy still parses, and the Engineer runs one harmless command
+    through sudo without a password. That proves one command runs noninteractively, not that this drop-in gives
+    unrestricted access: a later rule could still narrow it. A failure keeps the rule, which an earlier step chose
+    to publish."""
+    try:
+        require_included(SUDOERS, rule())
+    except Invalid as error:
+        raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
+    require(probe_sudo(), f"{PROBE_FAILED} Its rule stays. Fix the policy, then re-run the installer.")
+
+
+def probe_sudo():
+    """Whether the Engineer runs one harmless command through sudo without a password or a terminal, within
+    PROBE_TIMEOUT: the effective-access probe install.sh (verify_sudo) and vm/audit.sh (probe) share."""
+    return run("/usr/bin/setsid", "-w", "/usr/bin/timeout", "--signal=KILL", f"{PROBE_TIMEOUT}s",
+               RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0
 
 
 def unit_files(home, etc, app):
@@ -133,16 +287,29 @@ def unit_files(home, etc, app):
     }
 
 
-def model_profile(profile, app):
-    return {**profile, "default_agent": MODEL_AGENT, "permissions": MODEL_PERMISSIONS, "plugins": [], "mcp": {"servers": {}},
-            "agents": {MODEL_AGENT: {"mode": "primary", "model": profile["model"], "steps": MODEL_STEPS, "system": MODEL_POLICY}},
-            "tool_output": TOOL_OUTPUT, "shell": str(app / "lib/engineer-shell"),
-            "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
+NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it, and a running Engineer would act on "
+                      "the files --no-systemd stages: run without --no-systemd, or turn the Engineer off with a normal "
+                      "run first.")
 
 
-def payload_source():
+def installed():
+    """Whether any part of the Chief Engineer is installed: a unit file, its settings or its sudo rule."""
+    paths = [*(installer_io.SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json"]
+    if any(os.path.lexists(path) for path in paths):
+        return True
+    if os.geteuid() and SUDOERS_D.is_dir() and not os.access(SUDOERS_D, os.X_OK):
+        raise installer_io.unreadable(f"Cannot search {SUDOERS_D} to check for the Chief Engineer's sudo rule.")
+    return os.path.lexists(SUDOERS_D / USER)
+
+
+def enabled(raw):
+    """Whether the raw engineer section enables the service, off by default."""
+    return boolean(mapping(raw, "engineer").get("enabled", False))
+
+
+def payload_source(bootstrap):
     """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
-    path = engineer_model.BOOTSTRAP_CHECKOUT / "source.json"
+    path = bootstrap / "source.json"
     origin = {"repo": None, "ref": None}
     try:
         record = json.loads(path.read_text())
@@ -150,24 +317,32 @@ def payload_source():
         return origin
     except (OSError, ValueError):
         record = None
-    fields = (("repo", "repo", GIT_URL), ("ref", "commit", COMMIT_SHA))
+    invalid = []
     if isinstance(record, dict):
-        for key, field, expression in fields:
-            value = record.get(field)
+        for key, column, expression in (("repo", "repo", HTTPS_GIT_URL), ("ref", "commit", COMMIT_SHA)):
+            value = record.get(column)
             if isinstance(value, str) and expression.fullmatch(value):
                 origin[key] = value
-    if not isinstance(record, dict) or any(record.get(field) != origin[key] for key, field, _ in fields):
+            elif value is not None:
+                invalid.append(column)
+    if invalid or not isinstance(record, dict):
         print(f"subspace-fleet: warning: {path} has invalid source data; unreadable fields are unknown.", file=sys.stderr)
     return origin
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model):
+def model_profile(profile, app):
+    return {**profile, "default_agent": MODEL_AGENT, "permissions": MODEL_PERMISSIONS, "plugins": [], "mcp": {"servers": {}},
+            "agents": {MODEL_AGENT: {"mode": "primary", "model": profile["model"], "steps": MODEL_STEPS, "system": MODEL_POLICY}},
+            "tool_output": TOOL_OUTPUT, "shell": str(app / "lib/engineer-shell"),
+            "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
+
+
+def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, session_model):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
-    make requests over IRC, and the expected sessionModel identity, OpenCode profile and proxy key. The local request
-    grant has its own file (engineer_grant.py)."""
+    make requests, the expected session model, the OpenCode profile and its proxy key."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
-        "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},
+        "subspace": {"checkout": str(bootstrap), **payload_source(bootstrap)},
         "stargate": {"checkout": str(stargate_checkout), "repo": stargate["repo"], "ref": stargate["ref"]},
     }
     if cfg["irc"]["mode"] == "local":
@@ -178,7 +353,7 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_mode
     return {
         "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(etc / "fleet.json"),
         # Guided setup's answers, there only on a fleet it set up.
-        "setupInputs": str(SETUP_INPUTS),
+        "setupInputs": str(installer_io.SETUP_INPUTS),
         # The Engineer clones the deployment repository here itself.
         "deploymentRepository": str(home / "deployment") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
@@ -186,3 +361,41 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_mode
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
     }
+
+
+def main(argv, *, state=STATE):
+    try:
+        if argv == ["identity"]:
+            require(check_account(state) is not None, f"Linux user {USER} is missing.")
+            print(f"Linux user {USER} matches its fleet registration and has a dedicated primary group.")
+        elif argv == ["guard"]:
+            guard_existing(state)
+        elif argv == ["units"]:
+            print(*UNITS, sep="\n")
+        elif argv[:1] == ["allow-no-systemd"] and len(argv) <= 2:
+            try:
+                candidate = mapping(json.loads(Path(argv[1]).read_text()), argv[1]) if len(argv) == 2 else None
+            except (json.JSONDecodeError, UnicodeError):
+                raise Invalid(f"{argv[1]} is not valid UTF-8 JSON.") from None
+            require(not (candidate and enabled(candidate.get("engineer", {}))), NO_SYSTEMD_REFUSED)
+            try:
+                require(not installed(), NO_SYSTEMD_REFUSED)
+            except installer_io.Deferred as deferred:
+                print(deferred)
+        elif argv == ["check-sudo"]:
+            check_sudo()
+        elif argv == ["probe"]:
+            require(probe_sudo(), PROBE_FAILED)
+            print(f"{USER} runs a command through sudo without a password (sudo -n {PROBE}).")
+        elif argv[:1] == ["inspect"] and len(argv) == 3:
+            sudoers, drop_ins = map(Path, argv[1:])
+            print(inspect_sudo(sudoers, drop_ins))
+        else:
+            raise Invalid("Use engineer_install.py guard, identity, units, allow-no-systemd [CONFIG], check-sudo, "
+                          "probe, or inspect SUDOERS DROP_INS.")
+    except (OSError, ValueError) as error:
+        sys.exit(f"subspace-fleet: {error}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
