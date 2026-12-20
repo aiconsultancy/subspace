@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_git import run  # noqa: E402
+from engineer_git import commit_file, run  # noqa: E402
 from engineer_releases import HOLD, RUNTIME, Release, recommended_pair, release_candidates  # noqa: E402
 from engineer_source_cache import FetchError, SourceCache  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
@@ -110,6 +110,22 @@ class ReleaseTests(unittest.TestCase):
                                 today=date(2026, 12, 20))
         self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
         self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha, "history still full")
+
+    def test_one_file_is_listed_alone_by_its_literal_path(self):
+        repo = self.repo("files")
+        commit = self.commit(repo, {"a*b.txt": "Literal\n", "aXb.txt": "Glob match\n"})
+        (repo / "link").symlink_to("a*b.txt")
+        git("add", "link", cwd=repo)
+        git("commit", "-qm", "Link", cwd=repo)
+        linked = git("rev-parse", "HEAD", cwd=repo)
+
+        def objects(*args, binary=False):
+            return run(["git", "-C", str(repo), *args], binary=binary)
+
+        self.assertEqual(commit_file(objects, commit, "a*b.txt"), ("Literal\n", None))
+        self.assertEqual(commit_file(objects, commit, "absent.txt"), (None, None))
+        self.assertIn("not a regular file", commit_file(objects, linked, "link")[1])
+        self.assertIn("larger than 3 bytes", commit_file(objects, commit, "a*b.txt", 3)[1])
 
 
 if __name__ == "__main__":

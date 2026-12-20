@@ -5,9 +5,8 @@ from datetime import date
 import json
 import re
 
-from engineer_git import MAX_BLOB
+from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
-from fleet_validate import COMMIT_SHA
 
 RUNTIME = "subspace-installer/lib/runtime.py"
 HOLD = "subspace-installer/stargate-hold.json"
@@ -70,32 +69,16 @@ def release_candidates(cache, component, inventory, *, tag_pattern=None):
         yield Release(repo, tag, commit)
 
 
-def read_blob(objects, commit, path, *, limit=MAX_BLOB):
-    """Read a bounded UTF-8 regular file, or None when absent. Never follow a symlink."""
-    result = objects("ls-tree", "-l", "--full-tree", commit, "--", path)
-    if not result.ok:
-        raise FetchError(f"could not list the candidate's {path}")
-    if not result.stdout:
-        return None
-    try:
-        meta, name = result.stdout.rstrip("\n").split("\t")
-        mode, kind, oid, size = meta.split()
-        if (name != path or mode not in {"100644", "100755"} or kind != "blob"
-                or not COMMIT_SHA.fullmatch(oid) or not 0 <= int(size) <= limit):
-            raise ValueError
-    except ValueError:
-        raise FetchError(f"the candidate's {path} is not a supported regular file") from None
-    shown = objects("cat-file", "blob", oid, binary=True)
-    if not shown.ok or len(shown.stdout) != int(size):
-        raise FetchError(f"could not read the candidate's {path}")
-    try:
-        return shown.stdout.decode("utf-8")
-    except UnicodeDecodeError:
-        raise FetchError(f"the candidate's {path} is not UTF-8") from None
+def read_file(objects, commit, path, limit):
+    """The text of a regular file in commit, or None when absent. Never follows a symlink."""
+    text, why = commit_file(objects, commit, path, limit)
+    if why is not None:
+        raise FetchError(f"the candidate's {why}")
+    return text
 
 
 def read_recommendation(objects, commit):
-    runtime = read_blob(objects, commit, RUNTIME)
+    runtime = read_file(objects, commit, RUNTIME, MAX_BLOB)
     if runtime is None:
         raise FetchError("the candidate has no installer runtime.py")
     values = []
@@ -104,7 +87,7 @@ def read_recommendation(objects, commit):
         if len(assignments) != 1 or not re.fullmatch(rf'{name} = "{value}"', assignments[0]):
             raise FetchError(f"the candidate's {name} is not a single literal release pin")
         values.append(assignments[0].split('"')[1])
-    return (*values, read_hold(read_blob(objects, commit, HOLD, limit=8192)))
+    return (*values, read_hold(read_file(objects, commit, HOLD, 8192)))
 
 
 def read_hold(text):
