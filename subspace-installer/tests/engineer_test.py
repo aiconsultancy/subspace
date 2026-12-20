@@ -280,7 +280,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertIn("/usr/bin/systemd-run", self.vm.repairs()[0])
         target, observed, cause, action, verification, outcome = self.rows(
             "SELECT target, observed, cause, action, verification, outcome FROM runs")[0]
-        self.assertEqual((target, observed, action, outcome), ("fleet", GATEWAY, "reapply", "restored"))
+        self.assertEqual((target, observed, action, outcome), ("fleet", "1 units", "reapply", "restored"))
         self.assertIn("installed unit missing or invalid", cause)
         self.assertTrue(json.loads(verification)["checks"]["gateway endpoint"])
         self.assertTrue(json.loads(verification)["checks"]["officer request"])
@@ -294,7 +294,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("unresolved",)])
         # The status and the report say what the verdict saw: the officer request still fails.
         self.assertFalse(self.last_pass()["checks"]["officer request"])
-        self.assertIn("installer reapply: unresolved", self.inbox.messages[0])
+        self.assertIn("installer reapply unresolved, 0/1 units restored", self.inbox.messages[0])
         self.assertIn("officer request", self.inbox.messages[0].split("impact: ")[1])
 
     def test_transient_fault_uses_reset_and_restart(self):
@@ -366,22 +366,20 @@ class FleetIntegrationTest(unittest.TestCase):
     def test_repairs_report_their_status_from_the_command_results(self):
         unit = engineer.reapply_unit(7)
         UnitState, Repair = engineer.UnitState, engineer.Repair
-        killed = "LoadState=loaded\nActiveState=failed\nResult=signal\nExecMainCode=2\nExecMainStatus=4\n"
-        for props, expected in ((None, (UnitState.ABSENT, None)), ("queued", (UnitState.QUEUED, None)),
-                                ("running", (UnitState.RUNNING, None)),
-                                (0, (UnitState.FINISHED, Repair(RepairStatus.APPLIED))),
-                                (75, (UnitState.FINISHED, Repair(RepairStatus.BUSY, "installer busy"))),
-                                (4, (UnitState.FINISHED, Repair(RepairStatus.FAILED, engineer.ERRORS[4]))),
-                                (killed, (UnitState.FINISHED, Repair(RepairStatus.FAILED, engineer.INCOMPLETE)))):
+        incomplete = Repair(RepairStatus.FAILED, engineer.INCOMPLETE)
+        # Result decides: an exit status is read only for a normal exit with an exit-code result.
+        killed = "LoadState=loaded\nActiveState=failed\nResult=signal\nExecMainCode=1\nExecMainStatus=75\n"
+        disagree = "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainCode=2\nExecMainStatus=4\n"
+        for props, expected in ((None, UnitState.ABSENT), ("queued", UnitState.QUEUED), ("running", UnitState.RUNNING),
+                                (0, Repair(RepairStatus.APPLIED)), (75, Repair(RepairStatus.BUSY, "installer busy")),
+                                (4, Repair(RepairStatus.FAILED, engineer.ERRORS[4])), (killed, incomplete),
+                                (disagree, incomplete)):
             with self.subTest(props=props):
                 self.vm.reapplies = {} if props is None else {
                     unit: props if isinstance(props, str) and "=" in props else reapply_props(props)}
                 self.assertEqual(self.job.fleet.reapply_state(unit), expected)
-        self.vm.show_rc = 1
-        self.vm.reapplies = {}
         with patch.object(self.job.fleet, "run", lambda *a, **k: CompletedProcess(a, 1, "", "")):
-            self.assertEqual(self.job.fleet.reapply_state(unit), (UnitState.UNREADABLE, None))
-        self.vm.show_rc = None
+            self.assertEqual(self.job.fleet.reapply_state(unit), UnitState.UNREADABLE)
         self.assertEqual(self.job.fleet.repair(fault(action=Action.RELOAD)).status,
                          engineer.RepairStatus.APPLIED)
         # Python alone knows which actions take a unit: a reload resets none, a restart resets its own.
@@ -510,7 +508,8 @@ class FakeFleet:
         self.works = dict.fromkeys(Action, True)
         self.status = None  # Every repair returns this status instead, for example BUSY.
         self.busy, self.repairs = False, []
-        self.reapplies, self.hung = {}, False  # Loaded reapply units' (UnitState, Repair), as Fleet gives them.
+        self.reapplies, self.hung = {}, False  # Loaded reapply units' UnitState or Repair, as Fleet gives them.
+        self.lost = False  # Whether systemd silently drops each reapply launch.
         self.crashes = set()  # Units that start, then crash moments later.
         self.after_reapply = None
 
@@ -535,25 +534,29 @@ class FakeFleet:
 
     def launch_reapply(self, unit):
         """Queue the reapply, which finishes on its own (unless hung): one reinstall restores every installed unit."""
-        if self.hung:
+        if self.hung or self.lost:
             self.repairs.append((Action.REAPPLY, None))
-            self.reapplies[unit] = (engineer.UnitState.RUNNING, None)
+            if self.lost:
+                return
+            self.reapplies[unit] = engineer.UnitState.RUNNING
             return
         repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
         if self.after_reapply:
             self.after_reapply()
-        self.reapplies[unit] = (engineer.UnitState.FINISHED, repair)
+        self.reapplies[unit] = repair
 
     def reapply_state(self, unit):
-        return self.reapplies.get(unit, (engineer.UnitState.ABSENT, None))
+        return self.reapplies.get(unit, engineer.UnitState.ABSENT)
 
-    def release_finished(self):
-        self.reapplies = {unit: state for unit, state in self.reapplies.items()
-                          if state[0] is not engineer.UnitState.FINISHED}
+    def loaded_reapplies(self):
+        return [int(unit.rsplit("-", 1)[1].removesuffix(".service")) for unit in self.reapplies]
 
-    def verify(self, fault, repair, units=None, scan=None):
-        scan = scan or self.scan()
-        for unit in units or (fault.key,):
+    def release(self, unit):
+        self.reapplies.pop(unit, None)
+
+    def verify(self, fault, repair, units):
+        scan = self.scan()
+        for unit in units:
             if repair.status is RepairStatus.APPLIED and unit in self.crashes:
                 scan = scan.with_fault(engineer.Fault(unit, "restarted again", "fixture crash", fault.action))
         return scan
@@ -673,14 +676,14 @@ class EngineerTest(unittest.TestCase):
         self.fleet.busy = False
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, TIMER, "fixture cause", Action.REAPPLY), [TIMER])
         for state in (engineer.UnitState.QUEUED, engineer.UnitState.RUNNING, engineer.UnitState.UNREADABLE):
-            self.fleet.reapplies[engineer.reapply_unit(run)] = (state, None)
+            self.fleet.reapplies[engineer.reapply_unit(run)] = state
             self.job.check()
         self.assertEqual(self.fleet.repairs, [])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
 
     def test_an_interrupted_repair_is_observed_and_not_replayed(self):
         self.fleet.faults[GATEWAY] = fault()
-        self.job.journal.begin(self.fleet.faults[GATEWAY])
+        self.job.journal.begin(self.fleet.faults[GATEWAY], [GATEWAY])
         self.fleet.busy = True
         self.passes(1120)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
@@ -694,13 +697,15 @@ class EngineerTest(unittest.TestCase):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         # The run and its units are recorded before systemd-run; then the Engineer stopped.
         self.job.journal.begin(engineer.Fault(engineer.FLEET, GATEWAY, "fixture cause", Action.REAPPLY), [GATEWAY])
-        self.job.check()
+        self.passes(1059)
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)], "systemd may not show it yet")
+        self.passes(1060)
         verification, = self.rows("SELECT verification FROM runs WHERE id=1")[0]
         self.assertEqual(json.loads(verification)["launch"], "unconfirmed")
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",)])
         self.assertEqual(self.rows("SELECT * FROM retry"), [])
-        self.assertEqual(self.rows("SELECT attempts, after FROM cooldowns"), [(0, 1060)], "a short wait, no attempt")
-        self.passes(1060, 1060)
+        self.assertEqual(self.rows("SELECT attempts, after FROM cooldowns"), [(0, 1120)], "a short wait, no attempt")
+        self.passes(1120, 1120)
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",), ("restored",)])
 
@@ -807,17 +812,8 @@ class EngineerTest(unittest.TestCase):
         self.passes(1000, 1000)
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None), (Action.START, TIMER)])
 
-    def test_backoff_is_policy(self):
-        restart, reload = fault(), fault(action=Action.RELOAD)
-        cases = ((restart, engineer.Outcome.UNRESOLVED, 0, True, 60),
-                 (reload, engineer.Outcome.UNRESOLVED, 2, False, 0), (reload, engineer.Outcome.RESTORED, 0, False, 60),
-                 (restart, engineer.Outcome.UNRESOLVED, 0, False, 60), (restart, engineer.Outcome.UNRESOLVED, 1, False, 120),
-                 (restart, engineer.Outcome.RESTORED, 5, False, 1920), (restart, engineer.Outcome.UNRESOLVED, 6, False, 3600),
-                 (restart, engineer.Outcome.UNRESOLVED, 40, False, 3600),
-                 (fault(action=Action.ESCALATE), engineer.Outcome.OBSERVED, 0, False, 60))
-        for item, outcome, attempts, recovered, delay in cases:
-            with self.subTest(action=item.action, outcome=outcome, attempts=attempts, recovered=recovered):
-                self.assertEqual(engineer.backoff(item, outcome, attempts, recovered), delay)
+    def test_one_backoff_is_policy(self):
+        self.assertEqual([engineer.exponential(tries) for tries in (0, 1, 5, 6, 40)], [60, 120, 1920, 3600, 3600])
 
     def test_every_outcome_has_its_next_step(self):
         self.assertEqual(set(engineer.REPORT_NEXT_STEP), set(engineer.Outcome))
@@ -835,8 +831,8 @@ class EngineerTest(unittest.TestCase):
 
     def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
         engineer_journal.prepare(self.db)
-        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
-        self.db.execute("PRAGMA user_version=2")
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (2,))
+        self.db.execute("PRAGMA user_version=1")
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)
 

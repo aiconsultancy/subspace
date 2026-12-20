@@ -66,9 +66,10 @@ class FleetWideTest(Fixture):
         (target, observed, outcome, units, verification), = self.rows(
             "SELECT target, observed, outcome, units, verification FROM runs WHERE action='reapply'")
         self.assertEqual((target, observed, outcome, json.loads(units)),
-                         ("fleet", f"{OTHER}, {GATEWAY}", "unresolved", [OTHER, GATEWAY]))
+                         ("fleet", "2 units", "unresolved", [OTHER, GATEWAY]))
         self.assertEqual(json.loads(verification)["units"], {OTHER: "unresolved", GATEWAY: "restored"})
-        self.assertIn(f"not restored: {OTHER}", self.inbox.messages[0])
+        self.assertTrue(self.inbox.messages[0].startswith(
+            f"Engineer #1: installer reapply unresolved, 1/2 units restored (not restored: {OTHER});"))
         # Only the unit the reapply did not restore escalates. The gateway was seen healthy, so its ladder is fresh.
         self.assertEqual([(item.key, item.action) for item in self.novel], [(OTHER, Action.ESCALATE)])
         self.assertEqual(self.rows(f"SELECT * FROM retry WHERE target='{GATEWAY}'"), [])
@@ -131,7 +132,7 @@ class FleetWideTest(Fixture):
         self.db.commit()
         self.passes(1000)
         unit = engineer.reapply_unit(1)
-        self.assertEqual(self.fleet.reapplies, {unit: (engineer.UnitState.RUNNING, None)})
+        self.assertEqual(self.fleet.reapplies, {unit: engineer.UnitState.RUNNING})
         self.inbox.up = True
         self.passes(1060)
         self.assertEqual(self.inbox.messages, ["Engineer #99: a report queued while IRC was down"])
@@ -141,10 +142,50 @@ class FleetWideTest(Fixture):
         self.assertIsNone(self.job.journal.status("installerHeldSince"), "not another installer's lock")
         self.assertEqual(self.job.journal.status("lastPass")["reapplyRun"], 1)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("started",)])
-        self.fleet.reapplies[unit] = (engineer.UnitState.FINISHED, engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.fleet.reapplies[unit] = engineer.Repair(engineer.RepairStatus.APPLIED)
         self.passes(1000 + 41 * 60)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("unresolved",)])
         self.assertEqual(self.fleet.reapplies, {}, "unloaded once settled")
+
+    def test_an_overdue_alert_is_recorded_and_queued_once_even_if_interrupted(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.hung = True
+        self.passes(1000)
+        self.db.execute("CREATE TRIGGER fail_report BEFORE INSERT ON reports BEGIN SELECT raise(ABORT, 'x'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.passes(1000 + 31 * 60)
+        self.assertEqual((self.rows("SELECT count(*) FROM runs"), self.job.journal.status("alerted")), ([(1,)], None))
+        self.db.execute("DROP TRIGGER fail_report")
+        self.passes(1000 + 32 * 60, 1000 + 33 * 60)
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
+                         [("reapply", "started"), ("observe", "observed")])
+        self.assertEqual(len(self.inbox.messages), 1)
+
+    def test_unconfirmed_launches_use_no_attempt_and_are_reported_after_three_in_a_row(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.lost = True
+        for start in (1000, 1200, 1400):
+            self.passes(start, start + engineer.LAUNCH_GRACE)
+        self.assertEqual(len(self.fleet.repairs), 3)
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",)] * 3)
+        self.assertEqual(self.rows("SELECT attempts FROM cooldowns"), [(0,)])
+        self.assertEqual(len(self.inbox.messages), 1)
+        self.assertIn("3 reapply launches unconfirmed", self.inbox.messages[0])
+
+    def test_only_a_timer_job_stays_observed_after_an_unresolved_reapply(self):
+        job = "example-medical.service"
+        self.fleet.units.append(job)
+        self.fleet.works[Action.REAPPLY] = False
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        # After the reapply the gateway is masked, only observed now; the timer job, outside any ladder, has failed.
+        timer_job = engineer.Fault(job, "failed", "timer job failed; its timer runs it again", ladder=False)
+        self.fleet.after_reapply = lambda: self.fleet.faults.update(
+            {GATEWAY: fault(observed="unit unavailable", action=Action.OBSERVE), job: timer_job})
+        self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 0, 'unresolved')", (job,))
+        self.db.commit()
+        self.passes(1000, 1000)
+        self.assertEqual(sorted((item.key, item.action) for item in self.novel),
+                         [(job, Action.OBSERVE), (GATEWAY, Action.ESCALATE)])
 
     def test_a_failed_timer_job_is_observed_once_and_never_repaired(self):
         job = "example-medical.service"
@@ -193,6 +234,10 @@ class ReapplyLaunchTest(unittest.TestCase):
     def test_a_launch_systemd_never_took_uses_no_rung(self):
         self.vm.launch_rc, self.vm.launch_queues = 125, False
         self.job.check()
+        self.now += engineer.LAUNCH_GRACE - 1
+        self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)], "systemd may not show it yet")
+        self.now += 1
         self.job.check()
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("deferred",)])
         self.assertEqual(self.rows("SELECT * FROM retry"), [])
@@ -214,7 +259,7 @@ class ReapplyLaunchTest(unittest.TestCase):
     def test_a_crash_between_settlement_and_unload_leaves_one_settlement_and_no_blocked_launch(self):
         self.vm.repair_works = False
         self.job.check()
-        with patch.object(self.job.fleet, "release_finished", side_effect=KeyboardInterrupt), \
+        with patch.object(self.job.fleet, "release", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.job.check()
         self.assertEqual(list(self.vm.reapplies), [engineer.reapply_unit(1)], "settled, still loaded")
@@ -224,8 +269,16 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.db.commit()
         self.job.check()
         self.assertEqual(list(self.vm.reapplies), [engineer.reapply_unit(2)], "the leftover is unloaded")
+        self.assertEqual(self.job.journal.status(engineer.LEFTOVER), {"run": 1, "at": 1000}, "and recorded")
         self.assertEqual(self.rows("SELECT id, outcome FROM runs WHERE action='reapply'"),
                          [(1, "unresolved"), (2, "started")])
+
+    def test_a_socket_that_opens_after_the_installer_finishes_is_not_escalated(self):
+        self.job.check()
+        self.vm.dashboard = False  # The gateway runs, but its socket opens a moment after the installer exits.
+        self.job.fleet.sleep = lambda seconds: setattr(self.vm, "dashboard", True)
+        self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
 
     def test_the_units_a_repair_was_for_are_checked_over_one_shared_settle_interval(self):
         self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
@@ -330,12 +383,12 @@ class ReapplyUnitTest(unittest.TestCase):
         """os.lstat with everything above the tree root's and safe, as on a VM, and overrides (path: (uid, mode))."""
         real = os.lstat
 
-        def fake(path):
-            info = real(path)
+        def fake(path, **kwargs):
+            info = real(path, **kwargs)
             if Path(path) in (overrides or {}):
                 uid, mode = overrides[Path(path)]
                 return SimpleNamespace(st_uid=uid, st_mode=mode)
-            if not Path(path).is_relative_to(self.tree):
+            if Path(path) in self.tree.parents:
                 return SimpleNamespace(st_uid=os.getuid(), st_mode=stat.S_IFDIR | 0o755)
             return info
         return patch.object(reapply.os, "lstat", fake)
@@ -363,7 +416,7 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertFalse(reapply.matches(self.installer), "the whole manifest is compared")
 
     def main(self):
-        """reapply.main, closing the lock descriptors it leaves open when it returns instead of running install.sh."""
+        """reapply.main, closing the lock descriptors it leaves open instead of exiting."""
         opened, lock = [], reapply.lock
 
         def tracked(path):
@@ -374,7 +427,8 @@ class ReapplyUnitTest(unittest.TestCase):
                 return reapply.main(str(self.tree), "/etc/example/fleet.json")
         finally:
             for descriptor in opened:
-                os.close(descriptor)
+                if descriptor is not None:
+                    os.close(descriptor)
 
     @contextmanager
     def held(self, path):
@@ -384,31 +438,37 @@ class ReapplyUnitTest(unittest.TestCase):
 
     def test_a_held_lock_refuses_before_checking(self):
         for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
-            with self.subTest(lock=lock), self.held(lock), patch.object(reapply, "protected") as checked, \
-                    self.assertRaises(SystemExit) as exit_:
-                self.main()
-            self.assertEqual(exit_.exception.code, 75)
+            with self.subTest(lock=lock), self.held(lock), patch.object(reapply, "protected") as checked:
+                self.assertEqual(self.main(), reapply.BUSY)
             checked.assert_not_called()
 
-    def test_an_upgrade_racing_the_check_waits_and_the_checked_tree_runs_with_the_lock(self):
-        raced = []
+    def test_an_upgrade_racing_the_check_waits_and_only_the_checked_copy_runs(self):
+        (self.installer / "lib/unlisted.sh").write_text("#!/bin/sh\n")  # In the checkout, not in its list.
+        raced, real = [], reapply.matches
 
-        def upgrade_during_check(installer):
+        def upgrade_during_check(staged):
             # An operator's install.sh upgrade arriving now cannot take the installer lock or change the payload.
             raced.append(subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode)
-            return True
+            return real(staged)
 
-        def run(path, argv):
+        def run(argv, pass_fds, check):
+            staged = Path(argv[0]).parent
             still_held = subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode
-            raced.append((path, argv[1:], os.path.samefile(f"/proc/self/fd/{reapply.LOCK_FD}", reapply.INSTALL_LOCK),
-                          still_held))
-            os.close(9)
+            handed = os.path.samefile(f"/proc/self/fd/{reapply.LOCK_FD}", reapply.INSTALL_LOCK)
+            raced.append((staged.is_relative_to(self.tree), sorted(path.name for path in staged.rglob("*")),
+                          argv[1:], pass_fds, handed, still_held))
+            os.close(reapply.LOCK_FD)
+            return SimpleNamespace(returncode=self.child)
 
-        with self.lstat_as_root_above(), patch.object(reapply, "matches", upgrade_during_check), \
-                patch.object(reapply.os, "execv", run):
-            self.main()
-        self.assertEqual(raced, [75, (self.installer / "install.sh", ["upgrade", "--no-wait", "--config",
-                                                                      "/etc/example/fleet.json"], True, 75)])
+        for self.child, expected in ((0, 0), (2, 2), (4, 1), (75, 1), (-9, 1)):
+            raced.clear()
+            with self.subTest(child=self.child), self.lstat_as_root_above(), \
+                    patch.object(reapply, "matches", upgrade_during_check), \
+                    patch.object(reapply, "subprocess", SimpleNamespace(run=run)):
+                self.assertEqual(self.main(), expected, "an installer's own status never reads as a refusal")
+                self.assertEqual(raced, [75, (False, ["install.sh", "lib", "payload.list", "payload.py"],
+                                              ["upgrade", "--no-wait", "--config", "/etc/example/fleet.json"],
+                                              (reapply.LOCK_FD,), True, 75)])
         for code, check in ((reapply.UNPROTECTED, "protected"), (reapply.MISMATCH, "matches")):
             with self.subTest(code=code), self.lstat_as_root_above(), patch.object(reapply, check, return_value=False):
                 self.assertEqual(self.main(), code)

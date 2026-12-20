@@ -1,32 +1,39 @@
 #!/usr/bin/python3
 """The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply.py TREE CONFIG.
 
-It takes subspace-setup's lock and the installer's own, checks TREE against the installed payload with both held,
-then runs TREE's install.sh, handing it the installer lock on descriptor 9. No other installer can change the tree or
-the payload between the check and the run, and the run is the tree that was checked. The check runs nothing from the
-tree: the installed payload parser reads its payload list as data. Exit BUSY means another installer held a lock and
-nothing was done; ERRORS names the other refusals (engineer_model.py)."""
+It takes subspace-setup's lock and the installer's own. With both held, it copies the payload TREE's list names into
+a private staging tree, checks that copy against the installed payload, and runs the copy's install.sh as a child,
+handing it the installer lock on descriptor 9. What runs is exactly what was checked, and nothing from TREE runs
+before: the installed payload parser reads its list as data. It exits BUSY if another installer held a lock and
+nothing was done, with a refusal in ERRORS (engineer_model.py), or with install.sh's own status, where any status
+that would read as one of those is 1."""
 
 import fcntl
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 
 from engineer_model import BUSY, INSTALL_LOCK, MANIFEST, MISMATCH, SETUP_LOCK, UNPROTECTED
 from payload import payload_entries  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
+STAGING = None  # Where the private staging tree is made: the system's temporary directory.
 
 
 def lock(path):
+    """A descriptor holding path's lock, or None if another installer holds it."""
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        sys.exit(BUSY)
+        os.close(descriptor)
+        return None
     return descriptor
 
 
@@ -55,6 +62,19 @@ def protected(tree):
         return False
 
 
+def stage(installer, private):
+    """Copy each file installer's payload list names into private, keeping their layout, and return the copy's
+    subspace-installer directory."""
+    staged = private / "subspace-installer"
+    for source, _, _ in payload_entries(base=installer):
+        target = Path(os.path.normpath(staged / source))
+        if not target.is_relative_to(private):
+            raise ValueError("A payload source leaves the checkout")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(installer / source, target)
+    return staged
+
+
 def matches(installer):
     """Whether the manifest install.sh would write for installer's payload, every file its list names, optional ones
     that are present included, is the installed manifest byte for byte."""
@@ -69,15 +89,22 @@ def matches(installer):
 
 def main(tree, config):
     setup, install = lock(SETUP_LOCK), lock(INSTALL_LOCK)
+    if setup is None or install is None:
+        return BUSY
     tree = Path(tree)
-    installer = tree / "subspace-installer"
     if not protected(tree):
         return UNPROTECTED
-    if not matches(installer):
-        return MISMATCH
-    os.set_inheritable(setup, True)  # Held by install.sh, as flock(1) held it before, until it exits.
-    os.dup2(install, LOCK_FD)
-    os.execv(installer / "install.sh", ["install.sh", "upgrade", "--no-wait", "--config", config])
+    with tempfile.TemporaryDirectory(prefix="subspace-reapply-", dir=STAGING) as private:
+        try:
+            staged = stage(tree / "subspace-installer", Path(private))
+        except (OSError, ValueError):
+            return MISMATCH
+        if not matches(staged):
+            return MISMATCH
+        os.dup2(install, LOCK_FD)
+        code = subprocess.run([staged / "install.sh", "upgrade", "--no-wait", "--config", config],
+                              pass_fds=(LOCK_FD,), check=False).returncode
+    return 1 if code < 0 or code in {BUSY, UNPROTECTED, MISMATCH} else code
 
 
 if __name__ == "__main__":

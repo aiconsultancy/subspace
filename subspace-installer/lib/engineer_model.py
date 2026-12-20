@@ -15,8 +15,8 @@ GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 # Each reapply runs in its own transient unit, named for its run (reapply_unit), so a leftover never blocks the next.
 REAPPLY = "subspace-fleet-engineer-reapply"
-# The Engineer's own units, which it never repairs.
-SELF = {"subspace-fleet-engineer.service", REAPPLY + ".service"}
+# The Engineer's own service, which it never repairs. Its reapply units are transient and never listed.
+SELF = {"subspace-fleet-engineer.service"}
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
 # it can stay held across several passes.
@@ -72,6 +72,7 @@ class Fault:
     observed: str
     cause: str
     action: Action = Action.OBSERVE
+    ladder: bool = True  # False for a fault that is only ever observed, such as a failed timer job.
 
 
 class Outcome(str, Enum):
@@ -90,11 +91,10 @@ REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTO
 
 
 class UnitState(Enum):
-    """What systemd says of a reapply unit."""
+    """What systemd says of a reapply unit that has not finished (a finished one gives its Repair instead)."""
     ABSENT = "absent"  # Not loaded: never started, or already unloaded.
     QUEUED = "queued"  # Its start job waits.
     RUNNING = "running"
-    FINISHED = "finished"
     UNREADABLE = "unreadable"  # systemctl did not answer: assume it may still run.
 
 
