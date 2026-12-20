@@ -66,10 +66,11 @@ LIVE_CONTAINER_STATES = ("running", "paused")
 STOPPED_CONTAINER_STATES = ("created", "exited", "dead")
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE_REFERENCE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,1023}")
+IMAGE_MANIFEST_TYPES = ("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json")
 IMAGE_INDEX_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
 # What Docker says of a container by its configured name: its status and running image identity, or MISSING once
-# an exact-name listing confirms it absent.
-ContainerState = namedtuple("ContainerState", "status image reference manifest", defaults=(None, None))
+# an exact-name listing confirms it absent. Platform is None without a manifest, or empty for an unusable platform.
+ContainerState = namedtuple("ContainerState", "status image reference platform", defaults=(None, None))
 MISSING = "missing"
 # One observation of what runs or was deployed: commit and local_changes are None when unknown.
 Observation = namedtuple("Observation", "by commit local_changes repo", defaults=(None,))
@@ -262,6 +263,17 @@ class Docker:
         names = [name for line in listing.stdout.splitlines() for name in line.split(",")]
         return names if listing.ok and all(CONTAINER_NAME.fullmatch(name) for name in names) else None
 
+    @staticmethod
+    def platform_name(descriptor):
+        platform = descriptor.get("platform")
+        if not isinstance(platform, dict):
+            return ""
+        parts = [platform.get("os"), platform.get("architecture")]
+        if platform.get("variant") not in (None, ""):
+            parts.append(platform["variant"])
+        return "/".join(parts) if all(isinstance(part, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]*", part)
+                                      for part in parts) else ""
+
     def container(self, name):
         """The ContainerState of the container whose canonical name is name, or None if that cannot be said. An
         inspection counts only when its .Name is name's (inspect also matches an ID or its prefix); absence (MISSING)
@@ -273,37 +285,44 @@ class Docker:
         found = self.inspected_object(inspected) or {}
         state, image = found.get("State"), found.get("Image")
         manifest = found.get("ImageManifestDescriptor")
+        reference = platform = None
         # A containerd container can retain a stale .Image after the platform manifest was selected.
         if manifest is not None:
-            image = manifest.get("digest") if isinstance(manifest, dict) else None
+            if not isinstance(manifest, dict):
+                return None
+            image, platform = manifest.get("digest"), self.platform_name(manifest)
+            config = found.get("Config")
+            ref = config.get("Image") if isinstance(config, dict) else None
+            reference = ref if isinstance(ref, str) and IMAGE_REFERENCE.fullmatch(ref) else None
         status = state.get("Status") if isinstance(state, dict) else None
         known = (found.get("Name") == f"/{name}" and isinstance(status, str) and status in DOCKER_STATES
                  and isinstance(image, str) and IMAGE_ID.fullmatch(image))
-        config = found.get("Config")
-        reference = config.get("Image") if isinstance(config, dict) else None
-        return ContainerState(status, image, reference, manifest) if known else None
+        return ContainerState(status, image, reference, platform) if known else None
 
-    def revision(self, image, reference=None, manifest=None):
+    def revision(self, image, reference=None, platform=None):
         """The label in the exact running config. A tag is only a way to ask Docker for the container's platform;
         it is not evidence that the container runs the tag's current image."""
-        if manifest is None:
+        if platform is None:
             inspected = self.inspect("image", image)
         else:
-            platform = manifest.get("platform")
-            if not isinstance(platform, dict) or not isinstance(reference, str) or not IMAGE_REFERENCE.fullmatch(reference):
+            if not platform or not reference:
                 return None
-            parts = [platform.get("os"), platform.get("architecture")]
-            if platform.get("variant") not in (None, ""):
-                parts.append(platform["variant"])
-            if not all(isinstance(part, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]*", part) for part in parts):
-                return None
-            inspected = self.command("image", "inspect", f"--platform={'/'.join(parts)}", "--format", "{{json .}}", "--", reference)
+            inspected = self.command("image", "inspect", f"--platform={platform}", "--format", "{{json .}}", "--", reference)
         found = self.inspected_object(inspected) or {}
         descriptor = found.get("Descriptor")
         descriptor = descriptor if isinstance(descriptor, dict) else {}
-        if descriptor.get("mediaType") in IMAGE_INDEX_TYPES:
+        media = descriptor.get("mediaType")
+        if media in IMAGE_INDEX_TYPES:
             return None  # The index's default Config does not prove which platform ran.
-        if found.get("Id") != image and (manifest is None or descriptor.get("digest") != image):
+        if platform is None:
+            # Classic Moby exposes layer metadata in GraphDriver.Data. Containerd never fills it in, even on
+            # older APIs that return the snapshotter's name in GraphDriver. Default Config alone proves nothing.
+            driver = found.get("GraphDriver")
+            layers = driver.get("Data") if isinstance(driver, dict) else None
+            single = media in IMAGE_MANIFEST_TYPES or (isinstance(layers, dict) and bool(layers))
+            if not single or found.get("Manifests") or found.get("Id") != image:
+                return None
+        elif found.get("Id") != image and descriptor.get("digest") != image:
             return None
         config = found.get("Config")
         labels = config.get("Labels") if isinstance(config, dict) else None
@@ -322,7 +341,7 @@ def observe_containers(name, containers, runner, evidence):
             evidence.append(f"docker inspect {container} failed or returned unexpected output")
             unavailable.append(f"container {container} could not be inspected")
             continue
-        state, image, reference, manifest = found
+        state, image, reference, platform = found
         if state == MISSING:
             evidence.append(f"container {container} ({name}) is absent")
             continue
@@ -332,8 +351,8 @@ def observe_containers(name, containers, runner, evidence):
         if state not in LIVE_CONTAINER_STATES:
             unavailable.append(f"container {container} ({name}) is {state}, so what it runs is not settled")
             continue
-        revision = docker.revision(image, reference, manifest)
-        unknown = " with no verified platform revision" if manifest is not None else " with no readable revision label"
+        revision = docker.revision(image, reference, platform)
+        unknown = " with no verified platform revision" if platform is not None else " with no verified revision label"
         evidence.append(f"container {container} runs image {image}" + (f" labelled revision {revision}" if revision else unknown))
         observations.append(Observation(f"container {container}", revision, False))
         images.append(image)

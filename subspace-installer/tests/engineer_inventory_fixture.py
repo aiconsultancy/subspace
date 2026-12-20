@@ -150,8 +150,9 @@ class Runner:
             if args[-1] not in labels:
                 return git_reader.Result(1, "", f"Error: No such image: {args[-1]}")
             label = labels[args[-1]]
-            return git_reader.Result(0, json.dumps({"Id": args[-1], "Config": {"Labels": {observe.REVISION_LABEL: label}
-                                                                               if label else None}}) + "\n")
+            return git_reader.Result(0, json.dumps({"Id": args[-1],
+                                                   "GraphDriver": {"Name": "overlay2", "Data": {"UpperDir": "/fixture/diff"}},
+                                                   "Config": {"Labels": {observe.REVISION_LABEL: label} if label else None}}) + "\n")
         if args[0] == observe.DOCKER:
             if args[-1] not in self.containers:
                 return git_reader.Result(1, "", f"Error: No such object: {args[-1]}")

@@ -66,7 +66,8 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
                 docker = observe.Docker(lambda *_, answers=iter(answers), **__: git_reader.Result(
                     0, json.dumps(next(answers))))
                 self.assertEqual(docker.container("ergo"), state)
-        labelled = {"Config": {"Labels": {observe.REVISION_LABEL: self.fx.u1}}}
+        labelled = {"Config": {"Labels": {observe.REVISION_LABEL: self.fx.u1}},
+                    "GraphDriver": {"Name": "overlay2", "Data": {"UpperDir": "/var/lib/docker/overlay2/example/diff"}}}
         for answer, revision in (({"Id": image, **labelled}, self.fx.u1),
                                  ({"Id": "sha256:" + "d" * 64, **labelled}, None), (labelled, None)):
             with self.subTest(answer=answer):
@@ -183,13 +184,20 @@ class DockerPayloadEvidenceTests(SourceInventoryTestCase):
             return ("inspect", "--type=image", "--format", "{{json .}}", "--", digest)
 
         unsupported = git_reader.Result(125, "", "unknown flag: --platform")
+        classic = {"Id": stale, "Config": correct,
+                   "GraphDriver": {"Name": "overlay2", "Data": {"UpperDir": "/var/lib/docker/overlay2/example/diff"}}}
+        unproved_index = {key: value for key, value in tagged.items() if key != "Descriptor"}
         for case, running, answers, expected in (
-                ("classic", container, {direct(stale): {"Id": stale, "Config": correct}}, revision),
+                ("classic", container, {direct(stale): classic}, revision),
+                ("explicit image manifest", {**container, "Image": image}, {direct(image): selected}, revision),
                 ("containerd", containerd, {platform_call: selected}, revision),
                 ("descriptor digest", containerd, {platform_call: {**selected, "Id": other}}, revision),
                 ("moved", containerd, {platform_call: {**selected, "Id": other,
                                                        "Descriptor": {**manifest, "digest": other}, "Config": wrong}}, None),
                 ("index without descriptor", {**container, "Image": index}, {direct(index): tagged}, None),
+                ("both descriptors absent", {**container, "Image": index}, {direct(index): unproved_index}, None),
+                ("old snapshotter response", {**container, "Image": index}, {direct(index): {
+                    **unproved_index, "GraphDriver": {"Name": "overlayfs", "Data": None}}}, None),
                 ("invalid reference", {**containerd, "Config": {"Image": tag + "\0"}}, {}, None),
                 ("missing platform", {**containerd, "ImageManifestDescriptor": {**manifest, "platform": None}}, {}, None),
                 ("unsupported platform inspect", containerd, {platform_call: unsupported}, None)):
