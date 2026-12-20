@@ -1208,6 +1208,8 @@ class SetupInputsTests(unittest.TestCase):
         self.assertTrue(answers["fleetAudit"])
         rendered = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate())
         self.assertEqual(rendered["irc"]["host"], "irc.example.com")
+        moved = fleet_setup.gather(fleet_setup.parse_args([*flags, "--irc-port", "6698"]), saved)
+        self.assertNotIn("managedSharedIrc", moved)
 
     def test_the_sizing_counts_the_api_setup_runs_on_this_vm_whatever_its_sign_in(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
@@ -4655,6 +4657,7 @@ class HostUploadSetupTests(unittest.TestCase):
                 inputs = host_upload.HostInputs(Path(scratch), os.getuid(), live, fleet_setup.INPUTS)
                 with host_upload.HostResults(Path(scratch), os.getuid()) as host:
                     fleet_setup.configure(args, staging, host, inputs)
+                self.assertTrue((Path(scratch) / "demo-network-started").is_file())
                 with tarfile.open(Path(scratch) / "result.tgz") as archive:
                     summary = archive.extractfile("summary.env").read().decode()
             finally:
