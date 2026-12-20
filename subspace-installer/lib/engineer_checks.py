@@ -24,7 +24,9 @@ NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 WORKTREE = re.compile(r"/[a-zA-Z0-9._/-]+")
 HIDDEN = ("/root", "/home", "/etc/subspace-fleet", "/etc/opencode", "/var/lib/subspace-fleet",
           "/var/lib/private", "/var/log")
-PRIVATE_NETWORKS = "localhost 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10"
+# systemd 252 only recognises the localhost shorthand as the entire property value.
+PRIVATE_NETWORKS = ("127.0.0.0/8 ::1/128 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 "
+                    "192.168.0.0/16 169.254.0.0/16 fc00::/7 fe80::/10")
 
 
 @dataclass(frozen=True)

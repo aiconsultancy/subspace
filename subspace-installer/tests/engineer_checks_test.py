@@ -113,8 +113,8 @@ class RunnerTests(unittest.TestCase):
         [(argv, _)] = vm.launches
         prefix = "--property=IPAddressDeny="
         denied = {network for arg in argv if arg.startswith(prefix) for network in arg.removeprefix(prefix).split()}
-        self.assertEqual(denied, {"localhost", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16",
-                                  "169.254.0.0/16", "fc00::/7", "fe80::/10"})
+        self.assertEqual(denied, {"127.0.0.0/8", "::1/128", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12",
+                                  "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"})
 
     def test_resource_default_and_memory_ceiling(self):
         vm = FleetVM()
