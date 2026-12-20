@@ -84,7 +84,7 @@ def display_url(url):
     except ValueError:
         return UNREADABLE_URL
     if not parts.scheme:
-        return UNREADABLE_URL if "://" in url else url
+        return UNREADABLE_URL if "://" in url else url.split("?", 1)[0].split("#", 1)[0]
     path = unquote(parts.path)
     if "://" in path or "@" in path:
         return UNREADABLE_URL

@@ -115,6 +115,7 @@ class RemoteKeyTests(unittest.TestCase):
 
     def test_display_strips_query_and_fragment_only_from_unambiguous_remotes(self):
         for url, shown in (("https://git.example.com/team/repo.git?x=1#y", "https://git.example.com/team/repo.git"),
+                           ("repo?x=1#y", "repo"), ("repo#private", "repo"),
                            ("https://git.example.com:8443/team/repo.git", "https://git.example.com:8443/team/repo.git"),
                            ("git@github.com:example-org/subspace.git", "git@github.com:example-org/subspace.git"),
                            (None, None)):

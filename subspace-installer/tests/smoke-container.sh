@@ -83,7 +83,7 @@ python3 -B /installer/tests/engineer_inventory_test.py
 python3 -B /installer/tests/engineer_inventory_gateway_test.py
 python3 -B /installer/tests/engineer_inventory_docker_payload_test.py
 python3 -B /installer/tests/engineer_inventory_declarations_test.py
-python3 -B /installer/tests/engineer_inventory_git_test.py
+runuser -u fixture-operator -- python3 -B /installer/tests/engineer_inventory_git_test.py
 python3 -B /installer/tests/engineer_inventory_fetch_test.py
 python3 -B /installer/tests/engineer_inventory_sections_test.py
 python3 -B /installer/tests/engineer_config_test.py
