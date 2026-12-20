@@ -50,16 +50,19 @@ def classify(name, props, now, timer_job=False):
     it, absent once the timer is disabled or unloaded."""
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
-    if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot
-                                or load == "loaded" and props.get("UnitFileState") not in ENABLED):
+    loaded = load == "loaded"
+    if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot and loaded
+                                or loaded and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
-    if timer_job or oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
-        # A timer's job is not a daemon, and never enters the repair ladder: a restart would only run it once more,
-        # and its timer runs it again. Stale definitions are left to a reload for another unit or the next install.
+    job = timer_job or oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split())
+    if job and loaded:
+        # A timer's job is not a daemon, so its runs never enter the repair ladder: a restart would only run it once
+        # more, and its timer runs it again. A stale definition is left to a reload for another unit or the next
+        # install; a missing or invalid one takes the definition ladder below, as any unit's does.
         failed = Fault(name, state, "timer job failed; its timer runs it again", Action.WATCH)
         return failed if state == "failed" else None
-    if props.get("NeedDaemonReload") == "yes":
+    if props.get("NeedDaemonReload") == "yes" and not job:
         return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
     if load in INVALID_LOAD:
         return Fault(name, load, "installed unit missing or invalid", Action.REAPPLY)

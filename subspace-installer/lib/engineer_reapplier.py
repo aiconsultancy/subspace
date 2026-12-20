@@ -1,68 +1,54 @@
 """The Engineer's own installer reapply, from its launch to its unloading: the one owner of its transient unit, in
-which engineer_reapply.py runs. engineer.py decides what a settled reapply means (Engineer.settle); this module
-decides when it is settled, and holds the pass until then."""
+which engineer_reapply.py runs. It decides when the pending reapply is settled and with which Repair (poll);
+engineer.py carries that out and decides what the settlement means."""
 
-import re
-
-from engineer_model import (FLEET, HELD_LIMIT, LAST_PASS, LEFTOVER, REAPPLY, UNCONFIRMED, WAITING, Action, Fault,
-                            Outcome, Repair, Run, Turn, UnitState, reapply_unit)
+from engineer_model import (WAITING, Action, Pending, Repair, RepairStatus, Turn, UnitState, reapply_unit)
 
 # A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
-# and D-Bus's (25). After UNCONFIRMED_LIMIT such launches in a row, the Engineer reports it.
-LAUNCH_GRACE, UNCONFIRMED_LIMIT = 60, 3
-UNIT = re.compile(re.escape(REAPPLY) + r"-([0-9]{1,18})-([0-9]{1,18})\.service")
+# and D-Bus's (25).
+LAUNCH_GRACE = 60
+UNCONFIRMED = Repair(RepairStatus.UNCONFIRMED, "systemd never showed the unit")
+
+
+def unit_of(run):
+    return reapply_unit(run.id, run.started)
 
 
 class Reapplier:
-    def __init__(self, engineer):
-        self.engineer, self.fleet, self.journal = engineer, engineer.fleet, engineer.journal
+    def __init__(self, fleet, journal):
+        self.fleet, self.journal = fleet, journal
 
     def launch(self, fault, units):
-        """Record the run and its units, then queue its unit: the pass is held while it runs."""
-        run = Run(self.journal.begin(fault, units), self.journal.now(), fault, units)
-        self.fleet.launch_reapply(reapply_unit(run))
-        self.wait(run)
-        return Turn.HOLD
+        """Record the run and its units, then queue its unit, named from the run as stored: the pass is held while
+        it runs."""
+        run = self.journal.begin(fault, units)
+        self.fleet.launch_reapply(unit_of(run))
+        return run
 
-    def turn(self, lock_free):
-        """How the pass goes on, and the scan it goes on with, if this settled the pending reapply. It is held while
-        the reapply's unit is queued, running or unreadable, or not yet shown within LAUNCH_GRACE of its start. A
-        finished one settles only while no installer holds the lock, and the pass goes on with the scan that
-        verified it; an unconfirmed launch settles without an attempt."""
+    def poll(self, lock_free):
+        """The Pending reapply: held (HOLD) while its unit is queued, running or unreadable, or not yet shown within
+        LAUNCH_GRACE of its start; deferred while another installer holds the lock; else to be settled (CONTINUE)
+        with its unit's Repair, or UNCONFIRMED if systemd never showed it. With none pending, the pass goes on only
+        while the lock is free."""
         run = self.journal.pending(Action.REAPPLY)
         if run is None:
-            return Turn.CONTINUE if lock_free else Turn.DEFER, None
-        state = self.fleet.reapply_state(reapply_unit(run))
-        if state in WAITING or state is UnitState.ABSENT and self.journal.now() - run.started < LAUNCH_GRACE:
-            self.wait(run)
-            return Turn.HOLD, None
+            return Pending(Turn.CONTINUE if lock_free else Turn.DEFER)
+        unit = self.fleet.reapply_state(unit_of(run))
+        if unit.state in WAITING or unit.state is UnitState.ABSENT and self.journal.now() - run.started < LAUNCH_GRACE:
+            return Pending(Turn.HOLD, run)
         if not lock_free:
-            return Turn.DEFER, None
-        if state is UnitState.ABSENT:
-            self.engineer.unconfirmed(run, (self.journal.status(UNCONFIRMED) or 0) + 1, UNCONFIRMED_LIMIT)
-            return Turn.CONTINUE, None
-        scan = self.engineer.verified(run.fault, state, run.units)
-        self.engineer.settle(run, scan, state, status={UNCONFIRMED: None})
-        self.fleet.release(reapply_unit(run))
-        return Turn.CONTINUE, scan
+            return Pending(Turn.DEFER, run)
+        return Pending(Turn.CONTINUE, run, unit.repair if unit.state is UnitState.FINISHED else UNCONFIRMED)
+
+    def release(self, run):
+        """Unload the settled run's unit, whose result was kept only until then."""
+        self.fleet.release(unit_of(run))
 
     def sweep(self):
-        """Unload any finished reapply unit left loaded after its run settled, as after a crash, and record it."""
-        for run in (Run(int(match[1]), int(match[2]), None, None)
-                    for unit in self.fleet.loaded_reapplies() if (match := UNIT.fullmatch(unit))):
-            if self.journal.settled(run.id) and isinstance(self.fleet.reapply_state(reapply_unit(run)), Repair):
-                self.fleet.release(reapply_unit(run))
-                self.journal.set_status(LEFTOVER, {"run": run.id, "at": self.journal.now()})
-
-    def wait(self, run):
-        """A pass the reapply holds: nothing is repaired, reports still go out, and the run is reported once if it is
-        still waiting HELD_LIMIT after it began."""
-        now = self.journal.now()
-        if now - run.started >= HELD_LIMIT:
-            alert = Fault(FLEET, f"reapply #{run.id} running for {(now - run.started) // 60} min",
-                          "the installer reapply has not finished")
-            self.journal.alert_once(f"reapply {run.id}", alert, {"reapplyRun": run.id},
-                                    lambda alerted: self.engineer.report(alerted, alert, Outcome.OBSERVED,
-                                                                         "not finished"))
-        self.journal.set_status(LAST_PASS, {"at": now, "deferred": "installer reapply running", "reapplyRun": run.id})
-        self.engineer.flush()
+        """Unload any finished reapply unit but the pending run's, by its full name and so its start too: one left
+        loaded after its run settled, as after a crash, or from an earlier journal."""
+        pending = self.journal.pending(Action.REAPPLY)
+        for unit in self.fleet.loaded_reapplies():
+            if (pending is None or unit != unit_of(pending)) and \
+                    self.fleet.reapply_state(unit).state is UnitState.FINISHED:
+                self.fleet.release(unit)

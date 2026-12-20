@@ -51,10 +51,12 @@ LAST_PASS = "lastPass"
 HELD_SINCE = "installerHeldSince"  # When another installer was first seen holding its lock across passes.
 REJECTED = "ircRejected"  # IRC's last refusal of the Engineer's sign-in, and when to try again.
 UNCONFIRMED = "reapplyUnconfirmed"  # The unconfirmed reapply launches in a row.
-LEFTOVER = "reapplyLeftover"  # The last finished reapply unit unloaded after its run settled.
-ALERTED = "alerted"  # The key of the last condition reported once (Journal.alert_once).
+# Each condition reported once (Journal.alert_once) keeps the episode it was reported for: the time another installer
+# was first seen holding its lock, or the reapply run that has not finished.
+HELD_ALERTED, REAPPLY_ALERTED = "installerHeldAlerted", "reapplyAlerted"
 # After this long held, by another installer or the Engineer's own reapply, a pass reports it once.
 HELD_LIMIT = 30 * 60
+UNCONFIRMED_LIMIT = 3  # Unconfirmed reapply launches in a row before one is reported.
 
 
 class Action(str, Enum):
@@ -88,9 +90,20 @@ class Fault:
     action: Action = Action.OBSERVE
 
 
-# A run the journal recorded: its ID, when it started, the fault it is for and the units it covers, one for any run
-# but a fleet-wide one.
-Run = namedtuple("Run", "id started fault units")
+class Run(namedtuple("Run", "id started fault units")):
+    """A run the journal recorded: its ID, when it started, the fault it is for and the units it covers, one for any
+    run but a fleet-wide one."""
+    __slots__ = ()
+
+    @property
+    def fleet_wide(self):
+        return self.fault.key == FLEET
+
+
+# What settling a run writes besides the run itself: a ladder row (Journal.settle's climbs), and a target whose
+# other rows are dropped, keeping the row for the action that restored it (its clears).
+Climb = namedtuple("Climb", "target action attempts after outcome")
+Clear = namedtuple("Clear", "target kept")
 
 
 class Outcome(str, Enum):
@@ -109,20 +122,21 @@ REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTO
 
 
 class UnitState(Enum):
-    """What systemd says of a reapply unit that has not finished (a finished one gives its Repair instead)."""
+    """What systemd says of a reapply unit."""
     ABSENT = "absent"  # Not loaded: never started, or already unloaded.
     QUEUED = "queued"  # Its start job waits.
     RUNNING = "running"
     UNREADABLE = "unreadable"  # systemctl did not answer: assume it may still run.
+    FINISHED = "finished"  # Done, with the Repair it made.
 
 
 # The states in which the Engineer leaves a reapply to run.
 WAITING = {UnitState.QUEUED, UnitState.RUNNING, UnitState.UNREADABLE}
 
 
-def reapply_unit(run):
-    """run's reapply unit, named for its ID and start, so no leftover from an earlier journal shares the name."""
-    return f"{REAPPLY}-{run.id}-{run.started}.service"
+def reapply_unit(run_id, started):
+    """A run's reapply unit, named for its ID and start, so no leftover from an earlier journal shares the name."""
+    return f"{REAPPLY}-{run_id}-{started}.service"
 
 
 class Turn(Enum):
@@ -136,6 +150,7 @@ class RepairStatus(Enum):
     APPLIED = "applied"
     FAILED = "failed"
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
+    UNCONFIRMED = "unconfirmed"  # systemd never showed the reapply's unit: nothing known done, no attempt is used.
 
 
 class LockState(Enum):
@@ -149,6 +164,12 @@ class LockState(Enum):
 class Repair:
     status: RepairStatus
     reason: str | None = None
+
+
+# A reapply unit's state, with the Repair it made once FINISHED.
+ReapplyUnit = namedtuple("ReapplyUnit", "state repair", defaults=(None,))
+# What the Reapplier says of the pending reapply: how the pass goes on, the run, and the Repair to settle it with.
+Pending = namedtuple("Pending", "turn run repair", defaults=(None, None))
 
 
 @dataclass(frozen=True)

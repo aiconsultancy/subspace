@@ -14,7 +14,9 @@ def label(fault):
 def line(run, head, scan, channel, next_step, unverified=()):
     """Engineer #run: head, the checks that passed, the impact and next_step, within one IRC line to channel.
     unverified names checks the pass could not make."""
-    impact = ", ".join(name for name, ok in scan.checks().items() if not ok)[:IMPACT_LIMIT] or "none observed"
+    checks = scan.checks()
+    impact = ", ".join(name for name, ok in checks.items() if not ok)[:IMPACT_LIMIT] or (
+        "none observed" if checks else "not checked")
     impact += "".join(f"; {check} unverified" for check in unverified)
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
     summary = f"Engineer #{run}: {head}; passed: {passed or 'no endpoint checks'}; impact: {impact}"

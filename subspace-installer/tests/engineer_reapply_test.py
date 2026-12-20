@@ -23,7 +23,8 @@ import engineer_model as model  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_reapply as reapply  # noqa: E402
 import irc_client  # noqa: E402
-from engineer_test import GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, unit_of  # noqa: E402
+from engineer_test import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, finished, reapply_props,  # noqa: E402
+                           unit_of)
 from irc_client import IrcSettings  # noqa: E402
 
 Action, Outcome = engineer.Action, engineer.Outcome
@@ -136,7 +137,7 @@ class FleetWideTest(Fixture):
         self.db.commit()
         self.passes(1000)
         unit = unit_of(self.db, 1)
-        self.assertEqual(self.fleet.reapplies, {unit: engineer.UnitState.RUNNING})
+        self.assertEqual(self.fleet.reapplies, {unit: engineer.ReapplyUnit(engineer.UnitState.RUNNING)})
         self.inbox.up = True
         self.passes(1060)
         self.assertEqual(self.inbox.messages, ["Engineer #99: a report queued while IRC was down"])
@@ -146,7 +147,7 @@ class FleetWideTest(Fixture):
         self.assertIsNone(self.job.journal.status("installerHeldSince"), "not another installer's lock")
         self.assertEqual(self.job.journal.status("lastPass")["reapplyRun"], 1)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("started",)])
-        self.fleet.reapplies[unit] = engineer.Repair(engineer.RepairStatus.APPLIED)
+        self.fleet.reapplies[unit] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
         self.passes(1000 + 41 * 60)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("unresolved",)])
         self.assertEqual(self.fleet.reapplies, {}, "unloaded once settled")
@@ -158,7 +159,8 @@ class FleetWideTest(Fixture):
         self.db.execute("CREATE TRIGGER fail_report BEFORE INSERT ON reports BEGIN SELECT raise(ABORT, 'x'); END")
         with self.assertRaises(sqlite3.IntegrityError):
             self.passes(1000 + 31 * 60)
-        self.assertEqual((self.rows("SELECT count(*) FROM runs"), self.job.journal.status("alerted")), ([(1,)], None))
+        self.assertEqual((self.rows("SELECT count(*) FROM runs"), self.job.journal.status(model.REAPPLY_ALERTED)),
+                         ([(1,)], None))
         self.db.execute("DROP TRIGGER fail_report")
         self.passes(1000 + 32 * 60, 1000 + 33 * 60)
         self.assertEqual(self.rows("SELECT action, outcome FROM runs ORDER BY id"),
@@ -235,13 +237,12 @@ class FleetWideTest(Fixture):
         self.assertIn("0/6 units restored (not restored: example-00-with-a-long-name.service, "
                       "example-01-with-a-long-name.service +4 more)", message)
 
-    def test_a_failed_timer_job_is_observed_once_and_never_repaired(self):
+    def test_a_failed_timer_job_run_is_observed_once_and_never_repaired(self):
         job = "example-medical.service"
         props = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot", "TriggeredBy": TIMER}
         item = engineer.classify(job, props, now=1000)
         self.assertEqual((item.observed, item.action), ("failed", Action.WATCH))
-        for changed in ({"NeedDaemonReload": "yes"}, {"LoadState": "bad-setting"}):
-            self.assertIs(engineer.classify(job, {**props, **changed}, now=1000).action, Action.WATCH)
+        self.assertIs(engineer.classify(job, {**props, "NeedDaemonReload": "yes"}, now=1000).action, Action.WATCH)
         self.assertIsNone(engineer.classify(job, {**props, "ActiveState": "active", "NeedDaemonReload": "yes"}, 1000))
         self.assertEqual(engineer.classify(job, {**props, "TriggeredBy": ""}, now=1000).action, Action.RESTART)
         self.fleet.units.append(job)
@@ -250,6 +251,88 @@ class FleetWideTest(Fixture):
         self.assertEqual((self.fleet.repairs, self.novel), ([], [item]))
         self.assertEqual(len(self.inbox.messages), 1)
         self.assertEqual(self.rows("SELECT action FROM runs"), [("watch",)])
+
+
+class PassWiringTest(Fixture):
+    """How a pass's steps fit together: the stored run, the lease, the recorded pass, expiry and the sweep."""
+
+    def test_the_launched_unit_is_named_from_the_run_as_stored_however_the_clock_moves(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        ticks = iter(range(1000, 2000))
+        self.job.journal.clock = lambda: next(ticks)  # A second passes with every reading.
+        self.job.check()
+        self.assertEqual(list(self.fleet.reapplies), [unit_of(self.db, 1)])
+
+    def test_a_finished_reapply_is_verified_and_committed_under_one_lease_and_released_before_reports(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.passes(1000)
+        committed, sent, settle, announce = [], [], self.job.journal.settle, self.inbox.announce
+        with patch.object(self.job.journal, "settle",
+                          lambda *a, **k: (committed.append(self.fleet.leased), settle(*a, **k))), \
+                patch.object(self.inbox, "announce", lambda *a: (sent.append(self.fleet.leased), announce(*a))):
+            self.passes(1000)
+        self.assertEqual((self.fleet.verified_leased, committed, sent), ([True], [True], [False]))
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+
+    def test_a_lock_taken_before_the_lease_defers_the_settlement(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.passes(1000)
+        self.fleet.lease_refused = True  # Free when checked, taken before the lease.
+        self.passes(1060)
+        self.assertEqual((self.rows("SELECT outcome FROM runs"), self.fleet.verified_leased), ([("started",)], []))
+        self.assertEqual(self.job.journal.status(model.LAST_PASS)["deferred"], "installer lock held")
+        self.fleet.lease_refused = False
+        self.passes(1120)
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+
+    def test_each_held_episode_is_reported_once_and_the_held_time_ends_when_the_lock_is_seen_free(self):
+        self.fleet.busy = True
+        self.passes(1000, 1000 + 31 * 60, 1000 + 32 * 60)
+        self.fleet.busy = False
+        self.passes(3000)
+        self.assertIsNone(self.job.journal.status(model.HELD_SINCE))
+        self.fleet.busy = True
+        self.passes(4000, 4000 + 31 * 60)
+        self.assertEqual(len(self.inbox.messages), 2)
+        self.assertTrue(all("impact: not checked" in message for message in self.inbox.messages))
+
+    def test_the_fleet_backoff_expires_once_no_unit_is_faulty_whatever_else_is(self):
+        self.db.execute("INSERT INTO retry VALUES ('fleet', 'reapply', 3, 999, 'restored')")
+        self.db.commit()
+        job = "example-medical.service"
+        self.fleet.units.append(job)
+        self.fleet.faults.update({engineer.IRC_CHECK: engineer.Fault(engineer.IRC_CHECK, "unreachable", "fixture"),
+                                  job: engineer.Fault(job, "failed", "fixture", Action.WATCH)})
+        self.fleet.faults[OTHER] = fault(OTHER, Action.OBSERVE, "unit unavailable")
+        self.passes(1000)
+        self.assertEqual(self.fleet_backoff(), [("reapply", 3, 999)], "a unit is still faulty")
+        del self.fleet.faults[OTHER]
+        self.passes(1060)
+        self.assertEqual(self.fleet_backoff(), [], "only IRC and a timer job's run are")
+
+    def test_the_sweep_unloads_finished_units_but_never_the_pending_runs(self):
+        earlier = model.reapply_unit(1, 500)  # The same run ID from an earlier journal, with another start.
+        self.fleet.reapplies = {earlier: finished(engineer.Repair(engineer.RepairStatus.APPLIED)),
+                                model.reapply_unit(9, 900): engineer.ReapplyUnit(engineer.UnitState.RUNNING)}
+        self.passes(1000)
+        self.assertEqual(list(self.fleet.reapplies), [model.reapply_unit(9, 900)])
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
+        self.fleet.reapplies[unit_of(self.db, run.id)] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.fleet.reapplies[earlier] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.job.reapplies.sweep()
+        self.assertEqual(sorted(self.fleet.reapplies), sorted([model.reapply_unit(9, 900), unit_of(self.db, run.id)]))
+
+    def test_a_timer_jobs_missing_or_invalid_definition_is_repaired_and_its_failed_run_watched(self):
+        job = "example-medical.service"
+        for props in ({"LoadState": "not-found", "ActiveState": "inactive"},
+                      {"LoadState": "bad-setting", "ActiveState": "inactive", "Type": "oneshot"},
+                      {"LoadState": "bad-setting", "ActiveState": "failed", "NeedDaemonReload": "yes"}):
+            with self.subTest(props=props):
+                item = engineer.classify(job, props, now=1000, timer_job=True)
+                self.assertEqual((item.observed, item.action), (props["LoadState"], Action.REAPPLY))
+        failed = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot"}
+        self.assertIs(engineer.classify(job, failed, now=1000, timer_job=True).action, Action.WATCH)
+        self.assertIsNone(engineer.classify(job, {**failed, "ActiveState": "active"}, now=1000, timer_job=True))
 
 
 class ReapplyLaunchTest(unittest.TestCase):
@@ -265,7 +348,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         (self.path / "engineer.json").write_text(json.dumps(self.vm.config))
         config = engineer.load_config(self.path / "engineer.json")
-        fleet = engineer.Fleet(config, self.vm.run, lambda _: self.inbox.up, lambda: self.now, self.sleeps.append)
+        fleet = engineer.Fleet(config, self.vm.run, lambda _: self.inbox.up, lambda: self.now, self.sleeps.append,
+                               self.vm.spawn)
         self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query):
@@ -316,7 +400,6 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.db.commit()
         self.job.check()
         self.assertEqual(list(self.vm.reapplies), [unit_of(self.db, 2)], "the leftover is unloaded")
-        self.assertEqual(self.job.journal.status(model.LEFTOVER), {"run": 1, "at": 1000}, "and recorded")
         self.assertEqual(self.rows("SELECT id, outcome FROM runs WHERE action='reapply'"),
                          [(1, "unresolved"), (2, "started")])
 
@@ -330,6 +413,18 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.unit_properties[job] = "LoadState=loaded\nActiveState=failed\nType=oneshot\nTriggeredBy=\n"
         item = self.job.fleet.scan().faults[job]
         self.assertIs(item.action, Action.WATCH)
+
+    def test_no_installer_can_take_the_lock_while_a_finished_reapply_is_verified(self):
+        self.job.check()
+        taken = []
+        self.job.fleet.sleep = lambda _: taken.append(self.vm.run(*engineer.SUDO, *engineer.INSTALLER_LOCKS,
+                                                                  "/usr/bin/true").returncode)
+        self.job.check()
+        self.assertEqual((taken, self.vm.leased), ([75, 75], False))
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+        self.vm.installer_locked = engineer.INSTALL_LOCK
+        with self.job.fleet.lease() as held:
+            self.assertFalse(held)
 
     def test_a_socket_that_opens_after_the_installer_finishes_is_not_escalated(self):
         self.job.check()

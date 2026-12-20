@@ -5,23 +5,24 @@ record, including every attempt count, backoff and due time.
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
     journal.blocked(target, action=None)          target is backing off (from action alone, if given)
-    journal.begin(fault, units)                   record a started run and the units it is for; returns its ID
+    journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
-    journal.settled(run)                          whether run has ended
     journal.recover()                             the runs a crash left started, as Runs, but for a pending
                                                   reapply, which its unit settles; unconfirmed sends become uncertain
     journal.settle(run, outcome, verification, report=None, climbs=(), clear=(), status=None)
-                                                  end a run in one transaction: its report, ladder rows (target,
-                                                  action, attempts, after, outcome), each target's other rows
-                                                  dropped for clear's (target, kept action), and status values
-    journal.alert_once(key, fault, verification, report_for)   record and report fault once for key, atomically
+                                                  end a run in one transaction: its report, ladder rows (Climb),
+                                                  each Clear target's other rows dropped, and status values
+    journal.alert_once(slot, episode, fault, verification, report_for)
+                                                  begin and settle an observed run for fault, and its report, once
+                                                  per episode (kept in status slot), in one transaction
     journal.queue_report(run, message)            queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run, message, refusals)
     journal.mark_report(run, state)               sending, sent or uncertain
     journal.refuse_report(run, refusals, due, state)   IRC refused it: queued again until due, or rejected
-    journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty;
-                                                  the fleet's while any unit is
-    journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
+    journal.expire(faulty, fleet_faulty)          drop ladder rows past their backoff whose target is not in faulty;
+                                                  the fleet's only once fleet_faulty is false
+    journal.status(key) / journal.set_status(key, value) / journal.set_statuses(values)
+                                                  small JSON values, such as the last pass
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again and how the last try ended. Standard library only.
@@ -32,7 +33,7 @@ import json
 import sqlite3
 import time
 
-from engineer_model import ALERTED, FLEET, Action, Fault, Outcome, Run
+from engineer_model import FLEET, Action, Fault, Outcome, Run
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -108,10 +109,15 @@ class Journal:
 
     def begin(self, fault, units):
         with self.db:
-            return self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome, units) "
-                                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                   (fault.key, self.now(), fault.observed, fault.cause, fault.action.value,
-                                    Outcome.STARTED.value, json.dumps(list(units)))).lastrowid
+            return self.insert_run(fault, units)
+
+    def insert_run(self, fault, units):
+        """The started Run for fault and units, exactly as stored: its start time is read once."""
+        run = Run(None, self.now(), fault, list(units))
+        return run._replace(id=self.db.execute(
+            "INSERT INTO runs (target, started, observed, cause, action, outcome, units) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (fault.key, run.started, fault.observed, fault.cause, fault.action.value, Outcome.STARTED.value,
+             json.dumps(run.units))).lastrowid)
 
     def started_runs(self, clause="", *args):
         return [Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units))
@@ -123,10 +129,6 @@ class Journal:
         runs = self.started_runs(" AND action=? AND target=? ORDER BY id DESC LIMIT 1", action.value, FLEET)
         return runs[0] if runs else None
 
-    def settled(self, run):
-        row = self.db.execute("SELECT outcome FROM runs WHERE id=?", (run,)).fetchone()
-        return row is not None and row[0] != Outcome.STARTED.value
-
     def recover(self):
         with self.db:
             self.db.execute("UPDATE reports SET state='uncertain' WHERE state='sending'")
@@ -134,32 +136,31 @@ class Journal:
 
     def settle(self, run, outcome: Outcome, verification, report=None, climbs=(), clear=(), status=None):
         with self.db:
-            self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
-                            (outcome.value, json.dumps(verification), run))
-            if report is not None:
-                self.queue_report(run, report)
-            for target, action, attempts, after, result in climbs:
-                self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
-                                ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
-                                after=max(retry.after, excluded.after), outcome=excluded.outcome""",
-                                (target, action.value, attempts, after, result.value))
-            for target, kept in clear:
-                self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, kept.value))
-            for key, value in (status or {}).items():
-                self.put_status(key, value)
+            self.write_settlement(run, outcome, verification, report, climbs, clear, status)
 
-    def alert_once(self, key, fault, verification, report_for):
-        """Record fault as an observed run and queue report_for(run), unless one was already recorded for key: the
-        check, the run, its report and the mark are one transaction. Returns the run, or None."""
+    def write_settlement(self, run, outcome, verification, report=None, climbs=(), clear=(), status=None):
+        self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
+                        (outcome.value, json.dumps(verification), run))
+        if report is not None:
+            self.queue_report(run, report)
+        for climb in climbs:
+            self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
+                            after=max(retry.after, excluded.after), outcome=excluded.outcome""",
+                            (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
+        for target, kept in clear:
+            self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, kept.value))
+        for key, value in (status or {}).items():
+            self.put_status(key, value)
+
+    def alert_once(self, slot, episode, fault, verification, report_for):
+        """Begin and settle fault as an observed run and queue report_for(run ID), unless slot already holds episode:
+        the check, the run, its report and the mark are one transaction. Returns the Run, or None."""
         with self.db:
-            if self.status(ALERTED) == key:
+            if self.status(slot) == episode:
                 return None
-            run = self.db.execute("INSERT INTO runs (target, started, observed, cause, action, outcome, verification,"
-                                  " units) VALUES (?, ?, ?, ?, ?, ?, ?, '[]')",
-                                  (fault.key, self.now(), fault.observed, fault.cause, fault.action.value,
-                                   Outcome.OBSERVED.value, json.dumps(verification))).lastrowid
-            self.queue_report(run, report_for(run))
-            self.put_status(ALERTED, key)
+            run = self.insert_run(fault, [])
+            self.write_settlement(run.id, Outcome.OBSERVED, verification, report_for(run.id), status={slot: episode})
         return run
 
     def queue_report(self, run, message):
@@ -180,11 +181,11 @@ class Journal:
         with self.db:
             self.db.execute("UPDATE reports SET refusals=?, due=?, state=? WHERE run=?", (refusals, due, state, run))
 
-    def expire(self, faulty):
+    def expire(self, faulty, fleet_faulty):
         with self.db:
             for target, action in self.db.execute("SELECT target, action FROM retry WHERE after<=?",
                                                   (self.now(),)).fetchall():
-                if target not in faulty and not (target == FLEET and faulty):
+                if target not in faulty and not (target == FLEET and fleet_faulty):
                     self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (target, action))
 
     def status(self, key):
@@ -192,8 +193,12 @@ class Journal:
         return json.loads(row[0]) if row else None
 
     def set_status(self, key, value):
+        self.set_statuses({key: value})
+
+    def set_statuses(self, values):
         with self.db:
-            self.put_status(key, value)
+            for key, value in values.items():
+                self.put_status(key, value)
 
     def put_status(self, key, value):
         if value is None:
