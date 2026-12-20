@@ -163,12 +163,13 @@ class Fleet:
             self.sleep(2)
         scan = self.scan()
         target = fault.key
-        if not applied or target not in scan.units or not (scan.units[target] or target in DEPENDENT_CHECKS):
+        healthy, probed = scan.units.get(target), target in DEPENDENT_CHECKS
+        if not applied or target not in scan.units or not (healthy or probed):
             return scan
         if not self.stays_up(target):
             return (scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair", fault.action))
-                    if scan.units[target] else scan)
-        return self.scan() if target in DEPENDENT_CHECKS else scan
+                    if healthy else scan)
+        return self.scan() if probed else scan
 
     def stays_up(self, unit):
         """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
@@ -287,7 +288,7 @@ class Engineer:
         # A claim committed before begin wins; later claims see the started repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet):
             outcome = Outcome.MODEL_CONFLICT
-            _, _, verification = verdict(fault, scan)
+            _, _, verification = self.verdict(fault, scan)
             self.journal.settle(run, fault, outcome, verification, retry_after=None)
             return scan, outcome
         repair = None
@@ -375,9 +376,6 @@ class Engineer:
         self.record_pass(scan, **extra)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
-
-
-verdict = Engineer.verdict
 
 
 def load_config(path):

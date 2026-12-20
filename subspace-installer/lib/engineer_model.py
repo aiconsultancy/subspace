@@ -155,6 +155,16 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Receipt:
+    id: int
+    state: JobState
+    attempts: int
+    due: int | None
+    answer: str | None
+    cause: str | None
+
+
+@dataclass(frozen=True)
 class Settlement:
     """A model run's outcome and retry delay, observation, cause and optional answer."""
     delay: int
@@ -234,9 +244,12 @@ class ScanResult:
                 and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))
 
     def after(self, key):
-        """What this pass saw of key, as a report says it: its fault, not checked, or responding."""
+        """What this pass saw of key, as a report says it: its fault, not checked, responding, or a dependent check
+        that did not pass."""
         remaining = self.faults.get(key)
-        return remaining.observed if remaining else "responding" if self.covers(key) else "not checked"
+        if remaining or not self.covers(key):
+            return remaining.observed if remaining else "not checked"
+        return "responding" if self.restored(key) else "dependent checks not passing"
 
     def unverified(self, key):
         return [check for check in DEPENDENT_CHECKS.get(key, ()) if self.endpoints.get(check, True) is None]

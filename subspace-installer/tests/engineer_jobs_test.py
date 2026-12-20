@@ -154,7 +154,7 @@ class JobsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.journal.enqueue_request(Request("fixture", "request-1", "Different request"))
         self.step()
-        self.assertEqual(self.journal.request_result("fixture", first)["answer"], VERIFIED.answer)
+        self.assertEqual(self.journal.request_result("fixture", first).answer, VERIFIED.answer)
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("answered",)])
         self.assertNotIn(VERIFIED.answer, str(self.journal.summary()))

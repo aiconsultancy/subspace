@@ -1,4 +1,4 @@
-"""Pure policy for model jobs: how an attempt settles and when an open fault job is retired. No I/O."""
+"""Model settlement and retirement. Retirement leaves the retry row: another escalation waits for expiry on a healthy pass."""
 
 from engineer_model import RETIRABLE, JobKind, JobState, ModelStatus, Outcome, Settlement
 
@@ -17,8 +17,10 @@ def settlement_for(job, result, scan):
     verified = result.status is ModelStatus.VERIFIED
     if job.kind is JobKind.REQUEST:
         observed, terminal = "operator request", Outcome.FAILED
-        if verified and result.answer is not None:
-            return Settlement(0, Outcome.ANSWERED, observed, cause, result.answer)
+        if verified:
+            if result.answer is not None:
+                return Settlement(0, Outcome.ANSWERED, observed, cause, result.answer)
+            cause += "; no answer"
     else:
         observed, terminal = "model repair", Outcome.HELD
         if scan is None:
