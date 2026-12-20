@@ -103,9 +103,11 @@ The installer validates JSON, installs base tooling and verified release
 binaries, checks Stargate's configuration, and starts systemd services. It
 then [pins each crew-hosting captain's root session](#captain-sessions) and
 restarts the services that use it.
-`--dry-run` requires Python 3 and validates the inputs without writing to the
-host. `--no-systemd` prepares units and validates configuration and Compose
-without activating systemd services or writing to the Subspace API.
+`--dry-run` requires Python 3 and validates the inputs without changing the
+installed fleet. `--no-systemd` prepares units and validates configuration and
+Compose without activating systemd services or writing to the Subspace API.
+When PID 1 is systemd, `--no-systemd` requires the candidate to keep the Chief
+Engineer enabled and cannot be used with `uninstall`.
 
 ### Model provider sign-in
 
@@ -2377,8 +2379,8 @@ CLIProxyAPI and the collector. The installer keeps it within the proxy's
 trust boundary. It stages both configurations, stops collection before
 replacing them, then restarts CLIProxyAPI and the collector timer together.
 
-On an existing systemd fleet, a successful `--no-systemd` run leaves the
-new proxy and collector configuration staged. To activate it manually,
+On an existing systemd fleet, a `--no-systemd` upgrade that keeps the Chief
+Engineer enabled leaves the new proxy and collector configuration staged. To activate it manually,
 reload the unit definitions, apply the staged files, and restart the
 firewall, proxy, collector timer and gateway in one operation. This loads
 the collector's firewall rule and switches the gateway to snapshots when
@@ -3139,8 +3141,8 @@ The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** The installer installs `sudo` if missing. Plan and prepare
-refuse an account that is not this fleet's or whose primary group is not
-`ss-fleet-engineer`. The installer rechecks the group before publishing the settings.
+refuse an account that is not this fleet's or whose primary group is not the
+dedicated `ss-fleet-engineer` group. The installer rechecks the group before publishing the settings.
 Plan and prepare also check an existing `/etc/sudoers`,
 and that `/opt/subspace/bootstrap`, which a reapply runs, is root's alone, has
 an executable `install.sh` and matches the payload being installed file for
@@ -3159,8 +3161,9 @@ to sudo groups. Installing `sudo` activates the distribution's stock
 `%sudo` and `%admin` rules for existing members. The
 [privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
 rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is off
-or its service is absent, and separately checks that the Engineer can run one
-command through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the Engineer its
+or its service is absent. It also checks the registered account and its dedicated
+primary group, and verifies that the Engineer can run one command through sudo
+without a password. `/etc/subspace-fleet/engineer.json` gives the Engineer its
 components' sources, its units and its IRC sign-in. Only root and the Engineer's dedicated group can read it.
 When PID 1 is systemd, an Engineer-off install or an uninstall with `--no-systemd` is refused before changing the
 fleet. Run without `--no-systemd` so the installer can retire the units before removing the settings.

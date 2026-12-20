@@ -45,6 +45,8 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 --bootstrap-preview checks the incoming bootstrap during a guided dry run only.
+With systemd as PID 1, --no-systemd requires the Chief Engineer to remain
+enabled and cannot be used with uninstall.
 Internal guided setup action: prepare-engineer-sudo.
 USAGE
 }
@@ -109,6 +111,17 @@ if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
 fi
 
+# Plan, the systemd-mode check and prepare use the same candidate, even if the caller edits the input meanwhile.
+snapshot_inputs() {
+    scratch=$(mktemp -d)
+    manifest=$scratch/installer-payload.sha256
+    if [[ -n $config ]]; then
+        cp -- "$config" "$scratch/input-fleet.json"
+        config=$scratch/input-fleet.json
+    fi
+}
+snapshot_inputs
+
 # shellcheck disable=SC1091
 . /etc/os-release
 case "${ID:-}:${VERSION_ID:-}" in
@@ -118,10 +131,6 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
-new_scratch() {
-    if [[ -z $scratch ]]; then scratch=$(mktemp -d); fi
-    manifest=$scratch/installer-payload.sha256
-}
 systemd_running() {
     grep -qxF systemd /proc/1/comm 2>/dev/null
 }
@@ -131,10 +140,6 @@ check_systemd_mode() {
         "$no_systemd" || return 0
         [[ $action != uninstall ]] || die 'Cannot uninstall while systemd is running; re-run without --no-systemd.'
         command -v python3 >/dev/null || die 'Cannot check whether the Chief Engineer is enabled; re-run without --no-systemd.'
-        # Check the same candidate prepare will read; a later edit must not turn a permitted run into retirement.
-        new_scratch
-        cp -- "$config" "$scratch/input-fleet.json"
-        config=$scratch/input-fleet.json
         python3 "$here/lib/engineer_install.py" require-enabled "$config"
     elif ! "$no_systemd" && ! "$dry_run"; then
         die 'Use --no-systemd when PID 1 is not systemd.'
@@ -151,7 +156,6 @@ if "$dry_run"; then
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        new_scratch
         payload_snapshot
         python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
         plan=(plan --payload-manifest "$manifest")
@@ -187,8 +191,6 @@ acquire_install_lock() {
     fi
 }
 acquire_install_lock /run/lock/subspace-fleet.lock
-
-new_scratch
 
 replace_file() {
     local temporary
@@ -286,6 +288,10 @@ reload_unit_files() {
     rm -f -- "$state/pending-unit-reload"
 }
 
+reload_pending_units() {
+    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
+}
+
 # Stop the units systemd has loaded or queued for the patterns given: the triggers (sockets and timers) or the others.
 stop_loaded() {
     local kind=$1 kind_of listing unit
@@ -301,34 +307,30 @@ stop_loaded() {
     if (( ${#stopping[@]} )); then systemctl stop -- "${stopping[@]}"; fi
 }
 
-# Retire by name, each phase in one batch: stop what systemd has loaded (a template's loaded instances with it),
-# sockets and timers first, then whatever else is loaded or queued once they are stopped, so a service a trigger
-# started meanwhile stops too; disable the units whose files are present; remove the dangling enablement links named
-# for the rest, which systemd may refuse to disable once their files are gone. No unit file or link changes until
-# systemd's jobs and units have been read. Record the reload obligation before the first change on disk, and honour
-# any obligation left behind at the end of every call. The whole batch is checked first: one name that is not a fleet
-# unit's, or the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired, stops it before any
-# template pattern is derived, systemd is asked anything or a file changes.
-retire_unit_files() {
+validate_unit_names() {
+    # Accept only fleet units and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py).
     local unit
-    local -a patterns=() present=() links=() files=()
     for unit; do
         [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
             die 'Invalid installed unit name; no unit was retired.'
     done
-    if (( $# )) && ! "$no_systemd"; then
+}
+
+# For live retirement, stop loaded instances of sockets and timers first, then the other units and queued jobs
+# (including what a trigger started meanwhile). Do not change files until both reads and stops have succeeded.
+# In either mode, record the reload obligation before disabling or removing unit files and their enablement links.
+retire_unit_files() {
+    local unit
+    local -a patterns=() present=() links=() files=()
+    validate_unit_names "$@"
+    if ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
         stop_loaded triggers "${patterns[@]}" || return
         stop_loaded others "${patterns[@]}" || return
-        for unit; do
-            if [[ -f /etc/systemd/system/$unit ]]; then
-                present+=("$unit")
-            else
-                mapfile -t -O "${#links[@]}" links < <(unit_enablement_links "$unit")
-            fi
-        done
     fi
     for unit; do
+        if ! "$no_systemd" && [[ -f /etc/systemd/system/$unit ]]; then present+=("$unit"); fi
+        mapfile -t -O "${#links[@]}" links < <(unit_enablement_links "$unit")
         if [[ -e /etc/systemd/system/$unit || -L /etc/systemd/system/$unit ]]; then
             files+=("/etc/systemd/system/$unit")
         fi
@@ -338,20 +340,23 @@ retire_unit_files() {
         if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
         rm -f -- "${links[@]}" "${files[@]}" || return
     fi
-    # This call's obligation, or one an earlier run left when it stopped short.
-    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files || return; fi
+    reload_pending_units
 }
 
-# The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
-engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.service subspace-fleet-engineer-daily.timer)
+# The same inventory the incoming payload renders, including when the candidate turns the Engineer off.
+load_engineer_units() {
+    local listing
+    listing=$(python3 "$here/lib/engineer_install.py" units) || return
+    [[ -n $listing ]] || die 'The Chief Engineer unit inventory is empty.'
+    mapfile -t engineer_units <<< "$listing"
+    validate_unit_names "${engineer_units[@]}"
+}
 
 uninstall() {
     local list sorted
     local -a units=() inventories=() ingress_cleanup=(remove)
     revoke_engineer_sudo
-    if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
-    # Keep the account until guided setup removes its UID's firewall exception.
-    python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
+    load_engineer_units
     for list in "$etc/units" "$etc/retired-units"; do
         if [[ -e $list || -L $list ]]; then
             [[ -f $list ]] || die "Could not read the installed unit list $list."
@@ -361,6 +366,10 @@ uninstall() {
     sorted=$(printf '%s\n' "${engineer_units[@]}" | LC_ALL=C sort -u -- - "${inventories[@]}") ||
         die 'Could not read the installed unit lists; no unit was retired.'
     mapfile -t units <<< "$sorted"
+    validate_unit_names "${units[@]}"
+    if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
+    # Keep the account until guided setup removes its UID's firewall exception.
+    python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
     retire_unit_files "${units[@]}"
     rm -f -- "$etc/engineer.json"  # The Engineer's settings outlive its units.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
@@ -564,7 +573,7 @@ start_engineer() {
         rm -f -- "$etc/engineer.json"
         return
     fi
-    retire_unit_files  # Only a reload an earlier run left pending.
+    reload_pending_units
     if "$no_systemd"; then return; fi
     for unit in "${engineer_units[@]}"; do
         if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
@@ -602,7 +611,7 @@ start_services() {
     for unit in "${retired[@]}"; do
         is_engineer_unit "$unit" || removing+=("$unit")
     done
-    retire_unit_files "${removing[@]}"
+    if (( ${#removing[@]} )); then retire_unit_files "${removing[@]}"; else reload_pending_units; fi
     if [[ -e $state/pending ]]; then
         reload_unit_files
         systemctl enable "${units[@]}"
@@ -651,6 +660,7 @@ if [[ -e $scratch/engineer-enabled ]]; then
 else
     revoke_engineer_sudo
 fi
+load_engineer_units
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.

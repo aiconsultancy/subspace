@@ -31,6 +31,11 @@ def require(condition, message="Invalid input."):
         raise Invalid(message)
 
 
+def boolean(value):
+    require(type(value) is bool, "Expected true or false.")
+    return value
+
+
 def secret_text(contents, label):
     """A secret file's text without its final line break, refused, naming label, if it is not UTF-8."""
     try:

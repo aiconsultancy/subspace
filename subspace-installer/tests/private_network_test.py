@@ -977,7 +977,7 @@ class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
               isolation="", key_vault=False, fleet_output=None, fleet_policy=None, sudoers=None, engineer=False,
               sudo_applies=True, engineer_enabled=None, engineer_unit=True, sudo_includes=True,
-              sudoers_symlink=False, sudoers_fifo=False, registered_uid=990):
+              sudoers_symlink=False, sudoers_fifo=False, registered_uid=990, engineer_group_member=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -1066,7 +1066,12 @@ import engineer_install as engineer
 state = Path({str(state)!r})
 engineer.installer_io.ROOT_UID, engineer.installer_io.ROOT_GID = os.getuid(), os.getgid()
 engineer.installer_io.ROOT_DIRECTORY = state.parent
-engineer.pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
+account = SimpleNamespace(pw_name=engineer.USER, pw_uid=990, pw_gid=990, pw_dir=str(state / "engineer"))
+group = SimpleNamespace(gr_gid=990, gr_mem={[engineer_group_member] if engineer_group_member else []!r})
+engineer.pwd.getpwnam = lambda name: account
+engineer.pwd.getpwall = lambda: [account]
+engineer.grp.getgrnam = lambda name: group
+engineer.grp.getgrall = lambda: [group]
 engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[3]) / engineer.USER)}} if {sudo_includes!r} else set()
 engineer.main(sys.argv[1:], state=state)
 """)
@@ -1169,35 +1174,42 @@ engineer.main(sys.argv[1:], state=state)
                 self.assertIn("PASS  ss-fleet-engineer runs a command through sudo without a password", result.stdout)
                 self.assertEqual(result.returncode, 1)
 
+    def test_audit_refuses_an_engineer_group_with_another_member(self):
+        rule = {"ss-fleet-engineer": runtime.engineer_install.SUDO_RULE}
+        result = self.audit("", choice="", engineer=True, sudoers=rule, engineer_group_member="fixture-other")
+        self.assertIn("FAIL  Linux group ss-fleet-engineer must be dedicated to the Chief Engineer.", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        units = re.search(r"^engineer_units=.*$", script, re.M).group(0)
         retire = "".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", script, re.M | re.S).group(0) + "\n"
-                         for name in ("loaded_units", "stop_loaded", "retire_unit_files"))
+                         for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "validate_unit_names",
+                                      "load_engineer_units", "reload_pending_units", "retire_unit_files"))
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         for no_systemd in ("false", "true"):
             with self.subTest(no_systemd=no_systemd), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 for name in ("app", "etc", "state", "sudoers.d", "bin", "systemd"):
                     (root / name).mkdir()
-                (root / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n")
+                (root / "bin" / "python3").write_text(
+                    '#!/bin/sh\nif [ "$2" = units ]; then exec "$FIXTURE_PYTHON" -B "$@"; fi\nexit 0\n')
                 (root / "bin" / "python3").chmod(0o755)
                 daily = root / "systemd" / "subspace-fleet-engineer-daily.service"
                 for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
                              root / "sudoers.d" / "90-other", daily):
                     path.write_text("fixture\n")
                 # With systemd, its jobs cannot be listed: retirement stops before any unit changes.
-                program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
+                program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={VM.parent}",
                                       f"no_systemd={no_systemd}", "systemctl() { return 1; }",
-                                      f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke, units,
-                                      retire.replace("/etc/systemd/system", str(root / "systemd"))
-                                      .replace("/run/systemd/system", str(root / "absent-manager")),
+                                      f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke,
+                                      retire.replace("/etc/systemd/system", str(root / "systemd")),
                                       function.replace("/usr/local/bin", str(root / "bin")),
                                       "uninstall"])
                 result = subprocess.run(["bash", "-euc", program], capture_output=True,
-                                        env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
+                                        env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
+                                             "FIXTURE_PYTHON": sys.executable})
                 files = sorted(path.name for path in root.rglob("*") if path.is_file())
                 if no_systemd == "true":
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -1249,6 +1261,7 @@ engineer.main(sys.argv[1:], state=state)
             program = "\n".join((f"engineer_rule={rule}", revoke,
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
                                  'python3() { [[ $2 == prepare ]]; }',
+                                 'load_engineer_units() { [[ ! -e $engineer_rule ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))

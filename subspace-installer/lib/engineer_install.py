@@ -10,7 +10,7 @@ import sys
 from uuid import uuid4
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
-from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, mapping, require
+from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
@@ -124,7 +124,7 @@ def check_account(state):
     require(group is not None and group.gr_gid == current.pw_gid,
             f"Linux group {USER} must be the primary group of its registered user. Resolve the group mismatch.")
     # A different group name with this GID grants the same access to the settings file.
-    groups = [group, *(entry for entry in grp.getgrall() if entry.gr_gid == group.gr_gid)]
+    groups = [group, *(entry for entry in grp.getgrall() if entry.gr_gid == group.gr_gid and entry != group)]
     require(all(name == USER for entry in groups for name in entry.gr_mem)
             and all(entry.pw_gid != group.gr_gid or entry.pw_name == USER for entry in pwd.getpwall()),
             f"Linux group {USER} must be dedicated to the Chief Engineer. Remove its other members.")
@@ -178,11 +178,14 @@ def keep_sudo():
             revoke_sudo()
 
 
-def guard_existing(state, *, even_without_rule=False):
-    """Keep only a verified grant; even_without_rule also checks the identity before a new grant."""
-    path = rule()
-    if not even_without_rule and not os.path.lexists(path):
-        return False
+def guard_existing(state):
+    """Verify an existing sudoers rule, without requiring an account when there is no rule."""
+    if os.path.lexists(rule()):
+        require_identity_or_revoke(state)
+
+
+def require_identity_or_revoke(state):
+    """Return whether the account is registered, revoking any rule if the account is absent or unverified."""
     ours = False
     try:
         ours = bool(check_identity(state))
@@ -250,6 +253,11 @@ def unit_files(home, config, app):
     }
 
 
+def enabled(raw):
+    """Whether the raw engineer section enables the service, off by default."""
+    return boolean(mapping(raw, "engineer").get("enabled", False))
+
+
 def payload_source(bootstrap):
     """The host installer's descriptive Subspace source receipt; invalid fields do not stop the install."""
     path = bootstrap / "source.json"
@@ -299,14 +307,15 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
 def main(argv, *, state=STATE):
     try:
         if argv == ["identity"]:
-            require(check_identity(state), f"Linux user {USER} is missing.")
-            print(f"Linux user {USER} matches its fleet registration.")
+            require(check_account(state) is not None, f"Linux user {USER} is missing.")
+            print(f"Linux user {USER} matches its fleet registration and has a dedicated primary group.")
         elif argv == ["guard"]:
             guard_existing(state)
+        elif argv == ["units"]:
+            print(*unit_files(state / "engineer", installer_io.ETC / "engineer.json", installer_io.APP), sep="\n")
         elif argv[:1] == ["require-enabled"] and len(argv) == 2:
             config = mapping(json.loads(Path(argv[1]).read_text()), "fleet.json")
-            settings = mapping(config.get("engineer", {}), "engineer")
-            require(settings.get("enabled") is True,
+            require(enabled(config.get("engineer", {})),
                     'Cannot install with the Chief Engineer off while systemd is running; re-run without --no-systemd.')
         elif argv == ["check-sudo"]:
             check_sudo()
@@ -314,7 +323,8 @@ def main(argv, *, state=STATE):
             sudoers, drop_ins = map(Path, argv[1:])
             print(inspect_sudo(sudoers, drop_ins))
         else:
-            raise Invalid("Use engineer_install.py guard, identity, require-enabled CONFIG, check-sudo, or inspect SUDOERS DROP_INS.")
+            raise Invalid("Use engineer_install.py guard, identity, units, require-enabled CONFIG, check-sudo, "
+                          "or inspect SUDOERS DROP_INS.")
     except (OSError, ValueError) as error:
         sys.exit(str(error))
 

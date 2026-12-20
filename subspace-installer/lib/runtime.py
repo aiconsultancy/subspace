@@ -2,7 +2,6 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
-import contextlib
 import argparse
 from contextvars import ContextVar
 import difflib
@@ -51,7 +50,7 @@ import sessions
 import standard_channels
 import toolchains
 from fleet_validate import (COMMIT_SHA, ERGO_SERVICE_NAMES, GIT_URL, IRC_ACCOUNT, MAX_ALLOWED_IRC_ACCOUNTS, PROXY_PORT,
-                            Invalid, absolute, channel, checked_name,
+                            Invalid, absolute, boolean, channel, checked_name,
                             fleet_member_id, fleet_slug, host, irc_account_name, mapping, port, remote_irc_password,
                             require, secret_text, string)
 import web
@@ -353,11 +352,6 @@ def dedicated_irc_account(value, role, expression, irc, agents, medical=None):
     name = pattern(value, expression, f"{role} IRC account")
     require(name not in claimed_irc_accounts(irc, agents, medical), f"Use a dedicated {role} IRC account.")
     return name
-
-
-def boolean(value):
-    require(type(value) is bool, "Expected true or false.")
-    return value
 
 
 def not_standard(slug, label, value, expected, plain=False):
@@ -1433,7 +1427,7 @@ def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
     allowed = "enabled account channel checkIntervalSeconds model deploymentRepository"
     value = fields(value, "engineer", allowed)
-    if not boolean(value.get("enabled", False)):
+    if not engineer_install.enabled(value):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
     account_name = dedicated_irc_account(value["account"], "engineer", IRC_ACCOUNT, irc, agents, medical)
@@ -2380,14 +2374,12 @@ def service_secrets(root, service, paths, *, optional):
     return files
 
 
-def extra_snapshot(cfg, directory, previous, prune, installed=None):
-    """Resolve supplied and cached service credentials. previous is the decoded protected cache, or None when a
-    non-root plan cannot read it (deferred: only supplied files are checked); installed, the installed fleet.json,
+def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
+    """Resolve supplied and cached service credentials. previous is the decoded protected cache (empty when a
+    non-root plan defers the cache check); installed is the installed fleet.json,
     whose roles' IRC accounts (installed_irc_claims) are resolved only to decide a first local Engineer claim."""
     files = extra_sources(cfg, directory, partial=not prune) if directory else {}
     supplied = files.get(engineer_credentials.IRC_PASSWORD)
-    deferred = previous is None
-    previous = {} if deferred else previous
     provisioned = provisioned_local_accounts(previous)
     if deferred:
         engineer_credentials.supplied_password(cfg, supplied)
@@ -5355,7 +5347,7 @@ def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        engineer_install.guard_existing(STATE, even_without_rule=True)
+        engineer_install.require_identity_or_revoke(STATE)
         if install:
             engineer_install.check_sudo()
 
@@ -5363,7 +5355,7 @@ def before_engineer_render(cfg, install):
 def after_engineer_render(cfg, install):
     if not (cfg["engineer"] and install):
         return
-    require(engineer_install.guard_existing(STATE, even_without_rule=True),
+    require(engineer_install.require_identity_or_revoke(STATE),
             "The Chief Engineer's account is missing; sudo was not granted.")
     require_bootstrap(installer_io.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
     # Keep a published grant even if a later step fails, so the Engineer can repair that install.
@@ -5916,15 +5908,18 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-@contextlib.contextmanager
-def plan_may_defer(verb):
+DEFERRED = object()
+
+
+def read_or_defer(verb, read, *args):
     """Leave what a non-root plan cannot read to the real run, saying so; for any other verb, it stops the run."""
     try:
-        yield
+        return read(*args)
     except installer_io.Deferred as deferred:
         if verb != "plan":
             raise
         print(deferred)
+        return DEFERRED
 
 
 def main(args):
@@ -5949,23 +5944,17 @@ def main(args):
     if verb in {"prepare", "plan", "render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
-        saved_config, deferred = None, True
-        with plan_may_defer(verb):
-            saved_config = installed_fleet_config(ETC / "fleet.json")
-            deferred = False
+        installed = read_or_defer(verb, installed_fleet_config, ETC / "fleet.json")
+        saved_config = None if installed is DEFERRED else installed
         # If the read was deferred, do not apply defaults meant for a first install.
-        cfg = validate(config, private, installed={} if deferred else saved_config)
+        cfg = validate(config, private, installed={} if installed is DEFERRED else saved_config)
         if cfg["engineer"] and verb in {"plan", "prepare"}:
-            with plan_may_defer(verb):
-                engineer_install.check_account(STATE)
-            with plan_may_defer(verb):
-                if not engineer_install.preflight() and verb == "plan":
-                    print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
-                          "read-only plan cannot.")
-            with plan_may_defer(verb):
-                if verb == "plan":
-                    bootstrap_readable(bootstrap)
-                require_bootstrap(bootstrap, manifest)
+            read_or_defer(verb, engineer_install.check_account, STATE)
+            if read_or_defer(verb, engineer_install.preflight) is False and verb == "plan":
+                print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
+                      "read-only plan cannot.")
+            if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:
+                read_or_defer(verb, require_bootstrap, bootstrap, manifest)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5975,7 +5964,7 @@ def main(args):
             rear_pin(cfg)
         # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
         # read it leaves the check to the real run.
-        if not deferred:
+        if installed is not DEFERRED:
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")
@@ -6004,20 +5993,15 @@ def main(args):
         if saved_config and not prune:
             saved_people = [saved_config["rearAdmiral"], *saved_config["captains"]]
 
-        def previous_credentials():
-            previous = read_protected_cache(cache)
-            if saved_config and previous and "slack" not in previous:
-                tokens = previous.get("tokens", {})
-                previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
-                    name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
-                }}
-            return previous
-
         keys = app_keys(cfg["members"], directory, saved_people)
-        previous = None
-        with plan_may_defer(verb):
-            previous = previous_credentials()
-        extra = extra_snapshot(cfg, directory, previous, prune, saved_config)
+        cache_input = read_or_defer(verb, read_protected_cache, cache)
+        previous = {} if cache_input is DEFERRED else cache_input
+        if saved_config and previous and "slack" not in previous:
+            tokens = previous.get("tokens", {})
+            previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
+                name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
+            }}
+        extra = extra_snapshot(cfg, directory, previous, prune, saved_config, deferred=cache_input is DEFERRED)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)

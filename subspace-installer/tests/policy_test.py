@@ -1495,8 +1495,10 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertTrue(commands)
             self.assertFalse([line for line in trace[:moved] if line.startswith("+ python3")])
             # The relative --config still names the fleet's file after the move, so its agent listener is seen.
+            copied = next(line for line in trace[moved:] if line.startswith("+ cp -- ") and line.endswith("/input-fleet.json"))
+            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", copied)
             plan = next(line for line in commands if "runtime.py" in line)
-            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", plan)
+            self.assertIn(copied.rsplit(" ", 1)[-1], plan)
             self.assertIn(f"subspace-fleet: {roles.API_SKILL_MISSING}", trace)
             self.assertNotEqual(result.returncode, 0)
 
@@ -4315,11 +4317,12 @@ class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
+        installer = Path(__file__).resolve().parents[1]
+        script = (installer / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
-                                         "retire_unit_files", "start_engineer"))
+                                         "reload_pending_units", "validate_unit_names", "retire_unit_files",
+                                         "load_engineer_units", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
@@ -4327,16 +4330,14 @@ class PayloadInstallTests(unittest.TestCase):
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                     Path("/etc/subspace-fleet/engineer.json"),
                                                     Path("/opt/subspace-fleet"))
-        service, daily, timer = units = ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
-                                         "subspace-fleet-engineer-daily.timer"]
-        self.assertEqual(f"engineer_units=({' '.join(units)})", inventory)
-        self.assertEqual(sorted(files), sorted(units))
-        self.assertEqual([unit for unit in units if "[Install]" in files[unit].splitlines()], [service, timer])
+        service, daily, timer = units = list(files)
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
+here=$3 python=$4
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
     case $2 in
+        units) "$python" -B "$@" ;;
         render) echo render; return "$render_status" ;;
         check) echo fleet-check; return 75 ;;
     esac
@@ -4371,7 +4372,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
     esac
     printf '%s\n' "$*"
 }
-""" + inventory + '\n' + "{functions}" + activate + '\n'
+""" + "{functions}\nload_engineer_units\n" + activate + '\n'
         active = [f"{unit} loaded active running" for unit in units]
         retire_all = [f"stop -- {timer}", f"stop -- {daily} {service}",
                       f"disable --no-reload -- {service} {daily} {timer}", "daemon-reload"]
@@ -4385,7 +4386,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
             "off, --no-systemd offline: files and settings go": dict(
-                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], gone_after=units, marker=True),
+                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"],
+                gone_after=units, marker=True, link=True),
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
@@ -4466,7 +4468,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                                                            if scenario.get("retired_entry") else "")
                     result = subprocess.run(
                         ["bash", "-euc", runnable, "activate-test", scratch,
-                         str(scenario.get("no_systemd", False)).lower()], capture_output=True, text=True,
+                         str(scenario.get("no_systemd", False)).lower(), installer, sys.executable],
+                        capture_output=True, text=True,
                         env={**os.environ, "render_status": str(scenario.get("render_status", 0)),
                              "SYSTEMD": str(systemd)})
                     self.assertEqual(result.stdout.splitlines(), scenario["expected"], result.stderr)
@@ -4488,14 +4491,15 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
-                                         "retire_unit_files", "is_engineer_unit", "start_services"))
-        inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
+                                         "reload_pending_units", "validate_unit_names", "retire_unit_files",
+                                         "is_engineer_unit", "start_services"))
         program = r"""
 etc=$1 state=$1 app=$1 no_systemd=false
+engineer_units=()
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 systemctl() { printf '%s\n' "$*" >> "$1.calls"; }
 python3() { printf 'python3 %s\n' "$*" >> "$etc/calls"; }
-""" + inventory + "\n" + functions + "start_services\n"
+""" + functions + "start_services\n"
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             systemd = root / "systemd"
@@ -4751,7 +4755,7 @@ install_releases
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
         for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
-                      '\n    revoke_engineer_sudo\nfi\ninstall -d', '\ninstall_payload_files\n'):
+                      '\n    revoke_engineer_sudo\nfi\nload_engineer_units\n', '\ninstall_payload_files\n'):
             self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
@@ -4792,7 +4796,7 @@ install_releases
             root = Path(folder)
             bin_ = root / "bin"
             bin_.mkdir()
-            for name in ("dirname", "realpath", "dpkg"):
+            for name in ("dirname", "realpath", "dpkg", "mktemp", "cp", "rm"):
                 (bin_ / name).symlink_to(shutil.which(name))
             # The installer normally pins PATH; substitute only that line to emulate a minimal host.
             fixture = root / "install.sh"

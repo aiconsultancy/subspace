@@ -48,7 +48,7 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
 def source_for(installed_path, *, base=PACKAGE) -> Path | None:
     """The source the payload installs at installed_path, or None if it does not install that path."""
     for source, target, _, optional in parse(payload_text(None, base)):
-        if target != installed_path or target == "-":
+        if target != installed_path:
             continue
         path = base / source
         if path.is_file():

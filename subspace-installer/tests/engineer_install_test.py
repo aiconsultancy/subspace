@@ -185,10 +185,10 @@ class CredentialTests(unittest.TestCase):
             with self.assertRaisesRegex(runtime.installer_io.Deferred, "real run checks: Cannot read the protected"):
                 runtime.read_protected_cache(path)
         # main prints the deferral and passes None: nothing cached is resolved, but a supplied file is still checked.
-        self.assertEqual(runtime.extra_snapshot(self.remote, None, None, False)["engineer"], {})
+        self.assertEqual(runtime.extra_snapshot(self.remote, None, {}, False, deferred=True)["engineer"], {})
         self.supply("x" * 300)
         with self.assertRaisesRegex(Invalid, "engineer IRC password"):
-            runtime.extra_snapshot(self.remote, self.secrets, None, False)
+            runtime.extra_snapshot(self.remote, self.secrets, {}, False, deferred=True)
 
     def test_invalid_cached_credentials_raise_invalid(self):
         self.supply("fixture-remote-password")
@@ -298,7 +298,7 @@ class CredentialTests(unittest.TestCase):
             with self.subTest(on=bool(cfg["engineer"])), \
                     self.assertRaisesRegex(Invalid, "Invalid Chief Engineer credential cache"):
                 runtime.extra_snapshot(cfg, None, {"engineer": None}, False)
-        self.assertEqual(runtime.extra_snapshot(self.local, None, None, False)["engineer"], {}, "a deferral")
+        self.assertEqual(runtime.extra_snapshot(self.local, None, {}, False, deferred=True)["engineer"], {}, "a deferral")
 
     def test_a_supplied_local_password_is_refused_with_the_engineer_on_or_off(self):
         self.supply("fixture-local-password")
@@ -458,7 +458,8 @@ class SettingsTests(unittest.TestCase):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
         mode = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                       for name in ("new_scratch", "systemd_running", "check_systemd_mode"))
+                       for name in ("snapshot_inputs", "systemd_running", "check_systemd_mode"))
+        self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))
         self.assertLess(script.index("\ncheck_systemd_mode\n"), script.index("\nacquire_install_lock /run/"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -472,6 +473,7 @@ export TMPDIR=${config%/*}
 trap 'if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi' EXIT
 die() { printf '%s\n' "$*" >&2; exit 1; }
 ''' + mode.replace("/proc/1/comm", str(root / "pid1")) + r'''
+snapshot_inputs
 check_systemd_mode
 printf 'mutation\n' > "$4"
 '''
@@ -484,27 +486,34 @@ printf 'mutation\n' > "$4"
                     self.assertEqual(installed.read_text(), '{"fixture": true}')
                     self.assertEqual(sorted(path.name for path in root.iterdir()), ["candidate.json", "engineer.json", "pid1"])
 
-            # The permitted branch uses its checked snapshot, even if the input is changed later.
-            candidate.write_text('{"engineer": {"enabled": true}}')
+            # Both modes snapshot before prepare, even when the systemd-mode check need not read it.
             allowed = body.rsplit("printf 'mutation", 1)[0] + r'''
 printf '{}' > "$3"
 python3 "$here/lib/engineer_install.py" require-enabled "$config"
 '''
-            result = subprocess.run(["bash", "-euc", allowed, "fixture", installer, "upgrade", candidate, installed],
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            for mode in ("true", "false"):
+                candidate.write_text('{"engineer": {"enabled": true}}')
+                result = subprocess.run(["bash", "-euc", allowed.replace("no_systemd=true", f"no_systemd={mode}"),
+                                         "fixture", installer, "upgrade", candidate, installed],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_uninstall_retires_before_removing_settings_and_reads_both_final_entries(self):
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
+        installer = Path(__file__).resolve().parents[1]
+        script = (installer / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("systemd_running", "check_systemd_mode", "revoke_engineer_sudo",
                                          "unit_enablement_links", "loaded_units", "stop_loaded",
-                                         "reload_unit_files", "retire_unit_files", "uninstall"))
+                                         "reload_unit_files", "reload_pending_units", "validate_unit_names",
+                                         "retire_unit_files", "load_engineer_units", "uninstall"))
         start = r'''
-etc=$1 state=$1 app=$1/app here=$1 engineer_rule=$1/sudo-rule no_systemd=$2 action=uninstall dry_run=false sort_fails=$3
+etc=$1 state=$1 app=$1/app engineer_rule=$1/sudo-rule no_systemd=$2 action=uninstall dry_run=false sort_fails=$3
+here=$4 python=$5
 die() { printf '%s\n' "$*" >&2; exit 1; }
-python3() { [[ ! -e $engineer_rule && -f $etc/engineer.json ]]; }
+python3() {
+    [[ ! -e $engineer_rule && -f $etc/engineer.json ]]
+    if [[ $2 == units ]]; then "$python" -B "$@"; else printf '%s\n' "$*" > "$state/ingress-cleanup"; fi
+}
 fixture_nft() { return 1; }
 sort() {
     if [[ ${2:-} == -- && ${3:-} == - ]]; then
@@ -514,6 +523,7 @@ sort() {
     command sort "$@"
 }
 systemctl() {
+    printf '%s\n' "$*" >> "$state/systemctl-calls"
     case $1 in
         list-jobs) ;;
         list-units)
@@ -525,38 +535,45 @@ systemctl() {
 }
 '''
         active, retired = "subspace-fleet-example.service", "subspace-fleet-old.service"
-        for live, unreadable in ((False, False), (True, False), (False, True)):
-            with self.subTest(live=live, unreadable=unreadable), tempfile.TemporaryDirectory() as folder:
+        for live, failure in ((False, None), (True, None), (False, "unreadable"), (False, "invalid")):
+            with self.subTest(live=live, failure=failure), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
-                (root / "unit-files").mkdir()
-                (root / "manager").mkdir()  # A stale /run/systemd/system is not evidence that PID 1 is systemd.
+                systemd = root / "unit-files"
+                links = systemd / "multi-user.target.wants"
+                links.mkdir(parents=True)
                 (root / "pid1").write_text("systemd\n" if live else "init\n")
-                for name, content in (("units", active), ("retired-units", retired), ("engineer.json", "{}"),
+                for name, content in (("units", active), ("retired-units", "ssh.service" if failure == "invalid" else retired),
+                                      ("engineer.json", "{}"),
                                       ("sudo-rule", "fixture")):
                     (root / name).write_text(content)  # Deliberately omit the final newline in each list.
                 for unit in (active, retired):
-                    (root / "unit-files" / unit).touch()
-                body = (functions.replace("/etc/systemd/system", str(root / "unit-files"))
-                        .replace("/run/systemd/system", str(root / "manager"))
+                    (systemd / unit).touch()
+                    (links / unit).symlink_to(systemd / unit)
+                body = (functions.replace("/etc/systemd/system", str(systemd))
                         .replace("/proc/1/comm", str(root / "pid1"))
                         .replace("/usr/local/bin/subspace-fleetctl", str(root / "fleetctl"))
                         .replace("/usr/sbin/nft", "fixture_nft"))
-                command = start + inventory + "\n" + body + "\ncheck_systemd_mode\nuninstall\n"
+                command = start + body + "\ncheck_systemd_mode\nuninstall\n"
                 final = subprocess.run(["bash", "-euc", command, "fixture", root, "false" if live else "true",
-                                        "true" if unreadable else "false"],
+                                        "true" if failure == "unreadable" else "false", installer, sys.executable],
                                        capture_output=True, text=True, timeout=5)
                 self.assertEqual((root / "inventory-reads").read_text().splitlines(),
                                  [str(root / name) for name in ("units", "retired-units")])
-                if unreadable:
+                self.assertFalse((root / "sudo-rule").exists())
+                if failure:
                     self.assertEqual(final.returncode, 1, final.stderr)
                     self.assertIn("no unit was retired", final.stderr)
                     self.assertTrue((root / "engineer.json").exists())
-                    self.assertEqual({path.name for path in (root / "unit-files").iterdir()}, {active, retired})
+                    self.assertFalse((root / "ingress-cleanup").exists())
+                    self.assertFalse((root / "systemctl-calls").exists())
+                    self.assertTrue(all((systemd / unit).is_file() and (links / unit).is_symlink()
+                                        for unit in (active, retired)))
                     continue
                 self.assertEqual(final.returncode, 0, final.stderr)
-                self.assertFalse((root / "sudo-rule").exists())
+                self.assertTrue((root / "ingress-cleanup").is_file())
                 self.assertFalse((root / "engineer.json").exists())
-                self.assertFalse(any((root / "unit-files").iterdir()))
+                self.assertFalse(any(links.iterdir()))
+                self.assertFalse(any(path.is_file() for path in systemd.iterdir()))
                 self.assertFalse((root / "units").exists())
                 self.assertFalse((root / "retired-units").exists())
                 if live:
@@ -564,7 +581,7 @@ systemctl() {
                                for unit in line.split()[2:]}
                     self.assertTrue({active, retired} <= stopped)
                 else:
-                    self.assertNotIn("stop --", final.stdout)
+                    self.assertFalse((root / "systemctl-calls").exists())
 
     def test_local_irc_seeds_the_engineers_account_and_channel(self):
         config = example_config()
