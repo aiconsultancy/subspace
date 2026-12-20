@@ -23,7 +23,7 @@ import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as requests  # noqa: E402
-from engineer_launcher import ModelResult  # noqa: E402
+from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
 from engineer_model import PROXY_CHECK, ModelStatus  # noqa: E402
 
 
@@ -256,11 +256,16 @@ class RequestsTest(Fixture):
         def answer(_settings, _state_dir, context, job_id, _root):
             self.assertEqual(job_id, accepted["id"])
             self.assertEqual(context["operatorRequest"], submission()["text"])
-            return ModelResult(ModelStatus.VERIFIED, "The fixture gateway is responding.")
+            attempt_path(self.path, job_id).mkdir(parents=True)
+            write_receipt(attempt_path(self.path, job_id),
+                          ModelResult(ModelStatus.VERIFIED, "The fixture gateway is responding."))
+            return ModelResult(ModelStatus.STOPPED)  # ignored: the next pass settles from the receipt
 
         with closing(engineer_journal.connect(self.database)) as db:
-            jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, self.path / "engineer.json",
-                             invoke=answer).step()
+            worker = jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, self.path / "engineer.json",
+                                      invoke=answer)
+            worker.step()
+            worker.step()
         receipt = requests.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
         self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]),
                          ("done", "The fixture gateway is responding.", "model verified"))
