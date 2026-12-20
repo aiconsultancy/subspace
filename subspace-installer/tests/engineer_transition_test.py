@@ -113,6 +113,52 @@ class TransitionTests(Fixture):
         self.assertEqual((outcome, json.loads(verification)["unitReasons"]),
                          ("unresolved", {GATEWAY: model.STARTUP_OVERDUE}))
 
+    def test_wall_clock_steps_neither_expire_nor_extend_the_elapsed_cap(self):
+        self.elapsed = 100
+        run = self.pending_restart()
+        (_, evidence), = self.job.journal.awaiting()
+        self.assertEqual(evidence["verifyingSince"], 1000)
+        self.assertEqual(evidence["verificationClock"], {"bootId": self.boot_id, "boottime": 100})
+        self.elapsed += model.VERIFICATION_LIMIT - 1
+        for wall in (5000, 50):
+            self.passes(wall)
+            self.assertEqual(self.job.journal.awaiting(), [(run, evidence)])
+        self.elapsed += 1
+        self.passes(51)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (run.id,)), [("not verified",)])
+        self.assertEqual(self.job.journal.awaiting(), [])
+
+    def test_a_reboot_expires_pending_verification_without_failing_the_transition(self):
+        self.elapsed = 100
+        run = self.pending_restart()
+        self.boot_id, self.elapsed = "example-next-boot", 2
+        self.fleet.unread.clear()
+        self.fleet.stopping.add(GATEWAY)
+        self.passes(1001)
+        (outcome, evidence), = self.rows("SELECT outcome, verification FROM runs WHERE id=?", (run.id,))
+        self.assertEqual((outcome, json.loads(evidence)["unitReasons"]), ("not verified", {GATEWAY: model.NOT_VERIFIED}))
+        self.assertEqual(self.job.journal.awaiting(), [])
+        self.assertEqual(self.job.journal.failed_actions(GATEWAY), set())
+        self.assertNotIn(GATEWAY, self.job.journal.status(keys.LAST_PASS)["faults"])
+
+    def test_a_full_recheck_refreshes_a_pending_reason_without_restarting_the_clock(self):
+        run = self.pending_restart()
+        (_, old), = self.job.journal.awaiting()
+        ladder = self.job.journal.ladder(GATEWAY, Action.RESTART)
+        self.fleet.unread.clear()
+        self.fleet.stopping.add(GATEWAY)
+        self.passes(1100)
+        (current, recorded), = self.job.journal.awaiting()
+        self.assertEqual(current, run)
+        reason = "still stopping after the repair"
+        self.assertEqual(recorded["verificationPending"], {GATEWAY: reason})
+        self.assertEqual(self.job.journal.status(keys.LAST_PASS)["verificationPending"][GATEWAY], reason)
+        self.assertEqual(recorded["after"], reason)
+        for key in ("verifyingSince", "verificationClock"):
+            self.assertEqual(recorded[key], old[key])
+        self.assertEqual(self.job.journal.ladder(GATEWAY, Action.RESTART), ladder)
+        self.assertEqual(self.fleet.repairs, [(Action.RESTART, GATEWAY)])
+
     def test_the_deadline_is_judged_at_the_sample_so_a_stop_that_finished_after_it_is_not_a_failure(self):
         run = self.pending_restart()
         self.fleet.unread.clear()
@@ -189,15 +235,16 @@ class TransitionTests(Fixture):
 
         def slow_probe(*args, **kwargs):
             if any("https://api.example.com/health" in str(arg) for arg in args):
-                self.now += 60  # The API probe crosses the deadline, after the systemd sample.
+                self.elapsed += 60  # The API probe crosses the deadline, after the systemd sample.
             return run(*args, **kwargs)
 
         vm.run = slow_probe
         fleet = self.real_fleet(vm)
-        since = self.now - model.VERIFICATION_LIMIT + 10
-        scan = fleet.scan(stamp=lambda: self.now)
-        self.assertEqual(scan.sampled_at, since + model.VERIFICATION_LIMIT - 10)
-        self.assertGreater(self.now - since, model.VERIFICATION_LIMIT)
+        self.elapsed = 400
+        since = model.BootTime(self.boot_id, self.elapsed - model.VERIFICATION_LIMIT + 10)
+        scan = fleet.scan(stamp=self.boot_clock)
+        self.assertEqual(scan.sampled_at, model.BootTime(self.boot_id, 400))
+        self.assertGreater(self.elapsed - since.seconds, model.VERIFICATION_LIMIT)
         judged, expired = model.verification_scan(scan, since, [GATEWAY])
         self.assertFalse(expired)
         self.assertEqual(judged.stability_failures, {}, "still stopping in time, as sampled")
@@ -205,8 +252,9 @@ class TransitionTests(Fixture):
     def test_the_deadline_applies_only_to_the_runs_own_participants(self):
         self.fleet.stopping.add(OTHER)
         self.fleet.starting.add(GATEWAY)
-        scan = replace(self.fleet.scan(), sampled_at=self.now)
-        judged, expired = model.verification_scan(scan, self.now - model.VERIFICATION_LIMIT, [GATEWAY])
+        scan = self.fleet.scan(stamp=self.boot_clock)
+        since = model.BootTime(self.boot_id, self.now - model.VERIFICATION_LIMIT)
+        judged, expired = model.verification_scan(scan, since, [GATEWAY])
         self.assertTrue(expired)
         self.assertEqual(set(judged.stability_failures), {GATEWAY}, "OTHER's transition is not this run's")
 
@@ -232,9 +280,9 @@ class TransitionTests(Fixture):
                     self.assertIn((model.SYSTEMCTL, "list-jobs", "--no-legend", "--full", "--", GATEWAY), vm.commands)
         # A job whose direction is unknown is never a deadline failure: past the deadline, its unit is unverified.
         vm.job_list = (1, "")
-        scan = fleet.scan()
-        judged, expired = model.verification_scan(replace(scan, sampled_at=self.now),
-                                                  self.now - model.VERIFICATION_LIMIT, [GATEWAY])
+        scan = fleet.scan(stamp=self.boot_clock)
+        since = model.BootTime(self.boot_id, self.now - model.VERIFICATION_LIMIT)
+        judged, expired = model.verification_scan(scan, since, [GATEWAY])
         self.assertTrue(expired)
         self.assertEqual(judged.stability_failures, {})
         self.assertIs(model.participant(judged, GATEWAY, expired=expired), model.Outcome.UNVERIFIED)
@@ -242,6 +290,23 @@ class TransitionTests(Fixture):
         vm.commands.clear()
         self.assertEqual(fleet.scan().stopped, {GATEWAY}, "without a job, a disabled inactive unit is stopped")
         self.assertFalse(any("list-jobs" in args for args in vm.commands), "and no job is asked about")
+
+    def test_an_active_gateway_with_a_job_is_neither_probed_nor_credited_as_stable(self):
+        vm = FleetVM(self.path)
+        fleet = self.real_fleet(vm)
+        vm.gateway_properties = ("LoadState=loaded\nActiveState=active\nNRestarts=0\nJob=77\n"
+                                 "StateChangeTimestampMonotonic=1000000\n")
+        for kind, transition in (("stop", model.Transition.STOPPING), ("restart", model.Transition.STARTING),
+                                 ("start", model.Transition.STARTING), ("verify-active", model.Transition.QUEUED)):
+            with self.subTest(kind=kind):
+                vm.job_list = (0, f"77 {GATEWAY} {kind} waiting\n")
+                vm.commands.clear()
+                scan = fleet.verify([GATEWAY], sample=True)
+                self.assertEqual(scan.transitioning, {GATEWAY: transition})
+                self.assertNotIn(model.GATEWAY_CHECK, scan.endpoints)
+                self.assertFalse(any("http://stargate/api/fleet" in args for args in vm.commands))
+                self.assertNotIn(GATEWAY, scan.verified_units)
+                self.assertFalse(scan.restored(GATEWAY))
 
     def test_status_takes_pending_from_the_journal_not_a_carried_scan(self):
         self.pending_restart()

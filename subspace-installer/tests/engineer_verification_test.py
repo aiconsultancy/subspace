@@ -68,7 +68,7 @@ class VerificationTests(Fixture):
         self.assertEqual(requests, [False], "the only officer request runs after settling")
         self.assertIn(GATEWAY, verified.verified_units, "systemd stayed stable")
         self.assertIs(verified.health(GATEWAY), False)
-        self.assertIs(self.job.accept_settlement(run, verified, verified)[0], model.Outcome.UNRESOLVED)
+        self.assertIs(self.job.accept(verified, settle=((run, {}),))[0][run.id], model.Outcome.UNRESOLVED)
         self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action", (GATEWAY,)),
                          [("reload", "unresolved"), ("restart", "unresolved")])
 
@@ -222,8 +222,7 @@ class VerificationTests(Fixture):
         (first, _), = self.job.journal.awaiting()
         second = self.job.journal.begin(first.fault, first.units)
         pending = self.fleet.verify(first.units, sample=True)
-        with self.job.journal.transaction():
-            self.job.write_result(second, pending)
+        self.job.journal.settle(second.id, self.job.settlement(second, pending))
         self.fleet.unread.clear()
         restored = self.fleet.verify(first.units, sample=True)
         older, _ = self.job.recheck(first, first_verification, restored)
@@ -238,20 +237,17 @@ class VerificationTests(Fixture):
         fault_, units = self.job.fleet_fault(Action.RELOAD, [fault(action=Action.RELOAD)])
         self.fleet.faults[GATEWAY] = fault(action=Action.START)
         first = self.job.journal.begin(self.fleet.faults[GATEWAY], units)
-        with self.job.journal.transaction():
-            self.job.write_result(first, self.fleet.verify(units, sample=True))
+        self.job.journal.settle(first.id, self.job.settlement(first, self.fleet.verify(units, sample=True)))
         self.job.record_observed(fault(action=Action.WATCH), self.fleet.scan())
         watch = self.job.journal.ladder(GATEWAY, Action.WATCH)
         self.fleet.faults.clear()
         older = self.job.journal.begin(fault_, units)
         self.fleet.unread.add(GATEWAY)
-        with self.job.journal.transaction():
-            self.job.write_result(older, self.fleet.verify(units, sample=True))
+        self.job.journal.settle(older.id, self.job.settlement(older, self.fleet.verify(units, sample=True)))
         self.fleet.unread.clear()
         self.fleet.faults[GATEWAY] = fault()
         newer = self.job.journal.begin(fault(), units)
-        with self.job.journal.transaction():
-            self.job.write_result(newer, self.fleet.verify(units, sample=True))
+        self.job.journal.settle(newer.id, self.job.settlement(newer, self.fleet.verify(units, sample=True)))
         restart = self.job.journal.ladder(GATEWAY, Action.RESTART)
         self.assertEqual((restart.run, restart.outcome), (newer.id, model.Outcome.UNRESOLVED))
 
@@ -270,7 +266,7 @@ class VerificationTests(Fixture):
         run = self.job.journal.begin(reload_, units)
         self.fleet.unread.add(GATEWAY)
         verified = self.fleet.verify(units, sample=True)
-        self.job.accept_settlement(run, verified, verified)
+        self.job.accept(verified, settle=((run, {}),))
         unit_row = self.job.journal.ladder(GATEWAY, Action.RELOAD)
         cooldown = self.job.journal.ladder(model.FLEET, Action.RELOAD)
         self.assertIs(unit_row.outcome, model.Outcome.PENDING)
@@ -304,7 +300,7 @@ class VerificationTests(Fixture):
         outcome, data = self.rows("SELECT outcome, verification FROM runs")[0]
         record = json.loads(data)
         self.assertEqual((outcome, record["after"], record["checks"][GATEWAY]), ("observed", "unit unreadable", None))
-        self.assertFalse({"verificationPending", "verifyingSince"} & record.keys())
+        self.assertFalse({"verificationPending", "verifyingSince", "verificationClock"} & record.keys())
         self.assertEqual(self.job.journal.awaiting(), [])
 
     def test_expiry_ignores_pending_text_not_owned_by_the_journal(self):
@@ -344,7 +340,7 @@ class VerificationTests(Fixture):
         self.fleet.skipped.add(GATEWAY)
         self.fleet.starting.add(TIMER)
         verified = self.fleet.verify(run.units, sample=True)
-        self.assertIs(self.job.accept_settlement(run, verified, verified)[0], model.Outcome.PENDING)
+        self.assertIs(self.job.accept(verified, settle=((run, {}),))[0][run.id], model.Outcome.PENDING)
         self.assertEqual(self.job.journal.summary()["lastRun"]["verification"]["unitReasons"],
                          {GATEWAY: "stopped on purpose"})
         self.fleet.units.remove(GATEWAY)  # Its later state is now 'removed', not how the run settled it.
@@ -611,8 +607,8 @@ class VerificationTests(Fixture):
         self.passes(1002)
         self.assertEqual(self.pending_verification(), [(run.id, GATEWAY, Action.RESTART)])
         status = self.job.journal.status(keys.LAST_PASS)
-        # Status shows the journal's pending participant, as the journal recorded it: its one source.
-        self.assertEqual(status["verificationPending"][GATEWAY], "still starting after the repair")
+        # The full recheck updated the journal's pending reason, which status reads only from the journal.
+        self.assertEqual(status["verificationPending"][GATEWAY], "still stopping after the repair")
         self.assertIsNone(status["checks"][GATEWAY])
         self.assertIsNone(status["checks"][model.GATEWAY_CHECK], "no dashboard diagnosis during an intentional stop")
         self.assertEqual(status["unavailable"][model.GATEWAY_CHECK], f"{GATEWAY} stopping")
@@ -871,13 +867,13 @@ class VerificationTests(Fixture):
         self.db.execute("""CREATE TRIGGER blocked_watch BEFORE INSERT ON runs WHEN new.action='watch'
                          BEGIN SELECT raise(ABORT, 'fixture'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.job.accept_settlement(run, scan, scan)
+            self.job.accept(scan, settle=((run, {}),))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
         self.assertEqual(self.rows("SELECT target, after FROM retry ORDER BY target"), [(OTHER, 2000), (old_watch, 2000)])
         self.assertEqual(self.rows("SELECT run FROM reports"), [])
         self.assertEqual(self.novel, [])
         self.db.execute("DROP TRIGGER blocked_watch")
-        self.assertIs(self.job.accept_settlement(run, scan, scan)[0], model.Outcome.RESTORED)
+        self.assertIs(self.job.accept(scan, settle=((run, {}),))[0][run.id], model.Outcome.RESTORED)
         self.assertEqual(self.rows("SELECT target FROM retry ORDER BY target"), [(GATEWAY,), (new_watch,)])
 
     def test_brokers_own_descriptors_can_disappear_before_the_committer_releases_the_lease(self):
@@ -953,13 +949,15 @@ with socket.socket(fileno=0) as channel:
     def test_reconcile_never_settles_the_pending_reapply(self):
         reapply = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY),
                                          [GATEWAY])
+        another_reapply = self.job.journal.begin(reapply.fault, reapply.units)
         crashed = self.job.journal.begin(fault(TIMER, Action.START), [TIMER])
         another = self.job.journal.begin(fault(OTHER), [OTHER])
         self.assertCountEqual([run.id for run in self.job.journal.started_runs()], [crashed.id, another.id])
         with patch.object(self.fleet, "verify", wraps=self.fleet.verify) as verify:
             self.job.settle_outstanding(None, [crashed, another], [])
-        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True, stamp=self.job.journal.now)
-        self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
+        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True, stamp=self.job.boot_clock)
+        self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started' ORDER BY id"),
+                         [(reapply.id,), (another_reapply.id,)])
 
 
 if __name__ == "__main__":

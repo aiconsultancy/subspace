@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 import re
+from types import MappingProxyType
 
 from fleet_validate import UNIT, absolute, argument, mapping, require
 
@@ -158,9 +159,9 @@ Clear = namedtuple("Clear", "target kept")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
 # unit's Outcome, decide what follows (Engineer.write_result) and are not stored apart from the verification.
 # deadline_faults, the confirmed failures its verification deadline added (verification_scan), are not stored either:
-# the pass folds them into its status once the settlement commits (Engineer.accepting).
+# the pass folds them into its status once the settlement commits (Engineer.accept).
 Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults",
-                        defaults=((), (), None, None))
+                        defaults=((), (), None, MappingProxyType({})))
 
 
 class Outcome(str, Enum):
@@ -182,6 +183,7 @@ class Evidence(Enum):
     TERMINAL = "terminal"
     FAILURES = "failures"
     FULL = "full"
+    INTERRUPTED = "interrupted"  # A new boot cannot verify a repair from the previous boot.
     DEFERRED = "deferred"
 
 
@@ -242,6 +244,9 @@ class UnitAssessment:
     unread: bool = False
 
 
+BootTime = namedtuple("BootTime", "boot_id seconds")
+
+
 @dataclass(frozen=True)
 class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults, the
@@ -269,10 +274,9 @@ class ScanResult:
     verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
-    # Journal time when the systemd sample was taken (Fleet.scan, on the journal's clock), against which the
-    # verification deadline is judged.
-    sampled_at: int | None = None
-    verifying_since: int | None = None  # Journal time, persisted with pending verification.
+    sampled_at: BootTime | None = None  # Boot clock at the systemd sample, for the verification deadline.
+    verifying_since: int | None = None  # Wall time for display only, persisted with pending verification.
+    verification_start: BootTime | None = None  # Boot clock at the start of this run's verification.
 
     def _where(self, test):
         return frozenset(unit for unit, assessment in self.assessments.items() if test(assessment))
@@ -377,9 +381,14 @@ class ScanResult:
         carry-forward: an earlier failure stays, for the pass's status and expiry, unless this scan positively verified
         its restoration. Its pending evidence is its own run's and stays behind: the journal is the one source of
         pending status (Engineer.status_view)."""
-        kept = {} if previous is None else {unit: fault for unit, fault in previous.stability_failures.items()
-                                            if not (unit in self.verified_units and self.restored(unit))}
-        return replace(self.with_stability_failures({**kept, **self.stability_failures}), verification_pending={})
+        failures = {} if previous is None else previous.stability_failures
+        return replace(self.carried(failures), verification_pending={})
+
+    def carried(self, failures):
+        """Keep earlier stability failures unless this scan verified restoration or found a terminal state."""
+        kept = {unit: fault for unit, fault in failures.items()
+                if not (unit in self.verified_units and self.restored(unit))}
+        return self.with_stability_failures({**kept, **self.stability_failures})
 
     def fault_of(self, key, *, include_unread):
         """One fault assessment: terminal and starting units do not fail without positive evidence."""
@@ -546,7 +555,7 @@ def sample_stability(baseline, final, units, assessments):
             failures[unit] = final_state
         elif service and before_state and final_state and counted and first != last:
             failures[unit] = "restarted again"
-        elif before_state == final_state == "active" and then and then == now and (not service or counted):
+        elif not moving and before_state == final_state == "active" and then and then == now and (not service or counted):
             stable.add(unit)
     return stable, failures
 
@@ -568,6 +577,8 @@ def seen_after(run, outcome, results, pending, reasons, *, repair_ran=True):
 def participant(scan, unit, *, evidence=Evidence.FULL, expired=False) -> Outcome | None:
     """The verdict supported by this evidence, or None when verification still needs evidence. Once verification
     has expired (verification_scan), one still without enough evidence is UNVERIFIED: the run ends, unconfirmed."""
+    if evidence is Evidence.INTERRUPTED:
+        return Outcome.UNVERIFIED
     if scan.terminal_reason(unit) is not None:
         return Outcome.REMOVED
     if evidence is Evidence.DEFERRED:
@@ -596,12 +607,14 @@ def participant_reason(scan, unit, result):
 
 def verification_scan(scan, since, participants):
     """(scan with each overdue transition of participants as a confirmed failure, whether verification has expired):
-    the one deadline rule, against the time the systemd sample was taken (sampled_at), for a run's own participants
-    (its units at settlement, those still pending at a recheck) and never an incidental observation. A start the
+    the same-boot deadline rule, against the time of the systemd sample, for a run's own participants (its units at
+    settlement, those still pending at a recheck) and never an incidental observation. A start the
     sample saw past systemd's own deadline (overdue) is overdue at once; any transition still in progress in a sample
     taken VERIFICATION_LIMIT after verification began is overdue too. Once expired, a participant still without
     enough evidence is UNVERIFIED (participant), not a failure."""
-    expired = scan.sampled_at is not None and scan.sampled_at - since >= VERIFICATION_LIMIT
+    sampled = scan.sampled_at
+    expired = (sampled is not None and sampled.boot_id == since.boot_id
+               and sampled.seconds - since.seconds >= VERIFICATION_LIMIT)
     failures = dict(scan.stability_failures)
     for unit in participants:
         direction = scan.transitioning.get(unit)  # A queued job of unknown direction has no deadline failure.
@@ -615,20 +628,21 @@ def verification_record(run, scan, pending, results=None, reasons=None, *, evide
                         repair_ran=True):
     """(outcome, results, reasons, after, pending) of run once scan has decided what it can of pending ({unit: why}),
     from earlier results and reasons ({unit: Outcome}, {unit: why}): the one verification-record builder. A verdict
-    is a recheck that starts with every participant pending. Only FULL evidence can restore or expire a participant.
-    repair_ran says whether run's repair ran (seen_after)."""
+    is a recheck that starts with every participant pending. Only FULL evidence can restore a participant or refresh
+    its pending reason; a reboot expires it without a verdict. repair_ran says whether the repair ran (seen_after)."""
     results, reasons, pending = dict(results or {}), dict(reasons or {}), dict(pending)
     for unit in list(pending):
         result = participant(scan, unit, evidence=evidence, expired=expired)
         if result is None:
             results[unit] = Outcome.PENDING
+            if evidence is Evidence.FULL and unit in scan.verification_pending:
+                pending[unit] = scan.verification_pending[unit]
             continue
         results[unit], reasons[unit] = result, participant_reason(scan, unit, result)
         del pending[unit]
     outcome = aggregate(results, evidence=evidence)
     after = seen_after(run, outcome, results, pending, reasons, repair_ran=repair_ran)
     return outcome, results, reasons, after, pending
-
 
 
 # Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).

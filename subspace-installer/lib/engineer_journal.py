@@ -57,6 +57,7 @@ HELD_ALERTED, REAPPLY_ALERTED = "installerHeldAlerted", "reapplyAlerted"
 
 # A run whose verification still awaits a participant (Journal.awaiting), and the partial index on it.
 AWAITING = "json_type(verification, '$.verificationPending')='object'"
+STARTED = f"outcome='{Outcome.STARTED.value}'"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
@@ -72,7 +73,8 @@ CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state
                                     first_refused INTEGER);
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
-""".format(awaiting=AWAITING)
+CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
+""".format(awaiting=AWAITING, started=STARTED)
 VERSION = 2
 RUN_COLUMNS = "id, started, units, target, observed, cause, action"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
@@ -151,17 +153,15 @@ class Journal:
         return Run(run, started, Fault(target, observed, cause, Action(action)), json.loads(units))
 
     def pending(self, action):
-        row = self.db.execute(f"SELECT {RUN_COLUMNS} FROM runs "
-                              "WHERE outcome=? AND action=? AND target=? ORDER BY id DESC LIMIT 1",
-                              (Outcome.STARTED.value, action.value, FLEET)).fetchone()
+        row = self.db.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE {STARTED} "
+                              "AND action=? AND target=? ORDER BY id DESC LIMIT 1", (action.value, FLEET)).fetchone()
         return None if row is None else self.run_of(row)
 
     def started_runs(self):
-        """The runs a crash left started, as Runs: never the pending fleet reapply, which its Reapplier settles."""
-        pending = self.pending(Action.REAPPLY)
+        """The runs a crash left started, in order, excluding fleet reapplies owned by the Reapplier."""
         return [self.run_of(row) for row in self.db.execute(
-            f"SELECT {RUN_COLUMNS} FROM runs WHERE outcome=? AND id IS NOT ?",
-            (Outcome.STARTED.value, pending and pending.id))]
+            f"SELECT {RUN_COLUMNS} FROM runs WHERE {STARTED} AND NOT (target=? AND action=?) ORDER BY id",
+            (FLEET, Action.REAPPLY.value))]
 
     def recover_reports(self):
         with self.db:

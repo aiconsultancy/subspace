@@ -25,11 +25,8 @@ STOPPING_STATES = {"deactivating"}
 SKIP = UnitAssessment(skipped=True)
 STARTING = UnitAssessment(transition=Transition.STARTING)
 STOPPING = UnitAssessment(transition=Transition.STOPPING)
-QUEUED = UnitAssessment(transition=Transition.QUEUED)
-# The direction of a job systemd queued for an inactive unit, by its type as systemctl list-jobs gives it. Any other
-# type, or none read, leaves the direction unknown (QUEUED).
-JOB_DIRECTIONS = {"start": STARTING, "verify-active": STARTING, "verify-started": STARTING, "restart": STARTING,
-                  "reload-or-start": STARTING, "stop": STOPPING}
+# Any other job type, or none read, leaves the direction unknown (QUEUED).
+JOB_DIRECTIONS = {"start": Transition.STARTING, "restart": Transition.STARTING, "stop": Transition.STOPPING}
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -92,25 +89,30 @@ def stopped_on_purpose(props):
             and (file_state in DISABLED or loaded and (props.get("Type") == "oneshot" or file_state not in ENABLED)))
 
 
+def unit_transition(state, props, job_type):
+    """A job takes precedence over raw unit state, even when the unit still looks active."""
+    if queued_job(props):
+        return JOB_DIRECTIONS.get(job_type, Transition.QUEUED)
+    if props.get("LoadState") != "loaded":
+        return None
+    if state in STOPPING_STATES:
+        return Transition.STOPPING
+    if state in STARTING_STATES:
+        return Transition.STARTING
+    return None
+
+
 def classify(name, props, now, job, job_type=None) -> UnitAssessment:
-    """What a unit's systemd properties mean. now is the monotonic clock in
-    seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
-    job says it is a timer's job (is_timer_job); job_type is the type of its queued job (queued_job), as systemctl
-    list-jobs gave it, or None if not read. A fault seen while the unit is still starting keeps that
-    transition beside it, so its endpoint is not probed while the systemd diagnosis stands."""
-    assessment = diagnose(name, props, now, job, job_type)
-    if props.get("LoadState") == "loaded" and props.get("ActiveState") in STARTING_STATES and assessment.fault:
-        return replace(assessment, transition=Transition.STARTING, overdue=start_expired(props, now))
-    return assessment
-
-
-def diagnose(name, props, now, job, job_type=None) -> UnitAssessment:
-    """classify's assessment, before a fault seen mid-start is given its transition."""
+    """The unit's health and transition from one systemd sample. `now` is monotonic seconds, `job` means timer job,
+    and `job_type` is from list-jobs if the queued ID could be matched."""
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
-    if loaded and state in STOPPING_STATES:
-        return STOPPING
+    transition = unit_transition(state, props, job_type)
+    # systemd's start deadline runs only once activation starts, not while a job waits on a dependency.
+    activating = loaded and transition is Transition.STARTING and state in STARTING_STATES
+    overdue = activating and start_expired(props, now)
+    assessment = UnitAssessment(transition=transition, overdue=overdue)
     if loaded and job:
         # A timer's job is not a daemon: loaded and valid, its definition is healthy whether it waits for its timer,
         # runs or has finished. Its failed runs are their own target (runs()), watched and never repaired, as a
@@ -118,32 +120,28 @@ def diagnose(name, props, now, job, job_type=None) -> UnitAssessment:
         # another unit or the next install; a missing or invalid one takes the definition ladder below, as any
         # unit's does.
         failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
-        return UnitAssessment(fault=failed if state == "failed" else None)
-    if loaded and state in {"inactive", "failed"} and queued_job(props):
-        # A queued job is a transition, not a stop: a start waiting on a dependency is starting, whether or not the
-        # unit is enabled. systemd's start deadline runs only once the job does, so nothing is overdue yet; a job whose
-        # direction is unknown leaves the unit unverified (QUEUED), never failed or stopped on purpose.
-        return JOB_DIRECTIONS.get(job_type, QUEUED)
-    if stopped_on_purpose(props):
+        return replace(assessment, fault=failed if state == "failed" else None)
+    if loaded and transition is not None and not activating:
+        return assessment
+    if transition is None and stopped_on_purpose(props):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
-    starting = state in STARTING_STATES
-    stuck = starting and not oneshot and start_expired(props, now)
+    stuck = overdue and not oneshot
     looping = props.get("SubState") == "auto-restart" and (number(props.get("NRestarts")) or 0) >= 2
-    if loaded and starting and not (stuck or looping):
+    if activating and not (stuck or looping):
         # A oneshot has no activation loop to restart: past its own deadline, it is an overdue start, which
         # verification fails (engineer_model.verification_scan).
-        return replace(STARTING, overdue=oneshot and start_expired(props, now))
+        return assessment
     if props.get("NeedDaemonReload") == "yes":
-        return UnitAssessment(Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD))
+        return replace(assessment, fault=Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD))
     if load in INVALID_LOAD:
-        return UnitAssessment(Fault(name, load, "installed unit missing or invalid", Action.REAPPLY))
+        return replace(assessment, fault=Fault(name, load, "installed unit missing or invalid", Action.REAPPLY))
     if not loaded or not state:
-        return UnitAssessment(Fault(name, "unit unavailable", "systemd state unreadable or unit masked"),
-                              unread=not load or (loaded and not state))
+        return replace(assessment, fault=Fault(name, "unit unavailable", "systemd state unreadable or unit masked"),
+                       unread=not load or (loaded and not state))
     if looping or stuck:
         action = Action.START if name.endswith(".timer") else Action.RESTART
-        return UnitAssessment(Fault(name, "activation loop", "unit did not settle", action))
+        return replace(assessment, fault=Fault(name, "activation loop", "unit did not settle", action))
     if state in {"failed", "inactive"}:
         return UnitAssessment(Fault(name, state, "timer stopped", Action.START) if name.endswith(".timer")
                               else Fault(name, state, "service stopped", Action.RESTART))

@@ -342,7 +342,7 @@ class FakeFleet:
             faults = {key: item for key, item in self.faults.items()
                       if engineer_model.unit_of(key) not in self.units}
             faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
-            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults)
+            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults, sampled_at=stamp and stamp())
         units = {unit: None if unit in (self.starting | self.stopping | self.unread) else unit not in self.faults
                  for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
@@ -505,18 +505,23 @@ class Fixture(unittest.TestCase):
         self.fleet = FakeFleet(self.inbox)
         self.fleet.units.append(OTHER)
         self.now = 1000
+        self.boot_id, self.elapsed = "example-boot", None
         self.db = sqlite3.connect(self.path / "engineer.sqlite3")
         self.addCleanup(self.db.close)
         irc = IrcSettings(host="irc.example.com", port=6697, tls=True, account="example-engineer",
                           password="fixture-password", channel="#example-fleet")
         config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc,
                                          tuple(self.fleet.units), ())
-        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
+        self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now,
+                                     boot_clock=self.boot_clock)
         self.novel = []
         self.job.novel_fault = self.novel.append
 
     def rows(self, query, params=()):
         return self.db.execute(query, params).fetchall()
+
+    def boot_clock(self):
+        return engineer_model.BootTime(self.boot_id, self.now if self.elapsed is None else self.elapsed)
 
     def passes(self, *times):
         for self.now in times:
