@@ -354,7 +354,7 @@ arch=$(dpkg --print-architecture)
 dry_plan() {
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
-        printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
+        printf 'Would %sremove installed programs and units. Fleet state and system packages are retained.\n' "$(if ! "$no_systemd"; then printf 'disable fleet services and '; fi)"
     else
         plan=(plan --payload-manifest "$manifest" "${stargate_options[@]}" --stage "$scratch" "$config" "$secrets" "$prune_secrets")
         if [[ -n $app_secrets ]]; then plan+=(--secrets-dir "$app_secrets"); fi

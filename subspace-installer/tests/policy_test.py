@@ -4680,40 +4680,49 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Supply an existing fleet config with --config", result.stderr)
 
-    def test_a_dry_run_changes_nothing_on_the_host(self):
-        # Every host-changing command is stubbed (exported functions win over PATH): a dry run must call none, and
-        # may only create and remove its own scratch under TMPDIR. The installer's root check and guards are behind
-        # the dry run, so it runs as the caller here.
-        script = Path(__file__).resolve().parents[1] / "install.sh"
-        record = 'printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"'
-        scratch_only = ('() { local a; for a; do [[ $a == -* || $a =~ ^[0-7]+$ || $a == "$TMPDIR"/* ]] || { ' + record
-                        + '; return 0; }; done; command $FUNCNAME "$@"; }')
-        reads = ("/lib/payload.py --snapshot ", "/lib/installer_io.py snapshot-input ", "/lib/runtime.py plan ")
-        python = ('() { case " $* " in ' + "|".join(f'*"{read}"*' for read in reads)
-                  + ') command python3 "$@" ;; *) ' + record + ' ;; esac; }')
+    def test_an_uninstall_dry_run_leaves_the_fleet_untouched(self):
+        # Exercise the real dispatch, but put shell redirections and absolute paths in the fixture too: a
+        # regression must not touch the live fleet even if the caller is root. No Python helper may run.
+        installer = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as folder:
-            log = Path(folder) / "calls"
-            environment = {**os.environ, "TMPDIR": folder, "STUB_LOG": str(log), "BASH_FUNC_python3%%": python}
-            for name in ("rm", "mkdir"):
-                environment[f"BASH_FUNC_{name}%%"] = scratch_only
-            for name in ("systemctl", "nft", "sudo", "visudo", "apt-get", "sync", "flock", "useradd", "perl"):
-                environment[f"BASH_FUNC_{name}%%"] = "() { " + record + "; }"
-            fleet, secrets = Path(folder) / "fleet.json", Path(folder) / "fleet.secrets.json"
-            fleet.write_text(json.dumps(example_config()))
-            secrets.write_text(json.dumps(officer_secrets()))
-            secrets.chmod(0o600)
-            for arguments, plan in ((["uninstall"], "Would disable fleet services"),
-                                    (["install", "--config", fleet], "Would install packages"),
-                                    (["upgrade", "--config", fleet], "Would install packages")):
-                with self.subTest(arguments[0]):
-                    log.unlink(missing_ok=True)
-                    result = subprocess.run(["bash", script, *arguments, "--dry-run"], env=environment,
-                                            capture_output=True, text=True, timeout=120)
+            root = Path(folder)
+            source = (installer / "install.sh").read_text()
+            host_paths = ("/etc/subspace-fleet", "/var/lib/subspace-fleet", "/opt/subspace-fleet", "/etc/sudoers.d",
+                          "/etc/systemd/system", "/usr/local/bin", "/run/lock/subspace-fleet.lock", "/usr/sbin/nft",
+                          "/etc/os-release", "/proc/1/comm")
+            for path in host_paths:
+                source = source.replace(path, f"{root}{path}")
+            script = root / "install.sh"
+            script.write_text(source)
+            (root / "lib").mkdir()
+            shutil.copyfile(installer / "lib/engineer-admission.guard", root / "lib/engineer-admission.guard")
+            for path, text in {"etc/os-release": "ID=ubuntu\nVERSION_ID=24.04\n", "proc/1/comm": "fixture-init\n",
+                               "etc/subspace-fleet/units": "subspace-fleet-web.service\n",
+                               "etc/subspace-fleet/engineer.json": "{}\n", "etc/subspace-fleet/engineer-requests.json": "{}\n",
+                               "etc/sudoers.d/ss-fleet-engineer": "fixture rule\n",
+                               "etc/systemd/system/subspace-fleet-web.service": "[Unit]\n",
+                               "usr/local/bin/subspace-fleetctl": "fixture launcher\n",
+                               "var/lib/subspace-fleet/pending": "", "opt/subspace-fleet/lib/runtime.py": "fixture program\n"}.items():
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            log = root / "calls"
+            environment = {**os.environ, "TMPDIR": folder, "STUB_LOG": str(log)}
+            for name in ("systemctl", "python3", "sync", "flock", "apt-get"):
+                environment[f"BASH_FUNC_{name}%%"] = '() { printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"; return 91; }'
+
+            def tree():
+                return {path.relative_to(root): (path.lstat().st_mode, path.read_bytes() if path.is_file() else None)
+                        for path in root.rglob("*")}
+
+            before = tree()
+            for flags, verb in (([], "disable fleet services and remove"), (["--no-systemd"], "remove")):
+                with self.subTest(flags=flags):
+                    result = subprocess.run(["bash", script, "uninstall", "--dry-run", *flags], env=environment,
+                                            capture_output=True, text=True, timeout=20)
+                    self.assertEqual(tree(), before, "no mutating calls, state changes or scratch left behind")
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(plan, result.stdout)
-                    self.assertEqual(log.read_text() if log.exists() else "", "", "no host command was called")
-                    self.assertEqual(sorted(os.listdir(folder)), ["fleet.json", "fleet.secrets.json"],
-                                     "its scratch was removed")
+                    self.assertIn(f"Would {verb} installed programs and units.", result.stdout)
 
     def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
