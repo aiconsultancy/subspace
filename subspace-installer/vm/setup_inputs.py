@@ -56,6 +56,8 @@ def adopt_inherited_lock(path):
 def lock(path, waiting):
     """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
     global LOCKED
+    if not LOCKED:
+        adopt_inherited_lock(path)
     if LOCKED:
         yield
         return

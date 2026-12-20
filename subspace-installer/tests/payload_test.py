@@ -1,12 +1,10 @@
 """Check the host installers' payload archives and remote source record without contacting a VM."""
 
-import ast
 import base64
 import io
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import stat
@@ -51,36 +49,28 @@ LISTS = REPO / "subspace-installer/host-payload"
 EXECUTABLES = LISTS / "executables"
 
 
-def setup_contract():
-    """Derive the dispatched scripts and the Python entry points' local startup imports."""
-    package = REPO / "subspace-installer"
-    dispatch = re.findall(r'"\$here/([\w.-]+\.(?:py|sh))"', (package / "vm/setup.sh").read_text())
-    executed = {"vm/setup.sh", *(f"vm/{name}" for name in dispatch if name.endswith(".sh"))}
-    entrypoints = [f"vm/{name}" for name in dispatch if name.endswith(".py")]
-    for path in entrypoints:
-        for node in ast.walk(ast.parse((package / path).read_text())):
-            if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.left, ast.Name)
-                    and node.left.id in {"HERE", "INSTALLER"} and isinstance(node.right, ast.Constant)
-                    and isinstance(node.right.value, str) and node.right.value.endswith(".sh")):
-                executed.add(("vm/" if node.left.id == "HERE" else "") + node.right.value)
-    pending = entrypoints.copy()
-    startup = {"vm/setup-launcher.sh"}
-    while pending:
-        path = pending.pop()
-        if path in startup:
-            continue
-        startup.add(path)
-        for node in ast.parse((package / path).read_text()).body:
-            if isinstance(node, ast.Import):
-                names = [name.name.split(".")[0] for name in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module.split(".")[0]]
-            else:
-                continue
-            for name in names:
-                pending.extend(f"{directory}/{name}.py" for directory in ("vm", "lib")
-                               if (package / directory / f"{name}.py").is_file())
-    return executed, startup
+def seed_contract(root):
+    """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run."""
+    listing = (REPO / "subspace-installer/lib/payload.list").read_text()
+    for line in listing.splitlines():
+        words = line.split()
+        if len(words) == 3 and not words[0].startswith("#"):
+            path = root / "subspace-installer" / words[0]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text("# fixture\n")
+    (root / "subspace-installer/lib/payload.list").write_text(listing)
+    for name in ("install.sh", "vm/audit.sh", "vm/docker.sh", "vm/lockdown.sh", "vm/providers.sh"):
+        path = root / "subspace-installer" / name
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+    for name in ("subspace-installer/vm/fleet_setup.py", "subspace-installer/vm/irc_server.py",
+                 "subspace-installer/vm/private_network.py", "subspace-api/compose.yaml", "subspace-api/Dockerfile",
+                 "subspace-api/package.json", "subspace-api/src/main.ts", "subspace-web/package.json", "subspace-web/index.html",
+                 "subspace-irc/compose.yaml", "subspace-irc/Dockerfile", "subspace-irc/entrypoint.sh", "subspace-irc/check-api-accounts.py"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# fixture\n")
 
 
 def supports(command, text):
@@ -150,7 +140,8 @@ if remote[:4] == ['sudo', '-n', 'bash', '-c']:
     archive = sys.stdin.buffer.read()
     Path(os.environ['FIXTURE_CAPTURE']).write_bytes(archive)
     if os.environ.get('FIXTURE_PUBLISH') != 'yes':
-        sys.exit(0)  # Host tests verify the wire payload without needing receiving-VM utilities.
+        print('SUBSPACE-PAYLOAD-PUBLISHED-1:' + mode)  # Wire-only tests do not need receiving-VM utilities.
+        sys.exit(0)
     # Redirect the receiver's fixed system paths into the fake VM, then run its real loader.
     vm = os.environ['FIXTURE_VM']
     for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup'):
@@ -186,18 +177,19 @@ else:
         # the fake VM's lock without root.
         vm = self.setup.parent
         shutil.copyfile(REPO / "subspace-installer/vm/setup_inputs.py", vm / "setup_inputs.py")
-        executed, startup = setup_contract()
-        for name in (executed | startup) - {"vm/setup.sh", "vm/setup_inputs.py", "vm/setup-launcher.sh"}:
-            path = self.root / "subspace-installer" / name
-            path.write_text("# fixture\n")
-            path.chmod(0o755 if name in executed else 0o644)
+        seed_contract(self.root)
         self.public = self.vm / "usr/local/sbin/subspace-setup"
         self.public.parent.mkdir(parents=True)
         self.lockdown = self.public.with_name("subspace-lockdown")
         self.lockdown.write_text('#!/bin/sh\n[ ! -e /proc/$$/fd/8 ] && printf "stable lockdown %s\\n" "$1"\n')
         self.lockdown.chmod(0o755)
+        fleetctl = self.vm / "fleetctl-fixture"
+        fleetctl.write_text('#!/bin/sh\nprintf "stable fleetctl %s\\n" "$1"\n')
+        fleetctl.chmod(0o755)
         (vm / "setup-launcher.sh").write_text(LAUNCHER.replace("/run/subspace-setup.lock", str(self.lock)).replace(
-            "/usr/local/sbin/subspace-lockdown", str(self.lockdown)).replace(
+            "/usr/local/sbin/subspace-lockdown", str(self.lockdown)).replace("/usr/local/bin/subspace-fleetctl", str(fleetctl)).replace(
+            "systemctl --no-pager", "true --no-pager").replace("/root/fleet/summary.env", str(self.vm / "fleet-summary.env")).replace(
+            "/root/irc/summary.env", str(self.vm / "irc-summary.env")).replace(
             "(( EUID == 0 )) || die 'Run with sudo.'", ": # fixture launcher"))
         (vm / "setup-launcher.sh").chmod(0o755)
         self.tracked = self.root / PATHS[0] / "fixture.txt"
@@ -502,19 +494,22 @@ param([string]$Installer)
 # Decode native output as Windows PowerShell can, turning each byte it cannot map into '?'.
 [Console]::OutputEncoding = [Text.Encoding]::ASCII
 function Start-Process {
-    param($FilePath, $ArgumentList, $RedirectStandardInput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
+    param($FilePath, $ArgumentList, $RedirectStandardInput, $RedirectStandardOutput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
     if (-not $RedirectStandardInput) {
         return (Microsoft.PowerShell.Management\Start-Process @PSBoundParameters)
     }
     $start = [Diagnostics.ProcessStartInfo]::new($FilePath, ($ArgumentList -join ' '))
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = [bool]$RedirectStandardOutput
     $process = [Diagnostics.Process]::Start($start)
     try {
+        if ($RedirectStandardOutput) { $output = $process.StandardOutput.ReadToEndAsync() }
         $inputFile = [IO.File]::OpenRead($RedirectStandardInput)
         try { $inputFile.CopyTo($process.StandardInput.BaseStream) } finally { $inputFile.Dispose() }
         $process.StandardInput.Close()
         $process.WaitForExit()
+        if ($RedirectStandardOutput) { [IO.File]::WriteAllText($RedirectStandardOutput, $output.GetAwaiter().GetResult()) }
         return [pscustomobject]@{ ExitCode = $process.ExitCode }
     } finally { $process.Dispose() }
 }
@@ -558,6 +553,8 @@ exit $LASTEXITCODE
         # A release on Windows: tar.exe loses executable bits, and the files the VM runs keep theirs. The archive is
         # checked on the host; it is published only where the Linux receiver's tools are.
         shutil.rmtree(self.root / ".git")
+        listing = self.setup.parents[1] / "lib/payload.list"
+        listing.write_bytes(listing.read_bytes().replace(b"\n", b"\r\n"))
         self.setup.chmod(0o644)
         with tarfile.open(fileobj=io.BytesIO(packaged()), mode="r:gz") as payload:
             entries = [member for member in payload.getmembers() if member.name == "subspace-installer/vm/setup.sh"]
@@ -567,6 +564,7 @@ exit $LASTEXITCODE
             packaged(publish=True)
             self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").stat().st_mode & 0o111)
             self.assertFalse((self.installed / PATHS[0] / self.tracked.name).stat().st_mode & 0o111)
+            self.assert_noop_receiver_refused(packaged)
         self.assert_invalid_root_refused(packaged)
         vm = self.setup.parent
         external = vm.rename(self.work / "outside-vm")
@@ -581,6 +579,19 @@ exit $LASTEXITCODE
         self.setup.symlink_to(target)
         self.assertIn("contains a symbolic link or reparse point", packaged(fails=True))
         self.assertFalse(self.capture.exists(), "Windows did not include the linked file's target")
+
+    @receiver_tools
+    def test_bash_does_not_accept_a_noop_receiver(self):
+        self.assert_noop_receiver_refused(self.archive)
+
+    def assert_noop_receiver_refused(self, archive):
+        receiver = self.setup.with_name("receive-payload.sh")
+        original = receiver.read_bytes()
+        try:
+            receiver.write_text("#!/bin/bash\nexit 0\n")
+            self.assertIn("did not confirm payload publication", archive(publish=True, fails=True))
+        finally:
+            receiver.write_bytes(original)
 
     def assert_windows_checkout_modes(self, archive):
         """Without executable bits on disk (core.fileMode false), a tracked file keeps its index mode and a new one,

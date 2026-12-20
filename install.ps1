@@ -275,12 +275,14 @@ function Get-VmOutput([string[]]$Rest) {
     return $result.Text
 }
 
-function Send-VmInput([string]$InputFile, [string[]]$Rest) {
+function Send-VmInput([string]$InputFile, [string[]]$Rest, [string]$OutputFile = '') {
     # Run a command on the VM with a local file as its standard input and return its exit code.
     # Start-Process hands ssh.exe the file itself, so binary data arrives intact, and nothing is
     # staged in the VM's /tmp, where other users could read or replace it.
     $sshArgs = @('-F', (Join-Path $State 'ssh_config'), '-o', 'BatchMode=yes', 'subspace-target') + $Rest
-    $process = Start-Process -FilePath 'ssh.exe' -ArgumentList (Format-Arguments $sshArgs) `
+    $output = @{}
+    if ($OutputFile) { $output.RedirectStandardOutput = $OutputFile }
+    $process = Start-Process -FilePath 'ssh.exe' -ArgumentList (Format-Arguments $sshArgs) @output `
         -RedirectStandardInput $InputFile -NoNewWindow -Wait -PassThru
     return $process.ExitCode
 }
@@ -546,7 +548,11 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish
         # sends the same loader.
         $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3 $4'
         $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64, $Publish)
-        if ((Send-VmInput $tarball $receiver) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
+        $receipt = Join-Path $scratch 'receipt'
+        if ((Send-VmInput $tarball $receiver $receipt) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
+        if ([IO.File]::ReadAllText($receipt).TrimEnd([char[]]"`r`n") -cne "SUBSPACE-PAYLOAD-PUBLISHED-1:$Publish") {
+            Die 'The VM did not confirm payload publication.'
+        }
     } finally {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
     }

@@ -5234,7 +5234,6 @@ def main(argv):
 
 if __name__ == "__main__":
     try:
-        setup_inputs.adopt_inherited_lock(SETUP_LOCK)
         main(sys.argv[1:])
     except (SetupError, setup_inputs.Refused, private_network.PrivateNetworkError) as error:
         sys.exit(f"subspace-setup: {error}")

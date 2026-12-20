@@ -107,6 +107,19 @@ restarts the services that use it.
 host. `--no-systemd` prepares units and validates configuration and Compose
 without activating systemd services or writing to the Subspace API.
 
+### `subspace-setup` commands
+
+The launcher takes the setup lock before opening bootstrap for every command
+except `providers`, `status`, `stargate-token`, and `lockdown confirm`,
+`rollback` and `status`. The last three use `/usr/local/sbin/subspace-lockdown`
+and report if lockdown has never been applied. `status` and `stargate-token`
+rely on installed services and files, not the bootstrap tree.
+
+Even `secret` and `token` can wait behind setup, a reapply or a payload upload.
+The Chief Engineer defers reapply while setup holds the lock, including during
+an installer dry run. If a payload upload was killed and left only the old tree
+aside, rerun the upload to restore it before running setup.
+
 ### Model provider sign-in
 
 Select exact CLIProxyAPI model IDs. OpenCode routes the `codex` family to
@@ -2167,19 +2180,6 @@ database's people sign in with WorkOS or Entra, configure that in
 registration to you, as it does on its own PostgreSQL.
 
 ### Upgrade, switching and uninstall
-
-Every `subspace-setup` command that imports the payload's Python takes the
-setup lock before opening bootstrap and holds it until exit, so it cannot
-load a mixture of old and new modules. Even `secret` and `token` can wait
-behind setup, a reapply or a payload upload. The Chief Engineer defers reapply
-while setup holds the lock, including during a dry run. The separate
-`providers`, `stargate-token` and `status` commands do not take this lock.
-
-`subspace-setup lockdown confirm`, `rollback` and `status` go straight to the
-stable `/usr/local/sbin/subspace-lockdown`, without opening bootstrap or
-waiting for its lock. If lockdown has never been applied, they say so.
-If an upload is killed between renames and leaves only
-the previous tree aside, rerun the upload to restore it before running setup.
 
 - **Upgrades keep the setting.** Setup saves the file's path in
   `answers.json` and reads the file on every run, so later runs of setup or

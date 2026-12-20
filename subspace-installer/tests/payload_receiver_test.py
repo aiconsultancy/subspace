@@ -5,7 +5,6 @@ import base64
 import fcntl
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -14,19 +13,10 @@ import subprocess
 import time
 import unittest
 
-from payload_test import LAUNCHER, PATHS, RECEIVER, REPO, PayloadFixture, receiver_tools, setup_contract
+from payload_test import LAUNCHER, PATHS, RECEIVER, REPO, PayloadFixture, receiver_tools
 
 
 class ReceiverTests(PayloadFixture):
-    def test_contract_covers_the_dispatch_and_its_startup_imports(self):
-        executed, startup = setup_contract()
-        self.assertEqual(set(re.search(r"(?ms)^executed=\((.*?)\)", LAUNCHER)[1].split()), executed)
-        self.assertEqual(set(re.search(r"(?ms)^startup=\((.*?)\)", LAUNCHER)[1].split()), startup)
-        result = subprocess.run(["bash", REPO / "subspace-installer/vm/setup-launcher.sh", "--check"],
-                                capture_output=True, text=True, timeout=5)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Usage: setup-launcher.sh --check TREE", result.stderr)
-
     def test_the_receiver_and_launcher_open_the_same_lock_the_same_way(self):
         pattern = r"(?ms)^take_setup_lock\(\) \{.*?^\}"
         self.assertEqual(re.search(pattern, RECEIVER)[0], re.search(pattern, LAUNCHER)[0])
@@ -91,7 +81,6 @@ fi''')
 import os
 from pathlib import Path
 import setup_inputs
-setup_inputs.adopt_inherited_lock(Path({str(self.lock)!r}))
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
     print((Path(__file__).parents[1] / "fixture.txt").read_text().strip())
 assert setup_inputs.LOCKED
@@ -125,6 +114,12 @@ fi''')
                 lockdown = self.launcher("lockdown", "status", timeout=1)
                 self.assertEqual(lockdown.returncode, 0, lockdown.stderr)
                 self.assertEqual(lockdown.stdout.strip(), "stable lockdown status")
+                status = self.launcher("status", timeout=1)
+                self.assertEqual(status.returncode, 0, status.stderr)
+                self.assertIn("stable fleetctl memory", status.stdout)
+                self.assertIn("stable lockdown status", status.stdout)
+                token = self.launcher("stargate-token", timeout=1)
+                self.assertEqual((token.returncode, token.stdout.strip()), (0, "stable fleetctl api-token"))
                 with subprocess.Popen([self.installed.with_suffix(".setup")], stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True) as setup:
                     try:
@@ -268,6 +263,7 @@ fi''')
                                     ("vm/lockdown.sh", 0o644, "The payload's lockdown.sh is not executable."),
                                     ("install.sh", None, "The payload has no subspace-installer/install.sh."),
                                     ("vm/docker.sh", None, "The payload has no subspace-installer/vm/docker.sh."),
+                                    ("lib/payload.py", None, "The payload has no subspace-installer/lib/payload.py."),
                                     ("lib/fleet_records.py", None, "The payload has no subspace-installer/lib/fleet_records.py.")):
             path = self.root / "subspace-installer" / name
             data, original = path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
@@ -283,20 +279,16 @@ fi''')
                     path.chmod(original)
 
     @receiver_tools
-    def test_receiver_needs_a_regular_launcher_that_confirms_the_contract(self):
+    def test_receiver_requires_a_regular_launcher_even_though_it_does_not_run_it(self):
         self.archive(publish=True)
         installed = self.installed_files()
         launcher = self.installed.with_suffix(".setup").read_bytes()
         candidate = self.setup.with_name("setup-launcher.sh")
-        candidate.write_text("#!/bin/bash\nexit 0\n")
-        self.assertIn("did not confirm the payload contract", self.archive(publish=True, fails=True))
-        self.assertEqual(self.installed_files(), installed)
-        self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
         candidate.unlink()
         outside = self.work / "outside-launcher.sh"
-        outside.write_text("#!/bin/bash\nprintf 'SUBSPACE-PAYLOAD-OK-1\\n'\n")
+        outside.write_text("#!/bin/bash\nexit 0\n")
         candidate.symlink_to(outside)
-        self.assertIn("has no regular launcher file", self.archive(publish=True, fails=True))
+        self.assertIn("The payload has no subspace-installer/vm/setup-launcher.sh.", self.archive(publish=True, fails=True))
         self.assertEqual(self.installed_files(), installed)
         self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
         self.assert_no_staging()
@@ -305,19 +297,19 @@ fi''')
     def test_previous_launcher_starts_new_tree_after_failed_launcher_publication(self):
         vm = self.setup.parent
         candidate = vm / "setup-launcher.sh"
-        # The old executable only knows the old contract, which requires an old-only startup module.
-        first = candidate.read_text()
-        candidate.write_text(first.replace("startup=(", "startup=(vm/old-only.py"))
+        manifest = vm.parent / "lib/payload.list"
+        common = manifest.read_text()
+        manifest.write_text(common + "vm/old-only.py - -\n")
         (vm / "old-only.py").touch()
         self.assertEqual(self.receive("old", self.archive()).returncode, 0)
         launcher = self.installed.with_suffix(".setup")
         old = launcher.read_bytes()
-        self.assertIn(b"startup=(vm/old-only.py", old)
 
         (vm / "old-only.py").unlink()
         (vm / "new-only.py").touch()
-        candidate.write_text(first.replace("startup=(", "startup=(vm/new-only.py"))
-        self.setup.write_text('#!/bin/sh\nprintf "new setup ran\\n"\n')
+        manifest.write_text(common + "vm/new-only.py - -\n")
+        candidate.write_text(candidate.read_text() + "# New payload version.\n")
+        self.setup.write_text('#!/bin/sh\ntest -e /proc/$$/fd/8 && printf "new setup ran under the lock\\n"\n')
         self.vm_mv(f"[[ ${{@: -1}} != {shlex.quote(str(launcher))} ]] || exit 72")
         result = self.receive("new", self.archive())
         self.assertNotEqual(result.returncode, 0)
@@ -326,7 +318,7 @@ fi''')
         self.assertFalse((self.installed / "subspace-installer/vm/old-only.py").exists())
         self.assertTrue((self.installed / "subspace-installer/vm/new-only.py").exists())
         run = self.launcher("setup")
-        self.assertEqual((run.returncode, run.stdout.strip()), (0, "new setup ran"), run.stderr)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "new setup ran under the lock"), run.stderr)
 
     @receiver_tools
     def test_receiver_runs_the_archived_script_after_the_worktree_changes(self):
@@ -361,8 +353,8 @@ exec {git} "$@"
         self.setup.write_text(f"#!/bin/sh\n[ -e /proc/$$/fd/8 ] && fd=held || fd=none\n"
                               f'echo "$1 ${{SUBSPACE_SETUP_LOCK_FD:-unset}} $fd" >> {shlex.quote(str(seen))}\n')
         self.assertEqual(self.receive("first", self.archive()).returncode, 0)
-        recovery = re.search(r"(?ms)^\s+([a-z|]+)\)\n\s+\[\[ -x /usr/local/sbin/subspace-lockdown", LAUNCHER)[1].split("|")
-        bypass = re.search(r"(?m)^\s+([a-z|-]+)\) ;;$", LAUNCHER)[1].split("|")
+        recovery = re.search(r"(?m)^\s+([a-z|]+)\) shift; stable_lockdown", LAUNCHER)[1].split("|")
+        bypass = re.search(r"(?m)^\s+([a-z|-]+)\) lock_held=false", LAUNCHER)[1].split("|")
         with self.lock.open("rb") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
             for command in recovery:
@@ -382,43 +374,74 @@ exec {git} "$@"
         self.assertEqual(seen.read_text().splitlines(), [*(f"{name} unset none" for name in bypass), "setup unset held"])
 
     @receiver_tools
-    def test_each_step_of_the_switch_leaves_a_usable_command_and_the_next_run_completes_it(self):
-        installed, launcher = shlex.quote(str(self.installed)), shlex.quote(str(self.installed.with_suffix(".setup")))
-        public = shlex.quote(str(self.public))
-        for step, body in (("tree", f"[[ ${{@: -1}} != {installed} || $3 != *.new.* ]] || exit 72"),
-                           ("launcher", f"[[ ${{@: -1}} != {launcher} ]] || exit 72"),
-                           ("command", f"[[ ${{@: -1}} != {public} ]] || exit 72")):
+    def test_first_link_migration_restores_the_legacy_tree_and_its_lock_boundary(self):
+        installed = shlex.quote(str(self.installed))
+        launcher = self.installed.with_suffix(".setup")
+        legacy = self.installed / "subspace-installer/vm/setup.sh"
+        self.setup.write_text('#!/bin/sh\nprintf "legacy setup\\n"\n')
+        self.assertEqual(self.receive("old", self.archive()).returncode, 0)
+        self.public.unlink()
+        self.public.symlink_to(legacy)
+        launcher.unlink()
+        before = self.installed_files()
+        self.setup.write_text('#!/bin/sh\ntest -e /proc/$$/fd/8 && printf "new setup under lock\\n"\n')
+        replacement = self.archive()
+        for step, destination in (("launcher", launcher), ("command", self.public), ("tree", self.installed)):
             with self.subTest(step=step):
-                # As an installation before the launcher: the public command is the tree's own setup.sh.
-                self.vm_mv("")
-                self.tracked.write_text("payload\n")
-                self.assertEqual(self.receive("old", self.archive()).returncode, 0)
-                self.installed.with_suffix(".setup").unlink()
-                self.public.unlink()
-                self.public.symlink_to(self.installed / "subspace-installer/vm/setup.sh")
-                self.tracked.write_text(f"payload after a failed {step} step\n")
-                self.vm_mv(body)
-                self.assertNotEqual(self.receive("new", self.archive()).returncode, 0)
-                target = Path(os.path.realpath(self.public))
-                self.assertTrue(target.is_file() and os.access(target, os.X_OK), f"{target} still runs")
-                self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").is_file(), "a whole tree is live")
-                self.assertEqual(self.launcher("status").returncode, 0)
-                self.vm_mv("")
-                self.assertEqual(self.receive("again", self.archive()).returncode, 0)
-                self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
-                self.assertEqual(self.installed.with_suffix(".setup").read_bytes(),
-                                 (self.installed / "subspace-installer/vm/setup-launcher.sh").read_bytes())
-                self.assert_no_staging()
+                probe = self.work / "checked-boundary"
+                probe.unlink(missing_ok=True)
+                source = '&& $3 == *.new.*' if step == "tree" else ''
+                self.vm_mv(f'''if [[ ${{@: -1}} == {shlex.quote(str(destination))} {source} ]]; then
+    [[ ! -e {installed} ]] || exit 73
+    touch {shlex.quote(str(probe))}
+    exit 72
+fi''')
+                result = self.receive("new", replacement)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(probe.exists(), "no staged tree was reachable through the legacy link")
+                self.assertEqual(os.readlink(self.public), str(legacy))
+                self.assertEqual(self.installed_files(), before)
+                self.assertEqual(self.launcher("setup").stdout.strip(), "legacy setup")
+        self.vm_mv("")
+        self.assertEqual(self.receive("again", replacement).returncode, 0)
+        self.assertEqual(os.readlink(self.public), str(launcher))
+        self.assertEqual(self.launcher("setup").stdout.strip(), "new setup under lock")
+        self.assert_no_staging()
 
     @receiver_tools
     def test_a_dry_run_gets_its_own_launcher_and_leaves_the_installed_command(self):
         self.assertEqual(self.receive("installed", self.archive()).returncode, 0)
         dry = self.work / "inputs/bootstrap"
         dry.parent.mkdir()
-        self.assertEqual(self.receive("dry", self.archive(), mode="dry-run", dest=dry).returncode, 0)
+        pending_link = self.public.with_suffix(".new")
+        pending_link.symlink_to("fixture")
+        result = self.receive("dry", self.archive(), mode="dry-run", dest=dry)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"SUBSPACE-PAYLOAD-PUBLISHED-1:dry-run")
+        self.assertEqual(os.readlink(pending_link), "fixture")
         self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
         self.assertTrue(os.access(dry.with_suffix(".setup"), os.X_OK))
         self.assertNotEqual(self.receive("unknown", self.archive(), mode="other").returncode, 0)
+
+    @receiver_tools
+    def test_interrupted_first_migration_recovers_the_legacy_link_and_tree_together(self):
+        self.assertEqual(self.receive("old", self.archive()).returncode, 0)
+        legacy = self.installed / "subspace-installer/vm/setup.sh"
+        self.public.unlink()
+        self.public.symlink_to(legacy)
+        self.installed.with_suffix(".setup").unlink()
+        before = self.installed_files()
+        self.vm_mv(f'''if [[ $3 == *.new.* && ${{@: -1}} == {shlex.quote(str(self.installed))} ]]; then
+    kill -9 "$PPID"
+    exit 1
+fi''')
+        self.assertNotEqual(self.receive("killed", self.archive()).returncode, 0)
+        self.assertFalse(self.installed.exists())
+        self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
+        self.vm_mv("")
+        self.assertNotEqual(self.receive("retry", b"not an archive").returncode, 0)
+        self.assertEqual(os.readlink(self.public), str(legacy))
+        self.assertEqual(self.installed_files(), before)
 
 
 if __name__ == "__main__":

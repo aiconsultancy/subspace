@@ -59,20 +59,6 @@ case $command in
     lockdown) shift; helper "$here/lockdown.sh" "$@"; exit ;;
     providers) shift; helper "$here/providers.sh" "$@"; exit ;;
     audit) helper "$here/audit.sh"; exit ;;
-    stargate-token) helper /usr/local/bin/subspace-fleetctl api-token; exit ;;
-    status)
-        if [[ -f /root/fleet/summary.env ]]; then helper cat /root/fleet/summary.env; fi
-        if [[ -f /root/irc/summary.env ]]; then helper cat /root/irc/summary.env; fi
-        helper systemctl --no-pager --plain list-units 'subspace-*' || true
-        # Each engine's live memory limits and use, swap, and fleet processes killed for memory since boot.
-        if [[ -x /usr/local/bin/subspace-fleetctl ]]; then helper /usr/local/bin/subspace-fleetctl memory || true; fi
-        if [[ -x /usr/local/sbin/subspace-lockdown ]]; then
-            helper /usr/local/sbin/subspace-lockdown status || true
-        else
-            printf '%s\n' 'Lockdown has never been applied on this VM.'
-        fi
-        exit 0
-        ;;
     -h|--help|help) helper sed -n '2,21p' "${BASH_SOURCE[0]}"; set -- --help ;;
 esac
 SUBSPACE_SETUP_LOCK_FD=$setup_fd exec python3 -B "$here/fleet_setup.py" "$@"

@@ -83,7 +83,6 @@ done
 case $kind in
     checkout) find "$@" -prune \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print ;;
     release) find "$@" -prune \( ! -type d -o ! -perm -005 \) -print ;;
-    windows-release) find "$@" -prune ! -type d -print ;;
 esac
 SH
 
@@ -106,17 +105,19 @@ stage_snapshot() {
     checked_git die 'Could not snapshot the installer payload' scratch write-tree
 }
 
-record_checkout() {
+record_checkout() (
     head=$1 tree=$2
     shift 2
     commit=$(json "$head")
+    repo=null
     if url=$(origin); then repo=$(json "$url"); fi
     previous=$(checked_git die 'Could not read the committed payload tree' git ls-tree "$head" -- "$@")
     current=$(checked_git die 'Could not read the snapshot tree' snap ls-tree "$tree" -- "$@")
     if [ "$previous" = "$current" ]; then dirty=false; else dirty=true; fi
-}
+    printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty"
+)
 
-pack_checkout() {
+pack_checkout() (
     command -v git >/dev/null || refuse 'This is a Git checkout, and Git is not installed.'
     start_snapshot
     head=$(checked_git refuse "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
@@ -124,25 +125,22 @@ pack_checkout() {
     record_checkout "$head" "$tree" "$@"
     checked_git die 'Could not package the installer' \
         snap -c tar.umask=0022 archive --format=tar.gz -o "$work/payload.tgz" "$tree"
-}
+)
 
-pack_release() {
-    mode=release
-    if "$windows"; then mode='windows-release'; fi
-    sh "$work/check-modes" "$mode" "$@" > "$work/private" || die 'Could not inspect the release payload roots.'
+pack_release() (
+    sh "$work/check-modes" release "$@" > "$work/private" || die 'Could not inspect the release payload roots.'
     require_public
     while IFS= read -r pattern || [ -n "$pattern" ]; do set -- --exclude "$pattern" "$@"; done < "$work/excludes"
     tar --help > "$work/tar-help" 2>&1 || die 'Could not read tar options.'
     if grep -q -- '--no-xattrs' "$work/tar-help"; then set -- --no-xattrs "$@"; fi
     if grep -q -- '--no-mac-metadata' "$work/tar-help"; then set -- --no-mac-metadata "$@"; fi
     COPYFILE_DISABLE=1 tar -czf "$work/payload.tgz" "$@" || die 'Could not package the installer.'
-    if ! "$windows"; then
-        tar -tvzf "$work/payload.tgz" > "$work/modes" || die 'Could not check the release payload modes.'
-        awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {
+    tar -tvzf "$work/payload.tgz" > "$work/modes" || die 'Could not check the release payload modes.'
+    awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {
             print; exit }' "$work/modes" > "$work/private" || die 'Could not check the release payload modes.'
-        require_public
-    fi
-}
+    require_public
+    printf '{"repo":null,"commit":null,"localChanges":null}\n'
+)
 
 listed roots
 set --
@@ -153,8 +151,10 @@ while IFS= read -r root || [ -n "$root" ]; do
 done < "$work/roots"
 [ "$#" -gt 0 ] || die 'The payload roots list names no directory.'
 listed excludes
-repo=null commit=null dirty=null
 git_entry=$(find . ! -name . -prune -name .git -print) || die 'Could not check whether the installer tree has .git.'
-if [ -n "$git_entry" ]; then pack_checkout "$@"; else pack_release "$@"; fi
-mv -- "$work/payload.tgz" "$out/payload.tgz"
-printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty" > "$out/source.json"
+if [ -n "$git_entry" ]; then
+    pack_checkout "$@" > "$work/source.json"
+else
+    pack_release "$@" > "$work/source.json"
+fi
+mv -- "$work/payload.tgz" "$work/source.json" "$out/"

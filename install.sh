@@ -534,7 +534,7 @@ send_payload() {
     local destination=${1:-$payload_dir} publish=${2:-install}
     say "Copying the installer to $destination on the VM."
     (
-        local scratch receiver source_b64
+        local scratch receiver source_b64 receipt
         scratch=$(mktemp -d)
         trap 'rm -rf -- "$scratch"' EXIT
         cd "$root"
@@ -546,8 +546,9 @@ send_payload() {
         # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive. install.ps1's Send-Payload
         # sends the same loader.
         # shellcheck disable=SC2016
-        vm sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && exec bash -c \$s bash \$2 \$3 \$4'" bash "$receiver" "$destination" "$source_b64" "$publish" < "$scratch/payload.tgz" ||
+        receipt=$(vm sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && exec bash -c \$s bash \$2 \$3 \$4'" bash "$receiver" "$destination" "$source_b64" "$publish" < "$scratch/payload.tgz") ||
             die 'Could not copy the installer to the VM and unpack it.'
+        [ "$receipt" = "SUBSPACE-PAYLOAD-PUBLISHED-1:$publish" ] || die 'The VM did not confirm payload publication.'
     )
 }
 
