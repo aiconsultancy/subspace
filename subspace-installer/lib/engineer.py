@@ -2,7 +2,7 @@
 """Diagnose and restore the installed fleet without depending on its services."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import dataclass, replace
 import fcntl
 import json
@@ -18,9 +18,9 @@ import time
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, CONFIG, DEPENDENT_CHECKS, ETC, FLEET, GATEWAY, INSTALL_LOCK,
-                            INSTALLER, IRC_CHECK, LADDER, LOCK_HELD, LOCK_UNAVAILABLE, OBSERVED, PROXY, REAPPLY_RUNNING,
-                            REPORT_NEXT_STEP, REPORTED_CHECKS, SELF, SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action,
-                            Clear, Climb, Fault, LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult)
+                            INSTALLER, IRC_CHECK, LADDER, OBSERVED, PROXY, REPORT_NEXT_STEP, REPORTED_CHECKS, SELF,
+                            SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault, LockState, Outcome,
+                            PassResult, Repair, RepairStatus, ScanResult, Settlement)
 from engineer_probes import (INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, is_timer_job,
                              live_units, timer_jobs)
 import engineer_reapplier as reapplier
@@ -129,7 +129,8 @@ class Fleet:
     def scan(self):
         probes = Probes(self.run, self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
-        units = probes.read(ETC / "units", live_units, "units", missing=self.config.units) or ()
+        units = probes.read(ETC / "units", live_units, "units", missing=self.config.units)
+        inventory, units = units is not None, units or ()  # Unreadable: no unit is observed, not none installed.
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints, jobs = {}, {}, {}, set()
         now, installed_jobs = self.clock(), timer_jobs((*units, *self.config.units))
@@ -161,7 +162,8 @@ class Fleet:
                 faults[check] = Fault(check, "unreachable", "request did not succeed")
         if probes.invalid:
             faults[CONFIG] = Fault(CONFIG, "invalid or unreadable", ", ".join(sorted(probes.invalid)))
-        return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, frozenset(jobs))
+        return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, frozenset(jobs),
+                          inventory)
 
     def repair(self, fault):
         if fault.action not in SYSTEMCTL_VERBS:
@@ -182,35 +184,9 @@ class Fleet:
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
         return {0: LockState.FREE, BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
-    @contextmanager
     def lease(self):
-        """Both installer locks, held by a root child until the block ends, so no installer starts in between. It
-        yields a Lease whose lock is as found: FREE once the child holds it, HELD if another installer does, UNKNOWN if
-        the child could not say within LEASE_TIMEOUT. The child is reaped on the way out, stopped if it does not exit,
-        and the Lease then says whether it was (released)."""
-        try:
-            holder = self.spawn([*SUDO, *INSTALLER_LOCKS, "/bin/sh", "-c", LEASE], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        except OSError:
-            yield Lease(LockState.UNKNOWN, released=True)
-            return
-        lease = Lease(LockState.UNKNOWN)
-        try:
-            lease.lock = self.leased(holder)
-            yield lease
-        finally:
-            lease.released = end_lease(holder)
-
-    @staticmethod
-    def leased(holder):
-        if not readable(holder.stdout, LEASE_TIMEOUT):
-            return LockState.UNKNOWN
-        if holder.stdout.readline() == "held\n":
-            return LockState.FREE
-        try:
-            return LockState.HELD if holder.wait(timeout=LEASE_TIMEOUT) == BUSY else LockState.UNKNOWN
-        except subprocess.TimeoutExpired:
-            return LockState.UNKNOWN
+        """A Lease on both installer locks, for a with block."""
+        return Lease(self.spawn)
 
     def verify(self, fault, repair, units):
         """The pass after a repair for units. Units can start before their sockets open, so an applied repair gets a
@@ -241,12 +217,42 @@ class Fleet:
                 or any(before[unit].get(key) != after[unit].get(key) for key in keys)]
 
 
-@dataclass
 class Lease:
-    """A lease on both installer locks (Fleet.lease): the lock as its child found it, and, once the lease has ended,
-    whether the child was reaped, so the locks are surely free again."""
-    lock: LockState
-    released: bool = False
+    """Both installer locks, held by a root child for a with block, so no installer starts in between. Entered, its
+    lock is as found: FREE once the child holds it, HELD if another installer does, UNKNOWN if the child could not
+    say within LEASE_TIMEOUT. On the way out the child is reaped, stopped if it does not exit, and released says
+    whether it was, so the locks are surely free again."""
+
+    def __init__(self, spawn):
+        self.spawn, self.holder, self.lock, self.released = spawn, None, LockState.UNKNOWN, False
+
+    def __enter__(self):
+        try:
+            self.holder = self.spawn([*SUDO, *INSTALLER_LOCKS, "/bin/sh", "-c", LEASE], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            self.released = True
+            return self
+        try:
+            self.lock = self.found()
+        except BaseException:
+            end_lease(self.holder)
+            raise
+        return self
+
+    def __exit__(self, *_):
+        if self.holder is not None:
+            self.released = end_lease(self.holder)
+
+    def found(self):
+        if not readable(self.holder.stdout, LEASE_TIMEOUT):
+            return LockState.UNKNOWN
+        if self.holder.stdout.readline() == "held\n":
+            return LockState.FREE
+        try:
+            return LockState.HELD if self.holder.wait(timeout=LEASE_TIMEOUT) == BUSY else LockState.UNKNOWN
+        except subprocess.TimeoutExpired:
+            return LockState.UNKNOWN
 
 
 def uncounted(lock):
@@ -337,7 +343,8 @@ class Engineer:
 
     @staticmethod
     def restored(unit, scan):
-        """Whether scan saw unit, a unit or a check, healthy, with the checks it depends on."""
+        """Whether scan saw unit, a unit or a check, healthy, with the checks it depends on: the one assessment a
+        settlement's verdict and a ladder's expiry both make. A key scan did not observe is never restored."""
         return (unit not in scan.faults and scan.covers(unit)
                 and not any(scan.endpoints.get(check) is False for check in DEPENDENT_CHECKS.get(unit, ())))
 
@@ -346,9 +353,7 @@ class Engineer:
         timer job is restored once its definition loads and is valid: a failed run of it is its own WATCH fault,
         reported apart, so for any other run it is set aside here."""
         fault = run.fault
-        seen = scan if fault.action is Action.WATCH else replace(scan, faults={
-            key: found for key, found in scan.faults.items()
-            if key not in scan.jobs or found.action is not Action.WATCH})
+        seen = scan if fault.action is Action.WATCH else scan.definitions()
         results = {unit: Outcome.RESTORED if self.restored(unit, seen) else Outcome.UNRESOLVED for unit in run.units}
         unrestored = [unit for unit, result in results.items() if result is Outcome.UNRESOLVED]
         deferred = repair is not None and repair.status is RepairStatus.BUSY
@@ -375,33 +380,43 @@ class Engineer:
         return report_line(run.id, run.fault, outcome, after, scan, channel, next_step, error, unverified)
 
     def alert(self, slot, episode, fault, after, verification):
-        """Report fault once for episode (Journal.alert_once), as an observed run with no pass to show."""
-        self.journal.alert_once(slot, episode, fault, verification, lambda run: alert_line(
-            run, fault, Outcome.OBSERVED, after, self.config.irc.channel, REPORT_NEXT_STEP[Outcome.OBSERVED]))
+        """Report fault once for episode, kept in status slot, as an observed run with no pass to show: the check, the
+        run, its report and the mark are one transaction."""
+        with self.journal.transaction():
+            if self.journal.status(slot) == episode:
+                return
+            run = self.journal.insert_run(fault, [])
+            report = alert_line(run.id, fault, Outcome.OBSERVED, after, self.config.irc.channel,
+                                REPORT_NEXT_STEP[Outcome.OBSERVED])
+            self.journal.write_settlement(run.id, Settlement(Outcome.OBSERVED, verification, report),
+                                          status={slot: episode})
 
     def settlement(self, run, scan, repair=None, recovered=False):
-        """((outcome, verification, report, climbs, clears), {unit: Outcome}) settling run from the pass after it."""
+        """The Settlement of run from the pass after it."""
         fault, action = run.fault, run.fault.action
         outcome, results, after, verification = self.verdict(run, scan, repair)
         attempts = {target: self.journal.attempts(target, action.value) for target in {fault.key, *run.units}}
         climbs, clears = ladder_rows(run, outcome, results, attempts, self.journal.now(), recovered)
         report = None if outcome is Outcome.DEFERRED else self.report(run, outcome, after, scan, repair, results)
-        return (outcome, verification, report, climbs, clears), results
+        return Settlement(outcome, verification, report, climbs, clears, results)
 
     def settle(self, run, scan, repair=None, recovered=False, status=None):
         """Settle run from the pass after it, with its rows (ladder_rows), report and any status values, and return
         its outcome. A reapply that left a unit unresolved ends that unit's ladder: its escalation, once per ladder,
-        follows from this verdict, not a later scan, and is committed with the settlement."""
-        rows, results = self.settlement(run, scan, repair, recovered)
+        follows from this verdict, not a later scan, and is committed in the same transaction."""
+        settlement = self.settlement(run, scan, repair, recovered)
         escalations = []
-        if run.fault.action is Action.REAPPLY and rows[0] is not Outcome.DEFERRED:
-            escalations = [escalation(unit, scan) for unit, result in results.items()
-                           if result is Outcome.UNRESOLVED and not self.journal.attempts(unit, Action.ESCALATE.value)]
-        self.journal.settle(run.id, *rows, status, then=[(fault, lambda child: self.settlement(child, scan)[0])
-                                                         for fault in escalations])
+        if run.fault.action is Action.REAPPLY and settlement.outcome is not Outcome.DEFERRED:
+            escalations = [escalation(unit, scan) for unit, result in settlement.results.items()
+                           if result is Outcome.UNRESOLVED and not self.recorded(unit, Action.ESCALATE)]
+        with self.journal.transaction():
+            self.journal.write_settlement(run.id, settlement, status)
+            for fault in escalations:
+                child = self.journal.insert_run(fault, [fault.key])
+                self.journal.write_settlement(child.id, self.settlement(child, scan))
         for fault in escalations:
             self.novel_fault(fault)
-        return rows[0]
+        return settlement.outcome
 
     def settle_unconfirmed(self, run, repair):
         """Settle a reapply launch that left no receipt, so ran nothing: no attempt is used, but the fleet waits a
@@ -413,8 +428,8 @@ class Engineer:
             alert = Fault(FLEET, f"{count} reapply launches unconfirmed", repair.reason, action)
             report = alert_line(run.id, alert, Outcome.DEFERRED, "not started", self.config.irc.channel,
                                 "check the reapply launch")
-        self.journal.settle(run.id, Outcome.DEFERRED, {"launch": "unconfirmed", "inARow": count,
-                                                         "repairError": repair.reason}, report, [climb],
+        verification = {"launch": "unconfirmed", "inARow": count, "repairError": repair.reason}
+        self.journal.settle(run.id, Settlement(Outcome.DEFERRED, verification, report, [climb]),
                             status={UNCONFIRMED_COUNT: count})
 
     def reconcile(self, scan):
@@ -426,10 +441,16 @@ class Engineer:
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
 
+    def recorded(self, target, action):
+        """Whether action, one only recorded such as an escalation, was already recorded for target in its current
+        ladder: it is recorded once per ladder."""
+        return self.journal.attempts(target, action.value) > 0
+
     def next_fault(self, fault):
-        """The fault with the first action on its ladder (LADDER) that has not already failed for its target. A
-        reapply that did not restore the unit is the end of its ladder, however its fault looks now: the one place
-        that says so. A watched fault, a failed timer job, never enters it."""
+        """The fault with the first action on its ladder (LADDER) that has not already failed for its target. After a
+        reapply that did not restore the unit, the ladder's only step left is ESCALATE, however its fault looks now:
+        this is the gate a later pass meets, and settle records the escalation itself. A watched fault, a failed timer
+        job's runs, never enters the ladder."""
         if fault.action is Action.WATCH:
             return fault
         failed = self.journal.failed_actions(fault.key)
@@ -462,7 +483,7 @@ class Engineer:
         """(scan, deferred) after attempting fault. A repair waits out its target's backoff; a fault only recorded,
         such as an escalation, is recorded at once and then once per ladder, whatever backoff another action left."""
         target, action = fault.key, fault.action
-        waiting = self.journal.attempts(target, action.value) if action in OBSERVED else self.journal.blocked(target)
+        waiting = self.recorded(target, action) if action in OBSERVED else self.journal.blocked(target)
         if waiting:
             return scan, False
         return self.carry_out(self.journal.begin(fault, [target]), scan)
@@ -502,7 +523,7 @@ class Engineer:
     def observe_only(self, fault, checked, lock, config_ok=None):
         """The pass that records fault without changing anything; it is reported once."""
         scan, _ = self.attempt(fault, ScanResult({}, {}, config_ok, {fault.key: fault}))
-        return PassResult(checked, lock, scan, stopped=LOCK_UNAVAILABLE if checked is LockState.UNKNOWN else None)
+        return PassResult(checked, lock, scan)
 
     def flush(self):
         """Send the due queued reports, each refused one only while REFUSAL_WINDOW has not passed since its first
@@ -556,9 +577,9 @@ class Engineer:
     @staticmethod
     def held_since(result, previous, now):
         """When another installer was first seen holding its lock, after result, a pass that began with the episode
-        at previous: a free lock confirmed at the pass's first check or last clears it; a held one keeps it or starts
-        it now; an unknown one leaves it."""
-        since = None if result.checked is LockState.FREE else previous
+        at previous: a free lock seen at any step of the pass (its first check, or freed, as by a lease) clears it; a
+        held one last keeps it or starts it now; an unknown one leaves it."""
+        since = None if result.checked is LockState.FREE or result.freed else previous
         if result.lock is LockState.FREE:
             return None
         return (now if since is None else since) if result.lock is LockState.HELD else since
@@ -590,15 +611,15 @@ class Engineer:
         if isinstance(pending, reapplier.Hold):
             self.hold(pending.run)
             # A held lock may be the Engineer's own reapply's, never counted as another installer's.
-            return PassResult(checked, uncounted(checked), reapply_run=pending.run, stopped=REAPPLY_RUNNING)
+            return PassResult(checked, uncounted(checked), reapply_run=pending.run)
         if pending is None and checked is LockState.HELD:
-            return PassResult(checked, checked, stopped=LOCK_HELD)
+            return PassResult(checked, checked)
         scan, lock = None, checked
         if pending is not None:
             scan, lock = self.settle_reapply(pending.run, pending.repair, checked)
             if lock is not LockState.FREE:
-                stopped = LOCK_HELD if lock is LockState.HELD else LOCK_UNAVAILABLE
-                return PassResult(checked, lock, scan, stopped=stopped)
+                return PassResult(checked, lock, scan, freed=scan is not None)
+        freed = scan is not None  # Only a lease that found the locks free verifies a settlement.
         scan = self.fleet.scan() if scan is None else scan
         self.reconcile(scan)
         self.reapplies.sweep()
@@ -614,24 +635,36 @@ class Engineer:
                 continue
             fault, units = self.fleet_fault(action, group)
             if action is Action.REAPPLY:
-                return PassResult(checked, lock, reapply_run=self.reapplies.launch(fault, units),
-                                  stopped=REAPPLY_RUNNING)
+                return PassResult(checked, lock, reapply_run=self.reapplies.launch(fault, units), freed=freed)
             scan, deferred = self.carry_out(self.journal.begin(fault, units), scan)
             if deferred:
-                return PassResult(checked, LockState.HELD, scan, stopped=LOCK_HELD)
+                return PassResult(checked, LockState.HELD, scan, freed=freed)
         for key in list(scan.faults):
             current = scan.faults.get(key)
             if current is not None and (fault := self.next_fault(current)).action not in FLEET_WIDE:
                 scan, deferred = self.attempt(fault, scan)
                 if deferred:
-                    return PassResult(checked, LockState.HELD, scan, stopped=LOCK_HELD)
-        # A unit whose dependent checks still fail keeps its ladder, as its settlement verdict judged it, though it is
-        # no fault itself; and the fleet's backoff lasts while any unit, not a watched timer job's run, is unresolved.
-        unresolved = {unit for unit in DEPENDENT_CHECKS if scan.covers(unit) and not self.restored(unit, scan)}
-        unresolved |= {key for key, fault in scan.faults.items()
-                       if key in scan.units and fault.action is not Action.WATCH}
-        self.journal.expire({*scan.faults, *unresolved, *([FLEET] if unresolved else [])})
-        return PassResult(checked, lock, scan)
+                    return PassResult(checked, LockState.HELD, scan, freed=freed)
+        self.journal.drop([row for row in self.journal.due_rows() if self.ended(*row, scan)])
+        return PassResult(checked, lock, scan, freed=freed)
+
+    def ended(self, target, action, scan):
+        """Whether the ladder row for target and action, past its backoff, ends with scan, a pass that got through
+        with the lock free: only on what scan positively saw, never on what it missed. A watched timer job's row ends
+        once its unit is seen without a failing run; any other ends once restored judges its target restored, with
+        such runs set aside (ScanResult.definitions); the fleet's once every unit of a readable inventory is; and a
+        unit's once the inventory no longer lists it."""
+        definitions = scan.definitions()
+        if action is Action.WATCH:
+            found = scan.faults.get(target)
+            return scan.covers(target) and (found is None or found.action is not Action.WATCH)
+        if target == FLEET:
+            return scan.inventory and all(self.restored(unit, definitions) for unit in scan.units)
+        if target == INSTALLER:
+            return True
+        if scan.inventory and UNIT.fullmatch(target) and not scan.covers(target):
+            return True
+        return self.restored(target, definitions)
 
 
 def load_config(path):

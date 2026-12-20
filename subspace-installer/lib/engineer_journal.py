@@ -4,19 +4,19 @@ record, including every attempt count, backoff and due time.
     journal = Journal(db, clock)                  create the schema, or refuse an unknown version
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
-    journal.blocked(target, action=None)          target is backing off (from action alone, if given)
+    journal.blocked(target, action=None)          target's repairs are backing off (from action alone, if given);
+                                                  a watched timer job's row never blocks them
     journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
     journal.recover()                             the runs a crash left started, as Runs; unconfirmed sends become
                                                   uncertain
-    journal.settle(run_id, outcome, verification, report=None, climbs=(), clear=(), status=None, then=())
-                                                  end a run in one transaction: its report, ladder rows (Climb),
-                                                  each Clear target's other rows dropped, and status values; and, for
-                                                  each (fault, settlement) in then, a run for fault begun and ended
-                                                  with what settlement(that Run) gives, as these are
-    journal.alert_once(slot, episode, fault, verification, report_for)
-                                                  begin and settle an observed run for fault, and its report, once
-                                                  per episode (kept in status slot), in one transaction
+    journal.settle(run_id, settlement, status=None)
+                                                  end a run in one transaction (write_settlement)
+    with journal.transaction():                   one transaction for the writes in it:
+        journal.insert_run(fault, units)              a started run, as a Run
+        journal.write_settlement(run_id, settlement, status=None)
+                                                      a run's Settlement: its report, ladder rows (Climb), each Clear
+                                                      target's other repair rows dropped, and status values
     journal.queue_report(run_id, message)         queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run ID, message, refusals,
                                                   first refused)
@@ -24,7 +24,8 @@ record, including every attempt count, backoff and due time.
     journal.refuse_report(run_id, refusals, due, first)   IRC refused it: queued again until due
     journal.reject_refused(before, run_id=None)   hold as rejected every queued report (or run_id's) first refused
                                                   before then; returns whether any was
-    journal.expire(keep)                          drop ladder rows past their backoff whose target is not in keep
+    journal.due_rows()                            (target, action) of every ladder row past its backoff
+    journal.drop(rows)                            delete those ladder rows
     journal.status(key) / journal.set_status(key, value) / journal.set_statuses(values)
                                                   small JSON values, such as the last pass
 
@@ -41,7 +42,7 @@ from engineer_model import FLEET, Action, Fault, Outcome, Run
 
 # The status keys: the last pass; when another installer was first seen holding its lock across passes; IRC's last
 # refusal of the Engineer's sign-in, and when to try again; the unconfirmed reapply launches in a row; and, for each
-# condition reported once (alert_once), the episode it was reported for: the time another installer was first seen
+# condition reported once (Engineer.alert), the episode it was reported for: the time another installer was first seen
 # holding its lock, or the reapply run that has not finished. REAPPLY_SHOWN is engineer_reapplier.py's.
 LAST_PASS, HELD_SINCE, REJECTED = "lastPass", "installerHeldSince", "ircRejected"
 UNCONFIRMED_COUNT, REAPPLY_SHOWN = "reapplyUnconfirmed", "reapplyShown"
@@ -117,8 +118,9 @@ class Journal:
         return row[0] if row else 0
 
     def blocked(self, target, action=None):
-        return self.db.execute("SELECT 1 FROM retry WHERE after>? AND target=? AND (? IS NULL OR action=?)",
-                               (self.now(), target, action, action)).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM retry WHERE after>? AND target=? "
+                               "AND (? IS NULL AND action<>? OR action=?)",
+                               (self.now(), target, action, Action.WATCH.value, action)).fetchone() is not None
 
     def begin(self, fault, units):
         with self.db:
@@ -150,37 +152,30 @@ class Journal:
             "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=?",
             (Outcome.STARTED.value,))]
 
-    def settle(self, run_id, outcome: Outcome, verification, report=None, climbs=(), clear=(), status=None, then=()):
+    @contextmanager
+    def transaction(self):
         with self.db:
-            self.write_settlement(run_id, outcome, verification, report, climbs, clear, status)
-            for fault, settlement in then:
-                child = self.insert_run(fault, [fault.key])
-                self.write_settlement(child.id, *settlement(child))
+            yield
 
-    def write_settlement(self, run_id, outcome, verification, report=None, climbs=(), clear=(), status=None):
+    def settle(self, run_id, settlement, status=None):
+        with self.transaction():
+            self.write_settlement(run_id, settlement, status)
+
+    def write_settlement(self, run_id, settlement, status=None):
         self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
-                        (outcome.value, json.dumps(verification), run_id))
-        if report is not None:
-            self.queue_report(run_id, report)
-        for climb in climbs:
+                        (settlement.outcome.value, json.dumps(settlement.verification), run_id))
+        if settlement.report is not None:
+            self.queue_report(run_id, settlement.report)
+        for climb in settlement.climbs:
             self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
                             after=max(retry.after, excluded.after), outcome=excluded.outcome""",
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
-        for target, kept in clear:
-            self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, kept.value))
+        for target, kept in settlement.clears:  # A watched timer job's runs are their own episode.
+            self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
+                            (target, kept.value, Action.WATCH.value))
         for key, value in (status or {}).items():
             self.put_status(key, value)
-
-    def alert_once(self, slot, episode, fault, verification, report_for):
-        """Begin and settle fault as an observed run and queue report_for(run ID), unless slot already holds episode:
-        the check, the run, its report and the mark are one transaction. Returns the Run, or None."""
-        with self.db:
-            if self.status(slot) == episode:
-                return None
-            run = self.insert_run(fault, [])
-            self.write_settlement(run.id, Outcome.OBSERVED, verification, report_for(run.id), status={slot: episode})
-        return run
 
     def queue_report(self, run_id, message):
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run_id, message))
@@ -206,12 +201,14 @@ class Journal:
             return self.db.execute("UPDATE reports SET state='rejected' WHERE state='queued' AND first_refused<=? "
                                    "AND (? IS NULL OR run=?)", (before, run_id, run_id)).rowcount > 0
 
-    def expire(self, keep):
+    def due_rows(self):
+        return [(target, Action(action)) for target, action in self.db.execute(
+            "SELECT target, action FROM retry WHERE after<=? ORDER BY target, action", (self.now(),))]
+
+    def drop(self, rows):
         with self.db:
-            for target, action in self.db.execute("SELECT target, action FROM retry WHERE after<=?",
-                                                  (self.now(),)).fetchall():
-                if target not in keep:
-                    self.db.execute("DELETE FROM retry WHERE target=? AND action=?", (target, action))
+            self.db.executemany("DELETE FROM retry WHERE target=? AND action=?",
+                                [(target, action.value) for target, action in rows])
 
     def status(self, key):
         row = self.db.execute("SELECT value FROM status WHERE key=?", (key,)).fetchone()

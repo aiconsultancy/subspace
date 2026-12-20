@@ -205,7 +205,7 @@ class FleetIntegrationTest(unittest.TestCase):
     def test_repairs_report_their_status_from_the_command_results(self):
         unit = reapply_unit(7, 1000)
         Repair, WAITING = engineer.Repair, reapplier.WAITING
-        incomplete = Repair(RepairStatus.FAILED, engineer_model.INCOMPLETE)
+        incomplete = reapplier.ENDED  # Settled from a completed receipt, else as INCOMPLETE (poll).
         # Result decides: an exit status is read only for a normal exit with an exit-code result.
         killed = "LoadState=loaded\nActiveState=failed\nResult=signal\nExecMainCode=1\nExecMainStatus=75\n"
         disagree = "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainCode=2\nExecMainStatus=4\n"

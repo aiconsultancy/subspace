@@ -21,8 +21,10 @@ INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted")
 # The pending reapply holds the pass while it runs, or is to be settled with this Repair.
 Hold = namedtuple("Hold", "run")
 Settle = namedtuple("Settle", "run repair")
-# A reapply unit queued or running; or one systemctl could not show (UNREADABLE): either may still run.
-WAITING, UNREADABLE = "waiting", "unreadable"
+# A reapply unit queued or running; or one systemctl could not show (UNREADABLE): either may still run. One ENDED
+# without a normal exit of its helper, as when it was killed while cleaning up: its receipt may still say how
+# install.sh ended.
+WAITING, UNREADABLE, ENDED = "waiting", "unreadable", "ended"
 
 
 def unit(run):
@@ -56,9 +58,9 @@ def exited(code):
 
 def unit_state(props, ok):
     """What systemctl show's props, ok if it answered, say of a reapply unit: None if it is not loaded, WAITING,
-    UNREADABLE, or the Repair it made once finished. Result says how it ended: only a normal exit (ExecMainCode 1,
-    CLD_EXITED) with an exit-code result is read for the unit's own status, so a signal, a failure to start or a
-    mismatch between the two is never taken for one."""
+    UNREADABLE, ENDED, or the Repair it made once finished. Result says how it ended: only a normal exit (ExecMainCode
+    1, CLD_EXITED) with an exit-code result is read for the unit's own status, so a signal, a failure to start or a
+    mismatch between the two is never taken for one, but is ENDED."""
     state, code, status = props.get("ActiveState"), props.get("ExecMainCode"), props.get("ExecMainStatus", "")
     job = props.get("Job", "0") not in {"", "0"}
     if props.get("LoadState") == "not-found" and not job:
@@ -72,16 +74,17 @@ def unit_state(props, ok):
     if props.get("Result") == "success":
         return exited(0)
     normal = props.get("Result") == "exit-code" and code == "1" and status.isdecimal()
-    return exited(int(status) if normal else None)
+    return exited(int(status)) if normal else ENDED
 
 
-def receipt_repair(data):
-    """The Repair a receipt's bytes record: its exit status, or INTERRUPTED if it has none or cannot be decoded."""
+def completed(data):
+    """The Repair a completed receipt's bytes record, or None if they hold no whole exit status or cannot be read."""
     try:
         receipt = json.loads(data)
     except ValueError:
-        return INTERRUPTED
-    return exited(receipt["exit"]) if isinstance(receipt, dict) and "exit" in receipt else INTERRUPTED
+        return None
+    code = receipt.get("exit") if isinstance(receipt, dict) else None
+    return exited(code) if type(code) is int else None
 
 
 class Reapplier:
@@ -100,28 +103,37 @@ class Reapplier:
         self.fleet.root(*launch_argv(unit(run), self.tree, self.fleet_config, self.state_dir), timeout=30)
         return run
 
+    def receipt(self, name):
+        """The Repair the completed receipt of unit name records, or None. Raises FileNotFoundError with none."""
+        try:
+            return completed(self.fleet.read(receipt_path(self.state_dir, name)))
+        except FileNotFoundError:
+            raise
+        except OSError:
+            return None
+
     def poll(self):
-        """None with no reapply pending; Hold while its unit waits, or is not yet shown within LAUNCH_GRACE of its
-        start; else Settle with its unit's Repair. A unit gone after that is settled from its receipt, and with none,
-        as LOST if systemd showed it before (recorded against the run), else NEVER_SHOWN."""
+        """None with no reapply pending; Hold while its unit waits or cannot be shown, or is not yet shown within
+        LAUNCH_GRACE of its start; else Settle with its unit's Repair. A unit that ENDED is settled from a completed
+        receipt, else as INCOMPLETE. A unit gone after that grace is settled from its receipt (INTERRUPTED if not
+        completed), and with none, as LOST if systemd showed it before (recorded against the run), else NEVER_SHOWN."""
         run = self.journal.pending(Action.REAPPLY)
         if run is None:
             return None
         name = unit(run)
         state = self.state(name)
-        shown = state is WAITING or isinstance(state, Repair)  # Only what systemctl showed, never its silence.
+        shown = state in (WAITING, ENDED) or isinstance(state, Repair)  # What systemctl showed, never its silence.
         if shown and self.journal.status(REAPPLY_SHOWN) != name:
             self.journal.set_status(REAPPLY_SHOWN, name)
         if isinstance(state, Repair):
             return Settle(run, state)
-        if state in (WAITING, UNREADABLE) or self.journal.now() - run.started < LAUNCH_GRACE:
+        if state in (WAITING, UNREADABLE) or state is None and self.journal.now() - run.started < LAUNCH_GRACE:
             return Hold(run)
         try:
-            return Settle(run, receipt_repair(self.fleet.read(receipt_path(self.state_dir, name))))
+            repair = self.receipt(name)
         except FileNotFoundError:
-            return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
-        except OSError:
-            return Settle(run, INTERRUPTED)
+            repair = None if state is ENDED else LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN
+        return Settle(run, repair or (exited(None) if state is ENDED else INTERRUPTED))
 
     def release(self, name):
         """Unload the finished reapply unit name, whose result was kept only until its run was settled."""
@@ -134,5 +146,6 @@ class Reapplier:
         pending = self.journal.pending(Action.REAPPLY)
         keep = pending and unit(pending)
         for name in self.fleet.list_units(REAPPLY + "-*.service"):
-            if name != keep and isinstance(self.state(name), Repair):
+            state = None if name == keep else self.state(name)
+            if state is ENDED or isinstance(state, Repair):
                 self.release(name)

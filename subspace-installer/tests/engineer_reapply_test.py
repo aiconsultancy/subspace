@@ -58,8 +58,8 @@ class Fixture(unittest.TestCase):
         self.novel = []
         self.job.novel_fault = self.novel.append
 
-    def rows(self, query):
-        return self.db.execute(query).fetchall()
+    def rows(self, query, params=()):
+        return self.db.execute(query, params).fetchall()
 
     def passes(self, *times):
         for self.now in times:
@@ -320,6 +320,55 @@ class FleetWideTest(Fixture):
         verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
         self.assertEqual(json.loads(verification)["repairError"], reapplier.INTERRUPTED.reason)
 
+    def test_an_unreadable_inventory_never_ends_the_ladders_its_settlement_kept(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.passes(1000)
+        self.fleet.inventory = False  # The settlement's own scan cannot read the inventory.
+        self.passes(1000)
+        self.assertEqual(self.rows("SELECT target, action, outcome FROM runs ORDER BY id"),
+                         [("fleet", "reapply", "unresolved"), (GATEWAY, "escalate", "observed"),
+                          (engineer.CONFIG, "observe", "observed")])
+        rows = self.rows("SELECT target, action FROM retry ORDER BY target, action")
+        self.assertEqual(rows, [("fleet", "reapply"), (engineer.CONFIG, "observe"), (GATEWAY, "escalate"),
+                                (GATEWAY, "reapply")])
+        self.passes(5000)  # Past every backoff, still unreadable: nothing was observed, so nothing ends.
+        self.assertEqual(self.rows("SELECT target, action FROM retry ORDER BY target, action"), rows)
+        self.fleet.inventory = True
+        self.passes(9000)
+        self.assertEqual(self.rows("SELECT target, action FROM retry"), [], "seen restored, every ladder ends")
+
+    def test_a_timer_jobs_failing_runs_neither_keep_nor_block_its_definitions_ladder(self):
+        job = "example-medical.service"
+        self.fleet.units.append(job)
+        self.fleet.faults[job] = fault(job, Action.REAPPLY, "not loaded")
+        self.fleet.works[Action.REAPPLY] = False
+        self.passes(1000, 1000)
+        self.assertEqual([(item.key, item.action) for item in self.novel], [(job, Action.ESCALATE)])
+        self.fleet.works[Action.REAPPLY] = True
+        self.fleet.faults[job] = fault(job, Action.WATCH)  # Restored by the operator; its runs still fail.
+        self.passes(1200, 5000)
+        self.assertEqual([item.action for item in self.novel], [Action.ESCALATE, Action.WATCH], "its runs reported")
+        self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (job,)), [("watch",)])
+        self.fleet.faults[job] = fault(job, Action.REAPPLY, "not loaded")  # Broken again: a fresh ladder.
+        self.passes(9000, 9000)
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs WHERE id>3 ORDER BY id"),
+                         [("reapply", "restored")])
+        self.assertEqual(len(self.fleet.repairs), 2)
+
+    def test_a_completed_receipt_beats_a_helper_killed_in_cleanup(self):
+        for receipt, expected in (({"started": True, "exit": 0}, (True, None)),
+                                  ({"started": True}, (False, model.INCOMPLETE))):
+            with self.subTest(receipt=receipt):
+                for table in ("runs", "retry", "reports"):
+                    self.db.execute(f"DELETE FROM {table}")
+                self.db.commit()
+                run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1", "fixture", Action.REAPPLY), [GATEWAY])
+                self.fleet.reapplies[unit_of(self.db, run.id)] = reapplier.ENDED
+                self.fleet.receipts[unit_of(self.db, run.id)] = receipt
+                self.passes(1000)
+                verification = json.loads(self.rows("SELECT verification FROM runs WHERE id=?", (run.id,))[0][0])
+                self.assertEqual((verification["actionSucceeded"], verification.get("repairError")), expected)
+
     def test_a_gone_unit_is_settled_from_its_receipt(self):
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -343,8 +392,8 @@ class PassWiringTest(Fixture):
     def test_a_finished_reapply_is_verified_and_committed_under_one_lease_and_released_before_reports(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         self.passes(1000)
-        committed, sent, settle, announce = [], [], self.job.journal.settle, self.inbox.announce
-        with patch.object(self.job.journal, "settle",
+        committed, sent, settle, announce = [], [], self.job.journal.write_settlement, self.inbox.announce
+        with patch.object(self.job.journal, "write_settlement",
                           lambda *a, **k: (committed.append(self.fleet.leased), settle(*a, **k))), \
                 patch.object(self.inbox, "announce", lambda *a: (sent.append(self.fleet.leased), announce(*a))):
             self.passes(1000)
@@ -376,8 +425,26 @@ class PassWiringTest(Fixture):
         with patch.object(self.job.reapplies, "poll", side_effect=ValueError("private detail")):
             self.passes(1000)
         last = self.job.journal.status(keys.LAST_PASS)
-        self.assertEqual((last["installerLock"], last["faults"]), ("held", [engineer.CONFIG]))
+        self.assertEqual((last["installerLock"], last["faults"], last["deferred"]),
+                         ("held", [engineer.CONFIG], "installer lock unavailable"))
         self.assertIsNone(self.job.journal.status(keys.HELD_SINCE), "no held episode starts")
+
+    def test_a_free_lease_between_two_installers_gives_the_second_its_own_episode(self):
+        self.fleet.busy = True  # Installer A.
+        self.passes(1000, 1000 + 31 * 60)
+        self.assertIn("held for 31 min", self.inbox.messages[-1])
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
+        self.fleet.reapplies[unit_of(self.db, run.id)] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.fleet.busy, self.fleet.faults[OTHER] = False, fault(OTHER)
+        self.fleet.units.append(OTHER)
+        self.fleet.status = engineer.RepairStatus.BUSY  # Installer B, after the settlement's lease found it free.
+        with patch.object(self.fleet, "installer_lock", return_value=engineer.LockState.HELD):
+            self.passes(3000)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (run.id,)), [("restored",)])
+        self.assertEqual(self.job.journal.status(keys.HELD_SINCE), 3000, "B's own episode")
+        self.fleet.status, self.fleet.busy = None, True
+        self.passes(3000 + 31 * 60)
+        self.assertEqual(sum("held for 31 min" in message for message in self.inbox.messages), 2)
 
     def test_an_unavailable_lease_stops_the_settlement_without_counting_as_held(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -482,8 +549,8 @@ class ReapplyLaunchTest(unittest.TestCase):
                                self.vm.spawn)
         self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now)
 
-    def rows(self, query):
-        return self.db.execute(query).fetchall()
+    def rows(self, query, params=()):
+        return self.db.execute(query, params).fetchall()
 
     def test_a_launch_that_times_out_is_settled_from_its_unit(self):
         self.vm.launch_rc = 125  # command()'s timeout: systemd had already queued the job.

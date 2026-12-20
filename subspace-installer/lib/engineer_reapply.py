@@ -104,6 +104,7 @@ def matches(installer):
     that are present included, is the installed manifest byte for byte."""
     try:
         sources = [source for source, _, _ in payload_entries(base=installer)]
+        # As install.sh's install_payload_manifest writes it with sha256sum: "<hex digest>  <source>" per line.
         manifest = "".join(f"{hashlib.sha256((installer / source).read_bytes()).hexdigest()}  {source}\n"
                            for source in sources)
         return manifest.encode() == MANIFEST.read_bytes()

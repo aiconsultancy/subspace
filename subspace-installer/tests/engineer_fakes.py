@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 import sys
 from unittest.mock import MagicMock
 
@@ -260,11 +261,16 @@ class FakeFleet:
         self.abandoned = False  # Whether the lease child is left unreaped after each lease.
         self.leased, self.lease_refused, self.lease_unavailable, self.verified_leased = False, False, False, []
         self.lost = False  # Whether systemd silently drops each reapply launch.
+        self.inventory = True  # Whether the unit inventory can be read.
         self.receipts = {}  # engineer_reapply.py's receipts, by unit.
         self.crashes = set()  # Units that start, then crash moments later.
         self.after_reapply = None
 
     def scan(self):
+        if not self.inventory:  # No unit is observed, and the scan says so.
+            faults = {key: item for key, item in self.faults.items() if key not in self.units}
+            faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
+            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults, inventory=False)
         units = {unit: unit not in self.faults for unit in self.units}
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults))
 
@@ -313,6 +319,9 @@ class FakeFleet:
             return {"LoadState": "loaded", "ActiveState": "activating", "Job": "42"}, True
         if repair is reapplier.UNREADABLE:
             return {}, False
+        if repair is reapplier.ENDED:  # Its helper killed: no normal exit.
+            return {"LoadState": "loaded", "ActiveState": "failed", "Result": "signal", "ExecMainCode": "2",
+                    "ExecMainStatus": "9"}, True
         code = {RepairStatus.APPLIED: 0, RepairStatus.BUSY: 75}.get(repair.status, next(
             (code for code, reason in engineer_model.ERRORS.items() if reason == repair.reason), 1))
         return {"LoadState": "loaded", "ActiveState": "active" if code == 0 else "failed", "Job": "",
@@ -330,8 +339,8 @@ class FakeFleet:
     @contextmanager
     def lease(self):
         self.leased = not (self.busy or self.lease_refused or self.lease_unavailable)
-        lease = engineer.Lease(engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN
-                               if self.lease_unavailable else engineer.LockState.HELD)
+        lease = SimpleNamespace(lock=engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN
+                                if self.lease_unavailable else engineer.LockState.HELD, released=False)
         try:
             yield lease
         finally:

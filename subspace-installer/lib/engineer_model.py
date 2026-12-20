@@ -93,6 +93,9 @@ class Run(namedtuple("Run", "id started fault units")):
 # other rows are dropped, keeping the row for the action that restored it (its clears).
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
+# How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
+# unit's Outcome, decide what follows (Engineer.settle) and are not stored apart from the verification.
+Settlement = namedtuple("Settlement", "outcome verification report climbs clears results", defaults=((), (), None))
 
 
 class Outcome(str, Enum):
@@ -133,12 +136,14 @@ class Repair:
 @dataclass(frozen=True)
 class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults,
-    and the timer jobs among the units, healthy while loaded and valid and never expected to stay active."""
+    the timer jobs among the units, healthy while loaded and valid and never expected to stay active, and whether
+    the unit inventory could be read: without it, no unit was observed, rather than none being installed."""
     units: dict
     endpoints: dict
     config_ok: bool | None
     faults: dict
     jobs: frozenset = frozenset()
+    inventory: bool = True
 
     def checks(self):
         return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
@@ -147,6 +152,11 @@ class ScanResult:
         """This pass with fault found as well, its unit, if it watched one, unhealthy."""
         units = {**self.units, fault.key: False} if fault.key in self.units else self.units
         return replace(self, units=units, faults={**self.faults, fault.key: fault})
+
+    def definitions(self):
+        """This pass as a definition's ladder sees it: a timer job's failing runs (WATCH) are their own episode."""
+        return replace(self, faults={key: found for key, found in self.faults.items()
+                                     if found.action is not Action.WATCH})
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked."""
@@ -163,13 +173,20 @@ REAPPLY_RUNNING, LOCK_HELD, LOCK_UNAVAILABLE = ("installer reapply running", "in
 @dataclass(frozen=True)
 class PassResult:
     """How a pass ended: the lock its first check saw (checked), the lock it last confirmed (HELD only for another
-    installer), which alone moves the held time, what it scanned, the reapply holding it, and why it stopped early,
-    if it did."""
+    installer), which alone moves the held time, what it scanned, the reapply holding it, and whether any step saw
+    the lock free (freed), as a settlement's lease does, which ends a held episode."""
     checked: LockState
     lock: LockState
     scan: ScanResult | None = None
     reapply_run: Run | None = None
-    stopped: str | None = None
+    freed: bool = False
+
+    @property
+    def stopped(self):
+        """Why the pass stopped before its repairs were done, if it did."""
+        if self.reapply_run is not None:
+            return REAPPLY_RUNNING
+        return {LockState.HELD: LOCK_HELD, LockState.UNKNOWN: LOCK_UNAVAILABLE}.get(self.lock)
 
     def to_status(self):
         """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
