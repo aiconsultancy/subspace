@@ -16,10 +16,10 @@ import sys
 import time
 
 from engineer_journal import Journal
-from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
-                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LastPass, LockState, Outcome,
-                            Repair, RepairStatus, ReportState, ScanResult)
+from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ENGINEER_CONFIG, ETC, GATEWAY,
+                            INSTALLER, INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
+                            REPORT_NEXT_STEP, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LastPass,
+                            LockState, Outcome, Repair, RepairStatus, ReportState, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
 from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
@@ -72,6 +72,10 @@ class EngineerConfig:
     checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
+
+    @property
+    def database(self):
+        return self.state_dir / "engineer.sqlite3"
 
 
 class Fleet:
@@ -150,6 +154,11 @@ class Fleet:
     def installer_lock(self):
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
         return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
+
+    def installer_gate(self):
+        """Only a free lock and no active reapply permit repairs; an unreadable lock stays unknown."""
+        lock = self.installer_lock()
+        return LockState.HELD if lock is LockState.FREE and self.reapply_busy() else lock
 
     def verify(self, fault, repair):
         """The pass after a repair that was carried out. Units can start before their sockets open, so an applied
@@ -344,12 +353,12 @@ class Engineer:
             self.journal.set_status("lastPass", LastPass(now, deferred=deferred, held_since=since).to_status())
 
     def check(self):
-        lock = self.fleet.installer_lock()
+        lock = self.fleet.installer_gate()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             self.observe_only(Fault(INSTALLER_CHECK, "failed", "could not check the installer locks"))
             return
-        if lock is LockState.HELD or self.fleet.reapply_busy():
+        if lock is LockState.HELD:
             self.defer()
             return
         scan = self.fleet.scan()
@@ -428,12 +437,12 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=("run", "check", "status"))
-    parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
+    parser.add_argument("--config", type=Path, default=ETC / ENGINEER_CONFIG)
     args = parser.parse_args()
     os.umask(0o077)
     config = load_config(args.config)
     directory = config.state_dir
-    database = directory / "engineer.sqlite3"
+    database = config.database
     if args.verb == "status":
         print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
         return

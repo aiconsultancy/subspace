@@ -11,6 +11,7 @@ import re
 
 
 ETC = Path("/etc/subspace-fleet")
+ENGINEER_CONFIG = "engineer.json"
 APP = Path("/opt/subspace-fleet")
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
@@ -79,10 +80,10 @@ class ReportState(str, Enum):
 
 
 class OfficerRoute(str, Enum):
-    """How a pass reaches the Subspace API as the rear admiral, as the harness logs it."""
+    """How a pass reaches the Subspace API as the rear admiral."""
 
-    ENROLMENT = "signed enrolment"
-    AGENT_URL = "the agent URL"
+    ENROLMENT = "enrolment"
+    AGENT_URL = "agent-url"
 
 
 class Outcome(str, Enum):
@@ -136,16 +137,23 @@ class LastPass:
 
     @classmethod
     def from_status(cls, status):
-        if not isinstance(status, dict) or type(status.get("at")) is not int:
+        if status is None:
             return None
-        checks, faults = status.get("checks"), status.get("faults")
-        deferred, held_since = status.get("deferred"), status.get("heldSince")
-        if (("checks" in status and (not isinstance(checks, dict) or not all(type(v) is bool for v in checks.values())))
-                or ("faults" in status and (not isinstance(faults, list) or not all(isinstance(v, str) for v in faults)))
-                or ("deferred" in status and not isinstance(deferred, str))
-                or ("heldSince" in status and type(held_since) is not int)):
-            return None
-        return cls(status["at"], checks, tuple(faults) if faults is not None else None, deferred, held_since)
+        if not isinstance(status, dict) or "at" not in status:
+            raise ValueError("lastPass must be an object with an at field")
+        predicates = {
+            "at": lambda value: type(value) is int,
+            "checks": lambda value: isinstance(value, dict) and all(type(v) is bool for v in value.values()),
+            "faults": lambda value: isinstance(value, list) and all(isinstance(v, str) for v in value),
+            "deferred": lambda value: isinstance(value, str),
+            "heldSince": lambda value: type(value) is int,
+        }
+        for key, valid in predicates.items():
+            if key in status and not valid(status[key]):
+                raise ValueError(f"Invalid lastPass field: {key}")
+        faults = status.get("faults")
+        return cls(status["at"], status.get("checks"), tuple(faults) if faults is not None else None,
+                   status.get("deferred"), status.get("heldSince"))
 
     def healthy(self, key, since):
         return self.at >= since and self.deferred is None and (self.checks or {}).get(key) is True

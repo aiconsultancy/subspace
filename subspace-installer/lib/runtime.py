@@ -4888,7 +4888,7 @@ def service_irc(cfg, account_name, room, password):
 
 def engineer_units(cfg, extra, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
-    path = ETC / "engineer.json"
+    path = ETC / engineer_model.ENGINEER_CONFIG
     if not (engineer := cfg["engineer"]):
         path.unlink(missing_ok=True)
         return []

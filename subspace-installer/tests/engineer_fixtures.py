@@ -24,7 +24,7 @@ class FleetVM:
                     "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},
         }
         self.fleet_settings = {"rearAdmiral": {"id": "example-officer"},
-                         "api": {"url": "https://api.example.com/api", "enrolment": True}}
+                               "api": {"url": "https://api.example.com/api", "enrolment": True}}
         self.gateway_up = False
         self.gateway_setting_broken = True
         self.gateway_data = Path("/var/lib/example-gateway")
@@ -47,17 +47,22 @@ class FleetVM:
         self.restarts_after = {}  # unit: properties systemctl show gives once it has been shown this many times
         self.commands = []
 
-
     @property
     def settings(self):
         """The installed fleet.json, as the Engineer reads it."""
         return self.fleet_settings
+
     def settings_broken(self):
         return self.gateway_setting_broken
 
     def fix_gateway_settings(self):
         self.gateway_setting_broken = False
         self.files.pop(str(engineer.ETC / "stargate.json"), None)
+
+    def start_unit(self, unit):
+        if self.repair_works:
+            self.unit_properties[unit] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+        return 0
 
     def read_file(self, path):
         files = {self.config["fleetConfig"]: json.dumps(self.settings),
@@ -124,8 +129,8 @@ class FleetVM:
                         self.gateway_properties = None
                     if args[-1] == engineer.PROXY:
                         self.proxy_up = True
-                if args[1] == "start" and self.repair_works:
-                    self.unit_properties[args[-1]] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+                if args[1] == "start":
+                    rc = self.start_unit(args[-1])
             else:
                 raise AssertionError(args)
         elif exe == "systemd-run":

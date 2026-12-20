@@ -48,7 +48,7 @@ try:
     # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
     from engineer_model import LastPass, OfficerRoute, ReportState
     import engineer
-    from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
+    from engineer_install import SUDOERS_D, SUDOERS_FILE, USER as ENGINEER_ACCOUNT
     from engineer_journal import Journal
     import engineer_probes as probes
 except ImportError:
@@ -59,6 +59,7 @@ except ImportError:
 
 NFT_TABLE = "engineer_acceptance"
 ENGINEER_UNIT = model.ENGINEER_SERVICE
+INSTALLER_BUSY = "the installer is busy; retry after it exits"
 # journald's message IDs for a unit that finished starting and for a new login session.
 UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf"
 SESSION_STARTED = "8d45620c1a4348dbb17410da57c60c66"
@@ -84,7 +85,7 @@ class Skipped(Exception):
 class Paths:
     out: Path = Path("/root/engineer-acceptance")
     marker: Path = Path("/etc/subspace-disposable")
-    sudoers: Path = SUDOERS_D / ENGINEER_ACCOUNT
+    sudoers: Path = SUDOERS_D / SUDOERS_FILE
 
 
 def mode_owner(path):
@@ -143,6 +144,7 @@ def redact_text(text, names, literals=()):
         except ValueError:
             return match.group(0)
         return "<ip>"
+
     text = IP_TEXT.sub(address, text)
     for index, name in enumerate(sorted(names, key=len, reverse=True), 1):
         text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", f"<name-{index}>", text)
@@ -153,14 +155,16 @@ class Evidence:
     """A scenario's evidence folder under root: it records, captures once more with on_close(evidence) at the end,
     redacts everything with terms() and removes the folder if redaction fails. Signals cannot cut that short."""
 
-    def __init__(self, root, scenario, terms, on_close):
+    def __init__(self, root, scenario, terms, on_close, run, clock):
         self.root, self.scenario, self.terms, self.on_close = root, scenario, terms, on_close
+        self.command, self.clock = run, clock
         self.failures = []
 
     def __enter__(self):
         self.root.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.out = Path(tempfile.mkdtemp(prefix=f"{stamp}-{self.scenario}.", dir=self.root))
+        self.run = logged_runner(self.command, self.out, self.clock)
         return self
 
     def __exit__(self, kind, error, _traceback):
@@ -239,26 +243,39 @@ def redaction_terms(config, keep):
     return names, (config.irc.password,)
 
 
-def record_engineer(evidence, run, config, since):
+def record_engineer(evidence, config, since):
     """The final capture: the Engineer's runs, reports and last pass since the harness started, and the units."""
-    with Journal.read_only(config.state_dir / "engineer.sqlite3") as journal:
+    for filename, unit in (("engineer-unit.out", ENGINEER_UNIT), ("gateway-after.out", model.GATEWAY)):
+        evidence.guarded(lambda: evidence.record(filename, unit_state(evidence.run, unit)), "evidence: ")
+    with Journal.read_only(config.database) as journal:
         for name, value in (("runs", journal.runs_since(since)), ("reports", journal.reports_since(since)),
                             ("last-pass", journal.status("lastPass") or {})):
             (evidence.out / f"engineer-{name}.json").write_text(json.dumps(value, indent=1))
-    evidence.record("engineer-unit.out", unit_state(run, ENGINEER_UNIT))
-    evidence.record("gateway-after.out", unit_state(run, model.GATEWAY))
+
+
+def reinstall_problems(before, after, repair) -> list[str]:
+    problems = []
+    if repair.status is model.RepairStatus.BUSY:
+        problems.append(INSTALLER_BUSY)
+    elif repair.status is not model.RepairStatus.APPLIED:
+        problems.append("the installer did not complete")
+    problems += [f"the sudoers drop-in is missing {phase}" for phase, snap in (("before", before), ("after", after))
+                 if snap["sudoers"] is None]
+    problems += [f"duplicate {key}" for key in ("users", "units") if len(set(after[key])) != len(after[key])]
+    problems += [f"{key} changed" for key in ("users", "units", "groups", "sudo", "sudoers") if before[key] != after[key]]
+    problems += [f"{table} went back: {before['state'][table]} -> {after['state'][table]}"
+                 for table in before["state"]
+                 if any(value > after["state"][table][key] for key, value in before["state"][table].items())]
+    return problems
 
 
 class Harness:
     """A scenario's steps on the VM, recording into an open Evidence."""
 
-    def __init__(self, evidence, config, minutes, paths=Paths(), run=engineer.command, clock=time.time,
-                 sleep=time.sleep, poll=15, t0=None):
+    def __init__(self, evidence, config, minutes, paths=Paths(), clock=time.time, sleep=time.sleep, poll=15):
         self.evidence, self.config, self.minutes, self.paths = evidence, config, minutes, paths
         self.clock, self.sleep, self.poll = clock, sleep, poll
-        self.t0 = int(clock()) if t0 is None else t0
-        self.database = config.state_dir / "engineer.sqlite3"
-        self.run = logged_runner(run, evidence.out, clock)
+        self.run = evidence.run
         self.probes = probes.Probes(self.run, self.run)  # On the VM the harness runs as root.
 
     def wait_for(self, description, check):
@@ -276,12 +293,6 @@ class Harness:
 
     # The Engineer's view ---------------------------------------------------------------------------------------
 
-    def systemctl(self, *args, **kwargs):
-        return self.run(engineer.SYSTEMCTL, *args, **kwargs)
-
-    def unit_state(self, unit, properties="ActiveState,SubState,NRestarts"):
-        return unit_state(self.run, unit, properties)
-
     @cached_property
     def fleet_text(self):
         return Path(self.config.fleet_config).read_text()
@@ -290,21 +301,28 @@ class Harness:
         """Read the route once, then make the actual officer request on each verification."""
         installed = probes.fleet_input(self.fleet_text)
         route: OfficerRoute | None = probes.officer_route(installed)
-        self.evidence.log("officer request: " + (f"checking {route.value}" if route else "not applicable"))
+        if route is None:
+            self.evidence.log("officer request: not applicable")
+            return lambda: True
+        label = "signed enrolment" if route is OfficerRoute.ENROLMENT else "the agent URL"
+        self.evidence.log(f"officer request: checking {label}")
         probe = probes.Probes(self.as_engineer, lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
-        return lambda: (p := probe.officer(installed)) is None or p.ok
+        return lambda: probe.officer(installed).ok
 
     def as_engineer(self, *args, **kwargs):
         return self.run("/usr/sbin/runuser", "-u", ENGINEER_ACCOUNT, "--", *args, **kwargs)
 
     def active(self, unit):
-        return self.systemctl("is-active", "--quiet", "--", unit).returncode == 0
+        return self.run(engineer.SYSTEMCTL, "is-active", "--quiet", "--", unit).returncode == 0
 
     def gateway_restored(self, officer_ok, broken_at):
         active, dashboard, officer = self.active(model.GATEWAY), self.probes.gateway().ok, officer_ok()
-        with Journal.read_only(self.database) as journal:
+        with Journal.read_only(self.config.database) as journal:
             restored = journal.runs_since(broken_at, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
-            last_pass = LastPass.from_status(journal.status("lastPass"))
+            try:
+                last_pass = LastPass.from_status(journal.status("lastPass"))
+            except ValueError as error:
+                raise Failure("the Engineer's lastPass is malformed") from error
             healthy = last_pass is not None and last_pass.healthy(model.GATEWAY, broken_at)
         return [label for label, ok in (("gateway active", active), ("dashboard endpoint", dashboard),
                                         ("officer request", officer), ("restored run", restored),
@@ -315,12 +333,12 @@ class Harness:
     def start_gateway(self):
         if self.active(model.GATEWAY):
             return
-        if self.systemctl("start", "--", model.GATEWAY, timeout=90).returncode:
+        if self.run(engineer.SYSTEMCTL, "start", "--", model.GATEWAY, timeout=90).returncode:
             raise Failure("could not start the gateway during cleanup")
         self.evidence.log("cleaned up: started the gateway")
 
     def stop_gateway(self):
-        stopped = self.systemctl("stop", "--", model.GATEWAY, timeout=60, capture=True)
+        stopped = self.run(engineer.SYSTEMCTL, "stop", "--", model.GATEWAY, timeout=60, capture=True)
         if self.evidence.record("stop-gateway.out", stopped).returncode:
             raise Failure("could not stop the gateway")
 
@@ -356,9 +374,9 @@ class Harness:
     def break_gateway(self):
         officer_ok = self.officer_check()
         settings = model.ETC / "stargate.json"
-        self.evidence.record("gateway-before.out", self.unit_state(model.GATEWAY))
+        self.evidence.record("gateway-before.out", unit_state(self.run, model.GATEWAY))
 
-        def check():
+        def check(broken_at, before):
             unmet = self.gateway_restored(officer_ok, broken_at)
             if mode_owner(settings) != before:
                 unmet.append("settings mode/owner")
@@ -366,11 +384,12 @@ class Harness:
 
         with self.gateway_stopped(self.settings_unreadable(settings)) as (broken_at, (before,)):
             self.evidence.log("gateway broken and stopped; no operator action until the Engineer restores it")
-            self.wait_for("the Engineer restores the gateway, its dashboard socket and an officer request", check)
+            self.wait_for("the Engineer restores the gateway, its dashboard socket and an officer request",
+                          lambda: check(broken_at, before))
 
     def journal_first(self, name, *matches):
-        result = self.evidence.record(name, self.run("/usr/bin/journalctl", "-b", "-o", "json", "--no-pager",
-                                                    *matches, capture=True))
+        result = self.run("/usr/bin/journalctl", "-b", "-o", "json", "--no-pager", *matches, capture=True)
+        self.evidence.record(name, result)
         for line in (result.stdout or "").splitlines():
             try:
                 return int(json.loads(line)["__MONOTONIC_TIMESTAMP"])
@@ -379,8 +398,8 @@ class Harness:
         return None
 
     def after_reboot(self):
-        shown = engineer.flags(self.evidence.record("boot-engineer.out", self.unit_state(
-            ENGINEER_UNIT, "ActiveState,UnitFileState")).stdout)
+        result = unit_state(self.run, ENGINEER_UNIT, "ActiveState,UnitFileState")
+        shown = engineer.flags(self.evidence.record("boot-engineer.out", result).stdout)
         if shown.get("ActiveState") != "active" or shown.get("UnitFileState") != "enabled":
             raise Failure(f"the Engineer is {shown.get('ActiveState')}, {shown.get('UnitFileState')} after boot")
         started = self.journal_first("journal-engineer-start.out", f"UNIT={ENGINEER_UNIT}", f"MESSAGE_ID={UNIT_STARTED}")
@@ -392,7 +411,8 @@ class Harness:
 
     def snapshot(self):
         users = [entry.pw_name for entry in pwd.getpwall()]
-        units = self.systemctl("list-unit-files", "--no-legend", "--no-pager", "subspace-fleet-*", capture=True)
+        units = self.run(engineer.SYSTEMCTL, "list-unit-files", "--no-legend", "--no-pager", "subspace-fleet-*",
+                         capture=True)
         if units.returncode:
             raise Failure("systemctl list-unit-files failed")
         groups = self.run("/usr/bin/getent", "group", capture=True)
@@ -403,7 +423,7 @@ class Harness:
             if user.startswith("ss-"):
                 result = self.run(*engineer.SUDO, "-l", "-U", user, capture=True)
                 sudo[user] = {"exitCode": result.returncode, "stdout": result.stdout}
-        with Journal.read_only(self.database) as journal:
+        with Journal.read_only(self.config.database) as journal:
             state = journal.totals()
         return {"users": sorted(users), "units": sorted(line.split()[0] for line in units.stdout.splitlines() if line.strip()),
                 "groups": sorted(groups.stdout.splitlines()), "sudo": sudo,
@@ -419,9 +439,9 @@ class Harness:
     def reinstall(self):
         before = self.snapshot()
         fleet = engineer.Fleet(self.config, run=self.run)
-        lock = fleet.installer_lock()
-        if lock is model.LockState.HELD or fleet.reapply_busy():
-            raise Failure("the installer is busy; retry after it exits")
+        lock = fleet.installer_gate()
+        if lock is model.LockState.HELD:
+            raise Failure(INSTALLER_BUSY)
         if lock is model.LockState.UNKNOWN:
             raise Failure("could not check the installer locks")
         repair = fleet.reapply()
@@ -429,28 +449,13 @@ class Harness:
         after = self.snapshot()
         # The final redaction handles account names in both keys and values, retaining the Engineer's account.
         (self.evidence.out / "reinstall.json").write_text(json.dumps({"before": before, "after": after}, indent=1))
-        problems = []
-        if repair.status is model.RepairStatus.BUSY:
-            problems.append("the installer is busy; retry after it exits")
-        elif repair.status is not model.RepairStatus.APPLIED:
-            problems.append("the installer did not complete")
-        problems += [f"the sudoers drop-in is missing {phase}" for phase, snap in (("before", before), ("after", after))
-                     if snap["sudoers"] is None]
-        problems += [f"duplicate {key}" for key in ("users", "units") if len(set(after[key])) != len(after[key])]
-        problems += [f"{key} changed" for key in ("users", "units", "groups", "sudo", "sudoers")
-                     if before[key] != after[key]]
-        problems += [f"{table} went back: {before['state'][table]} -> {after['state'][table]}"
-                     for table in before["state"]
-                     if any(value > after["state"][table][key]
-                            for key, value in before["state"][table].items())]
-        if problems:
+        if problems := reinstall_problems(before, after, repair):
             raise Failure("; ".join(problems))
         self.evidence.log("reinstall: no duplicates, accounts, groups and sudo unchanged, Engineer state kept")
 
     def unblock(self):
-        result = self.evidence.record("nft-delete.out", self.run("/usr/sbin/nft", "delete", "table", "inet", NFT_TABLE,
-                                                               capture=True))
-        if result.returncode:
+        result = self.run("/usr/sbin/nft", "delete", "table", "inet", NFT_TABLE, capture=True)
+        if self.evidence.record("nft-delete.out", result).returncode:
             raise Failure(f"could not remove the nftables table {NFT_TABLE}: remove it by hand")
         self.evidence.log("IRC egress unblocked")
 
@@ -474,40 +479,45 @@ class Harness:
     def queued_report(self):
         officer_ok = self.officer_check()
 
-        def queued():
-            with Journal.read_only(self.database) as journal:
+        def queued(broken_at):
+            with Journal.read_only(self.config.database) as journal:
                 reports = journal.reports_since(broken_at, state=ReportState.QUEUED, target=model.GATEWAY)
             return ([], reports[0]["run"]) if reports else (["queued gateway report"], None)
 
         def delivered(report_id, broken_at):
             unmet = self.gateway_restored(officer_ok, broken_at)
-            with Journal.read_only(self.database) as journal:
+            with Journal.read_only(self.config.database) as journal:
                 sent = journal.reports_since(broken_at, state=ReportState.SENT, target=model.GATEWAY)
             if not any(report["run"] == report_id for report in sent):
                 unmet.append(f"report {report_id} sent")
             return unmet, None
 
+        def uncertain_count():
+            with Journal.read_only(self.config.database) as journal:
+                return journal.summary()["reports"].get(ReportState.UNCERTAIN.value, 0)
+
         with ExitStack() as gateway:
-            blocked_at = int(self.clock())
+            uncertain_before = uncertain_count()
             with self.irc_blocked():
                 broken_at, _ = gateway.enter_context(self.gateway_stopped())
-                report_id = self.wait_for("a gateway repair report is queued while IRC is unreachable", queued)
+                report_id = self.wait_for("a gateway repair report is queued while IRC is unreachable",
+                                          lambda: queued(broken_at))
 
             self.wait_for(f"report {report_id} is sent and the gateway is restored", lambda: delivered(report_id, broken_at))
-            with Journal.read_only(self.database) as journal:
-                if journal.reports_since(blocked_at, state=ReportState.UNCERTAIN):
-                    raise Failure("a report is uncertain: IRC delivery could not be confirmed")
-        self.evidence.log(f"report {report_id} queued, then sent, with no report left uncertain")
+            if uncertain_count() > uncertain_before:
+                raise Failure("a report is uncertain: IRC delivery could not be confirmed")
+        self.evidence.log(f"report {report_id} queued, then sent, with no new uncertain reports")
 
     def inventory(self):
         script = model.APP / "lib/engineer_inventory.py"
         if not script.is_file():
             raise Skipped("engineer_inventory.py is not installed")
         result = self.evidence.record("inventory.json", self.as_engineer("/usr/bin/python3", script, "--config",
-                                      model.ETC / "engineer.json", timeout=600, capture=True))
+                                      model.ETC / model.ENGINEER_CONFIG, timeout=600, capture=True))
         if result.returncode:
             raise Failure("engineer_inventory.py failed")
         self.evidence.log("inventory saved")
+
 
 @dataclass(frozen=True)
 class Scenario:
@@ -536,20 +546,19 @@ def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, cloc
             sys.exit(f"engineer-acceptance: {paths.marker} is missing: refusing to change a VM not marked disposable")
         if not args.yes:
             sys.exit(f"engineer-acceptance: {args.scenario} changes the VM: pass --yes")
+
     def interrupt(*_):
         raise KeyboardInterrupt
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        config = engineer.load_config(model.ETC / "engineer.json")
+        config = engineer.load_config(model.ETC / model.ENGINEER_CONFIG)
         t0 = int(clock())
         evidence = Evidence(paths.out, args.scenario, terms=lambda: redaction_terms(config, args.keep),
-                            on_close=lambda done: record_engineer(done, logged_runner(run, done.out, clock), config,
-                                                                  t0))
+                            on_close=lambda done: record_engineer(done, config, t0), run=run, clock=clock)
         with evidence:
             evidence.log(f"scenario {args.scenario}")
-            harness = Harness(evidence, config, args.minutes, paths, run=run, clock=clock, sleep=sleep, poll=poll,
-                              t0=t0)
+            harness = Harness(evidence, config, args.minutes, paths, clock=clock, sleep=sleep, poll=poll)
             SCENARIOS[args.scenario].run(harness)
         return int(bool(evidence.failures))
     except (OSError, TypeError, ValueError, KeyError) as error:

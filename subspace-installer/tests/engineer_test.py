@@ -321,6 +321,8 @@ class FleetIntegrationTest(unittest.TestCase):
 class FakeFleet:
     """The Engineer's I/O boundary as plain state: the faults present, and whether each kind of repair works."""
 
+    installer_gate = engineer.Fleet.installer_gate
+
     def __init__(self, inbox):
         self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
         self.works = dict.fromkeys(Action, True)
@@ -647,6 +649,7 @@ class EngineerTest(unittest.TestCase):
         with engineer_journal.Journal.read_only(database) as journal:
             with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
                 journal.set_status("fixture", True)
+
 
 class ClassifyTest(unittest.TestCase):
     def test_systemd_properties_map_to_skip_fault_or_health(self):
