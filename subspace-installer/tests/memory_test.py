@@ -6,7 +6,6 @@ Run with Python 3.10 or later: python3 -B subspace-installer/tests/memory_test.p
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -317,7 +316,7 @@ class ReportTests(unittest.TestCase):
         with patch.object(runtime, "ETC", etc), patch.object(memory, "total_memory", return_value=VMS[64]), \
                 patch.object(memory, "swap_state", return_value=state()), \
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["memory-summary", "no-systemd"])
+            runtime.main(["memory-summary", "--no-systemd"])
         self.assertEqual(output.getvalue().splitlines()[-1],
                          "Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is.")
 

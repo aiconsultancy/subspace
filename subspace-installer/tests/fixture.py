@@ -9,12 +9,14 @@ import json
 from pathlib import Path
 import pwd
 import re
+import shutil
 import socket
 import socketserver
 import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -74,7 +76,7 @@ class IRC(socketserver.StreamRequestHandler):
             verb, *args = command
             match verb:
                 case "CAP" if args[0] == "LS":
-                    self.reply(f"CAP * LS :sasl=PLAIN account-tag message-tags server-time echo-message")
+                    self.reply("CAP * LS :sasl=PLAIN account-tag message-tags server-time echo-message")
                 case "CAP" if args[0] == "REQ":
                     self.reply("CAP * ACK " + " ".join(args[1:]))
                 case "AUTHENTICATE" if args[0] == "PLAIN":
@@ -828,16 +830,17 @@ def local():
     source = json.loads((WORK / "fleet.secrets.json").read_text())
     source["ircPasswords"]["example-lark"] = "fixture-irc-password"
     source["ircOperatorPassword"] = "fixture-operator-password"
-    config_path = WORK / "local-fixture.json"
-    config_path.write_text(json.dumps(config))
-    path = WORK / "local-fixture-secrets.json"
-    path.write_text(json.dumps(source))
-    path.chmod(0o600)
-    subprocess.run(
-        ["/opt/subspace-fleet/lib/runtime.py", "render", str(config_path), str(path)], check=True,
-    )
-    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
+    with tempfile.TemporaryDirectory(dir=WORK) as directory:
+        stage = Path(directory)
+        for name, value in (("fleet.json", config), ("secrets.json", source)):
+            path = stage / name
+            path.write_text(json.dumps(value))
+            path.chmod(0o600)
+        shutil.copyfile(etc / "extra-secrets.json", stage / "extra-secrets.json")
+        (stage / "extra-secrets.json").chmod(0o600)
+        subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--stage", directory, "false"], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     expected = sorted([COMMAND, "#example-fleet-lark", "#example-fleet-ouzel", "#example-fleet-starbase", "#initiative"])
     assert json.loads((etc / "irc/channels.json").read_text()) == [{"name": name} for name in expected]
     compose = json.loads((etc / "irc/override.json").read_text())["services"]["irc"]

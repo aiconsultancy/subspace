@@ -44,6 +44,12 @@ LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password
              "compose": {"operator": "ircop", "ref": "1" * 40}}
 
 
+def setUpModule():
+    owner = patch.object(people, "REGISTRY_OWNER", os.getuid())
+    owner.start()
+    unittest.addModuleCleanup(owner.stop)
+
+
 class ConfigTests(unittest.TestCase):
     def test_off_by_default_and_validated_when_on(self):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
@@ -347,7 +353,7 @@ class SettingsTests(unittest.TestCase):
         write.assert_not_called()
         provision.assert_not_called()
 
-    def test_render_takes_config_and_secrets_with_an_optional_prune(self):
+    def test_render_only_takes_a_stage_and_prune(self):
         with patch.object(runtime, "read_json", return_value={}), patch.object(runtime, "validate") as check, \
                 patch.object(runtime, "installed_fleet_config", return_value=(None, None)), \
                 patch.object(runtime, "render") as render, patch.object(runtime, "captain_roots", return_value={}), \
@@ -356,15 +362,15 @@ class SettingsTests(unittest.TestCase):
                                require_officer_tool_sources=DEFAULT, check_new_crew_named=DEFAULT), \
                 patch.object(runtime.os, "access", return_value=False):
             check.return_value = {**enabled(), "incidentMonitoring": [], "agentDispatch": None}
-            runtime.main(["render", "fleet.json", "secrets.json"])  # As the container smoke test runs it.
+            runtime.main(["render", "--stage", "/tmp/stage", "false"])
             self.assertIs(render.call_args.args[2], False)
-            runtime.main(["render", "fleet.json", "secrets.json", "true"])
+            runtime.main(["render", "--stage", "/tmp/stage", "true"])
             self.assertIs(render.call_args.args[2], True)
-            for argv in (["fleet.json"], ["fleet.json", "secrets.json", "true", "/tmp/stage"]):
-                with self.subTest(argv=argv), self.assertRaisesRegex(Invalid, r"render takes CONFIG SECRETS \[PRUNE\]"):
+            for argv in (["fleet.json", "secrets.json", "true"], ["--stage", "/tmp/stage"]):
+                with self.subTest(argv=argv), self.assertRaisesRegex(Invalid, "render takes --stage DIR PRUNE"):
                     runtime.main(["render", *argv])
             with self.assertRaisesRegex(Invalid, "PRUNE must be true or false"):
-                runtime.main(["render", "fleet.json", "secrets.json", "yes"])
+                runtime.main(["render", "--stage", "/tmp/stage", "yes"])
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
@@ -376,13 +382,15 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                inputs = people.rendered_hosts(cfg, runtime.firewall_users(cfg))
+                users = runtime.firewall_users(cfg)
+                inputs = people.inputs(cfg, users.names)
                 hosts = people.resolve(inputs, state=path, strict=True, accounts=people.Accounts())
                 operators = people.operator_uids(cfg["operators"])
-                runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, hosts, operators)
+                off = {**cfg, "engineer": None}
+                runtime.render_firewall(off, {"atlas": 4097, "ouzel": 4098}, hosts, operators, runtime.firewall_users(off))
                 before = (path / "firewall.nft").read_text().splitlines()
                 with patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("firewall resolved a new UID")):
-                    runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, hosts, operators)
+                    runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, hosts, operators, users)
                 after = (path / "firewall.nft").read_text().splitlines()
         self.assertEqual(len(before), len(after))
         change, = [(old, new) for old, new in zip(before, after) if old != new]
@@ -552,8 +560,8 @@ class SudoTests(unittest.TestCase):
         self.rule.write_text(RULE)
         cfg = validate(example_config(), officer_secrets(), check_files=False)
         with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")), \
-                patch.object(people, "resolve", return_value=people.HostPeople(set(), {}, None, set())), \
-                patch.object(people, "fleet_service_uids", return_value=set()):
+                patch.object(people, "resolve", return_value=people.HostPeople(
+                    people.ServiceIdentities({}, {}, {}, {}, {}), None, {})):
             with self.assertRaisesRegex(Invalid, "fixture failure"):
                 runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())

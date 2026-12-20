@@ -421,7 +421,8 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime, "account", side_effect=lambda user, home, mode=0o700, group=None: home))
         # The account stub never provisions passwd entries. Allocate fixture UIDs for otherwise absent service users
         # but keep real lookup failures for operator names and preserve explicitly mocked passwd entries.
-        service_uids, linux_uid = {}, runtime.people.linux_uid
+        self.service_uids, linux_uid = {}, runtime.people.linux_uid
+        self.start(patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()))
 
         def fixture_uid(user, label, accounts):
             try:
@@ -429,7 +430,7 @@ class InstalledFleet(unittest.TestCase):
             except runtime.Invalid:
                 if label != "fleet service account":
                     raise
-                return service_uids.setdefault(user, 2100 + len(service_uids))
+                return self.service_uids.setdefault(user, 2100 + len(self.service_uids))
 
         self.start(patch.object(runtime.people, "linux_uid", side_effect=fixture_uid))
         # The migration needs the web server's group, which this host lacks: web_test.py covers it.
@@ -820,6 +821,7 @@ class InstalledFleet(unittest.TestCase):
     def test_install_render_uses_the_private_snapshot_even_if_the_saved_fleet_was_edited(self):
         config, secrets = crew_fleet("ouzel")
         config["operatorUsers"] = ["fixture-operator"]
+        config["usageGuard"] = {"enabled": False}
         stage = self.state / "stage"
         stage.mkdir(mode=0o700)
         for name, value in (("fleet.json", config), ("secrets.json", secrets),
@@ -840,7 +842,10 @@ class InstalledFleet(unittest.TestCase):
         record = stage / runtime.engineer_admission.RENDERED_UIDS
         rendered = json.loads(record.read_text())
         bindings = runtime.render_firewall.call_args.args[2].bindings
-        self.assertEqual(rendered, {"uids": sorted({1900, *bindings.values()}), "bindings": bindings})
+        self.assertEqual(rendered, {"registered": {"ss-legacy": 1900}, "fleet": bindings,
+                                    "proxies": {}, "overlays": {}, "gateway": {}})
+        self.assertIsNone(runtime.render_firewall.call_args.args[4].collector)
+        self.assertIn(runtime.PROXY, rendered["fleet"])
         self.assertEqual(record.stat().st_mode & 0o777, 0o600)
         (self.etc / "secrets.json").write_text("not JSON\n")
         with patch.object(runtime.sessions.SessionRecord, "load", return_value=None):
@@ -901,15 +906,13 @@ class InstalledFleet(unittest.TestCase):
                     self.assertRaisesRegex(runtime.Invalid, "sudo check failed"):
                 runtime.render(cfg, extra)
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
-            hosts = runtime.render(cfg, extra)
+            stage = self.etc / "stage"
+            stage.mkdir(mode=0o700)
+            runtime.write(stage / "fleet.json", json.dumps({"engineer": {"enabled": True, "requestUsers": ["maintainer"]}}))
+            runtime.render(cfg, extra, stage=stage)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
-        inputs = self.etc / runtime.engineer_admission.REQUEST_INPUT
-        inputs.write_text(json.dumps(runtime.engineer_admission.admission_input(cfg["engineer"],
-                                                                                     runtime.people.inputs(cfg)).to_json()))
-        inputs.chmod(0o600)
-        runtime.engineer_admission.record_rendered_hosts(self.etc, hosts)
-        with passwd({"maintainer": 1700}):
-            runtime.engineer_admission.main(["publish", str(self.etc)], state=self.state)
+        with passwd({**self.service_uids, "maintainer": 1700}):
+            runtime.engineer_admission.main(["publish", str(stage)], state=self.state)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
@@ -1606,7 +1609,8 @@ class InstalledFleet(unittest.TestCase):
         config, private = crew_fleet("ouzel")
         self.use_snapshot_checkout(config)
         self.start(patch.object(runtime, "require_officer_tool_sources"))
-        fleet, secrets, cache = (self.etc / name for name in ("fleet.json", "secrets.json", "extra-secrets.json"))
+        inputs = self.etc / "inputs"
+        fleet, secrets, cache = (inputs / name for name in ("fleet.json", "secrets.json", "extra-secrets.json"))
         for path, data in ((fleet, config), (secrets, private), (cache, {"tokens": MANAGEMENT_KEY, "cloud": {}})):
             runtime.write(path, runtime.json_text(data))
         old_key = MANAGEMENT_KEY["proxy-management-key"]
@@ -1624,7 +1628,7 @@ class InstalledFleet(unittest.TestCase):
         for _ in range(2):
             before = [path.read_bytes() if path.exists() else None for path in live]
             runtime.subprocess.run.reset_mock()
-            runtime.main(["render", str(fleet), str(secrets), "false"])
+            runtime.main(["render", "--stage", str(inputs), "false"])
 
             self.assertEqual([path.read_bytes() if path.exists() else None for path in live], before)
             settings = runtime.read_json(stage / collector.name)["usageCollector"]
@@ -1677,7 +1681,7 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual((self.state / home / "quota-management-key").read_text(), old_key)
 
         with patch.object(runtime, "collects_usage", return_value=False):
-            runtime.main(["render", str(fleet), str(secrets), "false"])
+            runtime.main(["render", "--stage", str(inputs), "false"])
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
         self.assertEqual(key_file.read_text(), previous_key)
         self.assertTrue(collector.exists())

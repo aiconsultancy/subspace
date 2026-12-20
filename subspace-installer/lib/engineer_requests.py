@@ -66,7 +66,7 @@ class Reply(str, Enum):
 
 
 REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
-            Reply.UNAVAILABLE: "Engineer request unavailable: the journal could not answer this request.",
+            Reply.UNAVAILABLE: "Engineer request unavailable.",
             Reply.REUSED: "That request ID was already used for other text. Send it without --request-id.",
             Reply.NOT_FOUND: "Request not found"}
 

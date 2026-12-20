@@ -22,6 +22,7 @@ PATH = Path("/etc/subspace-fleet") / FILENAME
 LIMIT = 64 * 1024  # bytes
 OWNER = 0
 LOCK_MODE = 0o640
+MODE = 0o644
 LOCK_GROUP = ENGINEER_USER
 SHARED_WAIT = 0.25  # Seconds; bound the time a waiting listener holds SQLite's writer slot.
 EXCLUSIVE_WAIT = 15.0
@@ -189,6 +190,12 @@ def read_file(path):
     """Raw validated grant, or None when absent. Invalid raises ValueError; I/O failures raise GrantUnreadable."""
     with _read_file(path) as (grant, _):
         return grant
+
+
+def file_matches(path, expected):
+    """Whether the grant needs no change, checking contents and permissions on the same descriptor."""
+    with _read_file(path) as (grant, info):
+        return grant == expected and (info is None or stat.S_IMODE(info.st_mode) == MODE)
 
 
 def effective(path):

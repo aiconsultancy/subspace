@@ -14,7 +14,7 @@ NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 MAX_BYTES = 1024 * 1024
 
 
-def private_file(path, optional=False, dir_fd=None):
+def private_file(path, optional=False, dir_fd=None, *, owner=None):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
     except FileNotFoundError:
@@ -25,7 +25,7 @@ def private_file(path, optional=False, dir_fd=None):
         raise ValueError(f"Cannot open private file: {path}.") from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or (owner is not None and info.st_uid != owner):
             raise ValueError(f"Expected a regular, owner-only file: {path}.")
         contents = stream.read(MAX_BYTES + 1)
         if not 0 < len(contents) <= MAX_BYTES:

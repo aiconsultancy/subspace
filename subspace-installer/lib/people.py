@@ -1,11 +1,16 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from functools import cache
+import os
 import pwd
 from pwd import struct_passwd
+import re
+import stat
 
 from fleet_validate import Invalid, require
+
+REGISTRY_OWNER = 0
 
 
 class Accounts:
@@ -34,10 +39,6 @@ def slack_model_proxy_users(cfg):
     return sorted({entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry})
 
 
-def slack_model_proxy_uids(users, accounts):
-    return set(proxy_bindings(users, accounts).values())
-
-
 def proxy_bindings(users, accounts):
     """Resolve dedicated proxy accounts. The host checks exclude UID overlap with people."""
     uids = {}
@@ -63,28 +64,34 @@ class HostInputs:
 
 
 @dataclass(frozen=True)
-class HostPeople:
-    proxies: set[int]
+class ServiceIdentities:
+    """The named identities excluded from admission, independent of firewall role assignments."""
+
+    registered: dict[str, int]
+    fleet: dict[str, int]
+    proxies: dict[str, int]
     overlays: dict[str, int]
+    gateway: dict[str, int]
+
+@dataclass(frozen=True)
+class HostPeople:
+    identities: ServiceIdentities
     gateway: struct_passwd | None
-    registered: set[int]
-    bindings: dict[str, int] = field(default_factory=dict)
+    bindings: dict[str, int]
 
     @property
-    def service_uids(self):
-        gateway = () if self.gateway is None else (self.gateway.pw_uid,)
-        return {*self.registered, *self.proxies, *self.overlays.values(), *gateway, *self.bindings.values()}
+    def proxies(self):
+        return set(self.identities.proxies.values())
+
+    @property
+    def overlays(self):
+        return self.identities.overlays
 
 
-def inputs(cfg):
+def inputs(cfg, services=()):
     gateway = cfg.get("loopbackGateway")
     return HostInputs(tuple(slack_model_proxy_users(cfg)), tuple(overlay_users(cfg["sites"])),
-                      gateway["user"] if gateway else None)
-
-
-def rendered_hosts(cfg, service_users):
-    """The render-time inputs, including the active accounts whose bindings the firewall will use."""
-    return replace(inputs(cfg), services=tuple(service_users))
+                      gateway["user"] if gateway else None, tuple(services))
 
 
 def resolve(host_inputs, *, state, strict, accounts):
@@ -92,12 +99,10 @@ def resolve(host_inputs, *, state, strict, accounts):
     proxies = proxy_bindings(host_inputs.proxies, accounts)
     overlays = overlay_uids(host_inputs.overlays, accounts)
     gateway = gateway_account(host_inputs.gateway, accounts) if host_inputs.gateway else None
-    bindings = proxies | overlays
-    if gateway is not None:
-        bindings[host_inputs.gateway] = gateway.pw_uid
     active = {user: linux_uid(user, "fleet service account", accounts) for user in host_inputs.services}
-    return HostPeople(set(proxies.values()), overlays, gateway, fleet_service_uids(state, strict=strict) | set(active.values()),
-                      bindings | active)
+    identities = ServiceIdentities(registrations(state, strict=strict), active, proxies, overlays,
+                                   {host_inputs.gateway: gateway.pw_uid} if gateway is not None else {})
+    return HostPeople(identities, gateway, active)
 
 
 def operator_uids(users) -> set[int]:
@@ -128,43 +133,43 @@ def gateway_account(user, accounts):
 
 def check_separation(hosts, operators):
     """Keep fleet and network roles separate, independent of host I/O."""
-    require(not operators & (hosts.registered | hosts.proxies),
+    registered = set(hosts.identities.registered.values()) | set(hosts.identities.fleet.values())
+    require(not operators & (registered | hosts.proxies),
             "Fleet service and model proxy UIDs cannot be operators.")
-    require(not hosts.proxies & hosts.registered, "Fleet service UIDs cannot be model proxy accounts.")
+    require(not hosts.proxies & registered, "Fleet service UIDs cannot be model proxy accounts.")
     if hosts.gateway is not None:
-        require(hosts.gateway.pw_uid not in {0, *operators, *hosts.proxies, *hosts.registered,
+        require(hosts.gateway.pw_uid not in {0, *operators, *hosts.proxies, *registered,
                                             *hosts.overlays.values()},
                 "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
 
 
-def check_host_separation(cfg, hosts, operators):
-    """Check the disjoint roles and whether the resolved gateway can own its listener."""
-    import web  # Admission narrowing on its own does not need the web payload.
-
-    check_separation(hosts, operators)
-    if gateway := cfg["loopbackGateway"]:
-        web.check_gateway_host(gateway, hosts.gateway)
-
-
-def check_network_hosts(cfg, hosts, operators):
-    """The preflight also checks the configured listeners, which render does not rebind."""
-    import web
-
-    check_host_separation(cfg, hosts, operators)
-    web.check_listeners(cfg["sites"])
+def registered_uid(path):
+    """Read one root-protected regular record, refusing special files without blocking."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == REGISTRY_OWNER and not info.st_mode & 0o022,
+                "The fleet's identity record is not a protected regular file.")
+        data = stream.read(16)
+    require(re.fullmatch(rb"[0-9]{1,10}\n?", data) and int(data) < 2**32 - 1, "Invalid fleet identity UID.")
+    return int(data)
 
 
-def fleet_service_uids(state, *, strict):
-    """The UIDs this fleet registered for its service accounts (STATE/identity). A real install (strict) refuses to
-    go on without it, unless the fleet was never installed here; a plan, which may not read it, leaves the check to
-    the real run."""
+def registrations(state, *, strict):
+    """The protected identity registry. Leave an unreadable registry to a real run when planning."""
     try:
-        return {int(path.read_text()) for path in (state / "identity").iterdir()}
+        entries = list((state / "identity").iterdir())
     except FileNotFoundError:
         require(not (strict and (state / "slug").exists()), "The fleet's identity registry is missing.")
+        return {}
+    except OSError:
+        require(not strict, "The fleet's identity registry is unreadable.")
+        return {}
+    try:
+        return {path.name: registered_uid(path) for path in entries}
     except (OSError, ValueError):
         require(not strict, "The fleet's identity registry is unreadable.")
-    return set()
+    return {}
 
 
 def linux_uid(user, label, accounts):

@@ -1109,6 +1109,7 @@ esac
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        present = re.search(r"^request_files_present\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         revoke_requests = re.search(r"^revoke_request_grant\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
@@ -1127,7 +1128,7 @@ assert not Path({str(root / 'etc/engineer-requests.json')!r}).exists()
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
                                   "request_grant=$etc/engineer-requests.json",
-                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', revoke_requests,
+                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', present, revoke_requests,
                                   revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
                                   function.replace("/usr/local/bin", str(root / "bin")),
                                   "uninstall"])

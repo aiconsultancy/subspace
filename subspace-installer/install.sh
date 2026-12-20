@@ -162,14 +162,26 @@ acquire_install_lock() {
 }
 revoke_request_grant() {
     (
-        [[ -e $etc || -L $etc ]] || return 0
-        local failure='' guard=$request_grant.publishing
+        local failure='' guard=$request_grant.publishing status=0
+        request_files_present "$request_grant" "$@" || status=$?
+        case $status in
+            1) return 0 ;;  # Every requested entry is confirmed absent.
+            0) ;;
+            *) failure='Could not inspect the old grant' ;;
+        esac
         # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
-        if [[ -f $request_grant.lock && ! -L $request_grant.lock ]]; then
-            # Same exclusive wait as engineer_grant.EXCLUSIVE_WAIT.
-            if ! { exec 8<"$request_grant.lock" && flock -x -w 15 8; }; then
-                failure='Could not lock the old grant'
-            fi
+        if [[ -z $failure ]]; then
+            status=0
+            request_files_present "$request_grant.lock" || status=$?
+            case $status in
+                0) # Same exclusive wait as engineer_grant.EXCLUSIVE_WAIT.
+                    if ! { [[ -f $request_grant.lock && ! -L $request_grant.lock ]] &&
+                           exec 8<"$request_grant.lock" && flock -x -w 15 8; }; then
+                        failure='Could not lock the old grant'
+                    fi ;;
+                1) ;;
+                *) failure='Could not inspect the old grant lock' ;;
+            esac
         fi
         if [[ -z $failure ]]; then
             if rm -f -- "$request_grant" "$@" && sync -- "$etc"; then return 0; fi
@@ -186,11 +198,28 @@ revoke_request_grant() {
         return 1
     )
 }
+request_files_present() {
+    # Unlike Bash's file tests, lstat distinguishes absence from denied access. perl-base is Essential.
+    perl -MErrno=ENOENT -e '
+        my $present = 0;
+        for my $path (@ARGV) {
+            if (lstat($path)) { $present = 1; }
+            elsif ($! != ENOENT) { exit 2; }
+        }
+        exit($present ? 0 : 1);
+    ' -- "$@"
+}
 prepare_request_grant() {
     local code
     local -r invalid_policy=65  # Narrowed successfully, but bad policy stops the installation.
-    if ! command -v python3 >/dev/null && [[ ! -e $request_grant && ! -L $request_grant ]]; then return 0; fi
-    if python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then return 0; else code=$?; fi
+    if ! command -v python3 >/dev/null; then
+        if request_files_present "$request_grant"; then code=127
+        elif [[ $? == 1 ]]; then return 0  # Nothing to revoke on a new install before Python is installed.
+        else code=1
+        fi
+    elif python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then return 0
+    else code=$?
+    fi
     if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
     revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
     printf 'subspace-fleet: Could not prepare Engineer admissions; the local request grant was revoked.\n' >&2
@@ -705,7 +734,7 @@ fi
 python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
 # The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
 summary=(memory-summary)
-if "$no_systemd"; then summary+=(no-systemd); fi
+if "$no_systemd"; then summary+=(--no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
     finalise_install "${grant_options[@]}"
