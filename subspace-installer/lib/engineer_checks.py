@@ -10,6 +10,7 @@ import selectors
 import stat
 import subprocess
 import time
+from typing import Literal, NamedTuple
 from uuid import uuid4
 
 from engineer_model import ENGINEER_PATH
@@ -138,36 +139,30 @@ class _Log:
     def __init__(self):
         self.digest = hashlib.sha256()
         self.tail = bytearray()
-        self.environment = False
-        self.conflict = False
 
     def append(self, chunk):
         self.digest.update(chunk)
-        text = (self.tail[-128:] + chunk).lower()
-        self.environment |= any(phrase in text for phrase in (
-            b"no such file or directory", b"command not found", b"connection refused",
-            b"network is unreachable", b"temporary failure in name resolution", b"operation not permitted",
-        ))
-        self.conflict |= bool(re.search(rb"(?:^|\n)(?:<{7} |>{7} )", text))
         self.tail.extend(chunk)
         del self.tail[:-LIMIT]
-
-    def failure(self, code, timed_out):
-        if not code:
-            return None
-        if timed_out or code in (125, 126, 127) or self.environment:
-            return "environment"
-        return "conflict-residue" if self.conflict else "test"
 
     def text(self):
         # Replacing invalid bytes must not expand the retained UTF-8 tail beyond the limit.
         return self.tail.decode("utf-8", "replace").encode("utf-8")[-LIMIT:].decode("utf-8", "ignore")
 
 
-def _collect(argv, log, timeout, *, spawn):
+class _Outcome(NamedTuple):
+    status: Literal["launchFailed", "timedOut", "exited"]
+    exit_code: int | None = None
+
+
+def _collect(argv, log, timeout, *, spawn) -> _Outcome:
     deadline = time.monotonic() + timeout
-    with spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-               env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"}) as child:
+    try:
+        child = spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                      env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
+    except OSError:
+        return _Outcome("launchFailed")
+    with child:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(child.stdout, selectors.EVENT_READ)
@@ -179,7 +174,10 @@ def _collect(argv, log, timeout, *, spawn):
                     if not chunk:
                         break
                     log.append(chunk)
-            return child.wait(timeout=max(0, deadline - time.monotonic()))
+            return _Outcome("exited", child.wait(timeout=max(0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            child.kill()
+            return _Outcome("timedOut")
         except BaseException:
             child.kill()
             raise
@@ -203,21 +201,14 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
     argv = _unit_args(check, worktree, unit)
     start = time.monotonic()
     log = _Log()
-    timed_out = False
-    try:
-        # RuntimeMaxSec stops the unit; this deadline also bounds a stalled systemd-run client.
-        code = _collect(argv, log, check.timeout_seconds + 15, spawn=spawn)
-    except OSError:
-        code = 125
-    except subprocess.TimeoutExpired:
-        code, timed_out = 124, True
+    # RuntimeMaxSec stops the unit. This separate deadline bounds a stalled
+    # systemd-run client; otherwise retain the client's actual exit status.
+    outcome = _collect(argv, log, check.timeout_seconds + 15, spawn=spawn)
+    if outcome.status == "timedOut":
         try:
             stop((SYSTEMCTL, "stop", "--", unit), timeout=10, stdin=subprocess.DEVNULL,
                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         except (OSError, subprocess.TimeoutExpired):
             pass  # The unit still has its own independent deadline.
-    elapsed = time.monotonic() - start
-    timed_out |= bool(code and elapsed >= check.timeout_seconds)
-    return {"name": check.name, "exitCode": code, "durationSeconds": round(elapsed, 3),
-            "tail": log.text(), "sha256": log.digest.hexdigest(),
-            "failure": log.failure(code, timed_out)}
+    return {"name": check.name, "outcome": outcome.status, "exitCode": outcome.exit_code,
+            "durationSeconds": round(time.monotonic() - start, 3), "tail": log.text(), "sha256": log.digest.hexdigest()}
