@@ -339,6 +339,7 @@ class SettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state, patch.object(runtime, "STATE", Path(state)), \
                 patch.object(runtime, "write") as write, \
                 patch.object(runtime, "provision_accounts") as provision, \
+                patch.object(runtime, "render_engineer_preflight"), \
                 patch.object(runtime, "check_crew_ids"), \
                 patch.object(people, "resolve", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
@@ -509,14 +510,17 @@ class SudoTests(unittest.TestCase):
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
 
-        with patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
+        with patch.object(runtime, "STATE", self.root), \
+             patch.object(runtime.engineer_grant, "PATH", self.root / "engineer-requests.json"), \
+             patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
-             patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
-             patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
+             patch.object(runtime, "check_crew_ids", side_effect=lambda _: order.append("render")), \
+             patch.object(runtime, "provision_accounts", side_effect=Invalid("stop after preflight")), \
              patch.object(people, "resolve") as resolve:
-            runtime.render(enabled(), {})
+            with self.assertRaisesRegex(Invalid, "stop after preflight"):
+                runtime.render(enabled(), {}, install=False)
         resolve.assert_not_called()
-        self.assertEqual(order, ["identity", "sudoers", "render", "grant"])
+        self.assertEqual(order, ["identity", "sudoers", "render"])
 
     def test_a_failing_host_preflight_never_leaves_a_stale_rule(self):
         # The Engineer's account is not this fleet's: its rule goes, by name, before the host preflight could fail.

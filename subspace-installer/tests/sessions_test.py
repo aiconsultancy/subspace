@@ -554,6 +554,24 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(os.listdir(self.etc / "web/tls"), [])
         self.assertIn("subspace-fleet-web.service", (self.etc / "retired-units").read_text().splitlines())
 
+    def test_the_final_firewall_check_sees_a_late_preview_publisher_registration(self):
+        config, secrets = crew_fleet("ouzel")
+        config.pop("mockupPreviews")
+        config["operatorUsers"] = ["fixture-operator"]
+        registration = self.state / "identity" / runtime.mockups.USER
+
+        def account(user, home, *_args):
+            if user == runtime.mockups.USER:
+                registration.write_text("1700\n")
+            return home
+
+        with passwd({"fixture-operator": 1700}), patch.object(runtime.account, "side_effect", account), \
+                self.assertRaisesRegex(runtime.Invalid, "Fleet service and model proxy UIDs cannot be operators"):
+            self.render(config, secrets)
+        self.assertEqual(registration.read_text(), "1700\n")
+        runtime.render_firewall.assert_not_called()
+        self.assertFalse((self.etc / "units").exists())
+
     def test_default_mockups_and_impeccable_are_wired_and_retire_independently(self):
         config, secrets = crew_fleet("ouzel")
         config.pop("mockupPreviews")

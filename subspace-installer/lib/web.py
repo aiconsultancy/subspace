@@ -224,15 +224,13 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
             "enginePorts": aliases, "httpsEgress": addresses}
 
 
-def gateway_uid(gateway, user, protected):
+def check_gateway_host(gateway, user):
     # A local user must never claim the listener while the authenticating gateway is stopped.
     cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text().strip()
     require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
             "loopbackGateway port must require a bind capability on this host.")
-    require(user.pw_uid not in protected and user.pw_uid != 0
-            and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
+    require(user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
             "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
-    return user.pw_uid
 
 
 def config(value, ports, reserved, officer_hosts=(), protected={}):

@@ -78,7 +78,7 @@ done
 if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
 else
-    if [[ -n $config ]] || "$dry_run"; then
+    if "$dry_run"; then
         [[ -f ${config:-$etc/fleet.json} ]] || die 'Supply an existing fleet config with --config.'
     fi
     config=${config:-$etc/fleet.json}

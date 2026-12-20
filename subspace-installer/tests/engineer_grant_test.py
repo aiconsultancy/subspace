@@ -174,6 +174,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg = enabled(requestUsers=["departed"])
         for install in (False, True):
             with (patch.object(runtime, "check_crew_ids"),
+                  patch.object(runtime, "render_engineer_preflight"),
                   patch.object(admission, "fresh", side_effect=AssertionError("resolved a requester")),
                   patch.object(people, "resolve", return_value=people.HostPeople(set(), set(), {}, None, set())) as resolve,
                   patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning sentinel")),
@@ -192,7 +193,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             grant.effective(self.path)
         with (passwd({"maintainer": 1700, "gateway": 1800}),
               patch.object(runtime, "validate", side_effect=AssertionError("revalidated the fleet")),
-              patch.object(runtime.web, "gateway_uid", side_effect=AssertionError("checked the bind port"))):
+              patch.object(runtime.web, "check_gateway_host", side_effect=AssertionError("checked the bind port"))):
             self.publish()
             self.assertEqual(self.path.read_text(), GRANT_TEXT)
             self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
@@ -271,11 +272,24 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg["operators"] = ["fixture-shared"]
         cfg["members"][0]["slack"] = {"participants": {"modelProxyUser": "fixture-shared"}}
         with (passwd({"fixture-shared": 1700}), patch.object(runtime, "check_crew_ids"),
+              patch.object(runtime, "render_engineer_preflight"),
               patch.object(runtime, "provision_accounts") as provision, patch.object(runtime, "write") as write,
               self.assertRaisesRegex(Invalid, "cannot be operators")):
             runtime.render_fleet(cfg, {}, False, install=True)
         provision.assert_not_called()
         write.assert_not_called()
+
+    def test_interrupted_retained_check_guards_only_on_a_real_install(self):
+        def interrupted(_current):
+            raise SystemExit(7)
+
+        self.path.write_text(GRANT_TEXT)
+        for lock in (False, True):
+            with self.assertRaises(SystemExit) as stopped:
+                with admission.decision(self.path, people.Accounts(), interrupted, reapply=False, lock=lock):
+                    self.fail("an interrupted decision cannot finish")
+            self.assertEqual(stopped.exception.code, 7)
+            self.assertEqual(grant.guarded(self.path), lock)
 
     def test_reader_cannot_admit_from_a_provisional_inode_after_another_install(self):
         self.path.write_text(GRANT_TEXT)
@@ -304,7 +318,9 @@ class LifecycleTests(unittest.TestCase):
                                  ("sync", False), ("cleanup", False), ("off", False), ("guard", False),
                                  ("retained-render", False), ("retained-final", False), ("scratch-cleanup", False),
                                  ("unreadable-prepare", False), ("unreadable-registered", False),
-                                 ("unverifiable", True), ("snapshot", False)):
+                                 ("unverifiable", True), ("snapshot", False), ("missing-explicit", False),
+                                 ("missing-default", False), ("engineer-registration-prepare", False),
+                                 ("engineer-registration-render", False)):
             with self.subTest(failure=failure, reapply=reapply), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 app, checkout = root / "app", root / "checkout"
@@ -342,6 +358,7 @@ class LifecycleTests(unittest.TestCase):
                 helper.write_text(f'''import os
 import runpy
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 sys.path[:0] = [{str(LIB)!r}, {str(Path(__file__).parent)!r}]
@@ -349,7 +366,6 @@ import durable_file
 import engineer_admission as admission
 import engineer_grant as grant
 import engineer_requests as listener
-import people
 etc, root, failure = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 script, command, *args = sys.argv[4:]
 grant.engineer_gid = os.getgid
@@ -361,6 +377,8 @@ if command == "narrow":
 import runtime
 from fixture import passwd
 accounts = {{"kept": 1700, "removed": 1703}}
+if failure.startswith("engineer-registration-"):
+    accounts[runtime.engineer_model.ENGINEER_USER] = 1705
 if command == "prepare":
     accounts["viewer"] = 1704
 if "--reapply" not in args:
@@ -388,20 +406,25 @@ def fail_guard(path, *args, **kwargs):
     if path == grant.guard_path(grant.PATH):
         raise OSError("fixture guard could not be written")
     return real_write(path, *args, **kwargs)
+preflight = nullcontext() if failure == "engineer-registration-prepare" else patch.object(runtime, "engineer_preflight")
 with (patch.multiple(runtime, ETC=etc, STATE=root, APP=root, SESSIONS=root / "sessions"),
       patch.multiple(grant, PATH=etc / grant.FILENAME, OWNER=os.getuid()),
-      passwd(accounts), patch.object(runtime, "engineer_preflight")):
+      passwd(accounts), preflight):
     with patch.object(durable_file, "sync_directory", fail_sync if failure == "sync" else real_sync), \
             patch.object(durable_file, "write_durable", fail_guard if failure in {{"off", "guard"}} else real_write):
         try:
             if command in ("publish", "finish"):
                 sys.exit(admission.main([command, *args], state=root))
             if command == "rendered-hosts":
-                # The pre-write identities were resolved before this fixture registered the new role.
-                runtime.rendered_hosts(people.HostPeople(set(), set(), {{}}, None, set()), people.Accounts())
+                if failure == "engineer-registration-render":
+                    runtime.render(runtime.checked_config(etc), {{}})
+                else:
+                    runtime.rendered_hosts({{"operators": [], "members": [], "sites": []}})
             else:
                 runtime.main([command, *args])
         except runtime.Invalid as error:
+            if failure.startswith("engineer-registration-"):
+                assert_not_admitted()
             sys.exit(str(error))
 ''')
                 shell = f'''
@@ -438,18 +461,22 @@ install() {{
 exec 9>"$state/install.lock"
 flock 9
 config=$state/source.json
+if [[ $failure == missing-default ]]; then config=$etc/fleet.json; fi
+if [[ $failure == missing-* ]]; then rm -- "$config"; fi
 {stage_config}
 cp "$state/edited.json" "$state/source.json"
 [[ $failure != bootstrap ]] || exit 6
 options=()
 if {str(reapply).lower()}; then options+=(--reapply); fi
 if [[ $failure == unreadable-prepare ]]; then echo invalid > "$state/identity/fixture-service"; fi
+if [[ $failure == engineer-registration-prepare ]]; then mkdir "$state/identity/ss-fleet-engineer"; fi
 python3 "$here/lib/runtime.py" prepare "$config" "$etc/secrets.json" "$scratch" "$state/supplied" false "${{options[@]}}"
 install -m 0600 "$scratch/fleet.json" "$etc/fleet.json"
 install -m 0600 "$scratch/secrets.json" "$etc/secrets.json"
 [[ $failure != check ]] || exit 7
 if [[ $failure == retained-render ]]; then echo 1700 > "$state/identity/fixture-service"; fi
 if [[ $failure == unreadable-registered ]]; then echo invalid > "$state/identity/fixture-service"; fi
+if [[ $failure == engineer-registration-render ]]; then mkdir "$state/identity/ss-fleet-engineer"; fi
 python3 "$app/lib/runtime.py" rendered-hosts
 [[ $failure != activation ]] || exit 8
 [[ $failure != commission ]] || exit 9
@@ -475,11 +502,12 @@ finalise_install "${{options[@]}}"
                 if failure == "sync":
                     self.assertIn(b"non-root admissions remain closed", result.stderr)
                 expected = {0: "root", 1700: "kept"}
-                guarded = {"sync", "cleanup", "retained-render", "retained-final", "unverifiable", "scratch-cleanup",
-                           "unreadable-prepare", "unreadable-registered"}
+                guarded = {"sync", "cleanup", "grant", "retained-render", "retained-final", "unverifiable", "scratch-cleanup",
+                           "unreadable-prepare", "unreadable-registered", "engineer-registration-prepare",
+                           "engineer-registration-render"}
                 if failure in guarded | {"malformed"}:
                     expected = {0: "root"}
-                if failure in {"reader", "snapshot", "off"}:
+                if failure in {"reader", "snapshot", "off", "missing-explicit", "missing-default"}:
                     expected = None
                 if failure == "none" and not reapply:
                     expected[1702] = "added"
@@ -492,6 +520,8 @@ finalise_install "${{options[@]}}"
                 self.assertEqual((root / "pending-fleet-checkouts").exists(), not finalised)
                 if failure.startswith("unreadable-"):
                     self.assertIn(b"identity registry is unreadable", result.stderr)
+                if failure.startswith("engineer-registration-"):
+                    self.assertIn(b"Cannot read the registration of Linux user ss-fleet-engineer", result.stderr)
                 if failure == "off":
                     self.assertFalse(grant.lock_path(path).exists(), "an Engineer-off fleet never touches admission")
 

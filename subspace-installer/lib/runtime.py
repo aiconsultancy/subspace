@@ -5,6 +5,7 @@ import base64
 from contextvars import ContextVar
 import difflib
 import fcntl
+from functools import partial
 import grp
 import hashlib
 import hmac
@@ -5264,8 +5265,8 @@ def check_engineer_identity(*, real):
         ours = account_matches(user, home, pwd.getpwnam(user))
     except KeyError:
         return False  # The Engineer's account is created during render.
-    except PermissionError:
-        require(not real, f"Cannot read the registration of Linux user {user}.")
+    except (OSError, UnicodeError) as error:
+        require(not real and isinstance(error, PermissionError), f"Cannot read the registration of Linux user {user}.")
         ours = None
     if ours is False:
         if real:
@@ -5281,13 +5282,32 @@ def engineer_preflight(*, real):
     return engineer_install.preflight(real=real) or deferred
 
 
+def install_admission(host_inputs, users=None, *, reapply=True, real=True, before=None):
+    accounts = people.Accounts()
+
+    def resolve(_current):
+        if before is not None:
+            before()
+        hosts = None if host_inputs is None else people.resolve(host_inputs, state=STATE, strict=real, accounts=accounts)
+        return users, hosts
+
+    return engineer_admission.decision(engineer_grant.PATH, accounts, resolve, reapply=reapply, lock=real)
+
+
+def prepare_engineer(cfg, *, real):
+    if cfg["engineer"] and engineer_preflight(real=real) and not real:
+        print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
+
+
+def render_engineer_preflight():
+    check_engineer_identity(real=True)
+    engineer_install.check_sudo()
+
+
 def render(cfg, extra, prune=False, *, install=True):
     """Converge the system from cfg. The Engineer's sudo goes first, before anything can fail: revoked without the
     Engineer, and revoked by name if its account is not this fleet's."""
-    if cfg["engineer"]:
-        check_engineer_identity(real=True)
-        engineer_install.check_sudo()
-    else:
+    if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     render_fleet(cfg, extra, prune, install=install)
     if cfg["engineer"]:
@@ -5296,23 +5316,16 @@ def render(cfg, extra, prune=False, *, install=True):
 
 def render_fleet(cfg, extra, prune, *, install: bool):
     """Install the firewall with resolved people, or render for maintenance without resolving them."""
+    if install or cfg["engineer"]:
+        with install_admission(people.inputs(cfg) if install else None,
+                               before=render_engineer_preflight if cfg["engineer"] else None) as (_, hosts):
+            if install:
+                check_network_hosts(cfg, hosts)
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-    hosts = None
-    if install:
-        accounts = people.Accounts()
-
-        def network_hosts(_current):
-            return people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=accounts)
-
-        _, hosts = engineer_admission.checked_retained(engineer_grant.PATH, accounts, network_hosts)
-        check_network_hosts(cfg, hosts)
     provision_accounts(cfg)
-    if hosts is not None:
-        accounts = people.Accounts()  # Recheck retained passwd pairs after registration, not from the pre-write cache.
-        hosts = rendered_hosts(hosts, accounts)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
     pins = captain_pins(cfg, roots)
@@ -5591,6 +5604,7 @@ def render_fleet(cfg, extra, prune, *, install: bool):
     units.extend(previews)
     replaced = []
     if install:
+        hosts = rendered_hosts(cfg)
         replaced = web.migrate(ETC, SYSTEMD)
         units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
     elif web_unit in previous_units:
@@ -5834,26 +5848,18 @@ def compose(args):
 
 def check_network_hosts(cfg, hosts):
     """Network preflight only: validate dashboard operators, dedicated proxies and the bind-capable gateway."""
-    require(not hosts.operators & (hosts.registered | hosts.proxies),
-            "Fleet service and model proxy UIDs cannot be operators.")
+    people.check_separation(hosts)
     if gateway := cfg["loopbackGateway"]:
-        web.gateway_uid(gateway, hosts.gateway, people.gateway_protected(hosts))
+        web.check_gateway_host(gateway, hosts.gateway)
     web.check_listeners(cfg["sites"])
 
 
-def rendered_hosts(hosts, accounts):
+def rendered_hosts(cfg):
     """All render-time service UIDs are now known, but their roles have not been activated."""
-    def added_hosts(_current):
-        registered = people.with_registered(hosts, STATE)
-        added = registered.registered - hosts.registered
-        require(not registered.operators & added, "Fleet service UIDs cannot be operators.")
-        require(not registered.proxies & added, "Fleet service UIDs cannot be model proxy accounts.")
-        require(not registered.gateway or registered.gateway.pw_uid not in added,
-                "A fleet service UID cannot be the loopback gateway.")
-        return registered
-
-    _, checked = engineer_admission.checked_retained(engineer_grant.PATH, accounts, added_hosts)
-    return checked
+    # Read the complete registry and passwd again, not from before the last registration.
+    with install_admission(people.inputs(cfg)) as (_, hosts):
+        people.check_separation(hosts)
+        return hosts
 
 
 def checked_config(directory):
@@ -5920,14 +5926,17 @@ def main(args):
     if verb in {"prepare", "plan"}:
         # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         preparing = verb == "prepare"
-        tail, reapply = engineer_admission.reapply_args(tail)
+        reapply = tail[-1:] == ["--reapply"]
+        if reapply:
+            tail = tail[:-1]
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = validate(config, private, installed=prior)
-        if cfg["engineer"]:
-            deferred = engineer_preflight(real=preparing)
-            if not preparing and deferred:
-                print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
+        host_inputs = people.inputs(cfg)
+        inputs = engineer_admission.admission_input(cfg["engineer"], host_inputs)
+        with install_admission(host_inputs, inputs.users, reapply=reapply, real=preparing,
+                               before=partial(prepare_engineer, cfg, real=preparing)) as (_, hosts):
+            check_network_hosts(cfg, hosts)
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
@@ -5949,23 +5958,6 @@ def main(args):
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
-        # Both checks use this phase's same passwd lookups. Publication repeats only the requester check.
-        host_inputs = people.inputs(cfg)
-        accounts = people.Accounts()
-
-        def network_hosts(_current):
-            return people.resolve(host_inputs, state=STATE, strict=preparing, accounts=accounts)
-
-        if preparing:
-            current, hosts = engineer_admission.checked_retained(engineer_grant.PATH, accounts, network_hosts)
-        else:
-            current = engineer_admission.retained_file(engineer_grant.PATH)
-            hosts = network_hosts(current)
-        inputs = engineer_admission.admission_input(cfg["engineer"], host_inputs)
-        requests = engineer_admission.configured_requests(inputs.users, reapply=reapply,
-                                                          current=current, accounts=accounts)
-        check_network_hosts(cfg, hosts)
-        engineer_admission.check_eligible(requests, hosts)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

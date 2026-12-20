@@ -1,6 +1,6 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cache
 import pwd
 from pwd import struct_passwd
@@ -74,10 +74,6 @@ def resolve(inputs, *, state, strict, accounts):
                       fleet_service_uids(state, strict=strict))
 
 
-def with_registered(hosts, state):
-    return replace(hosts, registered=fleet_service_uids(state, strict=True))
-
-
 def overlay_users(sites):
     return sorted({site["overlayUser"] for site in sites if site.get("overlayUser")})
 
@@ -99,9 +95,15 @@ def gateway_account(user, accounts):
         raise Invalid("The loopbackGateway account does not exist.") from None
 
 
-def gateway_protected(hosts):
-    """The loopback gateway's exclusions: root, operators, proxies, services and overlay accounts."""
-    return {0, *hosts.operators, *hosts.proxies, *hosts.registered, *hosts.overlays.values()}
+def check_separation(hosts):
+    """Keep fleet and network roles separate, independent of host I/O."""
+    require(not hosts.operators & (hosts.registered | hosts.proxies),
+            "Fleet service and model proxy UIDs cannot be operators.")
+    require(not hosts.proxies & hosts.registered, "Fleet service UIDs cannot be model proxy accounts.")
+    if hosts.gateway is not None:
+        require(hosts.gateway.pw_uid not in {0, *hosts.operators, *hosts.proxies, *hosts.registered,
+                                            *hosts.overlays.values()},
+                "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
 
 
 def fleet_service_uids(state, *, strict):

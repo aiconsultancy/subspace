@@ -45,13 +45,17 @@ def lock_path(path):
     return path.with_name(path.name + ".lock")
 
 
+def root_protected(info, mask=0o022):
+    return stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and not info.st_mode & mask
+
+
 @contextmanager
 def lock_file(path):
     """Open the stable, protected lock without creating or changing it."""
     fd = os.open(lock_path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o022:
+        if not root_protected(info):
             raise LockUnavailable("The Engineer admission lock is not a protected regular file owned by root")
         if info.st_gid != engineer_gid() or stat.S_IMODE(info.st_mode) != LOCK_MODE:
             raise LockUnavailable("The Engineer admission lock is not private to root and the Engineer's group")
@@ -151,7 +155,7 @@ def _read_file(path):
         raise ValueError("Cannot open the local request grant") from error
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o022:
+        if not root_protected(info):
             raise ValueError("The local request grant must be a protected regular file owned by root")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             raw = stream.read(LIMIT + 1)

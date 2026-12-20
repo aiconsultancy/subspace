@@ -1,7 +1,7 @@
 """Write the local Engineer admission grant under the installer lock; the listener never imports this module."""
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import cache
 import json
@@ -110,7 +110,7 @@ def exclusive_lock(path):
     fd = os.open(grant.lock_path(path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
     try:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == grant.OWNER and not info.st_mode & 0o022,
+        require(grant.root_protected(info),
                 "The Engineer admission lock is not a protected regular file owned by root.")
         grant.wait_for_lock(fd, path, exclusive=True)
         gid = grant.engineer_gid()
@@ -169,27 +169,38 @@ def replace(requests, path, *, raise_guard):
         raise
 
 
-def checked_retained(path, accounts, resolve_hosts, *, locked=False):
-    """Resolve exclusions and verify retained users under one fail-closed admission boundary."""
-    if not locked and not os.path.lexists(path):
-        return {}, resolve_hosts({})
-    with nullcontext() if locked else exclusive_lock(path):
-        current = retained_file(path)
-        non_root = {uid: name for uid, name in current.items() if uid != 0}
+@contextmanager
+def decision(path, accounts, resolve, *, reapply, lock=True, create=False):
+    """Resolve policy and host identities, returning checked requests with the grant pinned for the caller.
+
+    A plan never takes the writer lock or changes admission. Under the installer lock, only publication
+    needs to create a grant that did not already exist. The resolver can omit hosts if it only revokes access.
+    """
+    present = os.path.lexists(path)
+    with ExitStack() as stack:
+        if lock and (present or create):
+            stack.enter_context(exclusive_lock(path))
+        might_admit = present
         try:
-            hosts = resolve_hosts(current)
-            if hosts is not None and non_root:
+            current = retained_file(path) if present or create else {}
+            non_root = {uid: name for uid, name in current.items() if uid != 0}
+            might_admit = bool(non_root)
+            users, hosts = resolve(current)
+            if hosts is not None and non_root and lock:
                 require(all(accounts.owns(uid, name) for uid, name in non_root.items()),
                         "Cannot verify a retained Engineer request identity.")
                 check_eligible(non_root, hosts)
-        except (OSError, ValueError, KeyError, KeyboardInterrupt):
-            if non_root:
+            requests = configured_requests(users, reapply=reapply, current=current, accounts=accounts)
+            if requests:
+                check_eligible(requests, hosts)
+        except BaseException:
+            if lock and might_admit:
                 try:
                     raise_publication_guard(path)
                 except OSError:
                     replace({}, path, raise_guard=False)
             raise
-        return current, hosts
+        yield requests, hosts
 
 
 def read_private_json(path):
@@ -199,7 +210,7 @@ def read_private_json(path):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == grant.OWNER and not info.st_mode & 0o077)
+            require(grant.root_protected(info, mask=0o077))
             data = stream.read(maximum + 1)
         require(len(data) <= maximum)
         return json.loads(data.decode("utf-8"))
@@ -237,18 +248,14 @@ def publish_stage(stage, *, reapply, state, path):
         return  # A fresh disabled install or retain-only reapply needs no lock or host lookups.
     accounts = people.Accounts()
 
-    def resolve_hosts(current):
+    def resolve(current):
         data = staged()
         if data.users is None or reapply and not current:
-            return None  # Revoking all access needs no account lookups.
-        return people.resolve(people.HostInputs((), data.proxies, data.overlays, data.gateway),
-                              state=state, strict=True, accounts=accounts)
+            return data.users, None  # Revoking all access needs no account lookups.
+        return data.users, people.resolve(people.HostInputs((), data.proxies, data.overlays, data.gateway),
+                                          state=state, strict=True, accounts=accounts)
 
-    with exclusive_lock(path):
-        current, hosts = checked_retained(path, accounts, resolve_hosts, locked=True)
-        requests = configured_requests(staged().users, reapply=reapply, current=current, accounts=accounts)
-        if requests:
-            check_eligible(requests, hosts)
+    with decision(path, accounts, resolve, reapply=reapply, create=True) as (requests, _):
         replace(requests, path, raise_guard=True)
 
 
@@ -258,10 +265,6 @@ def finish(path):
         with exclusive_lock(path):
             # A crash that brings the marker back only denies requests.
             grant.guard_path(path).unlink(missing_ok=True)
-
-
-def reapply_args(tail):
-    return (tail[:-1], True) if tail[-1:] == ["--reapply"] else (tail, False)
 
 
 def main(args, *, state=STATE):

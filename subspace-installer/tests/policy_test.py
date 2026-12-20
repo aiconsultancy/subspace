@@ -4279,10 +4279,10 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
-    def test_missing_config_is_a_usage_error_before_the_lock(self):
+    def test_missing_config_is_a_usage_error_before_the_lock_only_in_a_dry_run(self):
         script = Path(__file__).resolve().parents[1] / "install.sh"
         with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run(["bash", script, "upgrade", "--config", Path(folder) / "missing.json"],
+            result = subprocess.run(["bash", script, "upgrade", "--dry-run", "--config", Path(folder) / "missing.json"],
                                     capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Supply an existing fleet config with --config", result.stderr)
