@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
 import people
-from fixture import example_config, firewall_names, firewall_users, passwd  # noqa: E402
+from fixture import example_config, firewall_names, firewall_users, officer_secrets, passwd  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_sections  # noqa: E402
 import github_app
