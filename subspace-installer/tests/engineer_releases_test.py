@@ -14,7 +14,7 @@ from engineer_declare import declaration  # noqa: E402
 from engineer_inventory import Provenance  # noqa: E402
 from engineer_releases import (HOLD, RUNTIME, STABLE, Release, Stream, recommended_pair, release_candidates,  # noqa: E402
                                release_stream)
-from engineer_source_cache import FetchError, SourceCache  # noqa: E402
+from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 
 
@@ -127,6 +127,9 @@ class ReleaseTests(unittest.TestCase):
                                 today=date(2026, 12, 20))
         self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
         self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha, "history still full")
+        stores = {store: self.cache.store_path(subspace.as_uri(), store) for store in Store}
+        self.assertEqual(len(set(stores.values())), len(Store), "each store has its own repository and lock")
+        self.assertEqual(stores[Store.ANCESTRY].parent, stores[Store.RELEASE].parent)
 
     def test_one_file_is_listed_alone_by_its_literal_path(self):
         repo = self.repo("files")

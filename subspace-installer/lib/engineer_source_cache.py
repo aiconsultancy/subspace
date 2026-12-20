@@ -11,6 +11,8 @@ Git's thresholds call for it, in the foreground under the lock, after its fetche
 
 from collections.abc import Callable
 from contextlib import contextmanager
+from enum import Enum
+from functools import cached_property
 import fcntl
 import hashlib
 import os
@@ -35,6 +37,15 @@ RELEASE_REF = "refs/engineer/release"
 
 class FetchError(RuntimeError):
     """The selected source or its upstream history could not be verified."""
+
+
+class Store(Enum):
+    """The cache's stores: per remote, blob-filtered ancestry (merge_base), one-tag-deep releases and the full-blob
+    integration mirror (work_store); and the one deployment repository."""
+    ANCESTRY = "ancestry"
+    RELEASE = "release"
+    INTEGRATION = "integration"
+    DEPLOYMENT = "deployment"
 
 
 class WorkStore(NamedTuple):
@@ -132,7 +143,7 @@ class SourceCache:
     def refresh_deployment(self, repo):
         """Publish the deployment repo's freshly fetched HEAD in its own bare store. Never check out remote files."""
         self.check_remote(repo)
-        with self.fetching(repo, deployment=True) as dest:
+        with self.fetching(repo, Store.DEPLOYMENT) as dest:
             commit = self._fetch_commit(dest, repo, "HEAD", PIN_REF, "the deployment repository",
                                         "--refmap=", "--depth=1")
             self.compact(dest)
@@ -143,7 +154,7 @@ class SourceCache:
     def remote_tags(self, repo):
         """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
         self.check_remote(repo)
-        with self.fetching(repo, release=True) as dest:
+        with self.fetching(repo, Store.RELEASE) as dest:
             listed = self.git(dest, "ls-remote", "--tags", "--", repo)
         if not listed.ok:
             raise FetchError(f"could not list release tags at {display_url(repo)}: Git exit {listed.returncode}")
@@ -171,7 +182,7 @@ class SourceCache:
         if not isinstance(tag, str) or not tag or tag.startswith("-"):
             raise FetchError("the release tag is invalid")
         ref = f"refs/tags/{tag}"
-        with self.fetching(repo, release=True) as dest:
+        with self.fetching(repo, Store.RELEASE) as dest:
             if not self.git(dest, "check-ref-format", ref).ok:
                 raise FetchError("the release tag is invalid")
             self._fetch_commit(dest, repo, ref, RELEASE_REF, f"release tag at {display_url(repo)}",
@@ -202,7 +213,7 @@ class SourceCache:
             self.check_remote(remote)
             if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
                 raise FetchError("a work store input is not a full commit SHA")
-        with self.fetching(repo, integration=True) as dest:
+        with self.fetching(repo, Store.INTEGRATION) as dest:
             mirrored = self.fetch(dest, "--quiet", "--atomic", "--prune", "--no-tags", "--refmap=", "--", repo,
                                   "+refs/heads/*:refs/engineer/mirror/heads/*",
                                   "+refs/tags/*:refs/engineer/mirror/tags/*")
@@ -218,10 +229,28 @@ class SourceCache:
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
 
+    @cached_property
+    def integration_root(self):
+        """The integration mirrors' directory beside this cache, made and checked private once."""
+        root = self.root.parent / "integration"
+        root.mkdir(mode=0o700, exist_ok=True)
+        if untrusted_path(root, trusted_uids()) or stat.S_IMODE(root.stat().st_mode) != 0o700:
+            raise FetchError("the integration cache directory is not private")
+        return root
+
+    def store_path(self, repo, store=Store.ANCESTRY):
+        """Where repo's store of that kind lives; each has its own lock."""
+        if store is Store.DEPLOYMENT:
+            return self.root.parent / "deployment.git"
+        key = hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]
+        if store is Store.INTEGRATION:
+            return self.integration_root / f"{key}.git"
+        return self.root / f"{'release-' if store is Store.RELEASE else ''}{key}.git"
+
     @contextmanager
-    def fetching(self, repo, *, deployment=False, integration=False, release=False):
+    def fetching(self, repo, store=Store.ANCESTRY):
         try:
-            with self.locked(repo, deployment=deployment, integration=integration, release=release) as dest:
+            with self.locked(repo, self.store_path(repo, store)) as dest:
                 yield dest
         except GroupUncertain as error:
             raise FetchError(str(error)) from None
@@ -245,22 +274,14 @@ class SourceCache:
         return sha
 
     @contextmanager
-    def locked(self, oss, *, deployment=False, integration=False, release=False):
-        """The deployment store, or this remote's ancestry, release or integration store, under its exclusive lock.
+    def locked(self, oss, dest=None):
+        """The store at dest, by default oss's ancestry store, under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
         the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
         command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
         never hidden behind a pending signal."""
-        store = self.root
-        if integration:
-            store = self.root.parent / "integration"
-            store.mkdir(mode=0o700, exist_ok=True)
-            if untrusted_path(store, trusted_uids()) or stat.S_IMODE(store.stat().st_mode) != 0o700:
-                raise FetchError("the integration cache directory is not private")
-        key = hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24]
-        dest = (self.root.parent / "deployment.git" if deployment else
-                store / f"{'release-' if release else ''}{key}.git")
+        dest = self.store_path(oss) if dest is None else dest
         handled = threading.current_thread() is threading.main_thread()
         self.signals = pending = []
         unrecorded = False
