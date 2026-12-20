@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -149,6 +150,41 @@ class SetupCutoverTest(SourcePreflightCase):
         runtime.fleet_sections.launch_record(runtime.PRIMARY_GATEWAY).unlink()
         self.invocation = "1" * 32
         self.assertIsNone(runtime.installed_stargate())
+
+    def test_the_running_source_needs_the_live_process_and_a_settled_unit(self):
+        self.installed_fleet(self.commit)
+        running = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "running")))
+        self.apply(running)
+        pin = source_tools.StargatePin(REPO, self.commit)
+        self.assertEqual(runtime.installed_stargate(), pin)
+        # The record and InvocationID agree, but the main process runs another generation: a restart without a
+        # daemon-reload ran newly rendered settings while ExecStartPre measured the unit file's checkout.
+        self.remotes[FORK] = self.repo
+        self.running = self.publish(self.build(stage_stargate(FORK, self.commit, self.root / "other")))
+        self.assertIsNone(runtime.installed_stargate())
+        self.running = running
+        # A restart queued while the evidence is read, with the same InvocationID: a job in either sample refuses.
+        for jobs in (["", "4321"], ["4321"]):
+            self.jobs = jobs
+            self.assertIsNone(runtime.installed_stargate())
+        self.assertEqual(runtime.installed_stargate(), pin)
+        # Without invocation evidence the launch record is not read at all.
+        self.running = None
+        with patch.object(runtime.engineer_observe, "read_launch", side_effect=AssertionError("read")):
+            self.assertIsNone(runtime.installed_stargate())
+        self.running = running
+        # An untrusted record, or a FIFO in its place, establishes nothing, without hanging.
+        with patch.object(runtime.engineer_observe.engineer_trust, "INSTALLER_OWNERS", frozenset()):
+            self.assertIsNone(runtime.installed_stargate())
+        record = runtime.fleet_sections.launch_record(runtime.PRIMARY_GATEWAY)
+        record.unlink()
+        os.mkfifo(record)
+        found = []
+        reader = threading.Thread(target=lambda: found.append(runtime.installed_stargate()), daemon=True)
+        reader.start()
+        reader.join(10)
+        self.assertFalse(reader.is_alive(), "a FIFO record must not block")
+        self.assertEqual(found, [None])
 
     def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
         self.installed_fleet("a" * 40)

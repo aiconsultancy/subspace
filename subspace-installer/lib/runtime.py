@@ -42,8 +42,10 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_credentials
+import engineer_git
 import engineer_install
 import engineer_model
+import engineer_observe
 from fleet_proxy import PROXY_KEY_ENV
 import engineer_source
 import installer_io
@@ -1440,16 +1442,27 @@ def applied_stargate():
 
 
 def installed_stargate():
-    """The pin (repository and commit) the primary gateway runs now, or None if that cannot be established: from the
-    launch record of its current start (systemd's InvocationID) and that checkout's verified receipt, never from the
-    rendered settings, which name the next start. Only this exact pin is staged offline."""
+    """The pin (repository and commit) the primary gateway runs now, or None if that cannot be established. Two
+    systemd samples bracket the evidence: the same active InvocationID and MainPID, with no job pending in either.
+    Between them, the Engineer's sample (engineer_observe) reads the live main process and its launch record, which
+    must apply to it (the start, checkout and Bun the record measured), and that checkout's receipt gives the pin.
+    Rendered settings name only the next start. Only this exact pin is staged offline."""
+    unit, runner = PRIMARY_GATEWAY, engineer_git.run
     try:
-        invocation = invocation_id(PRIMARY_GATEWAY)
-        launch = fleet_sections.decode_launch(fleet_sections.launch_record(PRIMARY_GATEWAY).read_text())
-        require(invocation and launch.invocation == invocation and launch.clean, "No current gateway launch.")
-        checkout = stargate_source_tools.applied_checkout(APP, Path(launch.path) / STARGATE_MAIN)
-        source = stargate_source_tools.read_checkout(checkout)
-        require(source.ref == launch.head, "The gateway launched another commit.")
+        shown, _ = engineer_observe.systemctl_show(runner, unit, "ActiveState", "MainPID", "InvocationID", "Job")
+        pid, invocation = (shown or {}).get("MainPID", ""), (shown or {}).get("InvocationID", "")
+        if (not shown or shown.get("ActiveState") != "active" or shown.get("Job") or not pid.isdecimal()
+                or not fleet_sections.INVOCATION.fullmatch(invocation)):
+            return None  # No invocation evidence: the launch record is not read.
+        sample = engineer_observe.sample_gateway(unit, pid, invocation, runner, engineer_observe.process_command,
+                                                 settled=True)
+        found, _ = engineer_observe.running_checkout("stargate", unit, sample.process)
+        if (sample.error or sample.launch is None or found is None or not sample.launch.clean
+                or engineer_observe.launch_mismatch(sample.launch, found, engineer_observe.Unit(
+                    unit, "active", None, invocation, sample=sample))):
+            return None
+        source = stargate_source_tools.read_checkout(Path(found.directory))
+        require(source.ref == found.sha, "The gateway runs another commit.")
         return stargate_source_tools.StargatePin(source.repo, source.ref)
     except (OSError, UnicodeError, Invalid):
         return None
