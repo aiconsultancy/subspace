@@ -37,9 +37,30 @@ TIMEOUT = 2
 ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
-RETRY = {"error": "Engineer request queue unavailable", "retry": True}  # Not the caller's to fix: retry the same.
 RECEIPT_FIELDS = {field.name for field in fields(Receipt)}
 JOB_STATES = {state.value for state in JobState}
+# Every reply is tagged with its kind, and each phase has its own legal kinds: the client decides from the kind
+# alone, and any other reply leaves the result unconfirmed. A refusal is final, and its text here is what is shown.
+READY, ADMITTED, RECEIPT, RETRY = "ready", "admitted", "receipt", "retry"
+REFUSALS = {"not-authorised": "Not authorised", "invalid": "Invalid request or oversized body",
+            "reused": "That request ID was already used for other text. Send it without --request-id.",
+            "not-found": "Request not found"}
+PHASES = {"hello": {READY, "not-authorised"}, "request": {ADMITTED, RETRY, "invalid", "reused"},
+          "status": {RECEIPT, RETRY, "invalid", "not-found"}}
+CONFIG_ERROR = "requestOperatorUids must be a list of Linux user IDs; local requests are off"
+
+
+def operator_uids(value):
+    """The UIDs engineer.json lets make local requests, or None if the setting is missing or malformed: the intake
+    then stays closed, and only it."""
+    if isinstance(value, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in value):
+        return frozenset(value)
+    return None
+
+
+def tagged(kind, **values):
+    """A reply of kind, a refusal with its text for display."""
+    return {"reply": kind, **values, **({"error": REFUSALS[kind]} if kind in REFUSALS else {})}
 
 
 def peer_uid(conn):
@@ -102,18 +123,18 @@ def answer(journal, uid, query):
     """Answer a valid query, retrying on lock contention and raising other journal errors."""
     try:
         if isinstance(query, Request):
-            return {"id": journal.enqueue_request(query)}
+            return tagged(ADMITTED, id=journal.enqueue_request(query))
         # Every caller, root included, sees only their own requests.
         receipt = journal.request_result(caller(uid), query)
-        return {"error": "Request not found"} if receipt is None else asdict(receipt)
+        return tagged("not-found") if receipt is None else tagged(RECEIPT, **asdict(receipt))
     except RequestReused:
-        return {"error": "That request ID was already used for other text. Send it without --request-id."}
+        return tagged("reused")
     except sqlite3.Error as error:
         # Never the request's text in the log.
         print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
         code = getattr(error, "sqlite_errorcode", None) or 0
         if (code & 0xFF) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
-            return RETRY
+            return tagged(RETRY)
         raise
 
 
@@ -124,24 +145,24 @@ def handle(conn, journal, operators, credentials=peer_uid):
     try:
         uid = credentials(conn)
         if uid not in operators:
-            reply = {"error": "Not authorised"}
+            reply = tagged("not-authorised")
         else:
             # Authorise before the client sends its body; no claimed identity is consulted.
-            send(conn, {"ready": True})
+            send(conn, tagged(READY))
             try:
                 query = decode(uid, receive(conn))
             except (ValueError, RecursionError):
-                reply = {"error": "Invalid request or oversized body"}
+                reply = tagged("invalid")
             else:
                 reply = answer(journal, uid, query)
                 touched = True
         conn.settimeout(TIMEOUT)
         send(conn, reply)
-        return touched and not reply.get("retry")
+        return touched and reply["reply"] != RETRY
     except sqlite3.Error:
         with suppress(OSError):
             conn.settimeout(TIMEOUT)
-            send(conn, RETRY)
+            send(conn, tagged(RETRY))
         raise
     except (OSError, struct.error):
         return False  # An unconfirmed result, which the client retries with the same request ID.
@@ -196,36 +217,38 @@ def start(database, operators):
     return thread
 
 
-def protocol_reply(reply, request=None):
-    """Validate the hello or a verb's reply. Invalid protocol data never confirms admission."""
-    if (reply.keys() in ({"error"}, {"error", "retry"}) and isinstance(reply["error"], str)
-            and reply["error"].strip() and type(reply.get("retry", False)) is bool):
-        return reply
-    if request is None:
-        if reply.keys() == {"ready"} and reply["ready"] is True:
-            return reply
-    elif valid_request_number(reply.get("id")):
-        if request["op"] == "request" and reply.keys() == {"id"}:
-            return reply
-        if request["op"] == "status" and reply.keys() == RECEIPT_FIELDS:
-            if (reply["id"] == request["id"] and isinstance(reply["state"], str) and reply["state"] in JOB_STATES
-                    and type(reply["attempts"]) is int and reply["attempts"] >= 0
-                    and (reply["due"] is None or (type(reply["due"]) is int and reply["due"] >= 0))
-                    and all(reply[key] is None or isinstance(reply[key], str) for key in ("answer", "cause"))):
-                return reply
-    raise ValueError("Invalid Engineer reply")
+def protocol_reply(reply, phase, request=None):
+    """reply, if it is one of phase's legal kinds with that kind's exact shape; anything else, an out-of-phase
+    refusal included, raises ValueError and leaves the result unconfirmed."""
+    kind = reply.get("reply") if isinstance(reply, dict) else None
+    if kind not in PHASES[phase]:
+        raise ValueError("Engineer reply out of phase")
+    body = {key: value for key, value in reply.items() if key != "reply"}
+    if kind in REFUSALS or kind in {READY, RETRY}:
+        valid = reply == tagged(kind)
+    elif kind == ADMITTED:
+        valid = body.keys() == {"id"} and valid_request_number(body["id"])
+    else:
+        valid = (body.keys() == RECEIPT_FIELDS and body["id"] == request["id"] and body["state"] in JOB_STATES
+                 and type(body["attempts"]) is int and body["attempts"] >= 0
+                 and (body["due"] is None or type(body["due"]) is int and body["due"] >= 0)
+                 and all(body[key] is None or isinstance(body[key], str) for key in ("answer", "cause")))
+    if not valid:
+        raise ValueError("Invalid Engineer reply")
+    return kind, body
 
 
 def exchange(request, path=SOCKET):
+    """(kind, body) of the Engineer's reply to request: a refusal of the caller in the handshake, or the verb's."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(TIMEOUT)
         conn.connect(str(path))
-        hello = protocol_reply(receive(conn, ANSWER_TIMEOUT))
-        if "error" in hello:
+        hello = protocol_reply(receive(conn, ANSWER_TIMEOUT), "hello")
+        if hello[0] != READY:
             return hello
         conn.settimeout(TIMEOUT)
         send(conn, request)
-        return protocol_reply(receive(conn, ANSWER_TIMEOUT), request)
+        return protocol_reply(receive(conn, ANSWER_TIMEOUT), request["op"], request)
 
 
 def add_verbs(verbs):
@@ -261,16 +284,16 @@ def request_number(value):
 
 
 def submit(args):
-    """Send args.text and print its request number. Whenever admission is not confirmed, as after a timeout, Ctrl-C
-    or a retryable error, it names the request ID, args.request_id or a new UUID, that a retry must reuse."""
+    """Send args.text and print its request number. Whenever admission is not confirmed, as after a timeout, Ctrl-C,
+    a retryable or an unexpected reply, it names the request ID, args.request_id or a new UUID, a retry must reuse."""
     key = args.request_id or str(uuid.uuid4())
     try:
-        result = exchange({"op": "request", "requestID": key, "text": args.text})
-        if "id" in result:
-            print(result["id"], flush=True)
+        kind, body = exchange({"op": "request", "requestID": key, "text": args.text})
+        if kind == ADMITTED:
+            print(body["id"], flush=True)
             return
-        if not result.get("retry"):
-            sys.exit(result["error"])
+        if kind in REFUSALS:
+            sys.exit(REFUSALS[kind])
     except (OSError, ValueError, RecursionError, KeyboardInterrupt):
         pass
     sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
@@ -279,11 +302,11 @@ def submit(args):
 def lookup(args):
     """Print the state and result of the caller's request args.number."""
     try:
-        result = exchange({"op": "status", "id": args.number})
+        kind, body = exchange({"op": "status", "id": args.number})
     except (OSError, ValueError, RecursionError, KeyboardInterrupt):
-        result = RETRY
-    if result.get("retry"):
+        kind = RETRY
+    if kind == RETRY:
         sys.exit("Engineer request status unavailable; try again.")
-    if "error" in result:
-        sys.exit(result["error"])
-    print(json.dumps(result))
+    if kind in REFUSALS:
+        sys.exit(REFUSALS[kind])
+    print(json.dumps(body))

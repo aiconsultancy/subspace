@@ -119,8 +119,8 @@ class Fixture(unittest.TestCase):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and server.thread.is_alive():
             try:
-                if intake.exchange({"op": "status", "id": 1}, path=self.socket):
-                    return server
+                intake.exchange({"op": "status", "id": 1}, path=self.socket)
+                return server
             except OSError:
                 time.sleep(.01)
         self.fail("Fixture socket did not start")
@@ -132,7 +132,7 @@ class Fixture(unittest.TestCase):
 class RequestsTest(Fixture):
     def test_operator_admitted_and_claimed_identity_ignored(self):
         conn, sent = self.handle(submission(uid=0, identity="example-admin", target="example.service"))
-        self.assertEqual(sent, [{"ready": True}, {"id": 1}])
+        self.assertEqual(sent, [{"reply": "ready"}, {"reply": "admitted", "id": 1}])
         self.assertEqual([call[0] for call in conn.method_calls if call[0] in {"getsockopt", "recv"}],
                          ["getsockopt", "recv"])
         self.assertEqual(self.rows("SELECT kind, caller, key, target, request, state FROM model_jobs"),
@@ -141,7 +141,7 @@ class RequestsTest(Fixture):
     def test_unauthorised_peer_is_refused_before_body_read(self):
         conn, sent = self.handle(submission(uid=0), OUTSIDER)
         conn.recv.assert_not_called()
-        self.assertEqual(sent, [{"error": "Not authorised"}])
+        self.assertEqual(sent, [intake.tagged("not-authorised")])
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
@@ -152,12 +152,12 @@ class RequestsTest(Fixture):
             self.assertFalse(intake.handle(conn, Mock(), {0, *runtime.engineer_request_uids(cfg)},
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
-        self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"error": "Not authorised"})
+        self.assertEqual(json.loads(conn.sendall.call_args.args[0]), intake.tagged("not-authorised"))
 
     def test_one_validation_rule_refuses_bad_text_ids_and_numbers(self):
         conn, sent = self.handle(None, raw=b"x" * (intake.MAX_FRAME + 1))
         conn.recv.assert_called_once_with(intake.MAX_FRAME + 1)
-        self.assertEqual(sent[-1], {"error": "Invalid request or oversized body"})
+        self.assertEqual(sent[-1], intake.tagged("invalid"))
         limit = REQUEST_TEXT_LIMIT
         for body in (submission(text="å" * (limit // 2 + 1)), submission(text="   "), submission(text="nul\0"),
                      submission(text=5), submission(requestID="not-a-uuid"), submission(requestID=7),
@@ -166,12 +166,12 @@ class RequestsTest(Fixture):
                      {"op": "delete"}):
             with self.subTest(body=body):
                 _, sent = self.handle(body)
-                self.assertEqual(sent[-1], {"error": "Invalid request or oversized body"})
+                self.assertEqual(sent[-1], intake.tagged("invalid"))
         # A lone surrogate is not UTF-8 text, whether it arrives escaped in JSON or from an undecodable argv.
         escaped = json.dumps(submission(text="lone \ud800 surrogate")).encode() + b"\n"
         self.assertIn(b"\\ud800", escaped)
         _, sent = self.handle(None, raw=escaped)
-        self.assertEqual(sent[-1], {"error": "Invalid request or oversized body"})
+        self.assertEqual(sent[-1], intake.tagged("invalid"))
         self.assertFalse(valid_text("bad \udcff byte"))
         self.assertTrue(valid_text("å" * (limit // 2)))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
@@ -186,8 +186,8 @@ class RequestsTest(Fixture):
         _, retry = self.handle(submission(identity="ignored", requestID=REQUEST_ID.upper()))
         self.assertEqual(first, retry)
         _, different = self.handle(submission(text="A different request"))
-        self.assertEqual(different[-1], {"error": "That request ID was already used for other text. Send it without "
-                                                  "--request-id."})
+        self.assertEqual(different[-1], {"reply": "reused", "error": "That request ID was already used for other "
+                                                                     "text. Send it without --request-id."})
         self.assertEqual(self.rows("SELECT request FROM model_jobs"), [(submission()["text"],)])
         _, root = self.handle(submission(), uid=0)
         self.assertNotEqual(first[-1]["id"], root[-1]["id"])
@@ -199,7 +199,7 @@ class RequestsTest(Fixture):
         with closing(sqlite3.connect(self.database)) as db:
             intake.handle(conn, engineer_journal.Journal(db), {OPERATOR}, credentials=lambda _: OPERATOR)
         _, sent = self.handle(submission())
-        self.assertEqual(sent[-1], {"id": 1})
+        self.assertEqual(sent[-1], {"reply": "admitted", "id": 1})
         self.assertEqual(self.rows("SELECT id, state FROM model_jobs"), [(1, "queued")])
 
     def test_status_is_scoped_to_its_own_caller_root_included(self):
@@ -208,23 +208,24 @@ class RequestsTest(Fixture):
         for uid, own, other in ((OPERATOR, mine, roots), (0, roots, mine)):
             with self.subTest(uid=uid):
                 _, denied = self.handle({"op": "status", "id": other[-1]["id"], "uid": 0}, uid=uid)
-                self.assertEqual(denied[-1], {"error": "Request not found"})
+                self.assertEqual(denied[-1], {"reply": "not-found", "error": "Request not found"})
                 _, report = self.handle({"op": "status", "id": own[-1]["id"]}, uid=uid)
-                self.assertEqual(report[-1], {"id": own[-1]["id"], "state": "queued", "attempts": 0, "due": 0,
-                                              "answer": None, "cause": None})
+                self.assertEqual(report[-1], {"reply": "receipt", "id": own[-1]["id"], "state": "queued",
+                                              "attempts": 0, "due": 0, "answer": None, "cause": None})
                 self.assertNotIn(submission()["text"], json.dumps(report))
 
     def test_real_socket_restart_keeps_queue_and_records_the_listener(self):
         server = self.start_server()
         self.assertEqual(stat.S_IMODE(self.socket.stat().st_mode), 0o666)
         self.assertEqual(self.intake(), {"state": "listening"})
-        first = intake.exchange(submission(), path=self.socket)
+        kind, first = intake.exchange(submission(), path=self.socket)
+        self.assertEqual(kind, "admitted")
         server.stop()
         self.assertFalse(server.thread.is_alive())
         self.assertFalse(self.socket.exists(), "the listener removes its socket when it stops")
         self.start_server()
-        self.assertEqual(intake.exchange(submission(), path=self.socket), first)
-        status = intake.exchange({"op": "status", "id": first["id"]}, path=self.socket)
+        self.assertEqual(intake.exchange(submission(), path=self.socket), ("admitted", first))
+        _, status = intake.exchange({"op": "status", "id": first["id"]}, path=self.socket)
         self.assertEqual((status["state"], status["attempts"]), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
 
@@ -273,9 +274,10 @@ class RequestsTest(Fixture):
                 patch.object(engineer_journal.Journal, "enqueue_request", flaky), self.assertRaises(Stop):
             intake.serve(self.database, {OPERATOR}, self.socket, sleep)
         self.assertEqual(sleeps, [2, 4, 8, 16, 2], "only the answered caller resets the backoff")
-        self.assertEqual([reply for reply in replies if "ready" not in reply],
-                         [{"error": "Invalid request or oversized body"}, intake.RETRY,
-                          {"error": "Not authorised"}, intake.RETRY, {"id": 1}])
+        retry = intake.tagged(intake.RETRY)
+        self.assertEqual([reply for reply in replies if reply["reply"] != "ready"],
+                         [intake.tagged("invalid"), retry, intake.tagged("not-authorised"), retry,
+                          {"reply": "admitted", "id": 1}])
         self.assertIn("listener unavailable: malformed", errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
 
@@ -294,7 +296,7 @@ class RequestsTest(Fixture):
         with redirect_stderr(StringIO()) as errors, \
                 patch.object(engineer_journal.Journal, "enqueue_request", side_effect=busy):
             _, sent = self.handle(submission())
-        self.assertEqual(sent[-1], {"error": "Engineer request queue unavailable", "retry": True})
+        self.assertEqual(sent[-1], {"reply": "retry"})
         self.assertIn("Engineer local request not answered: OperationalError", errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
 
@@ -317,7 +319,7 @@ class RequestsTest(Fixture):
 
     def test_status_still_shows_local_intake_when_the_summary_fails(self):
         self.database.write_bytes(b"not a journal")
-        config = SimpleNamespace(skipped_units=[], journal_path=self.database)
+        config = SimpleNamespace(skipped_units=[], journal_path=self.database, request_operator_uids=frozenset({0}))
         with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
              redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
@@ -333,7 +335,7 @@ class RequestsTest(Fixture):
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()
-        accepted = intake.exchange(submission(), path=self.socket)
+        _, accepted = intake.exchange(submission(), path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
                                 scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}), root=Mock(),
@@ -353,7 +355,7 @@ class RequestsTest(Fixture):
                                       invoke=answer)
             worker.step()
             worker.step()
-        receipt = intake.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
+        _, receipt = intake.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
         self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]),
                          ("done", "The fixture gateway is responding.", "model verified"))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
@@ -382,6 +384,10 @@ class CommandLineTest(Fixture):
         self.assertEqual((code, number), (0, "2"))
         self.assertEqual(self.rows("SELECT request FROM model_jobs WHERE id=2"),
                          [("-v is the captain's verbose flag; check it",)])
+        # The README's retry form: options before --, then the text, twice with one ID for one request.
+        retry = "00000000-0000-4000-8000-000000000002"
+        for _ in range(2):
+            self.assertEqual(self.run_cli("request", "--request-id", retry, "--", "-leading text")[:2], (0, "3"))
         code, shown, _ = self.run_cli("request-status", "1")
         self.assertEqual((code, json.loads(shown)["state"]), (0, "queued"))
         for argv, message in ((("request", " "), f"at most {REQUEST_TEXT_LIMIT} bytes"),
@@ -397,7 +403,7 @@ class CommandLineTest(Fixture):
                 code, _, errors = self.run_cli(*argv)
                 self.assertEqual(code, 2)
                 self.assertIn(message, errors)
-        self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(2,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(3,)])
 
     def test_every_unconfirmed_exit_names_the_request_id_and_a_status_retry_names_none(self):
         self.start_server()
@@ -416,9 +422,9 @@ class CommandLineTest(Fixture):
 
     def test_the_request_verbs_never_resolve_a_configuration_path(self):
         with patch.object(Path, "resolve", side_effect=AssertionError("resolved")), \
-                patch.object(intake, "exchange", return_value={"id": 3}), redirect_stdout(StringIO()):
+                patch.object(intake, "exchange", return_value=("admitted", {"id": 3})), redirect_stdout(StringIO()):
             engineer.main(["--config", "relative/engineer.json", "request", "Check example-captain"])
-        with patch.object(intake, "exchange", return_value={"id": 3, "state": "queued"}), \
+        with patch.object(intake, "exchange", return_value=("receipt", {"id": 3, "state": "queued"})), \
                 patch.object(Path, "resolve", side_effect=AssertionError("resolved")), redirect_stdout(StringIO()):
             engineer.main(["--config", "relative/engineer.json", "request-status", "3"])
 
@@ -434,25 +440,52 @@ class CommandLineTest(Fixture):
             def flush(self):
                 raise KeyboardInterrupt
 
-        with patch.object(intake, "exchange", return_value={"id": 7}), redirect_stdout(Output()), \
+        with patch.object(intake, "exchange", return_value=("admitted", {"id": 7})), redirect_stdout(Output()), \
              self.assertRaisesRegex(SystemExit, f"--request-id {REQUEST_ID}"):
             engineer.main(["request", "Check example-captain", "--request-id", REQUEST_ID])
 
-    def test_malformed_replies_never_confirm_admission_or_status(self):
-        cases = (({"ready": True}, {}), ({"ready": True}, {"error": None}), ({"ready": True}, {"id": True}),
-                 ({"ready": True}, {"id": 1, "error": "mixed"}), ({}, {"id": 1}), ({"error": None}, {"id": 1}),
-                 ({"ready": 1}, {"id": 1}))
+    def test_malformed_and_out_of_phase_replies_never_confirm_admission_or_status(self):
+        ready = {"reply": "ready"}
+        cases = ((ready, {}), (ready, {"reply": "admitted"}), (ready, {"reply": "admitted", "id": True}),
+                 (ready, {"reply": "admitted", "id": 1, "error": "mixed"}), (ready, {"id": 1}),
+                 (ready, {"error": "Engineer is busy"}), (ready, {"reply": "ready"}),
+                 # A refusal from another phase, such as the handshake's after ready and the body, is not final.
+                 (ready, intake.tagged("not-authorised")), (ready, {"reply": "mystery", "error": "No"}),
+                 ({}, {"reply": "admitted", "id": 1}), ({"ready": True}, {"reply": "admitted", "id": 1}),
+                 ({"reply": "ready", "extra": 1}, {"reply": "admitted", "id": 1}),
+                 ({"reply": "admitted", "id": 1}, {}), (intake.tagged(intake.RETRY), {}))
         for hello, reply in cases:
             with self.subTest(hello=hello, reply=reply), patch.object(intake.socket, "socket") as socket_factory:
                 conn = socket_factory.return_value.__enter__.return_value
-                for verb, argv, message in (("request", ("Check example-captain", "--request-id", REQUEST_ID), REQUEST_ID),
-                                             ("request-status", ("1",), "status unavailable")):
+                for verb, argv, message in (("request", ("Check example-captain", "--request-id", REQUEST_ID),
+                                             f"--request-id {REQUEST_ID}"),
+                                            ("request-status", ("1",), "status unavailable")):
                     conn.reset_mock()
                     conn.recv.side_effect = [json.dumps(frame).encode() + b"\n" for frame in (hello, reply)]
                     with redirect_stdout(StringIO()) as output, self.assertRaisesRegex(SystemExit, message):
                         engineer.main([verb, *argv])
                     self.assertEqual(output.getvalue(), "")
-                    self.assertEqual(conn.sendall.call_count, int(hello.get("ready") is True))
+                    self.assertEqual(conn.sendall.call_count, int(hello == ready))
+
+    def test_only_a_refusal_legal_in_its_phase_is_final(self):
+        for hello, reply, verb, argv, message in (
+                (intake.tagged("not-authorised"), None, "request", ("Check example-captain",), "Not authorised"),
+                ({"reply": "ready"}, intake.tagged("reused"), "request", ("Check example-captain",), "already used"),
+                ({"reply": "ready"}, intake.tagged("not-found"), "request-status", ("1",), "Request not found")):
+            with self.subTest(reply=reply or hello), patch.object(intake.socket, "socket") as socket_factory:
+                conn = socket_factory.return_value.__enter__.return_value
+                conn.recv.side_effect = [json.dumps(frame).encode() + b"\n" for frame in (hello, reply) if frame]
+                with self.assertRaises(SystemExit) as exit_:
+                    engineer.main([verb, *argv])
+                self.assertIn(message, str(exit_.exception))
+                self.assertNotIn("not confirmed", str(exit_.exception))
+        # Display text alone decides nothing: a known refusal's text under an unknown kind is unconfirmed.
+        with patch.object(intake.socket, "socket") as socket_factory:
+            conn = socket_factory.return_value.__enter__.return_value
+            conn.recv.side_effect = [json.dumps(frame).encode() + b"\n" for frame in
+                                     ({"reply": "ready"}, {"reply": "refused", "error": "Not authorised"})]
+            with self.assertRaisesRegex(SystemExit, f"--request-id {REQUEST_ID}"):
+                engineer.main(["request", "Check example-captain", "--request-id", REQUEST_ID])
 
 
 if __name__ == "__main__":

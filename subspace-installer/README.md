@@ -3130,14 +3130,16 @@ With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
 On the VM, only root can submit local requests by default. To opt in another
 existing Linux user, list its account in `engineer.requestUsers` and apply the
-installer configuration. `operatorUsers` does not grant request access:
+installer configuration; an account whose UID belongs to a fleet service is
+refused, whatever its name. `operatorUsers` does not grant request access:
 these requests can direct a model that has root-equivalent sudo. Requests go
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
 A failed listener retries with backoff; `engineer.py status` shows `localIntake`
-(`stopped` once the service stops, `listening` while its socket is there, else
-`retrying`). As root or an `engineer.requestUsers` account, without IRC,
+(`stopped` once the service stops, `listening` while its socket is there,
+`off` with an error if its allowlist in `engineer.json` is missing or malformed,
+which stops nothing else, else `retrying`). As root or an `engineer.requestUsers` account, without IRC,
 Stargate or the Subspace API:
 
 ```sh
@@ -3147,7 +3149,8 @@ Stargate or the Subspace API:
 
 A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
 starts with `-`. If admission is unconfirmed, retry with the same text and the
-printed `--request-id`, which returns the same number. `request-status` shows
+printed `--request-id`, which returns the same number. Options go before `--`:
+`engineer.py request --request-id UUID -- '-leading text'`. `request-status` shows
 the sanitised answer, or why there is none; everyone, root included, sees only
 their own requests. Do not include credentials in a request. Both verbs ignore
 a `--config` given before them: they read no configuration.

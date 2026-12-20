@@ -462,11 +462,24 @@ class FleetIntegrationTest(unittest.TestCase):
                 config_path.write_text(json.dumps({**self.vm.config, "requestOperatorUids": value}))
                 # Root is an operator only if the installer listed it.
                 self.assertEqual(engineer.load_config(config_path).request_operator_uids, expected)
-        config = dict(self.vm.config)
-        del config["requestOperatorUids"]
-        config_path.write_text(json.dumps(config))
-        with self.assertRaisesRegex(Invalid, "requestOperatorUids must be a list of Linux user IDs"):
-            engineer.load_config(config_path)
+
+    def test_a_missing_or_malformed_request_allowlist_closes_only_the_intake(self):
+        config_path = self.path / "engineer.json"
+        missing = {key: value for key, value in self.vm.config.items() if key != "requestOperatorUids"}
+        for config in (missing, *({**self.vm.config, "requestOperatorUids": value}
+                                  for value in ([0, True], "0", [2**32 - 1], None))):
+            config_path.write_text(json.dumps(config))
+            with self.subTest(config=config.get("requestOperatorUids", "missing")), \
+                    patch.object(engineer.intake, "start") as start, patch.object(engineer, "run_passes") as passes, \
+                    patch.object(engineer.jobs, "ModelWorker") as worker, patch.object(engineer.os, "umask"), \
+                    patch.object(engineer, "check_model_settings"), redirect_stdout(io.StringIO()) as out:
+                for verb in ("run", "check", "model-worker", "status"):
+                    engineer.main([verb, "--config", str(config_path)])
+                start.assert_not_called()
+                self.assertEqual(passes.call_count, 2, "run and check still repair")
+                worker.return_value.loop.assert_called_once()
+                self.assertEqual(json.loads(out.getvalue())["localIntake"],
+                                 {"state": "off", "error": engineer.intake.CONFIG_ERROR})
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
@@ -959,9 +972,6 @@ class LoadConfigTest(unittest.TestCase):
             (lambda c: c["irc"].update(tls="yes"), "irc.tls must be true or false"),
             (lambda c: c["irc"].update(caFile="ca.pem"), "irc.caFile must be an absolute path"),
             (lambda c: c.update(units="all"), "units must be a list"),
-            (lambda c: c.update(requestOperatorUids=[0, True]), "requestOperatorUids must be a list of Linux user IDs"),
-            (lambda c: c.update(requestOperatorUids="0"), "requestOperatorUids must be a list of Linux user IDs"),
-            (lambda c: c.update(requestOperatorUids=[2**32 - 1]), "requestOperatorUids must be a list of Linux user"),
         ]
         for host in ("-irc.example.com", "irc-.example.com", "a" * 64 + ".example.com", "irc example.com",
                      ".", "irc..example.com", "x" * 250 + ".com", " irc.example.com"):

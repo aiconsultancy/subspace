@@ -57,6 +57,22 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(users=users), self.assertRaises(Invalid):
                 enabled(requestUsers=users)
 
+    def test_a_request_user_with_a_registered_service_uid_is_refused_whatever_its_name(self):
+        cfg = enabled(requestUsers=["maintainer"])
+        with tempfile.TemporaryDirectory() as state, patch.object(runtime, "STATE", Path(state)):
+            registry = Path(state) / "identity"
+            registry.mkdir()
+            (registry / "ss-gateway").write_text("1800\n")
+            # SO_PEERCRED sees only the UID, so a name without ss- that resolves to a service's is that service.
+            with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1800)), \
+                 self.assertRaisesRegex(Invalid, "Fleet service UIDs cannot be Engineer request users"):
+                runtime.engineer_request_uids(cfg)
+            with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1700)):
+                self.assertEqual(runtime.engineer_request_uids(cfg), {1700})
+            # The dashboard's operators are checked against the same registry, on their own.
+            with self.assertRaisesRegex(Invalid, "Fleet service UIDs cannot be operators"):
+                runtime.render_firewall(cfg, {}, {1800})
+
     def test_off_by_default_and_validated_when_on(self):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
         self.assertEqual(enabled()["engineer"], {

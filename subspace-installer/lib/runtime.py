@@ -4109,7 +4109,24 @@ def operator_uids(cfg):
 
 
 def engineer_request_uids(cfg):
-    return user_uids((cfg["engineer"] or {}).get("requestUsers", []), "engineer.requestUsers")
+    """engineer.requestUsers' UIDs, checked on their own: SO_PEERCRED sees a UID, so a name that resolves to a
+    registered fleet service's is refused, whatever it is called."""
+    uids = user_uids((cfg["engineer"] or {}).get("requestUsers", []), "engineer.requestUsers")
+    refuse_service_uids(uids, "Engineer request users")
+    return uids
+
+
+def fleet_service_uids():
+    """The UIDs this fleet registered for its service accounts (STATE/identity); none before the first install, or
+    in a dry run that cannot read the registry, which the real run then checks."""
+    try:
+        return {int(path.read_text()) for path in (STATE / "identity").iterdir()}
+    except (FileNotFoundError, PermissionError):
+        return set()
+
+
+def refuse_service_uids(uids, label):
+    require(not uids & fleet_service_uids(), f"Fleet service UIDs cannot be {label}.")
 
 
 def user_uids(users, label):
@@ -4121,7 +4138,7 @@ def user_uids(users, label):
 
 def render_firewall(cfg, engines, admins, collector_uid=None):
     """The fleet's firewall; admins are the operatorUsers' UIDs (operator_uids)."""
-    service_ids = {int(path.read_text()) for path in (STATE / "identity").iterdir()}
+    service_ids = fleet_service_uids()
     require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
     gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
