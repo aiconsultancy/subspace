@@ -29,7 +29,6 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.settle_job(job, settlement, verification, report_for=None)   store the job, model run and optional report atomically
     journal.retire_job(job, reason)               close an unchanged job without an attempt, giving reason
     journal.enqueue_request(request) / journal.request_result(caller, job_id)   idempotent admission and its Receipt
-    connect(path)                                 a connection that waits for another writer
     journal.job_counts()                          jobs per state
 Every write a worker races on says whether it won: claim returns the claimed Job or None, the rest a bool.
 
@@ -66,18 +65,11 @@ SCHEMA = ["""CREATE TABLE runs (
 )""", """CREATE UNIQUE INDEX model_job_identity ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')"""]
 VERSION = 1
-BUSY_MS = 5000
+BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
 
 class RequestReused(ValueError):
     """A request ID came back with different text: the caller must choose a new ID."""
-
-
-def connect(path):
-    """A connection to the journal at path that waits up to BUSY_MS for another writer, as prepare() sets."""
-    db = sqlite3.connect(path, timeout=BUSY_MS / 1000)
-    db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
-    return db
 
 
 def prepare(db, *, create=True):

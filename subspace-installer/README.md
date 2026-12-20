@@ -3134,7 +3134,7 @@ creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
 A failed listener retries with backoff; `engineer.py status` shows `localIntake`
 (`stopped` once the service stops, `listening` while its socket is there, else
-as last recorded). As root or an `operatorUsers` account, without IRC,
+`retrying`). As root or an `operatorUsers` account, without IRC,
 Stargate or the Subspace API:
 
 ```sh

@@ -13,11 +13,10 @@ import sqlite3
 import stat
 import sys
 import time
-import uuid
 
 import engineer_jobs as jobs
 import engineer_requests as requests
-from engineer_journal import Journal, connect
+from engineer_journal import Journal
 from engineer_launcher import check_model_settings
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
                             INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY,
@@ -66,7 +65,7 @@ class EngineerConfig:
     request_operator_uids: frozenset
 
     @property
-    def journal(self):
+    def journal_path(self):
         return self.state_dir / "engineer.sqlite3"
 
 
@@ -421,30 +420,26 @@ def load_config(path):
 
 def run_passes(engineer, once=False, sleep=time.sleep):
     with (engineer.config.state_dir / "check.lock").open("a") as lock:
-        passes(engineer, lock, once, sleep)
-
-
-def passes(engineer, lock, once, sleep):
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            if once:
-                print("Engineer pass already running.")
-                return
-        else:
+        while True:
             try:
-                engineer.check()
-            except (KeyError, TypeError, ValueError):
-                # Never expose malformed input or let it end supervision. As any other fault, it is reported once
-                # and then backs off until a pass succeeds.
-                engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
-                                      config_ok=False)
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-            if once:
-                return
-        sleep(engineer.config.interval)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if once:
+                    print("Engineer pass already running.")
+                    return
+            else:
+                try:
+                    engineer.check()
+                except (KeyError, TypeError, ValueError):
+                    # Never expose malformed input or let it end supervision. As any other fault, it is reported once
+                    # and then backs off until a pass succeeds.
+                    engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
+                                          config_ok=False)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                if once:
+                    return
+            sleep(engineer.config.interval)
 
 
 @contextmanager
@@ -453,21 +448,21 @@ def opened(args):
     os.umask(0o077)
     config = load_config(args.config)
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(connect(config.journal)) as db:
+    with closing(sqlite3.connect(config.journal_path)) as db:
         yield config, db
 
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
     config = load_config(args.config)
-    print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(config.journal),
-                      requests.LOCAL_INTAKE: requests.intake_state(config.journal, requests.SOCKET)}))
+    print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(config.journal_path),
+                      requests.LOCAL_INTAKE: requests.intake_state(requests.SOCKET)}))
 
 
 def run(args):
     """The long-running service: local request intake beside the repair passes. Only it takes requests."""
     with opened(args) as (config, db):
-        requests.start(config.journal, config.request_operator_uids)
+        requests.start(config.journal_path, config.request_operator_uids)
         run_passes(Engineer(db, Fleet(config), config))
 
 
@@ -491,14 +486,7 @@ def parser():
         verb.add_argument("--config", type=lambda value: Path(value).resolve(),
                           default="/etc/subspace-fleet/engineer.json")
         verb.set_defaults(handler=handler)
-    # The request verbs read no configuration: an operator cannot read engineer.json, only reach the socket.
-    request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
-    request.add_argument("text", type=requests.request_text)
-    request.add_argument("--request-id", type=uuid.UUID, help="the UUID printed when admission was not confirmed")
-    request.set_defaults(handler=lambda args: requests.submit(args.text, args.request_id))
-    lookup = verbs.add_parser("request-status", help="show one of your requests")
-    lookup.add_argument("number", type=requests.request_number)
-    lookup.set_defaults(handler=lambda args: requests.lookup(args.number))
+    requests.add_verbs(verbs)
     return top
 
 

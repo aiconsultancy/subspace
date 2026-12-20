@@ -1,8 +1,8 @@
 """Admit local operator requests over a Unix socket, without depending on chat or the network.
 
 The long-running service listens on SOCKET in a daemon thread. systemd makes its runtime directory when the service
-starts and removes it when it stops, so no earlier socket is ever there to replace. The listener's state is in the
-journal as LOCAL_INTAKE."""
+starts and removes it when it stops, so no earlier socket is ever there to replace, and the listener's state can be
+read from the filesystem alone (intake_state)."""
 
 import argparse
 from contextlib import closing, contextmanager, suppress
@@ -17,19 +17,21 @@ import threading
 import time
 import uuid
 
-from engineer_journal import BUSY_MS, Journal, RequestReused, connect
+from engineer_journal import BUSY_MS, Journal, RequestReused
 from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, Request, canonical_request_id, valid_request_number,
                             valid_text)
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
-LOCAL_INTAKE = "localIntake"  # the listener's state in the journal, which engineer.py status shows
+LOCAL_INTAKE = "localIntake"  # the key engineer.py status shows the listener's state under
 MAX_FRAME = 16 * 1024
 TIMEOUT = 2
-# A client waits longer than the server's worst case: TIMEOUT to read the body, then BUSY_MS for the journal, whose
-# busy timeout stays so that a request made during a busy repair pass waits for it rather than being refused. A
-# timeout leaves the result unconfirmed, and the client retries with the same request ID.
-ANSWER_TIMEOUT = TIMEOUT + BUSY_MS / 1000 + 1
+# How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
+# waits up to BUSY_MS for each journal lock it takes, the write lock and then the commit, so that a request made
+# during a busy repair pass waits for it rather than being refused. The listener answers one caller at a time, so a
+# caller queued behind another can still time out: its result is then unconfirmed, and it retries with the same
+# request ID.
+ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
 
@@ -124,25 +126,17 @@ def listener(path):
                 path.unlink()
 
 
-def record(database, state, clock=time.time):
-    """Note the listener's state, listening or retrying, in the journal, if it can be written."""
-    with suppress(OSError, sqlite3.Error), closing(connect(database)) as db:
-        Journal(db, clock).set_status(LOCAL_INTAKE, {"state": state, "at": int(clock())})
-
-
-def intake_state(database, path=SOCKET):
-    """The listener's state: stopped without its runtime directory, listening with its socket, else as recorded."""
-    recorded = None
-    if database.exists():
-        with Journal.read_only(database) as journal:
-            recorded = journal.status(LOCAL_INTAKE)
+def intake_state(path=SOCKET):
+    """The listener's state, from the filesystem alone: stopped without its runtime directory, which systemd removes
+    with the service, listening while its socket is there, and otherwise retrying."""
     if not path.parent.is_dir():
-        return {**(recorded or {}), "state": "stopped"}
-    return {**(recorded or {}), "state": "listening"} if path.is_socket() else recorded
+        return {"state": "stopped"}
+    return {"state": "listening" if path.is_socket() else "retrying"}
 
 
-def accept_forever(server, journal, operators, sleep):
-    """Answer callers; a failed accept(), such as running out of descriptors, backs off."""
+def accept_forever(server, journal, operators, sleep, accepted=lambda: None):
+    """Answer callers, calling accepted() after each successful accept(); a failed one, such as running out of
+    descriptors, backs off."""
     failures = 0
     while True:
         try:
@@ -152,25 +146,30 @@ def accept_forever(server, journal, operators, sleep):
             sleep(min(LONGEST_BACKOFF, 0.1 * 2 ** min(failures, 10)))
             continue
         failures = 0
+        accepted()
         with conn:
             handle(conn, journal, operators)
 
 
 def serve(database, operators, path=SOCKET, sleep=time.sleep, on_listen=None):
-    """Listen on path, calling on_listen(server) if given; any failure is logged, recorded and retried with backoff."""
+    """Listen on path, calling on_listen(server) if given; any failure is logged and retried with backoff, which a
+    caller served resets."""
     failures = 0
+
+    def accepted():
+        nonlocal failures
+        failures = 0
     while True:
         try:
-            with closing(connect(database)) as db, listener(path) as server:
-                record(database, "listening")
-                failures = 0
-                if on_listen is not None:
-                    on_listen(server)
-                accept_forever(server, Journal(db), operators, sleep)
+            with closing(sqlite3.connect(database)) as db:
+                journal = Journal(db)
+                with listener(path) as server:
+                    if on_listen is not None:
+                        on_listen(server)
+                    accept_forever(server, journal, operators, sleep, accepted)
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
             failures += 1
             print(f"Engineer local request listener unavailable: {error}", file=sys.stderr, flush=True)
-            record(database, "retrying")
             sleep(min(LONGEST_BACKOFF, 2 ** min(failures, 6)))
 
 
@@ -185,11 +184,23 @@ def exchange(request, path=SOCKET):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(TIMEOUT)
         conn.connect(str(path))
-        hello = receive(conn)
+        hello = receive(conn, ANSWER_TIMEOUT)
         if hello.get("ready") is not True:
             return hello
         send(conn, request)
         return receive(conn, ANSWER_TIMEOUT)
+
+
+def add_verbs(verbs):
+    """engineer.py's request verbs. They read no configuration: an operator cannot read engineer.json, only reach the
+    socket."""
+    request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
+    request.add_argument("text", type=request_text)
+    request.add_argument("--request-id", type=uuid.UUID, help="the UUID printed when admission was not confirmed")
+    request.set_defaults(handler=submit)
+    status = verbs.add_parser("request-status", help="show one of your requests")
+    status.add_argument("number", type=request_number)
+    status.set_defaults(handler=lookup)
 
 
 # argparse's converters for the request verbs.
@@ -205,11 +216,12 @@ def request_number(value):
     return int(value)
 
 
-def submit(text, key=None):
-    """Send one request and print its number. key, a UUID, lets a retry after an unconfirmed admission find it."""
-    key = str(key or uuid.uuid4())
+def submit(args):
+    """Send args.text and print its request number. args.request_id, a UUID, lets a retry after an unconfirmed
+    admission find it."""
+    key = str(args.request_id or uuid.uuid4())
     try:
-        result = exchange({"op": "request", "requestID": key, "text": text})
+        result = exchange({"op": "request", "requestID": key, "text": args.text})
         if "error" not in result and not valid_request_number(result.get("id")):
             raise ValueError("Invalid admission receipt")
     except (OSError, ValueError):
@@ -219,10 +231,10 @@ def submit(text, key=None):
     print(result["id"])
 
 
-def lookup(number):
-    """Print the state and result of one of the caller's requests."""
+def lookup(args):
+    """Print the state and result of the caller's request args.number."""
     try:
-        result = exchange({"op": "status", "id": number})
+        result = exchange({"op": "status", "id": args.number})
     except (OSError, ValueError):
         sys.exit("Engineer request status unavailable.")
     if "error" in result:

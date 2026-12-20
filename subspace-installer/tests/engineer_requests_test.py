@@ -86,14 +86,14 @@ class Fixture(unittest.TestCase):
         self.path = Path(temp.name)
         self.database = self.path / "engineer.sqlite3"
         self.socket = self.path / "request.sock"
-        with closing(engineer_journal.connect(self.database)) as db:
+        with closing(sqlite3.connect(self.database)) as db:
             engineer_journal.prepare(db)
 
     def handle(self, body, uid=OPERATOR, raw=None):
         conn = Mock()
         conn.getsockopt.return_value = requests.PEERCRED.pack(1234, uid, 789)
         conn.recv.return_value = raw if raw is not None else json.dumps(body).encode() + b"\n"
-        with closing(engineer_journal.connect(self.database)) as db:
+        with closing(sqlite3.connect(self.database)) as db:
             requests.handle(conn, engineer_journal.Journal(db), {0, OPERATOR})
         sent = [json.loads(call.args[0]) for call in conn.sendall.call_args_list]
         conn.getsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_PEERCRED, requests.PEERCRED.size)
@@ -116,9 +116,7 @@ class Fixture(unittest.TestCase):
         self.fail("Fixture socket did not start")
 
     def intake(self):
-        with engineer_journal.Journal.read_only(self.database) as journal:
-            return journal.status(requests.LOCAL_INTAKE)
-
+        return requests.intake_state(self.socket)
 
 
 class RequestsTest(Fixture):
@@ -178,7 +176,7 @@ class RequestsTest(Fixture):
         conn = Mock()
         conn.recv.return_value = json.dumps(submission()).encode() + b"\n"
         conn.sendall.side_effect = [None, BrokenPipeError]
-        with closing(engineer_journal.connect(self.database)) as db:
+        with closing(sqlite3.connect(self.database)) as db:
             requests.handle(conn, engineer_journal.Journal(db), {OPERATOR}, credentials=lambda _: OPERATOR)
         _, sent = self.handle(submission())
         self.assertEqual(sent[-1], {"id": 1})
@@ -224,7 +222,7 @@ class RequestsTest(Fixture):
 
         server.accept.side_effect = accept
         sleeps = []
-        with closing(engineer_journal.connect(self.database)) as db, \
+        with closing(sqlite3.connect(self.database)) as db, \
                 patch.object(requests, "handle") as handle, self.assertRaises(Stop):
             requests.accept_forever(server, engineer_journal.Journal(db), {OPERATOR}, sleeps.append)
         self.assertEqual(sleeps, [0.2, 0.4, 0.8])
@@ -232,49 +230,42 @@ class RequestsTest(Fixture):
 
     def test_a_listener_that_cannot_start_retries_with_backoff_and_says_so(self):
         sleeps = []
-        stop = stop_after(3, sleeps)
-
-        def sleep(seconds):
-            self.assertEqual(self.intake()["state"], "retrying")
-            stop(seconds)
-
         missing = self.path / "absent" / "request.sock"
         with redirect_stderr(StringIO()) as errors, self.assertRaises(Stop):
-            requests.serve(self.database, {OPERATOR}, missing, sleep)
+            requests.serve(self.database, {OPERATOR}, missing, stop_after(3, sleeps))
         self.assertEqual(sleeps, [2, 4, 8])
         self.assertIn("listener unavailable: [Errno 2] No such file or directory", errors.getvalue())
 
-    def test_any_failure_is_recorded_as_retrying_and_the_listener_comes_back(self):
-        calls = []
+    def test_any_failure_shows_as_retrying_and_backs_off_until_a_caller_is_served(self):
+        calls, sleeps = [], []
 
-        def accept_forever(*_args):
+        def accept_forever(_server, _journal, _operators, _sleep, accepted):
             calls.append(len(calls))
             self.assertEqual(self.intake()["state"], "listening")
-            if len(calls) == 1:
-                raise RuntimeError("fixture listener fault")
-            raise Stop
+            if len(calls) == 3:
+                accepted()
+            if len(calls) == 4:
+                raise Stop
+            raise RuntimeError("fixture listener fault")
 
-        def sleep(_seconds):
+        def sleep(seconds):
             self.assertEqual(self.intake()["state"], "retrying")
+            sleeps.append(seconds)
 
         with patch.object(requests, "accept_forever", accept_forever), redirect_stderr(StringIO()) as errors, \
                 self.assertRaises(Stop):
             requests.serve(self.database, {OPERATOR}, self.socket, sleep)
-        self.assertEqual(calls, [0, 1])
+        self.assertEqual(sleeps, [2, 4, 2], "a caller served resets the backoff")
         self.assertIn("listener unavailable: fixture listener fault", errors.getvalue())
 
-    def test_status_shows_listening_while_the_socket_exists_and_stopped_without_its_directory(self):
-        self.assertIsNone(requests.intake_state(self.path / "absent.sqlite3", self.socket), "never started")
+    def test_status_reads_the_listener_state_from_the_filesystem(self):
         server = self.start_server()
-        self.assertEqual(requests.intake_state(self.database, self.socket)["state"], "listening")
+        self.assertEqual(self.intake(), {"state": "listening"})
         server.stop()
-        engineer_journal.Journal(sqlite3.connect(self.database)).set_status(requests.LOCAL_INTAKE,
-                                                                            {"state": "retrying", "at": 1})
-        # Between retries the socket is gone and the recorded state stands.
-        self.assertEqual(requests.intake_state(self.database, self.socket), {"state": "retrying", "at": 1})
+        # The runtime directory without its socket: between retries.
+        self.assertEqual(self.intake(), {"state": "retrying"})
         # systemd removes the runtime directory when the service stops.
-        self.assertEqual(requests.intake_state(self.database, self.path / "absent" / "request.sock"),
-                         {"state": "stopped", "at": 1})
+        self.assertEqual(requests.intake_state(self.path / "absent" / "request.sock"), {"state": "stopped"})
 
     def test_start_always_starts_the_listener(self):
         with patch.object(requests.threading, "Thread") as thread:
@@ -299,7 +290,7 @@ class RequestsTest(Fixture):
                           ModelResult(ModelStatus.VERIFIED, "The fixture gateway is responding."))
             return ModelResult(ModelStatus.STOPPED)  # ignored: the next pass settles from the receipt
 
-        with closing(engineer_journal.connect(self.database)) as db:
+        with closing(sqlite3.connect(self.database)) as db:
             worker = jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, self.path / "engineer.json",
                                       invoke=answer)
             worker.step()

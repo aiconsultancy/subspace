@@ -438,11 +438,10 @@ class FleetIntegrationTest(unittest.TestCase):
     def test_status_shows_a_dead_listener_as_stopped(self):
         config_path = self.path / "engineer.json"
         config_path.write_text(json.dumps(self.vm.config))
-        engineer_journal.Journal(self.db).set_status("localIntake", {"state": "listening", "at": 1})
         absent = self.path / "absent" / "request.sock"  # systemd removed the runtime directory
         with patch.object(engineer.requests, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
             engineer.main(["status", "--config", str(config_path)])
-        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"state": "stopped", "at": 1})
+        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"state": "stopped"})
 
     def test_local_request_operators_come_from_the_installer_alone(self):
         config_path = self.path / "engineer.json"
