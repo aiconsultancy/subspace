@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 from threading import Thread
 import unittest
 from types import SimpleNamespace
@@ -1852,6 +1853,69 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
         self.assertFalse(key_file.exists())
         self.assertFalse(collector.exists())
+
+    def test_a_legacy_partial_cutover_stays_staged_for_activation(self):
+        # main's earlier activate_proxy left no marker: it removed the collector's files, then stopped before it
+        # replaced proxy.json, which still holds the snapshot key. Moving to direct polling keeps the replacement
+        # staged through an activation that fails before activate-proxy (enable or daemon-reload) and its retry.
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY.copy()}
+        cfg = runtime.validate(config, private)
+        stage, proxy = self.etc / "staged-proxy", self.etc / "proxy.json"
+        legacy = '{"management": {"secret-key": "ss.' + "a" * 64 + '"}}\n'
+        runtime.write(proxy, legacy)
+        self.start(patch.object(runtime, "stop_units", return_value=True))
+        with patch.object(runtime, "collects_usage", return_value=False):
+            for _ in range(2):  # The first activation failed before activate-proxy; the retry renders again.
+                runtime.render(cfg, extra)
+                self.assertEqual(proxy.read_text(), legacy, "never written ahead of the activation checks")
+                self.assertTrue((stage / "proxy.json").exists())
+        runtime.main(["activate-proxy"])
+        self.assertFalse(stage.exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], MANAGEMENT_KEY["proxy-management-key"])
+
+    def test_the_cutover_publishes_the_collector_files_durably_before_the_proxy_config(self):
+        stage = self.etc / "staged-proxy"
+        stage.mkdir()
+        for name in ("proxy.json", *runtime.USAGE_COLLECTOR_FILES):
+            (stage / name).write_text("{}\n")
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime, "stop_units", return_value=True))
+        events, own_file, write = [], runtime.own_file, runtime.write
+        with patch.object(runtime, "own_file", side_effect=lambda path, *a, **k: (
+                    own_file(path, *a, **k), events.append((path.name, k.get("durable"))))), \
+                patch.object(runtime, "write", side_effect=lambda path, *a, **k: (
+                    events.append(path.name), write(path, *a, **k))):
+            runtime.main(["activate-proxy"])
+        files = [event for event in events if isinstance(event, tuple)]
+        self.assertEqual(files, [(name, True) for name in runtime.USAGE_COLLECTOR_FILES])
+        self.assertLess(max(events.index(event) for event in files), events.index("proxy.json"))
+        self.assertFalse(stage.exists())
+        path = self.etc / "fixture"
+        # A durable file is synced before publishing, even if an earlier installer left matching contents unsynced.
+        for content, durable, expected in (("False\n", False, ["replace"]), ("True\n", True, ["fsync", "replace"]),
+                                           ("True\n", False, []), ("True\n", True, ["fsync", "replace"])):
+            operations = []
+            replace = runtime.os.replace
+
+            def record_replace(source, dest):
+                operations.append("replace")
+                replace(source, dest)
+
+            with patch.object(runtime.os, "fsync", side_effect=lambda _: operations.append("fsync")), \
+                    patch.object(runtime.os, "replace", side_effect=record_replace):
+                own_file(path, content, "root", durable=durable)
+            self.assertEqual(operations, expected)
+            self.assertEqual(path.read_text(), content)
+
+    def test_legacy_cutover_detection_never_blocks_on_the_live_proxy_path(self):
+        os.mkfifo(self.etc / "proxy.json")
+        found = []
+        probe = threading.Thread(target=lambda: found.append(runtime.legacy_cutover()), daemon=True)
+        probe.start()
+        probe.join(5)
+        self.assertEqual(found, [False], "a FIFO is no legacy cutover, and reading it must not hang")
 
     def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
         config, private = crew_fleet("ouzel")

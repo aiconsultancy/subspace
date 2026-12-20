@@ -3615,14 +3615,16 @@ def new_irc_bundle(account):
         return certificate.read_text() + key.read_text()
 
 
-def own_file(path, content, user):
-    """Atomically install a regular, user-owned file with mode 0600."""
+def own_file(path, content, user, *, durable=False):
+    """Atomically install a regular, user-owned file with mode 0600; with durable, its contents are synced before it
+    is published (the caller syncs the directory), even when the file already matches, which an earlier writer may
+    have left unsynced."""
     uid, gid = owner_ids(user)
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
-    if (info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
+    if (not durable and info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
             and stat.S_IMODE(info.st_mode) == 0o600):
         try:
             if private_file(path) == content.encode("ascii"):
@@ -3636,6 +3638,9 @@ def own_file(path, content, user):
             os.fchmod(stream.fileno(), 0o600)
             os.fchown(stream.fileno(), uid, gid)
             stream.write(content)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
             stream.close()
             os.replace(temp, path)
         finally:
@@ -3827,10 +3832,12 @@ def activate_proxy():
     # Quiesce collection before changing the key. The installer restarts the proxy and timer together.
     service, timer = USAGE_COLLECTOR_UNITS
     require(stop_units([timer]) and stop_units([service]), "Could not stop the usage collector.")
+    # Both collector files are durable before the live proxy config, and the marker goes only once the complete live
+    # set, removals included, is durable (the directory sync after the proxy config).
     for name in USAGE_COLLECTOR_FILES:
         source = stage / name
         if source.exists():
-            own_file(ETC / name, source.read_text(), PROXY)
+            own_file(ETC / name, source.read_text(), PROXY, durable=True)
         else:
             (ETC / name).unlink(missing_ok=True)
     write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY, durable=True)
@@ -3840,6 +3847,17 @@ def activate_proxy():
         (stage / name).unlink(missing_ok=True)
     cutover.unlink()
     stage.rmdir()
+
+
+def legacy_cutover():
+    """Whether the live proxy config still holds an installer-generated snapshot key (ss., render), asked only once
+    the collector's config is gone: a cutover main's earlier activate_proxy, which left no marker, stopped after
+    removing the collector's files and before replacing the proxy config. Read without blocking (read_json)."""
+    try:
+        key = read_json(ETC / "proxy.json")["management"]["secret-key"]
+    except (Invalid, KeyError, TypeError):
+        return False
+    return isinstance(key, str) and key.startswith("ss.")
 
 
 def loopback_api(api):
@@ -5419,11 +5437,12 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
         stage = ETC / "staged-proxy"
         # Only activation starts a cutover. It may have removed the collector files even if a failed restage
-        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker.
-        outstanding = (stage / PROXY_CUTOVER).exists()
+        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker. One
+        # main's earlier activation left without a marker is recognised too (legacy_cutover), the cheap checks first.
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
-        staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()
+        staged = (snapshot_key is not None or (stage / PROXY_CUTOVER).exists()
+                  or (ETC / USAGE_COLLECTOR_CONFIG).exists() or legacy_cutover())
         if staged:
             directory(stage, 0o700)
         proxy, proxy_uid = render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"),

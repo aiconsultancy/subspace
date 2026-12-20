@@ -4,9 +4,18 @@ Each module installs them from setUpModule; unittest removes them when the modul
 'unittest discover' no stand-in outlives its module."""
 
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+def privacy_audit(host, _warning, _say):
+    """The privacy audit as the run a test patches sees it (audit.sh); PrivacyAuditTests checks the real one."""
+    fleet_setup = sys.modules["fleet_setup"]
+    code = fleet_setup.run(fleet_setup.HERE / "audit.sh", check=False)
+    host.add("audit.txt", "PASS fixture audit\n")
+    host.add("audit.exit", f"{code if isinstance(code, int) else 0}\n")
+
 
 STUBS = {
     # Setup's outbound check; OutboundTests checks the real one.
@@ -20,6 +29,7 @@ STUBS = {
     "check_officer_tool_source": lambda *_args: None,
     # A pinned commit's files: none has a Fleet API unless a test says so.
     "stargate_files": lambda repo, ref: frozenset(),
+    "privacy_audit": privacy_audit,
 }
 
 
@@ -31,9 +41,12 @@ def install(fleet_setup, *names):
     for attribute, value in (*((name, STUBS[name]) for name in names),
                              ("SETUP_LOCK", Path(folder.name) / "setup.lock"),
                              ("INSTALLER_LOCK", Path(folder.name) / "installer.lock")):
-        patcher = patch.object(fleet_setup, attribute, value)
-        patcher.start()
-        unittest.addModuleCleanup(patcher.stop)
+        targets = ((fleet_setup.host_upload.HostResults, fleet_setup.host_upload.SetupResults)
+                   if attribute == "privacy_audit" else (fleet_setup,))
+        for target in targets:
+            patcher = patch.object(target, attribute, value)
+            patcher.start()
+            unittest.addModuleCleanup(patcher.stop)
     patcher = patch.object(fleet_setup.runtime.engineer_install, "SUDOERS_D", Path(folder.name) / "sudoers.d")
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)

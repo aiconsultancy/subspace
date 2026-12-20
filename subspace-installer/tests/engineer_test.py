@@ -596,7 +596,25 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.lock_check_rc = None
         self.now += 3600
         self.job.check()
-        self.assertEqual(self.rows("SELECT * FROM retry WHERE target='installer locks'"), [])
+        self.assertEqual(self.rows("SELECT * FROM retry WHERE target=?", (engineer.INSTALLER_CHECK,)), [])
+        self.vm.lock_check_rc = 1
+        self.now += 60
+        self.job.check()
+        reported = [message for message in self.inbox.messages if "could not check the installer locks" in message]
+        self.assertEqual(len(reported), 2, "a later failure is reported again")
+
+    def test_a_held_lock_ends_the_failed_probe_episode(self):
+        self.vm.lock_check_rc = 1
+        self.job.check()
+        self.now += 3600
+        self.vm.lock_check_rc = 75  # The probe reported a held lock, not an error.
+        self.job.check()
+        self.assertEqual(self.rows("SELECT * FROM retry WHERE target=?", (engineer.INSTALLER_CHECK,)), [])
+        self.assertFalse(any("show" in args for args in self.vm.commands))
+        self.vm.lock_check_rc = 1
+        self.now += 60
+        self.job.check()
+        self.assertEqual(sum("could not check the installer locks" in message for message in self.inbox.messages), 2)
 
 
 class EngineerTest(unittest.TestCase):

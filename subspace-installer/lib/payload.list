@@ -58,6 +58,7 @@ lib/fleet_proxy.py lib/fleet_proxy.py 0755
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
 lib/cliproxy-panel.js lib/cliproxy-panel.js 0644
 vm/postgres_check.py lib/postgres_check.py 0644
+vm/providers.sh lib/providers.sh 0755
 # The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
 lib/screenshots/package.json lib/screenshots/package.json 0644
 lib/screenshots/package-lock.json lib/screenshots/package-lock.json 0644

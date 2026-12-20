@@ -52,6 +52,7 @@ class SourceCache:
         self.root, self.runner = root, runner
         self.schemes = tuple(schemes)
         self.proven = set()  # (proof_key(remote), commit) pairs a fetch has proved in this run
+        self.signals = []  # The signals locked() recorded during its transaction, which stop any further Git.
         self.config = [("protocol.allow", "never"),
                        *((f"protocol.{scheme}.allow", "always") for scheme in self.schemes), *credentials]
 
@@ -62,7 +63,10 @@ class SourceCache:
 
     def git(self, directory, *args, config=(), **kwargs):
         """Git on the cache with its transport allow-list and config, the caller's extra (key, value) pairs after it.
-        Set the child mask only; the Engineer's process may be serving other requests."""
+        Set the child mask only; the Engineer's process may be serving other requests. Once the transaction has
+        recorded a signal, no further command starts: Terminated goes on to the lock's release."""
+        if self.signals:
+            raise Terminated(128 + self.signals[0])
         return git(self.runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
 
     def fetch(self, directory, *args):
@@ -155,11 +159,14 @@ class SourceCache:
         """The deployment store or the cache for this OSS remote, under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
-        the lock released, then raised as Terminated. A grouped Git command still stops at once on its own."""
+        the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
+        command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
+        never hidden behind a pending signal."""
         dest = (self.root.parent / "deployment.git" if deployment else
                 self.root / (hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24] + ".git"))
         handled = threading.current_thread() is threading.main_thread()
-        pending = []
+        self.signals = pending = []
+        unrecorded = False
         previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
         try:
             handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -175,16 +182,20 @@ class SourceCache:
                     pending += [error.pending_signal] if error.pending_signal is not None else []
                     # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
                     stamp = f"{error.pgid} {error.scratch}\n".encode("ascii")
-                    if os.pwrite(handle, stamp, 0) != len(stamp):
-                        raise FetchError("could not record the source cache quarantine") from None
-                    os.fsync(handle)
+                    try:
+                        if os.pwrite(handle, stamp, 0) != len(stamp):
+                            raise FetchError("could not record the source cache quarantine") from None
+                        os.fsync(handle)
+                    except BaseException:
+                        unrecorded = True
+                        raise
                     raise
             finally:
                 os.close(handle)
         finally:
             if handled:
                 signal.signal(signal.SIGTERM, previous)
-            if pending:
+            if pending and not unrecorded:
                 raise Terminated(128 + pending[0]) from None
 
     def check_quarantine(self, handle):
