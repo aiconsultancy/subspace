@@ -952,7 +952,7 @@ class LoadConfigTest(unittest.TestCase):
              "components.subspace.checkout must be an absolute path"),
             (lambda c: c["components"]["subspace"].update(checkout=7), "components.subspace.checkout must be an absolute"),
             (lambda c: c["components"]["subspace"].update(checkout="/"), "components.subspace.checkout must name a non-root"),
-            (lambda c: c["components"]["subspace"].update(checkout="/a/../b"), "components.subspace.checkout must name a non-root"),
+            (lambda c: c["components"]["subspace"].update(checkout="/a/../b"), "components.subspace.checkout must not contain"),
             (lambda c: c["irc"].update(host=""), "irc.host must be a host name"),
             (lambda c: c["irc"].update(host=["irc.example.com"]), "irc.host must be a host name"),
             (lambda c: c["irc"].update(port=70000), "irc.port must be a port number"),
@@ -977,6 +977,11 @@ class LoadConfigTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
             self.assertNotIn("synthetic-password", result.stderr)
+            path.write_text("{not json")
+            result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.stderr.strip(), f"Engineer configuration: {path} is unreadable: not JSON.",
+                             "named once")
 
 
 if __name__ == "__main__":

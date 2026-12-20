@@ -1,0 +1,380 @@
+"""What the source inventory sees running, kept apart from what is configured (engineer_inventory.py).
+
+Live evidence: what a unit's live main process runs, and the revision label of a running or paused container's image. A
+Stargate gateway unit is one the installer renders, by its name (fleet_sections.GATEWAY_UNIT), whatever its definition
+now says: a definition that is not the installer's gateway unit command is a diagnostic, and its process is still
+classified. What one runs is read from its main process, in any state but inactive or failed (a deactivating unit's
+process still runs): the identity of the executable behind it (/proc/<pid>/exe, never argv[0] or the path it renders,
+which a replaced file shows as deleted) and its exact argument vector, from one sample around a check that the unit's
+main process and invocation did not change. Only the installer's exact gateway launch counts (gateway_argv's arguments:
+the checkout's STARGATE_MAIN, start --config <file>), and only of the installer's revision-addressed source directory
+(source_checkout), classified from the argument vector alone. Its revision is bound to the launch: the unit's
+ExecStartPre records, as root, its invocation, checkout path, HEAD, whether the tracked files matched it, and the
+identity of the installer's Bun (fleet_sections.measure_launch and launch_record), certifying only what root alone
+(engineer_trust.INSTALLER_OWNERS, not trustedOwners) can change. A record applies when the invocation, checkout and Bun
+match the running unit and it started at the revision the path names; then it says what ran: that commit, clean, or with
+local changes, which is drift. The record proves that alone, so the checkout's HEAD, readability, trust and local
+changes now, even after it moved, are diagnostics. See fleet_sections.measure_launch for the record's limits. A target
+is absent only when that is confirmed (an inactive or failed unit, a stopped or confirmed removed container); one in
+transition with nothing live to sample, in a state systemd does not define, or that cannot be read, is unavailable. IRC
+is a oneshot; its containers' image revisions are its only live evidence, read through the local Docker daemon. What a
+unit would run on its next start is not read: only what its process runs now counts. Deployed evidence: the installed
+Subspace payload's source.json, which the host installer writes as it copies the payload. Every input is absent, read or
+unavailable, and only the last is a reason nothing can match. APP is a test seam for the installed launcher path;
+systemctl, Docker and process reads use the injected runner and process functions.
+"""
+
+from collections import namedtuple
+import os
+from pathlib import Path
+import re
+
+from engineer_config import CONTAINER_NAME, json_object
+from engineer_declare import Presence
+from engineer_model import APP, SYSTEMCTL
+import engineer_trust
+from engineer_trust import read_trusted, untrusted_path
+import fleet_sections
+from fleet_sections import (INVOCATION, STARGATE_MAIN, identity, parse_gateway_argv, parse_gateway_unit_argv,
+                            parse_source_checkout)
+from fleet_validate import COMMIT_SHA, Invalid, plain_absolute
+from git_source import display_url, remote_key
+
+# The ActiveStates systemd defines; any other answer is not understood. In the stopped ones nothing runs; in any
+# other, a live main process is sampled.
+UNIT_STATES = frozenset({"active", "reloading", "inactive", "failed", "activating", "deactivating", "maintenance",
+                         "refreshing"})
+STOPPED_STATES = ("inactive", "failed")
+REVISION_LABEL = "org.opencontainers.image.revision"
+DOCKER = "/usr/bin/docker"
+# The local daemon the installed IRC service's docker compose uses: never the caller's DOCKER_HOST or context.
+DOCKER_HOST = "unix:///var/run/docker.sock"
+DOCKER_ENV = {"PATH": "/usr/bin:/bin", "HOME": os.devnull, "LC_ALL": "C"}
+# The container states Docker reports; any other answer is not understood. An image ID is its full digest. A running or
+# paused container runs its image; a created, exited or dead one runs nothing; one restarting or being removed is in
+# transition, so what it runs is unavailable.
+DOCKER_STATES = frozenset({"created", "restarting", "running", "removing", "paused", "exited", "dead"})
+LIVE_CONTAINER_STATES = ("running", "paused")
+STOPPED_CONTAINER_STATES = ("created", "exited", "dead")
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+# What Docker says of a container by its configured name: its status (one of DOCKER_STATES) and image ID, or MISSING,
+# with no image, once an exact-name listing confirms it absent.
+ContainerState = namedtuple("ContainerState", "status image")
+MISSING = "missing"
+# One observation of what runs or was deployed: commit and local_changes are None when unknown.
+Observation = namedtuple("Observation", "by commit local_changes repo", defaults=(None,))
+
+
+class Observed(namedtuple("Observed", "observations images unavailable", defaults=((), (), ()))):
+    """What observing found: its Observations, the running containers' image IDs, and why inputs that could show
+    what runs are unavailable."""
+
+    @classmethod
+    def merge(cls, *parts):
+        """One Observed holding everything each of parts holds, in order."""
+        return cls(*(tuple(item for part in parts for item in getattr(part, field)) for field in cls._fields))
+
+
+# A unit's main Process (None if it is stopped or cannot be read, () if it has no main process) and its launch record,
+# sampled together (sample_gateway), or why the sample does not hold.
+Sample = namedtuple("Sample", "process launch launch_why error", defaults=(None, None, "not sampled", None))
+# One of the installer's gateway units: its state (one of UNIT_STATES, else None), why systemctl could not describe it,
+# its current InvocationID, whether its definition is the installer's gateway unit command, and its Sample.
+Unit = namedtuple("Unit", "name state error invocation installed sample", defaults=(None, True, Sample()))
+# The readable gateway Units and any failures that leave the roster incomplete.
+Roster = namedtuple("Roster", "units unavailable", defaults=((), ()))
+# A process: the path its executable renders, its exact argument vector, and the executable's fleet_sections.Identity.
+Process = namedtuple("Process", "executable argv identity")
+# The installed payload's source record, with its Presence.
+Deployed = namedtuple("Deployed", "path state repo commit local_changes why")
+
+
+def is_gateway(commands):
+    """Whether any of a unit's commands is the installer's gateway unit command, on an absolute settings path."""
+    return any(parse_gateway_unit_argv(APP, words) for words in commands)
+
+
+def systemctl_show(runner, unit, *properties):
+    """({property: value} of systemctl show for unit, None) or (None, why it failed)."""
+    shown = runner([SYSTEMCTL, "show", "--no-pager", *(f"--property={name}" for name in properties), "--", unit], None)
+    if not shown.ok:
+        return None, f"exit {shown.returncode}"
+    return dict(line.partition("=")[::2] for line in shown.stdout.splitlines()), None
+
+
+def read_unit(unit, runner, process):
+    """A gateway unit's ActiveState, whether its definition is the installer's, its InvocationID and, unless it is
+    stopped, its main Process and launch record sampled together."""
+    shown, why = systemctl_show(runner, unit, "ActiveState", "ExecStart", "MainPID", "InvocationID")
+    if shown is None:
+        return Unit(name=unit, state=None, error=why)
+    state = shown.get("ActiveState", "").strip()
+    state = state if state in UNIT_STATES else None
+    commands = [argv.split() for argv in re.findall(r"argv\[\]=(.*?) ;", shown.get("ExecStart", ""))]
+    invocation = shown.get("InvocationID", "").strip()
+    sample = Sample()
+    if state is not None and state not in STOPPED_STATES:
+        sample = sample_gateway(unit, shown.get("MainPID", "").strip(), invocation, runner, process)
+    return Unit(name=unit, state=state, error=None, invocation=invocation if INVOCATION.fullmatch(invocation) else None,
+                installed=is_gateway(commands), sample=sample)
+
+
+def process_command(pid):
+    """The Process pid, from one sample: its executable's path and identity read before and after its arguments must
+    agree. None if they cannot be read, or changed meanwhile."""
+    base = Path(f"/proc/{pid}")
+    try:
+        executable, before = os.readlink(base / "exe"), identity(os.stat(base / "exe"))
+        data = (base / "cmdline").read_bytes()
+        again, after = os.readlink(base / "exe"), identity(os.stat(base / "exe"))
+    except OSError:
+        return None
+    if (executable, before) != (again, after) or not data.endswith(b"\0"):
+        return None
+    return Process(executable, [os.fsdecode(word) for word in data[:-1].split(b"\0")], before)
+
+
+def sample_gateway(unit, pid, invocation, runner, process):
+    """Read the process and launch record in one window bracketed by the same PID and invocation."""
+    if pid == "0":
+        return Sample(process=())
+    if not pid.isdecimal():
+        return Sample()
+    seen = process(pid)
+    launch, why = read_launch(unit)
+    again, _ = systemctl_show(runner, unit, "MainPID", "InvocationID")
+    same = again is not None and (again.get("MainPID", "").strip(), again.get("InvocationID", "").strip()) == (
+        pid, invocation)
+    if not same:
+        return Sample(error=f"unit {unit} changed or could not be rechecked while sampling its process and launch record")
+    return Sample(process=seen, launch=launch, launch_why=why)
+
+
+def read_launch(unit):
+    """(the Launch its ExecStartPre recorded for unit, None) or (None, why there is none)."""
+    path = fleet_sections.launch_record(unit)
+    text, why = read_trusted(path, engineer_trust.INSTALLER_OWNERS)
+    if text is None:
+        return None, why or "it has no launch record"
+    try:
+        return fleet_sections.decode_launch(text), None
+    except Invalid:
+        return None, f"its launch record {path} is not one"
+
+
+def launch_operand(process):
+    """The entrypoint of the installer's exact gateway launch, its operands after the executable gateway_operands'
+    with plain absolute paths, else None. Neither argv[0] nor the path the executable renders is relied on: the launch
+    record proves the executable by its identity (checkout_observation)."""
+    if not isinstance(process, Process) or not process.argv:
+        return None
+    entrypoint, verb, config = parse_gateway_argv(process.argv[1:]) or (None,) * 3
+    return entrypoint if verb == ("start",) and plain_absolute(entrypoint) and plain_absolute(config) else None
+
+
+def running_checkout(name, unit, process):
+    """The installer's SourceCheckout of name that unit's gateway Process runs STARGATE_MAIN from, classified from its
+    argument vector alone (nothing on disk now decides it), or why it is not one."""
+    entrypoint = launch_operand(process)
+    if entrypoint is None:
+        return None, f"unit {unit}'s running process cannot be read or is not a launch the installer makes"
+    found = parse_source_checkout(APP, entrypoint)
+    if not found or found.name != name or entrypoint != f"{found.directory}/{STARGATE_MAIN}":
+        return None, f"unit {unit} runs {entrypoint}, not {STARGATE_MAIN} in a checkout of {name}"
+    return found, None
+
+
+class Docker:
+    """Docker inspection and absence checks against the local daemon (DOCKER_HOST), with an environment of its own."""
+
+    def __init__(self, runner):
+        self.runner = runner
+
+    def command(self, *args):
+        return self.runner([DOCKER, "--host", DOCKER_HOST, *args], DOCKER_ENV)
+
+    def inspect(self, kind, name):
+        return self.command("inspect", f"--type={kind}", "--format", "{{json .}}", "--", name)
+
+    @staticmethod
+    def inspected_object(inspected):
+        try:
+            return json_object(inspected.stdout) if inspected.ok else None
+        except Invalid:
+            return None
+
+    def listed(self):
+        """Every container name an all-containers listing gives, or None if it failed or was not understood."""
+        listing = self.command("container", "ls", "--all", "--format", "{{.Names}}")
+        names = [name for line in listing.stdout.splitlines() for name in line.split(",")]
+        return names if listing.ok and all(CONTAINER_NAME.fullmatch(name) for name in names) else None
+
+    def container(self, name):
+        """The ContainerState of the container whose canonical name is name, or None if that cannot be said. An
+        inspection counts only when its .Name is name's (inspect also matches an ID or its prefix); absence (MISSING)
+        only when inspection failed and the listing succeeded without the name, whatever the error text said."""
+        inspected = self.inspect("container", name)
+        if not inspected.ok:
+            names = self.listed()
+            return ContainerState(MISSING, None) if names is not None and name not in names else None
+        found = self.inspected_object(inspected) or {}
+        state, image = found.get("State"), found.get("Image")
+        status = state.get("Status") if isinstance(state, dict) else None
+        known = (found.get("Name") == f"/{name}" and isinstance(status, str) and status in DOCKER_STATES
+                 and isinstance(image, str) and IMAGE_ID.fullmatch(image))
+        return ContainerState(status, image) if known else None
+
+    def revision(self, image):
+        """The revision label of the image whose full ID is image, a full commit SHA, from an answer about exactly
+        that image; else None."""
+        found = self.inspected_object(self.inspect("image", image)) or {}
+        config = found.get("Config") if found.get("Id") == image else None
+        labels = config.get("Labels") if isinstance(config, dict) else None
+        label = labels.get(REVISION_LABEL) if isinstance(labels, dict) else None
+        return label if isinstance(label, str) and COMMIT_SHA.fullmatch(label) else None
+
+
+def observe_containers(name, containers, runner, evidence):
+    """The Observed of running or paused containers, which have no checkout changes: their image IDs, and why an
+    inspection or a transition left a container unknown. A container's revision is its image's label, read from the
+    image by the immutable ID the container runs, never the container's own labels, which its creator sets."""
+    observations, images, unavailable, docker = [], [], [], Docker(runner)
+    for container in containers:
+        found = docker.container(container)
+        if found is None:
+            evidence.append(f"docker inspect {container} failed or returned unexpected output")
+            unavailable.append(f"container {container} could not be inspected")
+            continue
+        state, image = found
+        if state == MISSING:
+            evidence.append(f"container {container} ({name}) is absent")
+            continue
+        if state in STOPPED_CONTAINER_STATES:
+            evidence.append(f"container {container} ({name}) is {state}")
+            continue
+        if state not in LIVE_CONTAINER_STATES:
+            unavailable.append(f"container {container} ({name}) is {state}, so what it runs is not settled")
+            continue
+        revision = docker.revision(image)
+        evidence.append(f"container {container} runs image {image}"
+                        + (f" labelled revision {revision}" if revision else " with no readable revision label"))
+        observations.append(Observation(f"container {container}", revision, False))
+        images.append(image)
+    return Observed(observations, images, unavailable)
+
+
+def containers(name, spec, roster, runner, repositories, evidence):
+    """A component's default live evidence: the image revisions of the running containers its spec names."""
+    return observe_containers(name, spec.get("containers") or [], runner, evidence)
+
+
+def observe_gateway(name, spec, roster, runner, repositories, evidence):
+    """Stargate's live evidence: the checkout each of the installer's gateway units (the Roster's) runs, and any
+    containers its spec names. A stopped unit runs nothing; one in transition without a main process, or that
+    cannot be described or read, is unavailable. An incomplete roster adds uncertainty without discarding the
+    gateways the readable lists named."""
+    others = containers(name, spec, roster, runner, repositories, evidence)
+    observations, unavailable = [], list(roster.unavailable)
+    for unit in roster.units:
+        if unit.error:
+            unavailable.append(f"systemctl show {unit.name} failed")
+            continue
+        process = unit.sample.process
+        if unit.sample.error:
+            unavailable.append(unit.sample.error)
+            continue
+        if not unit.installed:
+            evidence.append(f"gateway unit {unit.name}'s definition is not the installer's gateway unit command")
+        if unit.state in STOPPED_STATES:
+            evidence.append(f"gateway unit {unit.name} is {unit.state}")
+            continue
+        if process == () or not unit.state:
+            unavailable.append(f"gateway unit {unit.name} is {unit.state or 'in an unknown state'} without a main "
+                               "process to sample")
+            continue
+        running, why = running_checkout(name, unit.name, process)
+        if running is None:
+            unavailable.append(why)
+            continue
+        observations.append(checkout_observation(running, unit, repositories, evidence))
+    return Observed.merge(Observed(observations, (), unavailable), others)
+
+
+def launch_mismatch(launch, found, unit):
+    """Why unit's Launch does not apply to the process now running the SourceCheckout found, or None if it does: the
+    same invocation, checkout and executable, started at the revision found's path names."""
+    checks = (
+        (launch.invocation != unit.invocation, "its launch record is from another start"),
+        (launch.path != found.directory, "its launch record names another checkout"),
+        (launch.executable != unit.sample.process.identity,
+         "its process does not run the Bun its launch record measured"),
+        (launch.head != found.sha, f"it started at {launch.head}, not the {found.sha[:12]} its path names"),
+    )
+    return next((reason for failed, reason in checks if failed), None)
+
+
+def checkout_now(by, found, repositories):
+    """The diagnostic of the SourceCheckout found as it is now: its HEAD and local changes, read once per inventory
+    whichever units run it, and whether the installer alone still owns its path."""
+    head = repositories.snapshot(found.directory).head
+    dirt = {None: "local changes unknown", True: "with local changes", False: "clean"}[head.local_changes]
+    owned = untrusted_path(Path(found.directory), engineer_trust.INSTALLER_OWNERS)
+    return (f"{by} runs {found.directory}, now at {head.commit or 'an unknown revision'} ({dirt})"
+            + (f": {head.why}" if head.why else "") + (f"; the installer alone does not own it now: {owned}"
+                                                       if owned else ""), head, owned)
+
+
+def checkout_observation(found, unit, repositories, evidence):
+    """The Observation of unit running the installer's SourceCheckout found, from its launch record in two questions.
+    Does it apply to this process (launch_mismatch)? If not, the revision it loaded is unknown. What does it say?
+    That revision, clean, or with local changes, which is drift (as the payload record's are). The checkout as it is
+    now (checkout_now), even if it moved, is a diagnostic either way."""
+    by = f"unit {unit.name}"
+    launch = unit.sample.launch
+    why = unit.sample.launch_why or launch_mismatch(launch, found, unit)
+    at, head, owned = checkout_now(by, found, repositories)
+    if why:
+        evidence.append(f"{at}; {why}, so the revision it loaded is unknown")
+        return Observation(by, None, None)
+    if not launch.clean:
+        evidence.append(f"{by} started this invocation at {found.sha} with local changes")
+        evidence.append(f"{at} (a diagnostic: its launch record decides)")
+        return Observation(by, found.sha, True)
+    evidence.append(f"{by} started this invocation at {found.sha}, clean")
+    if (head.commit, head.local_changes) != (found.sha, False) or owned:
+        evidence.append(f"{at} (a diagnostic: its launch record decides)")
+    return Observation(by, found.sha, False)
+
+
+def deployed_source(directory, trusted):
+    """The Deployed record directory/source.json gives: {repo, commit, localChanges}, as the host installer wrote it."""
+    path = Path(directory) / "source.json"
+    text, why = read_trusted(path, trusted)
+    if text is None:
+        return Deployed(str(path), Presence.UNAVAILABLE if why else Presence.ABSENT, None, None, None, why)
+    try:
+        record = json_object(text)
+        repo, commit, local_changes = record["repo"], record["commit"], record["localChanges"]
+    except (Invalid, KeyError):
+        return Deployed(str(path), Presence.UNAVAILABLE, None, None, None, "it is not a source record")
+    if not ((repo is None or isinstance(repo, str)) and (commit is None or isinstance(commit, str)
+                                                          and COMMIT_SHA.fullmatch(commit))
+            and (local_changes is None or isinstance(local_changes, bool))):
+        return Deployed(str(path), Presence.UNAVAILABLE, None, None, None, "it is not a source record")
+    return Deployed(str(path), Presence.READ, repo, commit, local_changes, None)
+
+
+def observe_deployed(directory, trusted, evidence):
+    """The payload's source record and its Observed fragment."""
+    deployed = deployed_source(directory, trusted)
+    if deployed.state is Presence.UNAVAILABLE:
+        seen = Observed(unavailable=(f"installed payload record {deployed.path} cannot be read: {deployed.why}",))
+    elif deployed.state is Presence.READ:
+        evidence.append(f"installed payload record {deployed.path} names {deployed.commit or 'no commit'} from "
+                        f"{display_url(deployed.repo) or 'an unknown remote'}")
+        unknown = ("installed payload: repository identity unknown",) if remote_key(deployed.repo) is None else ()
+        seen = Observed((Observation("installed payload", deployed.commit, deployed.local_changes, deployed.repo),),
+                        unavailable=unknown)
+    else:
+        seen = Observed()
+    return deployed, seen

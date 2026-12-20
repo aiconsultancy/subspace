@@ -11,12 +11,13 @@ from pathlib import Path
 import re
 from types import MappingProxyType
 
+import fleet_validate
 from fleet_validate import UNIT, absolute, argument, mapping, require
 from systemd_show import queued_job
 
 
 SUDO = ("/usr/bin/sudo", "-n")
-ETC = Path("/etc/subspace-fleet")
+ETC = fleet_validate.ETC
 APP = Path("/opt/subspace-fleet")
 ENGINEER_CONFIG = ETC / "engineer.json"
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")

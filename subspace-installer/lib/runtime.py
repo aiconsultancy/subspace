@@ -8,7 +8,6 @@ import fcntl
 import grp
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -16,6 +15,7 @@ import pwd
 import re
 import secrets
 import shlex
+import shutil
 import socket
 import ssl
 import stat
@@ -32,7 +32,7 @@ import crew_mapping
 import fleet_records
 import fleet_checkout
 import irc_accounts
-from github_policy import github_repository, officer_github_repositories
+from github_policy import github_repository, github_repository_key, officer_github_repositories
 import memory
 import mockups
 import network
@@ -44,14 +44,20 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
-                            irc_account_name, port, require)
+import fleet_sections
+from fleet_sections import (ERGO_ACCOUNT, GATEWAY_BUN, GATEWAY_UNIT, RETIRED_UNITS, STARGATE_API_PORT, STARGATE_MAIN,
+                            UNITS, gateway_argv, gateway_group, gateway_unit, gateway_unit_argv, irc_config,
+                            fleet_context, is_public_stargate, launch_record_command, not_standard, source_checkout,
+                            stargate_config)
+from fleet_validate import (LOOPBACK, LOOPBACK_HOSTS, PROXY_PORT, UUID, Invalid, absolute_file, boolean,
+                            channel, checked_name, fields, fleet_member_id, host, ip, irc_account_name, port, require,
+                            string, url)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
 
 APP = Path("/opt/subspace-fleet")
-ETC = Path("/etc/subspace-fleet")
+ETC = fleet_sections.ETC
 STATE = Path("/var/lib/subspace-fleet")
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
@@ -92,7 +98,6 @@ TOOL_HOME = toolchains.SHARED
 TOOL_ENV = {"MISE_DATA_DIR": str(TOOL_HOME), "MISE_GLOBAL_CONFIG_FILE": str(ETC / "toolchains.toml"),
             "MISE_SYSTEM_CONFIG_DIR": str(TOOL_HOME / "system-config")}
 FLEET_PATH = f"{APP}/bin:{TOOL_HOME}/shims:/usr/local/bin:/usr/bin:/bin"
-STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
 OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
                  "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
                  "the VM's network security group, firewall or proxy settings, then run setup again.")
@@ -112,32 +117,21 @@ SUBSPACE_AGENTS_FILE = "src/subspace/bridge.ts"
 SUBSPACE_AGENTS_RELEASE = (0, 44, 0)
 # Each officer's signing-proxy socket, in a directory of its own that admits the gateway and the officer's
 # engine group only. /run is emptied at boot, so a tmpfiles.d entry makes the directories again.
-AGENT_SOCKETS = Path("/run/subspace-fleet/agents")
+AGENT_SOCKETS = fleet_sections.RUN_ROOT / "agents"
 AGENT_TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-agents.conf")
+RUN_TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-run.conf")
 OFFICER_EXPORT_TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-file-exports.conf")
 ENROLMENT_TOKEN = "subspace-enrolment-token"
 ENROLMENT_TOKEN_TEXT = r"senr1\.[A-Za-z0-9_-]{64}"
-# Fleet API browser origins: macOS Spaces, and the built-in Fleet Console's WebView2 origin on
-# Windows, which Stargate stopped allowing by default in v0.41.0.
-FLEET_API_ORIGINS = ["subspace://*", "https://subspace.fleet-console"]
-SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
-LOOPBACK = "127.0.0.1"
-# Host names that are this VM's loopback, wherever a URL may name one.
-LOOPBACK_HOSTS = frozenset({"localhost", LOOPBACK, "::1"})
 SUBSPACE_API_PORT = 3000
 SUBSPACE_AGENT_API_PORT = 3001
 SUBSPACE_DATABASE_PORT = 5432
-STARGATE_API_PORT = 8484
 # The mockup publisher's service (subspace-fleet-preview-publisher.service).
 PREVIEW_PUBLISHER = "preview-publisher"
-# The gateway runs this file of the checkout (gateway.json entrypoint).
-STARGATE_MAIN = "src/main.ts"
 # The OpenCode engines' allocated loopback ports, under STATE.
 ENGINE_PORTS = "engine-ports.json"
 # Matches the Ergo container's service group in subspace-irc/Dockerfile.
 ERGO_GID = 10001
-ERGO_ACCOUNT = r"[a-z][a-z0-9_-]{0,31}"
-UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 FAMILIES = {"claude": "claude-sonnet-5-5", "codex": "gpt-5.4"}
 # Each officer role's default harness model and reasoning effort; fleet.json's harness and its captain and
 # rearAdmiral blocks override them.
@@ -225,27 +219,8 @@ def read_json(path, private=False):
         raise Invalid(f"Cannot read JSON from {path}.") from None
 
 
-def fields(value, label, allowed, required=(), hint=""):
-    """An object with only the allowed fields. hint follows the refusal of an unknown one."""
-    require(isinstance(value, dict), f"{label} must be an object.")
-    unknown = sorted(value.keys() - set(allowed.split()))
-    require(not unknown, f"{label} contains an unknown field: {', '.join(unknown)}." + (f" {hint}" if hint else ""))
-    require(value.keys() >= set(required), f"{label} is missing a required field.")
-    return value
-
-
 def pattern(value, expression, label):
     return checked_name(value, expression, label)
-
-
-def string(value, label, maximum=100, minimum=1):
-    require(
-        isinstance(value, str) and minimum <= len(value) <= maximum
-        and all(ord(char) >= 32 and ord(char) != 127 for char in value)
-        and (not value or value.strip()),
-        f"Invalid {label}.",
-    )
-    return value
 
 
 def ergo_password(value):
@@ -257,89 +232,14 @@ def ergo_password(value):
     )
 
 
-def boolean(value):
-    require(type(value) is bool, "Expected true or false.")
-    return value
-
-
-def not_standard(slug, label, value, expected, plain=False):
-    """Refusal for a renamed standard channel: every fleet keeps the standard names."""
-    shown = value if isinstance(value, str) and len(value) <= 64 and value.isprintable() else "another name"
-    return (f"{label} is {shown}, but it must be {expected}. Every fleet has the standard channels "
-            f"{standard_channels.summary(slug, plain)}, and the desktop recognises them by name, so they cannot be "
-            "renamed or dropped. Leave the setting out or use the standard name. Extra channels are welcome: "
-            "seed them with irc.compose.channels on local IRC, register them on a shared server, or list them "
-            "on an initiative.")
-
-
-def ip(value):
-    return str(ipaddress.ip_address(string(value, "IP address")))
-
-
-def absolute_file(value, label, check=True):
-    value = absolute(string(value, label, 1024), label)
-    require(not check or Path(value).is_file(), f"{label} must name an existing file.")
-    return value
-
-
-def url(value, label, loopback_http=False, paths=None, websocket=False):
-    value = string(value, label, 2048)
-    parts = urlsplit(value)
-    local = parts.hostname in LOOPBACK_HOSTS
-    secure = "wss" if websocket else "https"
-    plain = "ws" if websocket else "http"
-    require(
-        parts.hostname and (parts.scheme == secure or (loopback_http and local and parts.scheme == plain))
-        and not parts.username and not parts.password and "@" not in parts.netloc
-        and not parts.query and not parts.fragment and (paths is None or parts.path in paths),
-        f"Invalid {label}. Use a secure URL without credentials, queries or fragments.",
-    )
-    if parts.port is not None:
-        port(parts.port, f"{label} port")
-    return value
-
-
 def shared_fleet_dispatch_ref(release, ref):
     version = tuple(int(part) for part in release.removeprefix("v").split("."))
     return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
-def is_public_stargate(repo):
-    if not isinstance(repo, str):
-        return False
-    scheme, _, path = repo.partition("://")
-    host, _, project = path.partition("/")
-    return f"{scheme.lower()}://{host.lower()}/{project.rstrip('/').removesuffix('.git')}.git" == STARGATE_REPO
-
-
-def source_repo(repo, label):
-    return pattern(repo, r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+", f"{label} Git URL")
-
-
-def stargate_repo(repo, label):
-    if is_public_stargate(repo):
-        return STARGATE_REPO
-    if isinstance(repo, str) and repo[:8].lower() == "https://":
-        host, separator, path = repo[8:].partition("/")
-        repo = f"https://{host.lower()}{separator}{path}"
-    return source_repo(repo, label)
-
-
-def stargate_source(value, default_ref, label):
-    return {"repo": stargate_repo(value.get("repo", STARGATE_REPO), label),
-            "ref": pattern(value.get("ref", default_ref), r"[0-9a-f]{40}", "Stargate source full commit SHA")}
-
-
 def stargate_fetch_hint(repo):
     return (OUTBOUND_HELP if is_public_stargate(repo) else
             "Check the VM's Git access and that the commit is available in that repository.")
-
-
-def source(value, label, repo):
-    value = fields(value, label, "repo ref")
-    repo = source_repo(value.get("repo", repo), label)
-    ref = pattern(value.get("ref"), r"[0-9a-f]{40}", f"{label} full commit SHA")
-    return {"repo": repo, "ref": ref}
 
 
 def member(value):
@@ -608,155 +508,12 @@ def listener(value, label, default_port, allow_bind=False):
     return {"port": port(value.get("port", default_port), f"{label}.port"), "bind": ip(value.get("bind", LOOPBACK))}
 
 
-def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
-    value = fields(value, "irc", "mode host port tls caFile allowedAccounts permissionSource commandChannel starbaseChannel advertise compose auth fleetAudit", ["mode"])
-    mode = pattern(value["mode"], r"local|remote", "IRC mode")
-    tls = boolean(value.get("tls", mode == "remote"))
-    require(mode == "local" or tls, "Remote IRC requires TLS.")
-    auth = irc_auth(value, mode, tls)
-    server_host = host(value.get("host", LOOPBACK if mode == "local" else None), "irc.host")
-    server_port = port(value.get("port", 6697 if tls else 6667), "irc.port")
-    if mode == "local":
-        require(server_host == LOOPBACK, "Local fleet members use loopback IRC.")
-    allowed = value.get("allowedAccounts", [])
-    permissions_from_api = "permissionSource" in value
-    if permissions_from_api:
-        require(signed_api and value["permissionSource"] == "subspace",
-                "irc.permissionSource must be subspace with signed API enrolment.")
-        require(mode == "remote", "Subspace IRC permissions require a registered remote IRC server.")
-        require(not allowed, "Subspace IRC permissions cannot be combined with irc.allowedAccounts.")
-    require(isinstance(allowed, list) and (permissions_from_api or allowed) and len(allowed) <= 50,
-            "Specify 1 to 50 allowed IRC accounts for standalone permissions.")
-    for account in allowed:
-        irc_account_name(account, "allowed IRC account")
-    require(len({name.lower() for name in allowed}) == len(allowed), "Allowed IRC accounts must be unique.")
-    irc = {
-        "mode": mode, "host": server_host, "port": server_port, "tls": tls, "allowedAccounts": allowed,
-        "starbaseChannel": standard_channels.starbase(slug), "commandChannel": standard_channels.command(slug),
-        **({"permissionSource": "subspace"} if permissions_from_api else {}),
-    }
-    irc["auth"] = auth
-    for key, label in (("starbaseChannel", "irc.starbaseChannel"), ("commandChannel", "irc.commandChannel")):
-        if key in value:
-            require(value[key] == irc[key], not_standard(slug, label, value[key], irc[key], plain))
-    if "caFile" in value:
-        require(tls, "IRC caFile requires TLS.")
-        irc["caFile"] = absolute_file(value["caFile"], "irc.caFile", check_files)
-    if "compose" in value:
-        require(mode == "local", "IRC compose settings require local mode.")
-    if mode == "local":
-        compose = fields(value.get("compose", {}), "irc.compose", "repo ref tlsBind tlsPort tlsCert tlsKey serverName operator channels history localApiIrcHook", ["operator"])
-        irc["compose"] = source({key: compose[key] for key in ("repo", "ref") if key in compose}, "IRC source", SUBSPACE_REPO)
-        for key in ("tlsCert", "tlsKey", "localApiIrcHook"):
-            if key in compose:
-                irc["compose"][key] = absolute_file(compose[key], f"irc.compose.{key}", check_files)
-        bind = ip(compose.get("tlsBind", LOOPBACK))
-        require(bind == LOOPBACK or {"tlsCert", "tlsKey", "serverName"} <= compose.keys(), "An exposed IRC TLS listener requires tlsCert, tlsKey and serverName.")
-        require(("tlsCert" in compose) == ("tlsKey" in compose), "Specify both IRC TLS files.")
-        if tls:
-            require("caFile" in irc and {"tlsCert", "tlsKey"} <= compose.keys()
-                    and server_port == compose.get("tlsPort", 6697),
-                    "Local TLS needs irc.caFile, irc.compose.tlsCert and irc.compose.tlsKey at irc.compose.tlsPort.")
-        server_name = pattern(
-            compose.get("serverName", "irc.example.com"),
-            r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*",
-            "Ergo server name",
-        )
-        channels = compose.get("channels", [])
-        require(isinstance(channels, list), "IRC compose channels must be an array.")
-        irc["compose"].update(
-            tlsBind=bind, tlsPort=port(compose.get("tlsPort", 6697), "irc.compose.tlsPort"),
-            serverName=server_name, operator=pattern(compose["operator"], ERGO_ACCOUNT, "Ergo operator account"),
-            channels=[channel(name, "irc.compose.channels entry") for name in channels],
-            history=history_config(compose.get("history", {})),
-        )
-    if "advertise" in value:
-        advertised = fields(value["advertise"], "irc.advertise", "host port tls websocketUrl", ["host", "port", "tls"])
-        irc["advertise"] = {"host": host(advertised["host"], "irc.advertise.host"),
-                            "port": port(advertised["port"], "irc.advertise.port"), "tls": boolean(advertised["tls"])}
-        require(not permissions_from_api or all(irc["advertise"][key] == irc[key] for key in ("host", "port", "tls")),
-                "Subspace IRC permissions require the registered and gateway IRC endpoints to match.")
-        if "websocketUrl" in advertised:
-            irc["advertise"]["websocketUrl"] = url(advertised["websocketUrl"], "IRC WebSocket URL", True, websocket=True)
-    return irc
-
-
-def irc_auth(value, mode, tls):
-    """How officers sign in to IRC: certificates (SASL EXTERNAL) by default on a remote server, else passwords."""
-    auth = pattern(value.get("auth", "certificate" if mode == "remote" else "password"), r"certificate|password",
-                   "irc.auth (certificate or password)")
-    if auth == "certificate":
-        # Stargate takes exactly one of passwordEnv and clientPemFile per account, and clientPemFile needs TLS.
-        require(tls, "IRC certificates (SASL EXTERNAL) need TLS: set irc.tls to true, or irc.auth to password.")
-    return auth
-
-
-def history_config(value):
-    """Ergo's persistent history: SQLite in its volume, or a PostgreSQL database such as the API's."""
-    value = fields(value, "irc.compose.history", "database host port user name network sslMode")
-    database = pattern(value.get("database", "sqlite"), r"sqlite|postgresql", "IRC history database (sqlite or postgresql)")
-    if database == "sqlite":
-        require(value.keys() <= {"database"}, "SQLite IRC history takes no connection settings.")
-        return {"database": "sqlite"}
-    require("host" in value, "PostgreSQL IRC history needs a host.")
-    history = {
-        "database": "postgresql", "host": host(value["host"], "irc.compose.history.host"),
-        "port": port(value.get("port", 5432), "irc.compose.history.port"),
-        "user": pattern(value.get("user", "ergo"), r"[A-Za-z0-9_]{1,63}", "IRC history user"),
-        "name": pattern(value.get("name", "ergo_history"), r"[A-Za-z0-9_]{1,63}", "IRC history database name"),
-        "sslMode": pattern(value.get("sslMode", "disable"), r"disable|require|verify-ca|verify-full", "IRC history sslMode"),
-    }
-    if "network" in value:
-        # An existing Docker network that reaches the database, such as the API's Compose network.
-        history["network"] = pattern(value["network"], r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "IRC history Docker network")
-    return history
-
-
-def api_config(value):
-    value = fields(value, "api", "url initiatives vmHost fleetApiUrl agentUrl enrolment channelStatus", ["url"])
-    base = url(value["url"], "API base URL", True, ("", "/", "/api", "/api/")).rstrip("/")
-    initiatives = value.get("initiatives", [])
-    require(isinstance(initiatives, list), "API initiatives must be an array.")
-    ids = [pattern(item, UUID, "initiative UUID").lower() for item in initiatives]
-    cfg = {"url": base if base.endswith("/api") else f"{base}/api", "initiatives": list(dict.fromkeys(ids))}
-    if "vmHost" in value:
-        cfg["vmHost"] = host(value["vmHost"], "api.vmHost")
-    if value.get("enrolment") is not None:
-        require(type(value["enrolment"]) is bool, "api.enrolment must be true or false.")
-    if value.get("enrolment"):
-        # A hosted API: officers enrol their own keys with the fleet's enrolment token, and Stargate signs their
-        # requests; nothing names an agent by a header.
-        require("agentUrl" not in value, "api.enrolment and api.agentUrl exclude each other: an enrolled fleet's "
-                "officers reach the API through Stargate, never through an agent listener.")
-        parts = urlsplit(base)
-        cfg["origin"] = f"{parts.scheme}://{parts.netloc.lower()}"
-        cfg["enrolment"] = True
+def require_api_skill(api):
+    """Officers who sign their requests or name themselves at an agent listener (in fleet_sections.api_config's
+    parsed api section) get the Subspace API skill: refuse the configuration now, naming the file, if it is
+    missing."""
+    if api and (api.get("enrolment") or "agentMcpUrl" in api):
         require(api_skill_path() is not None, API_SKILL_MISSING)
-    if "channelStatus" in value:
-        require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
-        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet")
-        interval = status.get("intervalMinutes", 240)
-        require(type(interval) is int and 1 <= interval <= 1440,
-                "api.channelStatus.intervalMinutes must be a whole number from 1 to 1440.")
-        cfg["channelStatus"] = {"intervalMinutes": interval}
-        if "fleet" in status:
-            cfg["channelStatus"]["fleet"] = pattern(
-                status["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Channel status fleet slug or UUID")
-    if "agentUrl" in value:
-        # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.
-        agent_url = url(value["agentUrl"], "API agent listener URL", True, ("", "/"))
-        require(urlsplit(agent_url).hostname in LOOPBACK_HOSTS,
-                "api.agentUrl must be the agent listener on this VM's loopback.")
-        cfg["agentMcpUrl"] = f"{agent_url.rstrip('/')}/mcp"
-        # Officers then get the Subspace API skill: refuse the configuration now, naming the file, if it is missing.
-        require(api_skill_path() is not None, API_SKILL_MISSING)
-    if "fleetApiUrl" in value:
-        # Where a desktop reaches Stargate's Fleet API, when not through the SSH tunnel's loopback end.
-        try:
-            cfg["fleetApiUrl"] = fleet_records.fleet_api_url(value["fleetApiUrl"], "api.fleetApiUrl")
-        except fleet_records.Refused as error:
-            raise Invalid(str(error)) from None
-    return cfg
 
 
 def dispatch_seconds(value, label, low, high):
@@ -1592,7 +1349,32 @@ def require_decision_dm_source(repo, ref, installed_only=False):
 
 def stargate_checkout(ref):
     """Where the installer keeps Stargate's checkout of commit ref."""
-    return APP / "src" / f"stargate-{ref}"
+    return source_checkout(APP, "stargate", ref)
+
+
+def record_launch(unit, checkout):
+    """A gateway unit's launch record (fleet_sections.launch_record), as its ExecStartPre writes it as root with
+    systemd's INVOCATION_ID for this start, into the directory render provides. The old record goes first, so a
+    refused measurement (fleet_sections.measure_launch), or one timeout kills, leaves none. The measurement works in
+    the unit's own root-only scratch directory, where the new record is staged and renamed into place before the
+    directory is removed; one a killed measurement or publication left is reclaimed here."""
+    require(GATEWAY_UNIT.fullmatch(unit), "Record the launch of one of the installer's gateway units.")
+    path = fleet_sections.launch_record(unit)
+    path.unlink(missing_ok=True)
+    scratch = fleet_sections.launch_scratch(unit)
+    if os.path.lexists(scratch):
+        shutil.rmtree(scratch)  # Refuses a symbolic link: root's directory holds only root's scratch.
+    scratch.mkdir(mode=0o700)
+    try:
+        launch = fleet_sections.measure_launch(checkout, os.environ.get("INVOCATION_ID", ""), APP, scratch=scratch)
+        staged = scratch / f"{path.name}.staged"
+        with staged.open("x", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), 0o644)
+            os.fchown(stream.fileno(), 0, 0)
+            stream.write(fleet_sections.encode_launch(launch))
+        os.replace(staged, path)  # The scratch directory is in the records' own, so this is a rename.
+    finally:
+        shutil.rmtree(scratch)
 
 
 def check_stargate_source(source, repo, ref, path, message, installed_only, marker=None, pinned=False, also=(),
@@ -1739,21 +1521,19 @@ def require_reply_dispatch(dispatch, audit_channel):
                 "Reply dispatch needs a Fleet Audit channel. Enable irc.fleetAudit or turn off agentDispatch.commentReplyWake.")
 
 
-def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
-    cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
-    slug = fleet_slug(cfg["slug"], "fleet slug")
-    # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
-    naming = pattern(cfg.get("officerNames", "prefixed"), "|".join(standard_channels.NAMING),
-                     "officerNames (plain or prefixed)")
-    plain = naming == "plain"
+def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=None):
+    # The document's fields and required sections, and the fleet context the Engineer's inventory derives too.
+    context = fleet_context(cfg)
+    slug, plain, naming = context.slug, context.plain, context.naming
     require(isinstance(cfg["captains"], list), "Captains must be an array.")
     officers = [member(person) for person in [cfg["rearAdmiral"], *cfg["captains"]]]
     officer_names(officers, naming)
     require(not {"crew", "crewNames", "crewIds", "crewScheduling"} & officers[0].keys(), "Only captains may declare crew.")
     require("sessionRoot" not in officers[0], "Only captains take sessionRoot: the rear admiral works in its "
             "reference checkout of the first repository.")
-    api = api_config(cfg["api"]) if "api" in cfg else None
-    irc = irc_config(cfg["irc"], slug, check_files, plain, signed_api=bool((api or {}).get("enrolment")))
+    api = context.api
+    require_api_skill(api)
+    irc = irc_config(cfg["irc"], context, check_files)
     captain_ids = [person["id"] for person in officers[1:]]
     trouble = standard_channels.problem(slug, captain_ids, plain)
     require(trouble is None, trouble)
@@ -1847,18 +1627,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     proxy_port = port(proxy.get("port", PROXY_PORT), "proxy.port")
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
-    stargate = fields(cfg.get("stargate", {}), "stargate", "repo ref api")
-    stargate_api = None
-    if "api" in stargate:
-        # Stargate's private Fleet API, on loopback for operators and their tunnels or proxies.
-        options = fields(stargate["api"], "stargate.api", "port corsOrigins")
-        origins = options.get("corsOrigins", FLEET_API_ORIGINS)
-        require(isinstance(origins, list) and len(origins) <= 20, "stargate.api.corsOrigins must be an array.")
-        for origin in origins:
-            # Exact serialised origins, or Stargate's whole-label * patterns, such as subspace://*.
-            pattern(origin, r"[a-z][a-z0-9+.-]*://[a-z0-9*](?:[a-z0-9*.-]*[a-z0-9*])?(?::[0-9]{1,5})?",
-                    "Fleet API CORS origin")
-        stargate_api = {"port": port(options.get("port", STARGATE_API_PORT), "stargate.api.port"), "corsOrigins": origins}
+    # Its ref, when it names none, is the compatible one, decided below.
+    stargate = stargate_config(cfg.get("stargate", {}), "Stargate source")
+    stargate_api = stargate["api"]
     listeners = [dashboard["port"], proxy_port]
     if view["enabled"]:
         listeners.append(view["port"])
@@ -2034,7 +1805,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             require(all(person["harness"]["type"] == "opencode" for person in agents),
                     "Subspace IRC permissions require every officer to share the OpenCode gateway.")
         release = tuple(int(part) for part in re.findall(r"\d+", STARGATE_RELEASE)[:3])
-        require(stargate.get("ref", STARGATE_REF) != STARGATE_REF or release >= SUBSPACE_AGENTS_RELEASE,
+        require((stargate["ref"] or STARGATE_REF) != STARGATE_REF or release >= SUBSPACE_AGENTS_RELEASE,
                 f"api.enrolment needs a Stargate with its subspaceAgents section, from commit "
                 f"{SUBSPACE_AGENTS_COMMIT[:12]} on; this installer's pinned release, {STARGATE_RELEASE}, has not "
                 "got it. Set stargate.ref (subspace-setup --stargate-ref) to that commit or a later one.")
@@ -2119,7 +1890,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "mockupPreviews": previews, "impeccable": boolean(cfg.get("impeccable", True)),
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
-        "stargate": {**stargate_source(stargate, compatible_ref, "Stargate source"), "api": stargate_api},
+        "stargate": {**stargate, "ref": stargate["ref"] or compatible_ref},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,
@@ -2400,8 +2171,8 @@ def provision_accounts(cfg):
         account(web.USER, STATE / "web")
 
 
-def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None, *,
-               oneshot=False, toolchain=True, credential=None, service_options=(), unit_options=(), umask="0077"):
+def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None,
+               *, pre_start=None, oneshot=False, toolchain=True, credential=None, service_options=(), unit_options=(), umask="0077"):
     dependencies = " ".join(["network-online.target", FIREWALL, *after])
     lines = [
         "[Unit]", f"Description={description}", f"After={dependencies}", f"Requires={FIREWALL}",
@@ -2417,6 +2188,7 @@ def serve_unit(name, description, command, user, after=(), env=None, user_paths=
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
         *(f"ReadWritePaths={path}" for path in user_paths),
         *([] if oneshot else ["Restart=on-failure", "RestartSec=5s"]),
+        *([f"ExecStartPre={pre_start}"] if pre_start else []),
         f"ExecStart={command}",
     ]
     defaults = TOOL_ENV if toolchain else {}
@@ -2634,7 +2406,7 @@ def stargate_entry(cfg):
 
 
 def stargate_tool(cfg, script):
-    return [str(APP / "bin/bun"), "--config=/dev/null", "--no-env-file", "--no-install",
+    return [str(APP / GATEWAY_BUN), "--config=/dev/null", "--no-env-file", "--no-install",
             str(stargate_entry(cfg).parents[1] / "scripts" / script)]
 
 
@@ -2670,12 +2442,13 @@ def officer_publish_command(cfg, person):
 
 def subspace_bridge(cfg, agent_id):
     """Stargate's stdio MCP bridge to an officer's signing-proxy socket, as a command line."""
-    return [str(APP / "bin/bun"), str(stargate_entry(cfg)), "subspace", "mcp", "--socket", str(agent_socket(agent_id))]
+    return [str(APP / GATEWAY_BUN), str(stargate_entry(cfg)), "subspace", "mcp", "--socket",
+            str(agent_socket(agent_id))]
 
 
 def subspace_request(cfg, agent_id):
     """Stargate's command for a REST call to the hosted API on an officer's socket, before the path."""
-    return [str(APP / "bin/bun"), str(stargate_entry(cfg)), "subspace", "request", "--socket",
+    return [str(APP / GATEWAY_BUN), str(stargate_entry(cfg)), "subspace", "request", "--socket",
             str(agent_socket(agent_id))]
 
 
@@ -2847,11 +2620,20 @@ def subspace_agents_settings(cfg, gateway_home):
     }
 
 
+def run_directories():
+    """The fleet's directory under /run and the gateways' launch records in it (fleet_sections.LAUNCH_RECORDS), made
+    now and, through the one tmpfiles.d entry for RUN_ROOT, at every boot; each gateway's ExecStartPre only writes
+    its own record there."""
+    directory(fleet_sections.RUN_ROOT, 0o711)
+    directory(fleet_sections.LAUNCH_RECORDS, 0o755)
+    write(RUN_TMPFILES, f"d {fleet_sections.RUN_ROOT} 0711 root root -\nd {fleet_sections.LAUNCH_RECORDS} 0755 root "
+          "root -\n", 0o644)
+
+
 def agent_socket_directories(cfg):
     """Each officer's socket directory: the gateway's, entered only by the officer's engine group (mode 2750),
     under parents that only root writes. Made now and, through tmpfiles.d, at every boot before the gateway."""
-    lines = [f"d {AGENT_SOCKETS.parent} 0711 root root -", f"d {AGENT_SOCKETS} 0711 root root -"]
-    directory(AGENT_SOCKETS.parent, 0o711)
+    lines = [f"d {AGENT_SOCKETS} 0711 root root -"]
     directory(AGENT_SOCKETS, 0o711)
     for person in cfg["members"]:
         path, group = agent_socket(person["id"]).parent, f"ss-{person['id']}"
@@ -3374,9 +3156,7 @@ def officer_unit(cfg, person):
     """The unit an officer's work runs in: its OpenCode engine, or a Claude Agent SDK officer's own gateway."""
     if person["harness"]["type"] == "opencode":
         return f"{PREFIX}engine-{person['id']}.service"
-    if person["role"] == "rear_admiral":
-        return f"{PREFIX}gateway.service"
-    return f"{PREFIX}gateway-agent-{person['id']}.service"
+    return gateway_unit(None if person["role"] == "rear_admiral" else person["id"])
 
 
 def memory_lines(cfg, installed=False, managed=True):
@@ -3390,7 +3170,7 @@ def memory_lines(cfg, installed=False, managed=True):
         # officers, if any, share another, which has none (render's gateway groups).
         opencode = any(person["harness"]["type"] == "opencode" for person in cfg["members"])
         gateways = {"rear_gateway": officers[rear["id"]],
-                    "shared_gateway": f"{PREFIX}gateway-opencode.service" if opencode else None}
+                    "shared_gateway": gateway_unit(shared=True) if opencode else None}
     return [*memory.plan_lines(result, **gateways), *memory.hand_made_lines(officers, result),
             *memory.swap_lines(cfg["memory"]["swap"], memory.swap_state(), result["total"], installed, managed)]
 
@@ -3729,7 +3509,7 @@ def usage_collector_units(cfg, management_key, stage):
     proxy_unit = f"{PREFIX}proxy.service"
     description = "Collect Stargate provider quota"
     serve_unit(
-        USAGE_COLLECTOR, description, f"{APP}/bin/bun {stargate_entry(cfg)} usage collect --config {config}",
+        USAGE_COLLECTOR, description, f"{APP / GATEWAY_BUN} {stargate_entry(cfg)} usage collect --config {config}",
         PROXY, oneshot=True, toolchain=False,
         unit_options=[f"After={proxy_unit}", f"Requisite={proxy_unit}", f"PartOf={proxy_unit}"],
         # The collector reads quota over HTTP. Hide the proxy's home before any OAuth files exist there.
@@ -3889,9 +3669,8 @@ def render_mockups(cfg):
     local = mockups.local(options)
     home = account(mockups.USER, STATE / mockups.STORE, 0o2750 if local else 0o700, web.USER if local else None)
     sockets = mockups.SOCKETS
-    directory(sockets.parent, 0o711)
     directory(sockets, 0o711)
-    tmpfiles = [f"d {sockets.parent} 0711 root root -", f"d {sockets} 0711 root root -"]
+    tmpfiles = [f"d {sockets} 0711 root root -"]  # run_directories() remakes their parent, RUN_ROOT.
     captains = [person["id"] for person in cfg["members"] if mockups.enabled(cfg, person)]
     private_sockets = []
     for captain in captains:
@@ -4523,7 +4302,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         from workspaces import private_credentials
 
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "Subspace-Fleet"}
-        endpoint = f"https://api.github.com/repos/{fleet_checkout.canonical(repo)}"
+        endpoint = f"https://api.github.com/repos/{github_repository_key(repo)}"
 
         def metadata():
             with urlopen(Request(endpoint, headers=headers), timeout=10) as response:
@@ -4549,7 +4328,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     # The installer uses the same maintenance lock. Capture the applied registration
     # keys before rendering. An interrupted activation can only reuse the original
     # key set if it still matches the current gateway configuration.
-    active_irc = fleet_checkout.active_irc_keys(APP / "bin/bun", stargate, ETC / "gateway.json", GATEWAY)
+    active_irc = fleet_checkout.active_irc_keys(APP / GATEWAY_BUN, stargate, ETC / "gateway.json", GATEWAY)
     if active_irc is None:
         print("Fleet checkout could not identify the current IRC registrations. Saved replies will count as active work.")
     elif recovering and (progress["signature"]["stargateRef"] != cfg["stargate"]["ref"]
@@ -4570,7 +4349,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
         try:
             database = STATE / "gateway/data/stargate.sqlite"
-            if recovering and not active(f"{PREFIX}gateway.service"):
+            if recovering and not active(gateway_unit()):
                 database = None
             engines = [read_json(ETC / f"engine-{person['id']}.json") for person in cfg["members"]
                        if not recovering or active(officer_unit(cfg, person))]
@@ -4609,7 +4388,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         if not services_idle(recovering=recovering):
             raise CheckoutBusy("Fleet checkout waits for running work to finish.")
         restart_attempted = True
-        run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
+        run("systemctl", "restart", *units, gateway_unit())
 
         def healthy():
             try:
@@ -4633,7 +4412,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
     users = [GATEWAY, *(f"ss-{person['id']}" for person in cfg["members"])]
     if recovering:
-        with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
+        with fleet_checkout.hold_admission(str(APP / GATEWAY_BUN), drain, users):
             require(fleet_checkout.wait_for(lambda: services_idle(recovering=True), 90),
                     "Fleet checkout recovery is waiting for running work to finish.")
             activate(previous, recovering=True)
@@ -4646,10 +4425,10 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     planned = validate(config, secrets_snapshot, check_files=False, checkout_rows=saved)
     plan = list(fleet_checkout.additions(planned["repositories"], wanted, reservations))
     signature = {"repositories": sorted(set(wanted)), "stargateRef": cfg["stargate"]["ref"]}
-    previous_names = {fleet_checkout.canonical(row["url"]) for row in previous}
-    local_names = {fleet_checkout.canonical(row["url"]) for row in config.get("repositories", [])}
+    previous_names = {github_repository_key(row["url"]) for row in previous}
+    local_names = {github_repository_key(row["url"]) for row in config.get("repositories", [])}
     for repo_id, repository in cfg.get("repositories", {}).items():
-        name = fleet_checkout.canonical(repository["url"])
+        name = github_repository_key(repository["url"])
         if name not in wanted or name not in (previous_names | local_names):
             continue
         reference = STATE / "references" / rear["id"] / repo_id / ".git"
@@ -4663,13 +4442,13 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         for name in sorted(set(wanted) - previous_names - local_names):
             report("waiting", "Checkout activation rolled back. It will retry after the repository list or Stargate revision changes.", name)
         return
-    for repo_id, url in plan:
-        name = fleet_checkout.canonical(url)
+    for repo_id, remote in plan:
+        name = github_repository_key(remote)
         try:
             if name not in desired():
                 continue
-            visibility = reservations[repo_id]["private"] if repo_id in reservations else private(url)
-            next_rows = [*saved, {"id": repo_id, "url": url, "private": visibility}]
+            visibility = reservations[repo_id]["private"] if repo_id in reservations else private(remote)
+            next_rows = [*saved, {"id": repo_id, "url": remote, "private": visibility}]
             candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=next_rows)
             reconcile_workspaces({**candidate, "repositories": {repo_id: candidate["repositories"][repo_id]}},
                                  homes, pending=False)
@@ -4686,15 +4465,15 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         return
     if not idle():
         for row in saved:
-            if row not in previous and (name := fleet_checkout.canonical(row["url"])) in wanted:
+            if row not in previous and (name := github_repository_key(row["url"])) in wanted:
                 report("waiting", "The repository is staged. Activation is waiting for the fleet to be idle.", name)
         return
 
     try:
-        with fleet_checkout.hold_admission(str(APP / "bin/bun"), drain, users):
+        with fleet_checkout.hold_admission(str(APP / GATEWAY_BUN), drain, users):
             require(fleet_checkout.wait_for(idle, 90), "Fleet checkout waits for idle officers and crew.")
             authorized = set(desired(defer_failure=True))
-            ready = [row for row in saved if row in previous or fleet_checkout.canonical(row["url"]) in authorized]
+            ready = [row for row in saved if row in previous or github_repository_key(row["url"]) in authorized]
             if ready == previous:
                 receipt.unlink()
                 return
@@ -4711,12 +4490,12 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
                 print(error)
                 for row in ready:
                     if row not in previous:
-                        events.append(("waiting", "Running fleet work delayed checkout activation.", fleet_checkout.canonical(row["url"])))
+                        events.append(("waiting", "Running fleet work delayed checkout activation.", github_repository_key(row["url"])))
                 return
             except (OSError, Invalid, ValueError, subprocess.SubprocessError):
                 for row in ready:
                     if row not in previous:
-                        events.append(("failed", "Checkout activation failed. See the fleet journal for the recovery result.", fleet_checkout.canonical(row["url"])))
+                        events.append(("failed", "Checkout activation failed. See the fleet journal for the recovery result.", github_repository_key(row["url"])))
                 activate(previous, restart=restart_attempted, recovering=True)
                 write(rejected, json_text(signature), pending=False, durable=True)
                 receipt.unlink()
@@ -4726,7 +4505,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             receipt.unlink()
             for row in ready:
                 if row not in previous:
-                    events.append(("ready", "The fleet activated and verified the repository's crew checkouts.", fleet_checkout.canonical(row["url"])))
+                    events.append(("ready", "The fleet activated and verified the repository's crew checkouts.", github_repository_key(row["url"])))
     finally:
         for outcome, summary, name in events:
             report(outcome, summary, name)
@@ -4839,7 +4618,7 @@ def render_irc(cfg, extra):
     else:
         hook_path.unlink(missing_ok=True)
     write(config_dir / "override.json", json_text(override))
-    write(config_dir / "source", str(APP / "src" / f"irc-{local['ref']}" / "subspace-irc") + "\n")
+    write(config_dir / "source", str(source_checkout(APP, "irc", local["ref"]) / "subspace-irc") + "\n")
     unit = f"{PREFIX}irc.service"
     write(SYSTEMD / unit, f"""[Unit]
 Description=Subspace Ergo IRC
@@ -5160,13 +4939,15 @@ def render(cfg, extra, prune=False, *, install=True):
     # Record each captain's root before its checkouts are cloned, so a later run keeps it (captain_roots).
     write(ETC / "session-roots.json",
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
+    # RUN_ROOT before anything under it (the agents', previews' and gateways' directories), once the roots are
+    # checked.
+    run_directories()
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     if not management_key_wanted(cfg):
         tokens.pop("proxy-management-key", None)
     proxy_unit = f"{PREFIX}proxy.service"
     web_unit = f"{PREFIX}web.service"
-    unit_file = ETC / "units"
-    previous_units = unit_file.read_text().splitlines() if unit_file.exists() else []
+    previous_units = fleet_sections.decode_unit_list(UNITS.read_bytes().decode("utf-8"))[0] if UNITS.exists() else ()
     if install:
         # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
@@ -5299,7 +5080,7 @@ def render(cfg, extra, prune=False, *, install=True):
     units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
     groups = {}
     rear = cfg["members"][0]
-    default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
+    default_group = gateway_group(shared=gateway_account(rear)[0] != GATEWAY)
     for person in cfg["members"]:
         agent_id = person["id"]
         if person["crew"] and not pins.get(agent_id):
@@ -5308,7 +5089,7 @@ def render(cfg, extra, prune=False, *, install=True):
             continue
         user, home = gateway_account(person)
         native = user != GATEWAY
-        group = ("gateway" if person is rear else f"gateway-agent-{agent_id}") if native else default_group
+        group = gateway_group(None if person is rear else agent_id) if native else default_group
         opts = groups.setdefault(group, {"user": user, "home": home, "irc": [], "environment": {}, "ready": [],
                                          "writable": [], "native": native})
         if native:
@@ -5343,6 +5124,7 @@ def render(cfg, extra, prune=False, *, install=True):
             opts["ready"].append(ready_marker(agent_id))
 
     checks = []
+    checkout = stargate_checkout(cfg["stargate"]["ref"])
     for group, options in groups.items():
         user, home, environment = options["user"], options["home"], options["environment"]
         data = home / ("gateway" if user != GATEWAY else "data")
@@ -5396,19 +5178,21 @@ def render(cfg, extra, prune=False, *, install=True):
         name = "stargate" if is_primary else f"stargate-{group}"
         config_path = save_settings(name, settings, user)
         runtime_path = save_settings(group, {
-            "environment": environment, "config": str(config_path),
-            "entrypoint": str(stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN),
+            "environment": environment, "config": str(config_path), "entrypoint": str(checkout / STARGATE_MAIN),
         }, user)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
-            group, "Stargate fleet gateway", f"{APP}/lib/runtime.py gateway {runtime_path} start", user, after,
+            group, "Stargate fleet gateway", " ".join(gateway_unit_argv(APP, runtime_path)), user, after,
+            pre_start=" ".join(launch_record_command(APP, checkout)),
             user_paths=writable, unit_options=[f"ConditionPathExists={path}" for path in options["ready"]],
             toolchain=not options["native"], service_options=options["service"],
         ))
     write(ETC / "gateway-checks.json", json_text(checks))
     dash = cfg["dashboard"]
     bind = dash["bind"]
-    units.append(serve_unit("dashboard", "Stargate dashboard", f"{APP}/lib/dashboard.py {bind} {dash['port']} {dashboard_socket}", dashboard_user, [f"{PREFIX}gateway.service"]))
+    units.append(serve_unit("dashboard", "Stargate dashboard",
+                            f"{APP}/lib/dashboard.py {bind} {dash['port']} {dashboard_socket}", dashboard_user,
+                            [gateway_unit()]))
     if cfg["agentsview"]["enabled"]:
         claude_sources = []
         for person in cfg["members"] if officer_history_enabled(cfg) else ():
@@ -5443,15 +5227,28 @@ def render(cfg, extra, prune=False, *, install=True):
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
 
-    retired_path = ETC / "retired-units"
-    retired = set(retired_path.read_text().splitlines()) if retired_path.exists() else set()
-    removed = (retired | set(previous_units) | set(replaced)) - set(units)
-    if removed:
-        write(retired_path, "".join(f"{unit}\n" for unit in sorted(removed)))
-    else:
-        retired_path.unlink(missing_ok=True)
-    write(unit_file, "".join(f"{unit}\n" for unit in units))
+    record_units(units, previous_units, replaced)
     publish_ready(pins)
+
+
+def record_units(units, previous_units, replaced):
+    """Publish the installer roster (UNITS and RETIRED_UNITS) without losing coverage of a unit moving from either list
+    to the other."""
+    retired = (set(fleet_sections.decode_unit_list(RETIRED_UNITS.read_bytes().decode("utf-8"))[0])
+               if RETIRED_UNITS.exists() else set())
+    removed = (retired | set(previous_units) | set(replaced)) - set(units)
+    # Keep old retirees until units takes over their coverage; record new retirees before units can drop them.
+    publish_list(RETIRED_UNITS, sorted(retired | removed) or None)
+    publish_list(UNITS, units)
+    publish_list(RETIRED_UNITS, sorted(removed) or None)
+
+
+def publish_list(path, names):
+    """Publish a unit list durably. None removes an optional list; an empty sequence writes an empty list."""
+    if names is None:
+        path.unlink(missing_ok=True)
+    else:
+        write(path, fleet_sections.encode_unit_list(names), durable=True)
 
 
 def commission(prune, existing=False, *, restart_marker=None):
@@ -5627,7 +5424,6 @@ def history_read(port):
     os.execv(binary, [binary, "replica", "pg", "serve", *agentsview.VIEW_FLAGS.split(), "--port", port])
 
 
-
 def view_config(source, destination):
     configure_view(Path(destination), Path(source).read_text())
 
@@ -5641,9 +5437,8 @@ def gateway(path, verb):
             toolchains.private_tmp(env["TMPDIR"])
         else:
             env.pop("TMPDIR")
-    bun = str(APP / "bin/bun")
-    args = [bun, settings["entrypoint"], *verb, "--config", settings["config"]]
-    os.execve(bun, args, env)
+    args = gateway_argv(APP, settings["entrypoint"], verb, settings["config"])
+    os.execve(args[0], args, env)
 
 
 def gateway_key():
@@ -5891,6 +5686,9 @@ def main(args):
                    restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None)
     elif verb == "engine":
         engine(tail[0], attach="attach" in tail[1:])
+    elif verb == "launch-record":
+        require(len(tail) == 2, "Name a gateway unit and its checkout.")
+        record_launch(*tail)
     elif verb == "gateway":
         gateway(tail[0], tail[1:])
     elif verb == "maintenance":

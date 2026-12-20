@@ -9,13 +9,13 @@ import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import subprocess
 import sys
 import time
 import traceback
 
+import engineer_config
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
@@ -30,7 +30,7 @@ from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input
                              officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line
-from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
+from fleet_validate import UNIT, Invalid, fleet_slug, require
 from irc_client import IrcError, IrcRejected, IrcSettings, connection
 from systemd_show import queued_job, show_blocks
 
@@ -819,16 +819,10 @@ def load_config(path):
     """The Engineer's settings. engineer.json's other keys, such as its model and deployment repository, are not
     the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
     each as a full commit SHA or null."""
-    data = mapping(json.loads(path.read_text()), "Engineer configuration")
+    data = engineer_config.check(engineer_config.decode(path.read_text(), str(path)))
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
     paths = reapply_paths(data)
-    for name, component in paths.components.items():
-        ref = component.get("ref", "")
-        require(ref is None or isinstance(ref, str) and re.fullmatch(r"[0-9a-f]{40}", ref),
-                f"components.{name}.ref must be a full lowercase commit SHA or null")
-        if name != "subspace" and component.get("checkout") is not None:
-            absolute(component["checkout"], f"components.{name}.checkout")
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
     fleet_slug(irc_settings.account, "irc.account")
     units = data.get("units")

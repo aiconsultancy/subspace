@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault, Transition, UnitAssessment, number, runs)
+from fleet_sections import UNITS
 from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit, queued_job
@@ -277,7 +278,7 @@ class Probes:
         """(the units to probe, the units listed): the live inventory's runnable targets and every unit it lists.
         Without the file, the startup snapshot's units still name what to probe, but no removal is proven (listed
         None); unreadable or invalid, no unit is observed, rather than none installed."""
-        path = ETC / "units"
+        path = UNITS
         result = self.root("/usr/bin/cat", path, capture=True, text=False)
         if result.returncode and self.root("/usr/bin/test", "-e", path).returncode == 1:
             return tuple(startup), None
