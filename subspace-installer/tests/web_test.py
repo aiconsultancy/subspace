@@ -544,7 +544,7 @@ class ActivationTests(unittest.TestCase):
             if pending:
                 (root / "pending").touch()
             program = f"""set -euo pipefail
-no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app candidates_started=false
+no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app services_submitted=false
 service_units=() service_publisher=
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
 python3() {{

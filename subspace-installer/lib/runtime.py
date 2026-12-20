@@ -6097,10 +6097,12 @@ def finalise_prepared(stage, late_path):
 
 
 def installed_inputs():
-    """The mutable installed baseline used by prepare, not deliberately replaceable certificate snapshots."""
+    """The mutable installed baseline used by prepare: the installed inputs, the fallback IRC bundles an officer
+    without a replacement in the secrets directory signs in with (IRC_CERTS), and the engine-port reservations
+    (ENGINE_PORTS). Explicit replacement credentials are prepare's own snapshots, not part of it."""
     paths = [*(ETC / name for name in ("fleet.json", "secrets.json", "extra-secrets.json", "session-roots.json",
                                        "repository-sources.json")),
-             STATE / "slug", *SESSIONS.glob("*.json"),
+             STATE / "slug", STATE / ENGINE_PORTS, *SESSIONS.glob("*.json"), *IRC_CERTS.glob("*.pem"),
              *(ETC / "github-apps").glob("*/github-app.pem"), *(ETC / web.SECRETS).glob("*")]
     return {str(path): stargate_source_tools.file_digest(path) for path in paths if path.is_file() and not path.is_symlink()}
 
@@ -6232,10 +6234,31 @@ def wait_gateway_ready(generation, seconds=30):
     return False
 
 
-def stop_gateways():
-    """Stop every gateway unit render recorded, the units readiness checks, and confirm each has stopped
-    (stop_units): the installer's pre-commit failure cleanup, run only once the candidates have started. Without a
-    valid record, the primary. Invalid if any is not confirmed stopped: guided setup then keeps what it revoked."""
+def invocation_id(unit):
+    """unit's systemd InvocationID now: empty while it is not running, None if it cannot be read."""
+    shown = subprocess.run(["systemctl", "show", "--property=InvocationID", "--value", "--", unit],
+                           capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+    return shown.stdout.strip() if shown.returncode == 0 else None
+
+
+def record_invocations(path):
+    """Before render writes the gateway settings, record each installed gateway unit's InvocationID (the record's
+    units, else the primary): the evidence stop_gateways judges a pre-commit failure by."""
+    try:
+        units = [check.unit for check in gateway_checks()]
+    except Invalid:
+        units = [f"{PREFIX}gateway.service"]
+    write_private(path, json_text({unit: invocation_id(unit) for unit in units}).encode())
+
+
+def stop_gateways(invocations, every=False):
+    """The installer's pre-commit failure cleanup, by evidence: stop, and confirm stopped (stop_units), each gateway
+    unit, recorded before render (record_invocations, at invocations) or by render, whose invocation has changed
+    since, as an automatic restart after render runs the candidate's settings; a live unit whose invocation has not
+    changed is left alone. Once the start has been submitted (every), each of them counts. A record render left that
+    cannot be read leaves the candidates unknown. Invalid if any is not confirmed stopped: guided setup then keeps
+    what it revoked."""
+    before = read_json(invocations, private=True)
     try:
         units = [check.unit for check in gateway_checks()]
     except Invalid as error:
@@ -6245,8 +6268,17 @@ def stop_gateways():
         raise Invalid(f"{error} The candidate gateways are unknown, so the installer's cleanup could not be "
                       "completed: stop the fleet's gateway units with systemctl, then run the installer again.") \
             from None
+    units = list(dict.fromkeys([*before, *units]))
+    if not every:
+        def changed(unit):  # A unit not recorded was not running; one unread then or now counts as changed.
+            recorded, now = before.get(unit, ""), invocation_id(unit)
+            return recorded is None or now is None or now != recorded
+
+        units = [unit for unit in units if changed(unit)]
     require(stop_units(units), "The candidate gateways could not all be confirmed stopped: the installer's cleanup "
             "could not be completed. Stop them with systemctl, then run the installer again.")
+    print(f"subspace-fleet: stopped and confirmed {', '.join(units)}." if units else
+          "subspace-fleet: no gateway ran the new settings, so the live gateways were left running.")
 
 
 def activate_prepared(directory):
@@ -6272,7 +6304,7 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
     target = stage / "stargate"
     stargate_source_tools.require_git()
     if checkout is None:
-        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargateSelection(repo, ref), target,
+        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
                                                  stargate_fetch_hint(repo))
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
@@ -6423,6 +6455,12 @@ def installer_actions():
     activate.add_argument("directory", type=Path)
     prune = action("prune-stargate", lambda options: prune_prepared(options.directory))
     prune.add_argument("directory", type=Path)
+    record = action("record-invocations", lambda options: record_invocations(options.invocations))
+    record.add_argument("invocations", type=Path)
+    stop = action("stop-gateways", lambda options: stop_gateways(options.invocations, options.every))
+    stop.add_argument("invocations", type=Path)
+    # Once the start has been submitted, every recorded gateway counts, whatever its invocation.
+    stop.add_argument("--all", dest="every", action="store_true")
     plan = action("plan", install_plan)
     add_input_arguments(plan)
     plan.add_argument("--plan-result", type=Path)
@@ -6497,8 +6535,6 @@ def main(args):
         history_read(tail[0])
     elif verb == "mirror-claude":
         agentsview.mirror_claude(*map(Path, tail))
-    elif verb == "stop-gateways":
-        stop_gateways()
     elif verb == "check":
         for check in gateway_checks():
             run(APP / "lib/runtime.py", "gateway", check.settings, "config", "check", user=check.user)

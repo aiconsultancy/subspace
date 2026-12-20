@@ -7,14 +7,20 @@ scratch=
 impeccable_stage=
 installer_lock_busy=false
 activated=false
-candidates_started=false
+# The gateways' InvocationIDs recorded before render (runtime.py record-invocations), and whether the start has been
+# submitted to systemd since (submit_services).
+invocations=
+services_submitted=false
 cleanup_incomplete=false
 finish_install() {
     local code=$?
-    # Before the commit point, once the candidate units have started, a failure stops every gateway unit render
-    # recorded and confirms each stopped (runtime.py stop-gateways). Before they start, the live gateways run on.
-    if (( code != 0 )) && "$candidates_started" && ! "$activated"; then
-        python3 "$app/lib/runtime.py" stop-gateways || cleanup_incomplete=true
+    local -a every=()
+    # Before the commit point, a failure after render may have started the candidate's settings: runtime.py
+    # stop-gateways stops, and confirms stopped, each gateway whose invocation changed since the record (each one
+    # once the start was submitted), leaving the unchanged live ones running.
+    if (( code != 0 )) && [[ -n $invocations ]] && ! "$activated"; then
+        if "$services_submitted"; then every=(--all); fi
+        python3 "$app/lib/runtime.py" stop-gateways "$invocations" "${every[@]}" || cleanup_incomplete=true
     fi
     [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
@@ -106,6 +112,9 @@ prepare_stargate_entry() {
         esac
     done
     [[ -f $config && -f $secrets ]] || die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
+    # Guided setup's record of the installed inputs it read: a prepare without it could adopt a change it never saw.
+    [[ -n $installed_baseline && -f $installed_baseline ]] ||
+        die 'prepare-stargate needs --installed-baseline, the record of the installed inputs setup read.'
     [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
 }
 
@@ -597,7 +606,7 @@ prepare_services() {
 submit_services() {
     local activation=start
     if [[ -e $state/pending ]]; then activation=restart; fi
-    candidates_started=true
+    services_submitted=true
     if ! systemctl "$activation" "${service_units[@]}"; then
         systemctl start "$service_publisher" || true
         return 1
@@ -606,7 +615,8 @@ submit_services() {
 }
 
 ensure_base_packages() {
-    # Source and the certificate checks used by both prepare and apply; runtime.py fetches and extracts Bun itself.
+    # What install_fleet, which prepares and applies in one run, needs for sources and certificate checks; Bun
+    # runtime.py fetches and extracts itself.
     ensure_packages python3 git ca-certificates curl openssl
 }
 
@@ -724,6 +734,12 @@ install_fleet() {
     if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
         ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
     fi
+    if ! "$no_systemd"; then
+        # The evidence a pre-commit failure's cleanup judges by (finish_install), before render writes the gateways'
+        # settings, which an automatic restart would then run.
+        python3 "$app/lib/runtime.py" record-invocations "$scratch/gateway-invocations.json"
+        invocations=$scratch/gateway-invocations.json
+    fi
     python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "$prune_secrets"
     python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
     python3 "$app/lib/runtime.py" check
@@ -749,7 +765,8 @@ install_fleet() {
             python3 "$app/lib/runtime.py" check
             start_services
         fi
-        "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
+        # The cleanup's own outcome (finish_install) says what became of the gateways that started.
+        "$commissioned" || die 'Commissioning did not complete (see above). Fix the cause and run the installer again.'
         python3 "$app/lib/runtime.py" activate-stargate "$inputs"
         activated=true
         # Post-activation, retried by the next run if it fails (exit 76): the previous generations go.

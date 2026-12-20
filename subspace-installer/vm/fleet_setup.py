@@ -265,6 +265,17 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
     return result.stdout.strip() if capture else result.returncode
 
 
+def run_to_completion(*args, env=None, pass_fds=()):
+    """Run a command to its end and return its exit status, however often setup is interrupted meanwhile: the child,
+    in setup's process group, gets the same SIGINT and runs its own cleanup, whose status alone says what is left."""
+    with subprocess.Popen([str(arg) for arg in args], env=env, pass_fds=pass_fds) as child:
+        while True:
+            try:
+                return child.wait()
+            except KeyboardInterrupt:
+                say("interrupted: waiting for the fleet installer to finish its own cleanup")
+
+
 # Answers ---------------------------------------------------------------------
 
 def parse_args(argv):
@@ -2218,14 +2229,14 @@ def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, qui
         return runtime.PlanResult.parse(json.loads(result.read_text()))
 
 
-def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False, demo=False,
-                      irc_checkout=None, installed_baseline=None):
+def installer_prepare(config, secrets, staged, output, *, installed_baseline, secrets_dir=None, audit=None,
+                      quiet=False, demo=False, irc_checkout=None):
     """Prepare the run with explicit inputs, and read the private handoff; irc_checkout is setup's local IRC
     checkout (irc_source); installed_baseline, setup's capture of the installed inputs before it read them
-    (Scratch.capture_installed), which prepare's own baseline must equal."""
-    args = ["prepare-stargate", staged.path, output, "--config", config, "--secrets", secrets]
-    if installed_baseline:
-        args += ["--installed-baseline", installed_baseline]
+    (Scratch.capture_installed), which prepare's own baseline must equal: a real run always has one, and prepare
+    fails without it."""
+    args = ["prepare-stargate", staged.path, output, "--config", config, "--secrets", secrets,
+            "--installed-baseline", installed_baseline]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
     if irc_checkout:
@@ -2250,8 +2261,17 @@ def installer_apply(prepared, late, cutover):
         runtime.write_private(prepared.late_path, json.dumps(late).encode())
         args.append(prepared.late_path)
     say("applying the prepared fleet installation")
-    code = run(INSTALLER / "install.sh", *args, check=False, pass_fds=(cutover.fd,),
-               env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(cutover.fd)})
+    try:
+        code = run_to_completion(INSTALLER / "install.sh", *args, pass_fds=(cutover.fd,),
+                                 env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(cutover.fd)})
+    except SetupError:
+        raise
+    except BaseException as error:
+        # Without the installer's own status, its cleanup's outcome is unknown: nothing is restored.
+        raise CleanupIncompleteError(
+            f"install.sh apply-prepared could not be followed to its end ({type(error).__name__}), so its cleanup "
+            "is unconfirmed and the metadata revocations stay in place. Check the fleet's gateway units with "
+            "systemctl, then run setup again.") from error
     if code == runtime.POST_ACTIVATION_EXIT:
         raise PostActivationError("The new Stargate gateway is active, but a later step of the fleet installer "
                                   "failed (see above). Run setup again to finish; nothing was rolled back.")
@@ -2330,10 +2350,10 @@ def stargate_request(repo_override, ref_override, prior_source):
 
 
 def resolve_stargate(request, *, dispatch=False):
-    """The selection a request makes: a pinned commit, whose release is looked up when it is staged (stage_pin), or
-    the latest release, with its tag."""
+    """The choice a request makes: a pinned commit (a StargatePin), whose release is looked up when it is staged
+    (stage_pin), or the latest release (a StargateSelection, with its tag)."""
     if request.ref is not None:
-        return stargate_source.StargateSelection(request.repo, request.ref)
+        return stargate_source.StargatePin(request.repo, request.ref)
     release, ref = latest_stargate()
     if dispatch and (dispatch_ref := runtime.shared_fleet_dispatch_ref(release, ref)) != ref:
         ref, release = dispatch_ref, ""
@@ -2519,7 +2539,7 @@ def select(answers, members, *, real, scratch, renaming=False):
     mode = api_mode(answers)
     configure_decision_outcome_dms(answers, members[0]["id"], features, mode)
     store = Secrets(answers["slug"], answers.get("keyVault") if real else None, defer=True)
-    hook = planned_irc_hook(answers)
+    hook = planned_irc_hook(answers, mode)
     if hook:
         irc_hook_files(hook, store)
     irc_checkout = scratch.irc_checkout if real and answers["irc"] == "local" else None
@@ -2536,8 +2556,7 @@ def select(answers, members, *, real, scratch, renaming=False):
             if real:
                 prepared = installer_prepare(*args, scratch.candidate, **options,
                                              demo=answers.get("localDemo", False), irc_checkout=irc_checkout,
-                                             installed_baseline=scratch.installed if scratch.installed.is_file()
-                                             else None)
+                                             installed_baseline=scratch.installed)
                 return Preflight(prepared, prepared.plan, prepared.config(), prepared.secrets(), paths, INPUTS,
                                  store, hook, mode)
             return Preflight(None, installer_plan(*args, **options), config, private, paths, INPUTS, store, hook,
@@ -3228,7 +3247,9 @@ def api_up(answers, secret_store, hook, mode, migrate=False):
         "DEV_IRC_HOST": irc_endpoint(answers)[0],
         "DEV_IRC_PORT": irc_endpoint(answers)[1],
     }
-    merged = {**connection, **mode.environment, **connection}  # Setup's own values first, and over earlier ones.
+    # Setup's own values first, in their order, over any earlier ones; then the rest of the run's api.env.
+    merged = dict(connection)
+    merged.update((key, value) for key, value in mode.environment.items() if key not in connection)
     listener = mode.listener
     for key in API_IRC_HOOK_SETTINGS:  # The checked hook decision replaces any earlier one.
         merged.pop(key, None)
@@ -3297,11 +3318,11 @@ def desired_irc_hook(answers, environment):
     return configured
 
 
-def planned_irc_hook(answers):
-    if not answers.get("api"):
+def planned_irc_hook(answers, mode):
+    """The IRC hook the API on this VM gets, from the run's ApiMode (mode): {} without one."""
+    if mode is None:
         return {}
-    environment, _ = api_environment(answers, {}, external=external_database(answers))
-    return desired_irc_hook(answers, environment)
+    return desired_irc_hook(answers, mode.environment)
 
 
 def irc_hook_files(desired, secret_store):
@@ -4254,13 +4275,14 @@ class InstallerCutover:
     def acquire(self):
         with contextlib.ExitStack() as stack:
             try:
-                self.lock = stack.enter_context(runtime.install_lock())
+                lock = stack.enter_context(runtime.install_lock())
                 runtime.require(runtime.PreparedInstall.parse(self.prepared.directory) == self.prepared,
                                 "The installer handoff changed after prepare. Re-run setup.")
                 runtime.check_prepared(self.prepared, verify_source=True)
             except runtime.Invalid as error:
                 raise SetupError(str(error)) from None
             self.held = stack.pop_all()
+        self.lock = lock  # Only once it is held for the cutover.
         return self
 
     @property
@@ -4516,7 +4538,9 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
         runtime.provision_selected_accounts(members, plan.web, plan.history)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
-    isolation = isolation_args(answers, members, api_access(answers, local_signing), ingress,
+    # The listener is the run's one decision (ApiMode), the one api_up writes; signed is its planned inputs'.
+    listener = checked.api_mode is not None and checked.api_mode.listener
+    isolation = isolation_args(answers, members, (local_signing, listener), ingress,
                                api_site=plan.api_site, teams_user=teams_user)
     with gateway_cutover(revocations):
         run(HERE / "lockdown.sh", "isolate", *isolation)
@@ -4753,12 +4777,6 @@ def local_demo_api_tls(folder):
         path.mkdir(mode=0o700, exist_ok=True)
     issue_local_demo_leaf(ca_cert, ca_key, certificate, key,
                           "/CN=Subspace local demo api", "DNS:api.subspace.test")
-
-
-def api_access(answers, signed):
-    """The API on this VM's access choices isolation needs, as (signed local access, agent listener): signed is the
-    run's own decision (local_signed_api of its planned inputs)."""
-    return signed, bool(answers["api"]) and api_environment(answers, {})[1]
 
 
 def isolation_args(answers, members, access, ingress=None, *, api_site, teams_user=None):

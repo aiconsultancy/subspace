@@ -1,7 +1,7 @@
 """Verify a Stargate source, then publish its checkout without changing another source's files."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import hashlib
 import http.client
 import json
@@ -59,7 +59,9 @@ class StargateRequest:
 
 @dataclass(frozen=True)
 class StargateSelection(StargatePin):
-    release: str | None = None  # Its release tag, "" for none, or None for a pinned commit's, looked up when staged.
+    """A selection with its release resolved: its tag, or "" for none. A pinned commit's is looked up when it is
+    staged (stage_pin)."""
+    release: str
 
 
 @dataclass(frozen=True)
@@ -315,11 +317,12 @@ def lookup_release(app, repo, ref, hint):
             f"Could not fetch Stargate {ref[:12]}'s release tags from {repo}. {hint}") from None
 
 
-def stage_pin(app, selection, directory, hint):
-    """Stage selection (a StargateSelection), looking a pinned commit's release (None) up first (lookup_release)."""
-    if selection.release is None:
-        selection = replace(selection, release=lookup_release(app, selection.repo, selection.ref, hint))
-    return stage_stargate(app, selection, directory, hint)
+def stage_pin(app, choice, directory, hint):
+    """Stage choice: a StargateSelection, or a pinned commit (a StargatePin), whose release is looked up first
+    (lookup_release), so what is staged always carries one."""
+    if not isinstance(choice, StargateSelection):
+        choice = StargateSelection(choice.repo, choice.ref, lookup_release(app, choice.repo, choice.ref, hint))
+    return stage_stargate(app, choice, directory, hint)
 
 
 def stage_stargate(app, selection, directory, hint):
@@ -466,9 +469,10 @@ def generation_entries(checkout):
 
 def inspect_generation(checkout):
     """(the dependency inventory, whether the generation has its published access) from one walk
-    (generation_entries). The inventory: every file Bun installed under node_modules, by content hash, and each link
-    by its target, never running package code. Published access (chmod -R a+rX): the generation's owner owns every
-    entry, which no one else may change, every file is readable and every folder searchable by all."""
+    (generation_entries). The inventory: every file Bun installed under node_modules, by content hash and executable
+    bit, and each link by its target, never running package code. Published access (chmod -R a+rX): the
+    generation's owner owns every entry, which no one else may change, every file is readable and every folder
+    searchable by all."""
     inventory, published, owner = {}, True, None
     for relative, info in generation_entries(checkout):
         owner = info.st_uid if owner is None else owner
@@ -482,7 +486,9 @@ def inspect_generation(checkout):
             inventory[relative.as_posix()] = ["link", os.readlink(path)]
         elif stat.S_ISREG(info.st_mode):
             with path.open("rb") as stream:
-                inventory[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest()]
+                # Its executable bit too: a package's binary that lost it, or a file that gained it, differs.
+                inventory[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest(),
+                                                  bool(info.st_mode & 0o100)]
         else:
             require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
             inventory[relative.as_posix()] = ["directory"]

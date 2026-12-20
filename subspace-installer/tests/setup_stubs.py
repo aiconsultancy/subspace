@@ -167,7 +167,8 @@ def fake_install(fleet_setup, args, capture, inspect):
     checkout = Path(args[1]) if action == "prepare-stargate" else option("--stargate-checkout")
     stage = Path(args[2]) if action == "prepare-stargate" else None
     baseline = None
-    if stage is not None:  # As prepare does, before it reads any input.
+    if stage is not None:  # As prepare does, before it reads any input; guided setup always records one.
+        assert option("--installed-baseline") is not None, "prepare-stargate needs --installed-baseline"
         try:
             baseline = runtime.prepare_baseline(option("--installed-baseline"))
         except runtime.Invalid as error:
@@ -243,8 +244,13 @@ def host_commands(fleet_setup, *, side_effect=None, return_value=""):
         yield host
 
 
+# The real functions install() replaces, for the tests of each.
+REAL = {}
+
+
 def install(fleet_setup, *names):
     """Install the offline source, installer and setup lock boundaries for one test module."""
+    REAL.setdefault("run_to_completion", fleet_setup.run_to_completion)
     folder = tempfile.TemporaryDirectory(prefix="subspace-setup-test-")
     unittest.addModuleCleanup(folder.cleanup)
     boundary = patch_installer(fleet_setup)
@@ -252,6 +258,9 @@ def install(fleet_setup, *names):
     unittest.addModuleCleanup(boundary.__exit__, None, None, None)
     for module, attribute, value in ((fleet_setup.stargate_source, "stage_stargate", staged_checkout()),
                                      (fleet_setup, "irc_source", lambda _work: "a" * 40),
+                                     # The apply's run to completion goes through whatever run a test has in place.
+                                     (fleet_setup, "run_to_completion",
+                                      lambda *command, **kwargs: fleet_setup.run(*command, check=False, **kwargs)),
                                      (runtime, "stargate_features", fixture_features),
                                      *((fleet_setup, name, STUBS[name]) for name in names),
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),

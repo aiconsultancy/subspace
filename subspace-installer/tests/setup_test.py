@@ -259,11 +259,18 @@ def publish_and_drop_the_copy():
     return patch.object(fleet_setup.setup_inputs.Staging, "publish", publishing)
 
 
+def hook_of(answers):
+    """The IRC hook a run plans, from its ApiMode."""
+    return fleet_setup.planned_irc_hook(answers, fleet_setup.api_mode(answers))
+
+
 def access(answers):
-    """api_access() as a run resolves it, signed local access from the planned API block."""
-    planned = fleet_setup.planned_api_block(answers, fleet_setup.api_mode(answers))
+    """Isolation's (signed, listener) as a run resolves them: both from the run's one ApiMode, signed local access
+    through the planned API block."""
+    mode = fleet_setup.api_mode(answers)
+    planned = fleet_setup.planned_api_block(answers, mode)
     signed = bool(answers.get("api")) and fleet_setup.local_signed_api({"api": planned})
-    return fleet_setup.api_access(answers, signed)
+    return signed, mode is not None and mode.listener
 
 
 def installed_fleet():
@@ -1060,7 +1067,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         members = fleet_setup.roster(answers, rear, captains)
         local = answers["irc"] == "local"
         config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), api_block, stargate_api,
-                                          hook=fleet_setup.planned_irc_hook(answers))
+                                          hook=hook_of(answers))
         token = "header.payload.signature" if api_block else ""
         secrets = fleet_setup.fleet_secrets(store, members, answers["admin"], token, local,
                                             certificates=answers.get("ircAuth") == "certificate")
@@ -1966,7 +1973,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "compose"):
             mode = fleet_setup.api_mode(answers)
             self.assertFalse(mode.dev_sign_in)
-            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), mode)
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers, mode), mode)
         written = api_env.read_text()
         self.assertIn("AUTH_PROVIDERS=workos\n", written)
         self.assertIn("ENABLE_DEV_AUTH=false\n", written)
@@ -1984,7 +1991,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         def up():
             with patch.object(fleet_setup, "PAYLOAD", payload), patch.object(fleet_setup, "API_DIR", api_dir), \
                     patch.object(fleet_setup, "compose") as compose:
-                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), fleet_setup.api_mode(answers))
+                fleet_setup.api_up(answers, store, hook_of(answers), fleet_setup.api_mode(answers))
             return compose
 
         # A payload without the web app stops before anything is built.
@@ -2024,13 +2031,20 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         (payload / "subspace-web" / "package.json").write_text("{}\n")
         api_env = fleet_setup.INPUTS / "api.env"
         api_env.write_text("EXAMPLE_OPERATOR_SETTING=kept\n")
+        answers["agentListener"] = True
         mode = fleet_setup.api_mode(answers)
-        self.assertTrue(mode.dev_sign_in)
+        self.assertTrue(mode.dev_sign_in and mode.listener)
         api_env.write_text("AUTH_PROVIDERS=workos\nENABLE_DEV_AUTH=false\nWORKOS_CLIENT_ID=client_example\n")
+        # Isolation takes its listener from the same ApiMode, never api.env reread (which now has none).
+        with patch.object(fleet_setup, "metadata_users", return_value=[]), \
+                patch.object(fleet_setup, "officer_users", return_value=["ss-ouzel"]), \
+                patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError):
+            isolation = fleet_setup.isolation_args(answers, [], (False, mode.listener), api_site=False)
+        self.assertIn(f"{fleet_setup.AGENT_API_PORT}:ss-ouzel", isolation, "officers admitted to the listener")
         with patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
-            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), mode)
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers, mode), mode)
         written = api_env.read_text()
         self.assertTrue(fleet_setup.dev_auth_enabled())
         self.assertIn("EXAMPLE_OPERATOR_SETTING=kept\n", written)
@@ -2038,6 +2052,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         # Only the connection values and secrets setup learns then are its own, over the earlier ones.
         self.assertIn(f"DEV_CHANNELS=#{answers['slug']}-starbase\n", written)
         self.assertIn(f"POSTGRES_PASSWORD={store.password('postgres')}\n", written)
+        self.assertIn(f"AGENT_PORT={fleet_setup.AGENT_API_PORT}\n", written, "the listener isolation was given")
 
     def test_the_api_runs_an_agent_listener_for_the_sign_in_organisation(self):
         answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
@@ -2055,7 +2070,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             with patch.object(fleet_setup, "PAYLOAD", payload), \
                     patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                     patch.object(fleet_setup, "compose"):
-                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), mode)
+                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers, mode), mode)
             return mode
 
         def env():
@@ -2149,7 +2164,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
             store = fleet_setup.Secrets(answers["slug"], None)
-            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), fleet_setup.api_mode(answers))
+            fleet_setup.api_up(answers, store, hook_of(answers), fleet_setup.api_mode(answers))
         config, cfg = dry_run()
         self.assertEqual(config["api"]["initiatives"], [answers["initiativeId"]])
         store = fleet_setup.Secrets(answers["slug"], None)
@@ -2158,7 +2173,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         actual = fleet_setup.planned_api_block(answers, fleet_setup.api_mode(answers))
         real = runtime.validate(*fleet_setup.run_inputs(answers, members, store, public_stargate("c" * 40), "a" * 40,
                                                          actual, token="header.payload.signature",
-                                                         hook=fleet_setup.planned_irc_hook(answers)),
+                                                         hook=hook_of(answers)),
                                 check_files=False)
         for planned, person in zip(cfg["members"], real["members"]):
             self.assertEqual(runtime.harness_permissions(cfg, stargate_features(cfg), planned), runtime.harness_permissions(real, stargate_features(real), person))
@@ -3409,7 +3424,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", self.payload), \
                 patch.object(fleet_setup, "API_DIR", self.root / "opt" / "api"), \
                 patch.object(fleet_setup, "compose", side_effect=compose):
-            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), fleet_setup.api_mode(answers),
+            fleet_setup.api_up(answers, store, hook_of(answers), fleet_setup.api_mode(answers),
                                migrate)
         return calls
 

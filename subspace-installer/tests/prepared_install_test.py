@@ -460,6 +460,16 @@ class PreparedInstallTest(SourcePreflightCase):
                     finally:
                         (cached / name).chmod(0o644)
             self.assertTrue(source_tools.inspect_generation(cached)[1])
+            # An executable bit changed alone: still published access, but the dependency inventory differs.
+            dependency = cached / "node_modules/one/package.json"
+            dependency.chmod(0o755)
+            try:
+                self.assertTrue(source_tools.inspect_generation(cached)[1])
+                with self.assertRaisesRegex(runtime.Invalid, "dependency files differ"):
+                    runtime.publish_prepared(stage)
+                self.assertIsNone(source_tools.reusable(runtime.APP, first, BUN_DIGEST, BUN_ASSET), "rebuilt instead")
+            finally:
+                dependency.chmod(0o644)
 
     def test_prepared_registry_refuses_a_change_from_48_to_54_crew_contexts(self):
         stage = self.root / "prepared"
@@ -598,7 +608,7 @@ class PreparedInstallTest(SourcePreflightCase):
             runtime.main(["prepare", "--stage", str(self.root / "prepared"), str(fleet), str(secrets), "false"])
         get_bun.assert_not_called()
 
-    def test_render_uses_the_retained_irc_bundle_checked_before_a_live_rotation(self):
+    def test_render_uses_the_retained_irc_bundle_and_a_bundle_only_rotation_is_refused(self):
         stage, certs = self.root / "prepared", self.etc / "irc-certs"
         stage.mkdir(mode=0o700)
         certs.mkdir(mode=0o700)
@@ -619,14 +629,39 @@ class PreparedInstallTest(SourcePreflightCase):
                 patch.object(runtime, "captain_roots", return_value={}):
             self.prepare_runtime(["--stage", str(stage), str(fleet), str(secrets), "false"])
             self.assertEqual(audit.call_args.args[1].bundle, retained)
+            # The installed fallback bundle is part of prepare's baseline: a rotation of it alone is refused.
             runtime.write_private(certs / "atlas.pem", rotated.encode("ascii"))
+            with self.assertRaisesRegex(runtime.Invalid, "Installed fleet inputs changed after prepare"):
+                runtime.publish_prepared(stage)
+            runtime.write_private(certs / "atlas.pem", retained.encode("ascii"))
             runtime.publish_prepared(stage)
+            runtime.write_private(certs / "atlas.pem", rotated.encode("ascii"))  # A rotation after publication.
             with patch.object(runtime, "render") as render:
                 runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
             self.assertEqual(render.call_args.kwargs["bundles"]["atlas"], retained)
             with patch.object(runtime, "directory"), patch.object(runtime, "own_file") as install:
                 runtime.irc_certificates(render.call_args.args[0], render.call_args.kwargs["bundles"])
             self.assertEqual(install.call_args_list[0].args[:2], (certs / "atlas.pem", retained))
+
+    def test_the_baseline_covers_the_fallback_irc_bundles_and_engine_port_reservations(self):
+        certs, state = self.etc / "irc-certs", self.root / "state"
+        certs.mkdir(mode=0o700)
+        state.mkdir()
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "IRC_CERTS", certs), \
+                patch.object(runtime, "STATE", state):
+            runtime.write_private(certs / "atlas.pem", b"fixture bundle\n")
+            runtime.write_private(state / runtime.ENGINE_PORTS, b'{"atlas": 4097}')
+            baseline = runtime.installed_inputs()
+            self.assertIn(str(certs / "atlas.pem"), baseline)
+            self.assertIn(str(state / runtime.ENGINE_PORTS), baseline)
+            for path, changed in ((certs / "atlas.pem", b"rotated bundle\n"),
+                                  (state / runtime.ENGINE_PORTS, b'{"atlas": 4098}')):
+                with self.subTest(path=path.name):
+                    original = path.read_bytes()
+                    runtime.write_private(path, changed)
+                    self.assertNotEqual(runtime.installed_inputs(), baseline, "a change of it alone is seen")
+                    runtime.write_private(path, original)
+            self.assertEqual(runtime.installed_inputs(), baseline)
 
     def test_base_bun_is_installed_and_upgraded_from_the_same_verified_archive_as_the_generation(self):
         work = self.root / "scratch"
@@ -807,6 +842,18 @@ install_releases "$scratch"
                 failed = subprocess.run(["bash", script, *args], capture_output=True, text=True, timeout=5)
                 self.assertEqual(failed.returncode, 1)
                 self.assertRegex(failed.stderr, "prepare-stargate needs CHECKOUT|apply-prepared needs DIR")
+        # Guided setup's record of the installed inputs it read is required: without it, or with it missing, prepare
+        # stops before anything.
+        config, secrets = self.root / "fleet.json", self.root / "secrets.json"
+        for path in (config, secrets):
+            runtime.write_private(path, b"{}")
+        prepare = ["prepare-stargate", str(self.repo), str(self.root / "prepared"), "--config", str(config),
+                   "--secrets", str(secrets)]
+        for extra in ([], ["--installed-baseline", str(self.root / "missing.json")]):
+            with self.subTest(extra=extra):
+                failed = subprocess.run(["bash", script, *prepare, *extra], capture_output=True, text=True, timeout=5)
+                self.assertEqual(failed.returncode, 1)
+                self.assertIn("prepare-stargate needs --installed-baseline", failed.stderr)
 
     def test_bearer_comment_replies_require_assignment_support_in_plan(self):
         contract = self.repo / "scripts/officer-tools-contract.json"

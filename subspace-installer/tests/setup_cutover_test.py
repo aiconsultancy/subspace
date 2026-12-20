@@ -204,10 +204,10 @@ class SetupCutoverTest(SourcePreflightCase):
         finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
         return finish, script[script.index("install_fleet() {"):]
 
-    def finish_program(self, finish, child, *, activated="false", started="false", stop=0):
+    def finish_program(self, finish, child, *, activated="false", invocations="", submitted="false", stop=0):
         """A shell that runs finish_install on child's failure, with runtime.py stop-gateways answering stop."""
-        return (f"app={self.root} scratch= impeccable_stage= installer_lock_busy=false candidates_started={started} "
-                f"activated={activated} cleanup_incomplete=false\n"
+        return (f"app={self.root} scratch= impeccable_stage= installer_lock_busy=false invocations={invocations} "
+                f"services_submitted={submitted} activated={activated} cleanup_incomplete=false\n"
                 f"python3() {{ echo \"$*\" >> {self.root / 'calls'}; return {stop}; }}\n"
                 f"{finish}trap finish_install EXIT\n{child}  # a child fails\n")
 
@@ -288,70 +288,112 @@ class SetupCutoverTest(SourcePreflightCase):
         calls = self.root / "calls"
         calls.unlink(missing_ok=True)
         return (f"app={self.root} etc={etc} state={state} scratch= impeccable_stage= installer_lock_busy=false "
-                f"candidates_started=false activated=false cleanup_incomplete=false no_systemd=false\n"
+                f"invocations={self.root / 'invocations.json'} services_submitted=false activated=false "
+                "cleanup_incomplete=false no_systemd=false\n"
                 "service_units=() service_publisher=\n"
                 f"python3() {{ echo \"python3 $*\" >> {calls}; [[ \"$*\" != *\"{failing}\"* ]]; }}\n"
                 f"systemctl() {{ echo \"systemctl $*\" >> {calls}; [[ \"$*\" != *\"{failing}\"* ]]; }}\n"
                 f"grep() {{ command grep \"${{@:1:2}}\" {systemd}/\"${{3##*/}}\"; }}\n"
                 f"{functions}trap finish_install EXIT\nstart_services\n")
 
-    def test_cleanup_is_armed_when_the_start_is_submitted_not_before(self):
+    def test_cleanup_judges_by_evidence_and_counts_every_gateway_once_the_start_is_submitted(self):
         # A failure inside start_services before the start reaches systemd (here the staged proxy's activation)
-        # stops no gateway; setup then restores its revocations (an ordinary failure, exit 1). From the submission
-        # on, the candidates are stopped.
-        for failing, stopped in (("activate-proxy", False), ("enable", False), ("start subspace-fleet-gateway", True)):
+        # asks runtime.py to stop only the gateways whose invocation changed since render (an automatic restart runs
+        # the candidate's settings); from the submission on, every recorded gateway counts (--all).
+        invocations = self.root / "invocations.json"
+        for failing, every in (("activate-proxy", False), ("enable", False), ("start subspace-fleet-gateway", True)):
             with self.subTest(failing=failing):
                 result = subprocess.run(["bash", "-euc", self.services_program(failing=failing)],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 1, result.stderr)
-                calls = (self.root / "calls").read_text()
-                self.assertEqual("stop-gateways" in calls, stopped, calls)
+                stops = [line.split()[3:] for line in (self.root / "calls").read_text().splitlines()
+                         if "stop-gateways" in line]
+                self.assertEqual(stops, [[str(invocations), *(["--all"] if every else [])]])
+        # install.sh records the invocations before render writes the gateways' settings.
+        install = self.finish_install()[1]
+        recorded = re.search(r'record-invocations\s+"\$scratch/gateway-invocations\.json"', install)
+        self.assertLess(recorded.start(), re.search(r"runtime\.py\"\s+render\b", install).start())
+
+    def test_an_interrupted_apply_waits_for_the_installers_own_status_before_restoring(self):
+        # Ctrl-C reaches setup and the installer alike: setup keeps waiting while the installer's own cleanup runs,
+        # and its status decides. Anything else that stops setup following the child leaves the revocations.
+        cutover = SimpleNamespace(fd=7, release=unittest.mock.Mock())
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        for waits, error, restored in (((KeyboardInterrupt, runtime.CLEANUP_INCOMPLETE_EXIT),
+                                        setup.CleanupIncompleteError, False),
+                                       ((KeyboardInterrupt, KeyboardInterrupt, 130), setup.SetupError, True),
+                                       (RuntimeError("lost the child"), setup.CleanupIncompleteError, False)):
+            with self.subTest(waits=waits):
+                commands, child = [], unittest.mock.MagicMock()
+                child.__enter__.return_value = child
+                if isinstance(waits, Exception):
+                    popen = unittest.mock.Mock(side_effect=waits)
+                else:
+                    child.wait.side_effect = list(waits)
+                    popen = unittest.mock.Mock(return_value=child)
+                with patch.object(setup, "run_to_completion", setup_stubs.REAL["run_to_completion"]), \
+                        patch.object(setup.subprocess, "Popen", popen), \
+                        patch.object(setup, "run", side_effect=lambda *args, **_: commands.append(args)), \
+                        contextlib.redirect_stdout(io.StringIO()), self.assertRaises(error) as raised:
+                    with setup.gateway_cutover(self.root / "revocations.nft"):
+                        setup.installer_apply(prepared, {}, cutover)
+                self.assertNotIsInstance(raised.exception, setup.PostActivationError)
+                if error is setup.SetupError:
+                    self.assertNotIsInstance(raised.exception, setup.CleanupIncompleteError)
+                self.assertEqual(any("restore-metadata" in map(str, command) for command in commands), restored)
+                if not isinstance(waits, Exception):
+                    self.assertEqual(child.wait.call_count, len(waits), "waited out every interrupt")
 
     def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
-        # install.sh: the candidates count as started only from their submission to systemd on; until then a failure
-        # leaves the live gateways running. After, the installer stops every recorded gateway, and exits 77 unless
-        # each is confirmed stopped; a child's own 77 is an ordinary failure.
+        # install.sh: with no invocations recorded (a failure before render), nothing is stopped. After, the
+        # installer asks runtime.py to stop the gateways by evidence (--all once the start was submitted), and exits
+        # 77 unless each is confirmed stopped; a child's own 77 is an ordinary failure.
         finish, _ = self.finish_install()
-        calls = self.root / "calls"
-        for started, stop, child, code, stopped in (("false", 0, "false", 1, False), ("true", 0, "false", 1, True),
-                                                    ("true", 1, "false", runtime.CLEANUP_INCOMPLETE_EXIT, True),
-                                                    ("false", 0, "exit 77", 1, False)):
-            with self.subTest(started=started, stop=stop, child=child):
+        calls, invocations = self.root / "calls", self.root / "invocations.json"
+        stop_call = [f"{self.root}/lib/runtime.py", "stop-gateways", str(invocations)]
+        for recorded, submitted, stop, child, code, called in (
+                ("", "false", 0, "false", 1, None), (invocations, "false", 0, "false", 1, stop_call),
+                (invocations, "true", 0, "false", 1, [*stop_call, "--all"]),
+                (invocations, "true", 1, "false", runtime.CLEANUP_INCOMPLETE_EXIT, [*stop_call, "--all"]),
+                ("", "false", 0, "exit 77", 1, None)):
+            with self.subTest(recorded=recorded, submitted=submitted, stop=stop, child=child):
                 calls.unlink(missing_ok=True)
-                result = subprocess.run(["bash", "-euc", self.finish_program(finish, child, started=started,
-                                                                             stop=stop)],
-                                        capture_output=True, text=True)
+                program = self.finish_program(finish, child, invocations=recorded, submitted=submitted, stop=stop)
+                result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, result.stderr)
-                self.assertEqual(calls.read_text().split() if calls.exists() else [],
-                                 [f"{self.root}/lib/runtime.py", "stop-gateways"] if stopped else [])
-        # runtime.py stop-gateways: the primary and both secondaries, each confirmed stopped (stop_units).
-        primary, healthy, failed = (f"{runtime.PREFIX}gateway{suffix}.service"
-                                    for suffix in ("", "-opencode", "-agent-ouzel"))
+                self.assertEqual(calls.read_text().split() if calls.exists() else None, called)
+        # runtime.py stop-gateways, by evidence: the primary restarted after render (between render and the start's
+        # submission, say, before a proxy failure) runs the candidate's settings, so it is stopped and confirmed;
+        # the unchanged live secondary and the new one that never ran are left alone. Once the start was submitted,
+        # each counts.
+        primary, healthy, new = (f"{runtime.PREFIX}gateway{suffix}.service"
+                                 for suffix in ("", "-opencode", "-agent-ouzel"))
         checks = [{"user": user, "settings": f"/etc/{unit}.json", "unit": unit, "primary": unit == primary}
-                  for user, unit in (("ss-fleet-gateway", primary), ("ss-fleet-gateway", healthy), ("ss-ouzel", failed))]
+                  for user, unit in (("ss-fleet-gateway", primary), ("ss-fleet-gateway", healthy), ("ss-ouzel", new))]
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
-        states = {primary: "inactive", healthy: "inactive", failed: "failed"}
-
-        def systemctl(command, **_):
-            if command[1] == "stop":
-                self.assertEqual(command[2:], [primary, healthy, failed])
-                return subprocess.CompletedProcess(command, 0, "", "")
-            value = "loaded" if command[3] == "LoadState" else states[command[-1]]
-            return subprocess.CompletedProcess(command, 0, value + "\n", "")
-
-        with patch.object(runtime, "ETC", self.etc), patch.object(runtime.subprocess, "run", side_effect=systemctl):
-            runtime.stop_gateways()
-            states[healthy] = "active"  # A secondary that does not stop.
+        runtime.write_private(invocations, json.dumps({primary: "before", healthy: "live"}).encode())
+        now = {primary: "restarted", healthy: "live", new: ""}
+        stopped, confirmed = [], [True]
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "invocation_id", side_effect=now.get), \
+                patch.object(runtime, "stop_units", side_effect=lambda units: stopped.append(units) or confirmed[0]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runtime.stop_gateways(invocations)
+            runtime.stop_gateways(invocations, every=True)
+            confirmed[0] = False  # A unit that does not stop.
             with self.assertRaisesRegex(runtime.Invalid, "could not all be confirmed stopped"):
-                runtime.stop_gateways()
+                runtime.stop_gateways(invocations)
+            now[healthy] = None  # One that cannot be read counts as changed.
+            confirmed[0] = True
+            runtime.stop_gateways(invocations)
+        self.assertEqual(stopped, [[primary], [primary, healthy, new], [primary], [primary, healthy]])
         # A record that cannot be read leaves the candidates unknown: the primary is stopped as a best effort, and
         # the cleanup still fails (install.sh exits 77, above).
         runtime.write_private(self.etc / "gateway-checks.json", b"not json")
-        stopped = []
+        stopped.clear()
         with patch.object(runtime, "ETC", self.etc), \
                 patch.object(runtime, "stop_units", side_effect=lambda units: stopped.append(units) or True), \
                 self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
-            runtime.stop_gateways()
+            runtime.stop_gateways(invocations)
         self.assertEqual(stopped, [[primary]])
         # Setup restores the revocations after an ordinary failure, the installer's own cleanup done, and after one
         # before the apply started anything (isolation, docker, the API); never after exit 77, and it stops nothing.
