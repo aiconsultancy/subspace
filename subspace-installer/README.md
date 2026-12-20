@@ -3135,26 +3135,30 @@ refused, whatever its name. `operatorUsers` does not grant request access:
 these requests can direct a model that has root-equivalent sudo. Requests go
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
-its socket there, and it checks the caller's Linux user on each connection.
-A failed listener retries with backoff; `engineer.py status` shows `localIntake`
-(`stopped` once the service stops, `listening` while its socket is there,
-`off` with an error if its grant in `engineer.json` is missing or malformed,
-which stops nothing else, else `retrying`). Only an install writes that grant;
-checkout and session updates keep it as it is. As root or an
-`engineer.requestUsers` account, without IRC, Stargate or the Subspace API:
+its socket there, and it checks the caller's Linux user on each connection:
+its UID, and the account name that UID has now, against the grant. Before
+removing an opted-in account, revoke it: drop it from `engineer.requestUsers`,
+apply the installer configuration and confirm with `engineer.py status`, so a
+later account given the same UID is not granted. `engineer.py status` shows
+`localIntake` as the grant in `engineer.json` (`configured`, or an error if it
+is missing or malformed, which stops nothing else) and the listener as seen
+(`stopped` once the service stops, `listening` while its socket is there, else
+`retrying`). Only an install writes that grant; checkout and session updates
+keep it as it is. As root or an `engineer.requestUsers` account, without IRC,
+Stargate or the Subspace API:
 
 ```sh
-/opt/subspace-fleet/lib/engineer.py request 'Why is example-captain offline?'
-/opt/subspace-fleet/lib/engineer.py request-status 1
+/opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'
+/opt/subspace-fleet/lib/engineer_requests.py request-status 1
 ```
 
 A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
 starts with `-`. If admission is unconfirmed, retry with the same text and the
 printed `--request-id`, which returns the same number. Options go before `--`:
-`engineer.py request --request-id UUID -- '-leading text'`. `request-status` shows
-the sanitised answer, or why there is none; everyone, root included, sees only
-their own requests. Do not include credentials in a request. Both verbs ignore
-a `--config` given before them: they read no configuration.
+`engineer_requests.py request --request-id UUID -- '-leading text'`.
+`request-status` shows the sanitised answer, or why there is none; everyone,
+root included, sees only their own requests. Do not include credentials in a
+request. The client reads no configuration.
 
 The intake answers one caller at a time. It checks the caller's Linux user
 before reading anything, so only root and users in `engineer.requestUsers`

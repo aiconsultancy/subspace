@@ -21,8 +21,9 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_RUNTIME = "subspace-fleet-engineer"
 REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
-# engineer.json's local request grant: root and the engineer.requestUsers UIDs an install render resolved and checked.
-# A new key, so a settings file from before the opt-in (requestOperatorUids, from operatorUsers) grants nothing.
+# engineer.json's local request grant: root and the engineer.requestUsers an install render resolved and checked, as
+# {UID: account name}. A new key, so a settings file from before the opt-in (requestOperatorUids, from operatorUsers)
+# grants nothing.
 LOCAL_REQUEST_UIDS = "localRequestUids"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -161,6 +162,10 @@ class Job:
     version: int
 
 
+def valid_request_number(value):
+    return type(value) is int and 1 <= value < 2**63
+
+
 @dataclass(frozen=True)
 class Receipt:
     """A request's state as its caller sees it: the one rule for the journal's receipts and the client's."""
@@ -172,7 +177,7 @@ class Receipt:
     cause: str | None
 
     def __post_init__(self):
-        if not (type(self.id) is int and 1 <= self.id < 2**63 and isinstance(self.state, JobState)
+        if not (valid_request_number(self.id) and isinstance(self.state, JobState)
                 and type(self.attempts) is int and self.attempts >= 0
                 and (self.due is None or type(self.due) is int and self.due >= 0)
                 and all(value is None or isinstance(value, str) for value in (self.answer, self.cause))):

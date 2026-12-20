@@ -3,6 +3,7 @@ it returns what to install and runtime.py makes the account and writes the files
 
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import secrets
@@ -159,10 +160,27 @@ def payload_source():
     return origin
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, request_grant):
+def request_grant(request_uids):
+    """The local request grant an install render publishes: root and request_uids, each UID with the account name
+    it has now, so a UID recycled under another name is not granted (engineer_requests.handle)."""
+    return {str(uid): pwd.getpwuid(uid).pw_name for uid in sorted({0, *request_uids})}
+
+
+def published_grant(etc):
+    """The grant engineer.json publishes now, which a maintenance render carries forward unchanged: None if there
+    is none, or only the requestOperatorUids of settings from before the opt-in."""
+    try:
+        grant = json.loads((etc / f"{SETTINGS}.json").read_text()).get(engineer_model.LOCAL_REQUEST_UIDS)
+    except (FileNotFoundError, ValueError, AttributeError):
+        return None
+    return grant if isinstance(grant, dict) else None
+
+
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, request_uids):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
-    make requests, and the expected sessionModel identity, OpenCode profile and proxy key. request_grant is the
-    local request grant (engineer_model.LOCAL_REQUEST_UIDS) to publish, or None for none."""
+    make requests, and the expected sessionModel identity, OpenCode profile and proxy key. request_uids are the
+    request users' UIDs an install render checked, or None for a maintenance render, which keeps the published
+    grant; null publishes none."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},
@@ -183,5 +201,6 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_mode
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
-        **({engineer_model.LOCAL_REQUEST_UIDS: request_grant} if request_grant is not None else {}),
+        engineer_model.LOCAL_REQUEST_UIDS:
+            published_grant(etc) if request_uids is None else request_grant(request_uids),
     }

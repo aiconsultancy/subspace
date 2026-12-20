@@ -15,6 +15,11 @@ import runtime  # noqa: E402
 import fleet_setup  # noqa: E402
 
 
+
+def people(cfg):
+    """cfg's HumanUids, as an install render resolves them, with no registered services."""
+    return runtime.human_uids(cfg["members"], cfg["operators"], [], set())
+
 class AgentsViewTests(unittest.TestCase):
     def test_writer_and_reader_must_be_distinct_on_the_same_database(self):
         writer = "postgresql://writer:secret@example.com:5432/agentsview?sslmode=verify-full"
@@ -57,7 +62,7 @@ class AgentsViewTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
-                runtime.render_firewall(cfg, {}, runtime.human_uids(cfg, strict=True))
+                runtime.render_firewall(cfg, {}, people(cfg))
         rules = write.call_args_list[0].args[1]
         self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
         self.assertIn("dport 8086 meta skuid != { 0, 702, 703, 1000 }", rules)

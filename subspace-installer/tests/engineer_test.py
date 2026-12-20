@@ -29,7 +29,7 @@ class FleetVM:
         self.path = path
         self.config = {
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
-            "components": {"subspace": {"checkout": None, "ref": "a" * 40}}, "localRequestUids": [0],
+            "components": {"subspace": {"checkout": None, "ref": "a" * 40}}, "localRequestUids": {"0": "root"},
             "units": [engineer.GATEWAY, engineer.PROXY],
             "irc": {"host": "irc.example.com", "port": 6697, "tls": True,
                     "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},
@@ -432,20 +432,20 @@ class FleetIntegrationTest(unittest.TestCase):
                 engineer.main([verb, "--config", str(config_path)])
             self.assertEqual(start.called, started)
             if started:
-                start.assert_called_once_with(self.path / "engineer.sqlite3", frozenset({0}))
+                start.assert_called_once_with(self.path / "engineer.sqlite3", {0: "root"})
             self.assertEqual(passes.call_args.kwargs.get("once", False), verb == "check")
 
-    def test_config_goes_before_or_after_the_verb_and_the_request_verbs_take_none(self):
+    def test_the_engineer_takes_only_its_service_verbs_and_sets_its_umask_once(self):
         config_path = self.path / "engineer.json"
         config_path.write_text(json.dumps(self.vm.config))
         for argv in (["--config", str(config_path), "check"], ["check", "--config", str(config_path)]):
             with self.subTest(argv=argv), patch.object(engineer, "run_passes") as passes, \
-                    patch.object(engineer.os, "umask"):
+                    patch.object(engineer.os, "umask") as umask:
                 engineer.main(argv)
             self.assertEqual(passes.call_args.args[0].config.state_dir, self.path)
-        self.assertEqual(engineer.parser().parse_args(["status"]).config, Path("/etc/subspace-fleet/engineer.json"))
+            umask.assert_called_once_with(0o077)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            engineer.parser().parse_args(["request", "text", "--config", str(config_path)])
+            engineer.main(["request", "text"])  # The client is engineer_requests.py.
 
     def test_status_shows_a_dead_listener_as_stopped(self):
         config_path = self.path / "engineer.json"
@@ -453,15 +453,15 @@ class FleetIntegrationTest(unittest.TestCase):
         absent = self.path / "absent" / "request.sock"  # systemd removed the runtime directory
         with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
             engineer.main(["status", "--config", str(config_path)])
-        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"state": "stopped"})
+        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"grant": "configured", "listener": "stopped"})
 
     def test_local_request_operators_come_from_the_installer_alone(self):
         config_path = self.path / "engineer.json"
-        for value, expected in (([0, 1700, 1700], frozenset({0, 1700})), ([], frozenset())):
+        for value, expected in (({"0": "root", "1700": "maintainer"}, {0: "root", 1700: "maintainer"}), ({}, {})):
             with self.subTest(value=value):
                 config_path.write_text(json.dumps({**self.vm.config, "localRequestUids": value}))
-                # Root is an operator only if the installer listed it.
-                self.assertEqual(engineer.load_config(config_path).request_uids, expected)
+                # Root is a requester only if the installer listed it.
+                self.assertEqual(engineer.load_config(config_path).request_grant, expected)
 
     def test_a_missing_malformed_or_legacy_request_grant_closes_only_the_intake(self):
         config_path = self.path / "engineer.json"
@@ -469,7 +469,8 @@ class FleetIntegrationTest(unittest.TestCase):
         # Settings as the stack base rendered them: requestOperatorUids from operatorUsers, a grant no one opted into.
         legacy = {**missing, "requestOperatorUids": [0, 1700]}
         for config in (missing, legacy, *({**self.vm.config, "localRequestUids": value}
-                                          for value in ([0, True], "0", [2**32 - 1], None))):
+                                          for value in ([0], {"0": True}, {"x": "root"}, {str(2**32 - 1): "a"},
+                                                        {"0": "Bad Name"}, "0", None))):
             config_path.write_text(json.dumps(config))
             with self.subTest(config=config.get("localRequestUids", config.get("requestOperatorUids"))), \
                     patch.object(engineer.intake.threading, "Thread") as listener, \
@@ -794,8 +795,8 @@ class EngineerTest(unittest.TestCase):
 
         self.fleet.scan = malformed
         self.fleet.faults[GATEWAY] = fault()
-        with self.assertRaises(StopIteration):
-            engineer.run_passes(self.job, sleep=sleep)
+        with (self.path / "check.lock").open("a") as lock, self.assertRaises(StopIteration):
+            engineer.run_passes(self.job, lock, sleep=sleep)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
                          [(engineer.CONFIG, "observe", "observed"), (GATEWAY, "restart", "restored")])
         self.assertEqual(len(self.rows("SELECT * FROM reports")), 2)

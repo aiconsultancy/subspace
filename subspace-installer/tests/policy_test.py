@@ -84,6 +84,11 @@ def officer_secrets(*extra):
     }}
 
 
+
+def people(cfg):
+    """cfg's HumanUids, as an install render resolves them, with no registered services."""
+    return runtime.human_uids(cfg["members"], cfg["operators"], [], set())
+
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
         config = example_config()
@@ -251,9 +256,9 @@ class SiteTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                runtime.render_firewall(cfg, {"example": 4096}, runtime.human_uids(cfg, strict=True))
+                runtime.render_firewall(cfg, {"example": 4096}, people(cfg))
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, runtime.human_uids(cfg, strict=True))
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, people(cfg))
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -269,8 +274,8 @@ class SiteTests(unittest.TestCase):
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
                     runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096},
-                                            runtime.human_uids(cfg, strict=True))
-                runtime.render_firewall(cfg, {"example": 4096}, runtime.human_uids(cfg, strict=True), collector_uid=708)
+                                            people(cfg))
+                runtime.render_firewall(cfg, {"example": 4096}, people(cfg), collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -469,7 +474,7 @@ class AgentEgressTests(unittest.TestCase):
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                runtime.render_firewall(cfg, {}, runtime.human_uids(cfg, strict=True))
+                runtime.render_firewall(cfg, {}, people(cfg))
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -628,14 +633,14 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.human_uids(cfg, strict=True))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people(cfg))
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.human_uids(cfg, strict=True))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people(cfg))
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))

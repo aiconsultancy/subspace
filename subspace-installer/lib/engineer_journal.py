@@ -68,6 +68,10 @@ VERSION = 1
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
 
+class JournalDataError(ValueError):
+    """The journal holds data no valid write produces: never the caller's to fix, nor fixed by a retry."""
+
+
 class RequestReused(ValueError):
     """A request ID came back with different text: the caller must choose a new ID."""
 
@@ -246,8 +250,11 @@ class Journal:
         if row is None:
             return None
         id_, raw, attempts, due, answer, cause = row
-        state = JobState(raw)
-        return Receipt(id_, state, attempts, due if state is JobState.QUEUED else None, answer, cause)
+        try:
+            state = JobState(raw)
+            return Receipt(id_, state, attempts, due if state is JobState.QUEUED else None, answer, cause)
+        except (ValueError, TypeError):
+            raise JournalDataError("Invalid stored Engineer request receipt") from None
 
     def job_counts(self):
         return dict(self.db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))

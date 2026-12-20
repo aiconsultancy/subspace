@@ -2061,8 +2061,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             "Medical IRC messages require standalone permissions for their service account.")
     engineer = engineer_config(cfg.get("engineer", {}), irc, agents, medical)
     if check_files:
-        # Checked early; an install render checks again.
-        human_uids({"members": agents, "operators": operators, "engineer": engineer}, strict=False)
+        slack_model_proxy_uids(agents, operators)
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -4087,12 +4086,12 @@ def agent_egress(values):
     return list(dict.fromkeys(entries))
 
 
-def slack_model_proxy_uids(agents, operators):
+def slack_model_proxy_uids(agents, people):
     settings = [person.get("slack", {}).get("participants", {}) for person in agents]
     users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
     uids = set()
     for user in users:
-        require(user not in operators and not user.startswith("ss-"),
+        require(user not in people and not user.startswith("ss-"),
                 "A Slack participant's modelProxyUser must be its dedicated service account.")
         try:
             uid = pwd.getpwnam(user).pw_uid
@@ -4108,29 +4107,37 @@ def slack_model_proxy_uids(agents, operators):
 HumanUids = namedtuple("HumanUids", "operators requests proxies")
 
 
-def human_uids(cfg, *, strict):
+def request_users(engineer):
+    """engineer.requestUsers, or none while the Engineer is off."""
+    return engineer["requestUsers"] if engineer else []
+
+
+def human_uids(members, operators, requests, services):
     """The fleet's people as the kernel names them: operatorUsers' UIDs, for the dashboard, and
     engineer.requestUsers', for local Engineer requests, each list kept apart, with the Slack participants' model
-    proxy UIDs. SO_PEERCRED and the firewall see only a UID, so one rule, checked here once: no person's UID may be a
-    registered fleet service's or a model proxy's, whatever the name. strict reads the registry as a real render
-    must (fleet_service_uids)."""
-    operators, requests = cfg["operators"], cfg["engineer"]["requestUsers"] if cfg["engineer"] else []
-    proxies = slack_model_proxy_uids(cfg["members"], [*operators, *requests])
-    uids = HumanUids(user_uids(operators, "operatorUsers"), user_uids(requests, "engineer.requestUsers"), proxies)
-    require(not (uids.operators | uids.requests) & (fleet_service_uids(strict=strict) | proxies),
+    proxy UIDs, checked against services, the registered service UIDs the caller read once (fleet_service_uids)."""
+    proxies = slack_model_proxy_uids(members, [*operators, *requests])
+    humans = HumanUids(user_uids(operators, "operatorUsers"), user_uids(requests, "engineer.requestUsers"), proxies)
+    check_people(humans, services)
+    return humans
+
+
+def check_people(humans, services):
+    """SO_PEERCRED and the firewall see only a UID, so one rule: no person's UID may be a registered fleet service's
+    or a model proxy's, whatever the name."""
+    require(not (humans.operators | humans.requests) & (services | humans.proxies),
             "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
-    return uids
 
 
-def gateway_protected(humans, *, strict):
+def gateway_protected(humans, services):
     """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services."""
-    return {0, *humans.operators, *humans.requests, *humans.proxies, *fleet_service_uids(strict=strict)}
+    return {0, *humans.operators, *humans.requests, *humans.proxies, *services}
 
 
 def fleet_service_uids(*, strict):
-    """The UIDs this fleet registered for its service accounts (STATE/identity). A real render (strict) refuses to
-    go on without it, unless the fleet was never installed here; plan and validate, which may not read it, leave
-    the check to the real run."""
+    """The UIDs this fleet registered for its service accounts (STATE/identity). A real install (strict) refuses to
+    go on without it, unless the fleet was never installed here; a plan, which may not read it, leaves the check to
+    the real run."""
     try:
         return {int(path.read_text()) for path in (STATE / "identity").iterdir()}
     except FileNotFoundError:
@@ -4138,18 +4145,6 @@ def fleet_service_uids(*, strict):
     except (OSError, ValueError):
         require(not strict, "The fleet's identity registry is unreadable.")
     return set()
-
-
-def request_grant(humans):
-    """engineer.json's local request grant: root and the request users of an install render's checked HumanUids, or,
-    for a maintenance render (None), the grant already published, unchanged, or None if there is none."""
-    if humans is not None:
-        return sorted({0, *humans.requests})
-    try:
-        return json.loads((ETC / f"{engineer_install.SETTINGS}.json").read_text()).get(
-            engineer_model.LOCAL_REQUEST_UIDS)
-    except (FileNotFoundError, ValueError, AttributeError):
-        return None
 
 
 def user_uids(users, label):
@@ -4160,8 +4155,10 @@ def user_uids(users, label):
 
 
 def render_firewall(cfg, engines, humans, collector_uid=None):
-    """The fleet's firewall; humans are its people's HumanUids (human_uids, which checked them)."""
-    admins = humans.operators
+    """The fleet's firewall; humans are its people's HumanUids (human_uids). It reads the service registry again,
+    after provisioning, so a first install's new service accounts are checked too."""
+    admins, services = humans.operators, fleet_service_uids(strict=True)
+    check_people(humans, services)
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
     gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
     clients = {*officers.values(), gateway_uid}
@@ -4226,7 +4223,7 @@ def render_firewall(cfg, engines, humans, collector_uid=None):
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = gateway_protected(humans, strict=True) | clients | proxy_clients | {web_uid}
+        protected = gateway_protected(humans, services) | clients | proxy_clients | {web_uid}
         local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
@@ -5032,7 +5029,7 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, extra, others, request_grant):
+def engineer_units(cfg, extra, others, request_uids):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     if not (engineer := cfg["engineer"]):
         for name in engineer_install.FILES:
@@ -5048,7 +5045,7 @@ def engineer_units(cfg, extra, others, request_grant):
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]),
-        session_model=session_model(choice), request_grant=request_grant)
+        session_model=session_model(choice), request_uids=request_uids)
     save_settings(engineer_install.SETTINGS, settings, user)
     save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), user)
     for name, text in files.items():
@@ -5378,8 +5375,10 @@ def render(cfg, extra, prune=False, *, install=True):
 
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
-    # Before anything is written, an install render checks every person's account; a maintenance render does not.
-    humans = human_uids(cfg, strict=True) if install else None
+    # Before anything is written, an install render checks every person's account again, as prepare did; a
+    # maintenance render does not, and keeps the published grant (request_uids None).
+    humans = human_uids(cfg["members"], cfg["operators"], request_users(cfg["engineer"]),
+                        fleet_service_uids(strict=True)) if install else None
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5675,7 +5674,7 @@ def render_fleet(cfg, extra, prune, *, install):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units, request_grant(humans)))
+    units.extend(engineer_units(cfg, extra, units, None if humans is None else humans.requests))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
@@ -5921,6 +5920,11 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
+        if verb != "render":
+            # Before the installer changes anything: prepare checks every person's account strictly, and a plan as
+            # well as it can.
+            services = fleet_service_uids(strict=verb == "prepare")
+            humans = human_uids(cfg["members"], cfg["operators"], request_users(cfg["engineer"]), services)
         if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
             print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         if verb == "prepare" and cfg["engineer"]:
@@ -5976,8 +5980,7 @@ def main(args):
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
         if local_gateway := cfg["loopbackGateway"]:
-            humans = human_uids(cfg, strict=verb != "plan")
-            web.gateway_uid(local_gateway, cfg["sites"], gateway_protected(humans, strict=verb != "plan"))
+            web.gateway_uid(local_gateway, cfg["sites"], gateway_protected(humans, services))
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
