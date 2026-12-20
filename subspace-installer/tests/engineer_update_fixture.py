@@ -186,7 +186,7 @@ class UpdateFixture(Host):
                                "api/__init__.py": "from api.request import handle  # noqa: F401\n",
                                "api/request.py": REQUEST, "tests/upstream_test.py": UPSTREAM_TEST})
         self.base = self.releases["1.0.0"]
-        self.fork, self.private = self.fork_subspace(self.base, {
+        self.fork, self.private = self.fork_repository(self.subspace_oss, "example-org/subspace.git", self.base, {
             "policy/rules.py": LOCAL_RULES, "tests/local_rule_test.py": LOCAL_TEST,
             CHECKS: checks_file(("local rule", ("python3", "-B", "tests/local_rule_test.py")),
                                 ("upstream", ("python3", "-B", "tests/upstream_test.py")))},
@@ -261,10 +261,9 @@ class UpdateFixture(Host):
 
     def stargate_fork(self):
         """example-org/stargate.git, a fork of upstream Stargate with a commit only it has (the mixed pin variant)."""
-        fork = self.root / "example-org/stargate.git"
-        git("clone", "--quiet", "--bare", str(self.stargate_oss), str(fork))
-        return fork, self.commit_files(fork, {"example-org.txt": "example-org Stargate patch\n"},
-                                       "feat: example-org gateway patch")
+        return self.fork_repository(self.stargate_oss, "example-org/stargate.git", self.st2,
+                                    {"example-org.txt": "example-org Stargate patch\n"},
+                                    "feat: example-org gateway patch")
 
     def update_pins_env(self):
         """update-pins.py's per-repository URL overrides, pointing at the fixture's upstream remotes."""

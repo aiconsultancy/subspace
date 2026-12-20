@@ -117,6 +117,7 @@ class DeploymentTests(FixtureTestCase):
         absent = subprocess.run(["git", "cat-file", "-e", f"{private}^{{commit}}"], cwd=self.fx.stargate_oss,
                                 env=GIT_ENV, capture_output=True)
         self.assertNotEqual(absent.returncode, 0)
+        self.assertEqual(git("config", "uploadpack.allowFilter", cwd=fork), "true")  # partial fetches, as upstream
 
 
 class ForkTests(FixtureTestCase):

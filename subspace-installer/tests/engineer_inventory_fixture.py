@@ -231,11 +231,11 @@ class Host:
     def commit(self, remote, name, text):
         return self.commit_files(remote, {name: text}, f"change {name}")
 
-    def fork_subspace(self, at, files, message):
-        """example-org's Subspace fork: upstream Subspace at commit at, plus one commit of files only the fork has.
-        Returns (fork, that commit)."""
-        fork = self.remote("example-org/subspace.git")
-        git("push", "--quiet", str(fork), f"{at}:refs/heads/main", cwd=self.subspace_oss)
+    def fork_repository(self, upstream, name, at, files, message):
+        """A fork remote at name: upstream at commit at, plus one commit of files only the fork has. Returns (fork,
+        that commit)."""
+        fork = self.remote(name)
+        git("push", "--quiet", str(fork), f"{at}:refs/heads/main", cwd=upstream)
         return fork, self.commit_files(fork, files, message)
 
     def checkout(self, name, remote, commit):
@@ -352,8 +352,8 @@ class Fixture(Host):
         # As Subspace does, every commit has the local IRC project's manifest.
         self.commit(self.subspace_oss, "subspace-irc/compose.yaml", "services: {}\n")
         self.u1 = self.commit(self.subspace_oss, "README.md", "Subspace one\n")
-        self.fork, self.private = self.fork_subspace(self.u1, {"policy.txt": "example-org local rule\n"},
-                                                     "change policy.txt")
+        self.fork, self.private = self.fork_repository(self.subspace_oss, "example-org/subspace.git", self.u1,
+                                                       {"policy.txt": "example-org local rule\n"}, "change policy.txt")
         self.u2 = self.commit(self.subspace_oss, "README.md", "Subspace two\n")
         self.st1 = self.commit(self.stargate_oss, MAIN, "one\n")
         self.st2 = self.commit(self.stargate_oss, MAIN, "two\n")
