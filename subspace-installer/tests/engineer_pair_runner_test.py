@@ -12,13 +12,28 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-import engineer_pair_test as pair  # noqa: E402
+import engineer_pair as pair  # noqa: E402
+import engineer_pair_stage as stage  # noqa: E402
+from engineer_source_test import copy_payload  # noqa: E402
+from fixture import example_config, officer_secrets  # noqa: E402
+from payload import manifest_text, read_payload  # noqa: E402
 import stargate_source  # noqa: E402
 
 
 REPO = "https://example.test/fixture/stargate.git"
 SUBSPACE = "a" * 40
 STARGATE = "b" * 40
+BWRAP = Path("/usr/bin/bwrap")
+
+
+def engineer_fixture():
+    config = example_config()
+    config.update(engineer={"enabled": True, "account": "fixture-engineer"}, captainTools="standard",
+                  crew={"claude": {"count": 0}, "codex": {"count": 0}}, usageGuard={"enabled": False},
+                  irc={"mode": "local", "allowedAccounts": [], "auth": "password",
+                       "compose": {"operator": "ircop", "ref": "1" * 40}})
+    config["captains"][0].pop("crewNames", None)
+    return pair.PlanInputs(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"})
 
 
 class FleetVM:
@@ -28,15 +43,22 @@ class FleetVM:
         self.results = {}
         self.checked = []
         self.wrote = []
+        self.stops = []
+
+    def stop(self, *argv, timeout):
+        self.stops.append((argv, timeout))
 
     def launch(self, argv, **kwargs):
         self.launches.append((argv, kwargs))
+        if argv[0] != "/usr/bin/systemd-run" or argv[argv.index("--") + 1] != str(BWRAP):
+            raise AssertionError(argv)
         app_at = argv.index("--bind")
         app = Path(argv[app_at + 1])
         if not app.is_relative_to(self.base) or argv[app_at + 2] != str(pair.APP):
             raise AssertionError(argv)
-        exec_argv = argv[argv.index("--") + 1:]
-        if "_stage_pins" in " ".join(exec_argv):
+        inner = argv[argv.index("--") + 1:]
+        exec_argv = inner[inner.index("--") + 1:]
+        if exec_argv[2:5] == ("-B", "/engineer-lib/engineer_pair_stage.py", "stage-pins"):
             phase = "stage-pins"
             if not self.results.get(phase):
                 for name in ("subspace", "stargate"):
@@ -45,11 +67,17 @@ class FleetVM:
                     (config / "engineer-checks.json").write_text(json.dumps({"checks": [
                         {"name": "fixture", "run": ["test", "-f", "fixture"], "timeoutSeconds": 12}]}))
                 (app / "payload.sha256").write_text("Fixture manifest")
-        elif "plan" in exec_argv:
+        elif exec_argv[3:4] == ("plan",):
             phase = "installer-plan"
             self.config = json.loads((app / "inputs/fleet.json").read_text())
             self.secrets_mode = (app / "inputs/secrets.json").stat().st_mode & 0o777
-        elif "_install_dependencies" in " ".join(exec_argv):
+            etc = next(Path(inner[i + 1]) for i, flag in enumerate(inner)
+                       if flag == "--ro-bind" and inner[i + 2] == "/etc")
+            self.passwd = (etc / "passwd").read_text()
+            self.group = (etc / "group").read_text()
+            self.sudoers = (etc / "sudoers").read_text()
+            self.sudoers_mode = (etc / "sudoers").stat().st_mode & 0o777
+        elif exec_argv[2:5] == ("-B", "/engineer-lib/engineer_pair_stage.py", "install-deps"):
             phase = "stargate-dependencies"
             self.cache_available = (app / "bun-cache/fixture").exists()
         else:
@@ -87,7 +115,7 @@ class PairTests(unittest.TestCase):
     def run_pair(self, **overrides):
         return pair.run_pair(overrides.pop("sources", self.sources), self.inputs, self.root,
                              check_workspace=overrides.pop("check_workspace", self.vm.projection),
-                             execute=self.vm.launch, check_runner=self.vm.check, **overrides)
+                             execute=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop, **overrides)
 
     def test_pins_plan_isolation_check_order_and_disposal(self):
         with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):
@@ -104,9 +132,16 @@ class PairTests(unittest.TestCase):
         self.assertNotIn(str(self.sources.subspace_mirror), plan)
         self.assertNotIn("/inputs/fleet.json", deps)
         self.assertNotEqual(self.vm.wrote[0], self.vm.wrote[1])
-        for argv, options in self.vm.launches:
+        for (argv, options), seconds in zip(self.vm.launches, (300, 180, 300), strict=True):
             self.assertIn("--unshare-all", argv)
             self.assertIn("--clearenv", argv)
+            for setting in ("MemoryMax=2G", "MemorySwapMax=0", "TasksMax=256", f"RuntimeMaxSec={seconds}s",
+                            "KillMode=control-group"):
+                self.assertIn(f"--property={setting}", argv)
+            for location, size in (("/tmp", 256 << 20), ("/dev/shm", 64 << 20)):
+                index = argv.index(location)
+                self.assertEqual(argv[index - 3:index], ("--size", str(size), "--tmpfs"))
+            self.assertEqual(options["timeout"], seconds + 15)
             self.assertNotIn("/etc/subspace-fleet", argv)
             self.assertNotIn("/var/lib/subspace-fleet", [argv[index + 1] for index, value in enumerate(argv)
                                                        if value in {"--bind", "--ro-bind"}])
@@ -118,6 +153,16 @@ class PairTests(unittest.TestCase):
         self.assertEqual([r["name"] for r in results[-2:]], ["repository:fixture", "stargate:fixture"])
         self.assertFalse(any(path.exists() for path in self.vm.wrote))
         self.assertTrue((self.sources.bun_cache / "fixture").exists())
+
+    def test_engineer_enabled_plan_receives_only_synthetic_system_files(self):
+        self.inputs = engineer_fixture()
+        self.run_pair()
+        self.assertTrue(self.vm.config["engineer"]["enabled"])
+        self.assertEqual(self.vm.passwd.split(":")[:4], ["root", "x", "0", "0"])
+        self.assertEqual(self.vm.group, "root:x:0:\n")
+        self.assertEqual(self.vm.sudoers_mode, 0o440)
+        self.assertEqual([line for line in self.vm.sudoers.splitlines() if not line.startswith("#")],
+                         ["@includedir /etc/sudoers.d"])
 
     def test_failed_stage_stops_and_failed_plan_keeps_other_results(self):
         self.vm.results["stage-pins"] = 1
@@ -159,6 +204,10 @@ class PairTests(unittest.TestCase):
                 [receipt] = self.run_pair()
                 self.assertEqual((receipt["name"], receipt["outcome"], receipt["exitCode"]), ("stage-pins", outcome, None))
                 launch.assert_called_once()
+                if outcome == "timedOut":
+                    argv = launch.call_args.args[0]
+                    unit = next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit="))
+                    self.assertEqual(self.vm.stops, [(("/usr/bin/systemctl", "stop", "--", unit), 10)])
         self.assertEqual(self.vm.checked, [])
 
     def test_real_local_mirror_staging_keeps_exact_commits_and_tag(self):
@@ -181,12 +230,37 @@ class PairTests(unittest.TestCase):
         stargate_source.git(self.sources.stargate_mirror, "tag", "v1.2.3", stargate)
         app = self.root / "app"
         app.mkdir(mode=0o700)
-        with (patch.object(pair, "APP", app), patch.object(pair, "MIRRORS", self.root),
+        with (patch.object(stage, "APP", app), patch.object(stage, "MIRRORS", self.root),
               patch.object(stargate_source, "require_remote_trust", side_effect=AssertionError("must stay offline"))):
-            pair._stage_pins(subspace, REPO, stargate, "v1.2.3")
+            stage.stage_pins(subspace, REPO, stargate, "v1.2.3")
         self.assertEqual(stargate_source.git(app / "subspace", "rev-parse", "HEAD"), subspace)
         self.assertEqual(stargate_source.verify_staged(REPO, stargate, app / "stargate").release, "v1.2.3")
         self.assertTrue((app / "payload.sha256").is_file())
+
+    @unittest.skipUnless(BWRAP.is_file(), "needs bubblewrap and user namespaces on a disposable VM")
+    def test_real_engineer_enabled_plan_in_namespace(self):
+        bootstrap = copy_payload(self.root / "bootstrap")
+        app = self.root / "app"
+        (app / "plan").mkdir(parents=True, mode=0o700)
+        etc = self.root / "etc"
+        pair._plan_etc(etc)
+        stargate = self.root / "stargate"
+        mirror = self.sources.stargate_mirror
+        stargate_source.git(mirror, "init", "--quiet")
+        (mirror / "src").mkdir()
+        (mirror / "src/main.ts").write_text("export {};\n")
+        stargate_source.git(mirror, "add", ".")
+        stargate_source.git(mirror, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "-qm", "fixture")
+        pin = stargate_source.StargateSelection(REPO, stargate_source.git(mirror, "rev-parse", "HEAD"), "")
+        stargate_source.fetch_selection(pin, stargate, origin=mirror.as_uri(), tag_origin=mirror.as_uri(), hint="fixture")
+        pair._write_inputs(app, engineer_fixture(), pin)
+        (app / "payload.sha256").write_text(manifest_text(read_payload(bootstrap / "subspace-installer", optional=True)))
+        argv = pair._sandbox(app=app, bootstrap=bootstrap, mounts=((stargate, "/inputs/stargate"), (etc, "/etc")),
+                             command=pair._plan_command())
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn("Chief Engineer: on", result.stdout)
 
 
 if __name__ == "__main__":

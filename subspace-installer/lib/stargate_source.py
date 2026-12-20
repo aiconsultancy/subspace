@@ -353,26 +353,34 @@ def stage_pin(app, choice, directory, hint, running=None):
     return stage_stargate(app, choice, directory, hint, running=running)
 
 
-def stage_stargate(app, selection, directory, hint, running=None, *, mirror=None):
+def stage_stargate(app, selection, directory, hint, running=None):
     """Fetch and check selection into directory, at its release tag (none for ""). Its caller has checked for Git
     (require_git)."""
     repo, ref, release = selection.repo, selection.ref, selection.release
-    cached, previous = previous_source(app, repo, ref, running) if mirror is None else (None, None)
-    if mirror is None and (not previous or release and release != previous.release):
+    cached, previous = previous_source(app, repo, ref, running)
+    if not previous or release and release != previous.release:
         require_remote_trust()
+    origin = cached.as_uri() if previous else repo
+    tag_origin = repo if previous and release != previous.release else origin
+    return fetch_selection(selection, directory, origin=origin, tag_origin=tag_origin, hint=hint)
+
+
+def fetch_exact(directory, origin, ref, *, mismatch="The selected revision is not an exact commit."):
+    """Fetch only the requested commit, then check it out detached."""
+    directory.mkdir(mode=0o700)
+    git(directory, "init", "--quiet")
+    git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", origin, ref, timeout=120)
+    require(git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref, mismatch)
+    git(directory, "checkout", "--quiet", "--detach", ref)
+
+
+def fetch_selection(selection, directory, *, origin, tag_origin, hint):
+    """Stage and verify a Stargate pin from an already selected transport."""
+    repo, ref, release = selection.repo, selection.ref, selection.release
     try:
-        directory.mkdir(mode=0o700)
-        git(directory, "init", "--quiet")
-        origin = mirror.as_uri() if mirror is not None else cached.as_uri() if previous else repo
-        git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", origin, ref, timeout=120)
-        require(git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref,
-                f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
-        git(directory, "checkout", "--quiet", "--detach", ref)
+        fetch_exact(directory, origin, ref, mismatch=f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
         if release:
             name = f"refs/tags/{release}"
-            tag_origin = origin
-            if previous and release != previous.release:
-                tag_origin = repo
             git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", tag_origin, f"{name}:{name}")
             require(git(directory, "rev-parse", f"{name}^{{commit}}") == ref, "Stargate release tag moved during preflight.")
         (directory / RECEIPT).write_text(f"{repo}\n{ref}\n{release}\n")
@@ -540,14 +548,20 @@ def normalise_generation(checkout):
     subprocess.run(["chmod", "-R", "a+rX,go-w", checkout], check=True)
 
 
+def frozen_install(bun, checkout, cache):
+    """Install the locked dependencies without accepting a changed lockfile."""
+    inspect_generation(checkout)  # Reject escaping source links before Bun reads the checkout.
+    lock = lockfile(checkout)
+    digest = file_digest(lock)
+    install_dependencies(bun, checkout, cache)
+    require(lockfile(checkout) == lock and file_digest(lock) == digest,
+            "The Stargate lockfile changed during the frozen install.")
+    return lock, digest
+
+
 def build_candidate(bun, source, cache, bun_digest, bun_asset):
     verify_staged(source.repo, source.ref, source.path)
-    inspect_generation(source.path)  # Reject escaping source links before Bun reads the checkout.
-    lock = lockfile(source.path)
-    digest = file_digest(lock)
-    install_dependencies(bun, source.path, cache)
-    require(lockfile(source.path) == lock and file_digest(lock) == digest,
-            "The Stargate lockfile changed during the frozen install.")
+    lock, digest = frozen_install(bun, source.path, cache)
     check_bundle(bun, source.path, cache.parent)
     shutil.copy2(bun, source.path / BUN)
     normalise_generation(source.path)
