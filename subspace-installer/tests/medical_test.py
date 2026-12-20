@@ -17,8 +17,10 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import irc_client
 import medical
-from runtime import Invalid, integrations_config, medical_config, member
+from fleet_validate import Invalid
+from runtime import integrations_config, medical_config, member
 
 
 ISSUES = "/api/0/organizations/your-org/issues/"
@@ -70,14 +72,16 @@ class MedicalTest(TestCase):
         self.port = self.server.server_port
         self.config = {"baseUrl": f"http://127.0.0.1:{self.port}", "organisation": "your-org",
                        "projects": ["your-project"], "environment": "production", "token": "fixture-read-token",
-                       "irc": {"channel": "#test"}, "target": "example-officer"}
+                       "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "fixture-medical",
+                               "password": "fixture-password", "channel": "#test"}, "target": "example-officer"}
         self.now = time() - 60
         self.messages = []
-        self.enterContext(patch.object(medical, "irc_connection", self.connect))
+        self.enterContext(patch.object(medical, "connection", self.connect))
 
     @contextmanager
-    def connect(self, config):
-        self.assertEqual(config["channel"], "#test")
+    def connect(self, config, realname):
+        self.assertEqual(realname, "Medical ship")
+        self.assertEqual(config.channel, "#test")
         yield self
 
     def announce(self, room, message):
@@ -305,16 +309,16 @@ class ProtocolTest(TestCase):
     def test_irc_send_and_command_specific_errors(self):
         client, server = socket.socketpair()
         with client, server:
-            connection = medical.IRC(client)
+            connection = irc_client.IRC(client)
             with connection.stream:
                 for char in ("\r", "\n", "\0"):
-                    with self.assertRaisesRegex(medical.PollError, "line break or NUL"):
+                    with self.assertRaisesRegex(irc_client.IrcError, "line break or NUL"):
                         connection.send("PRIVMSG #test :first" + char + "second")
                 server.sendall(b":localhost 422 bot :MOTD missing\r\n:localhost 366 bot #test :End of NAMES\r\n")
                 connection.wait(lambda verb, *_: verb == "366", ("403", "473"))
                 for code in (902, 904, 905, 906):
                     server.sendall(f":localhost {code} bot :SASL failure\r\n".encode())
-                    with self.assertRaisesRegex(medical.PollError, "IRC rejected"):
+                    with self.assertRaisesRegex(irc_client.IrcError, "IRC rejected"):
                         connection.wait(lambda verb, *_: verb == "903", (str(code),))
 
 
@@ -333,7 +337,7 @@ class ConfigTest(TestCase):
             medical_config({**opts, "http5xxTag": "http] :500"}, irc, [])
         parsed = medical_config({**opts, "permalinkHost": "Issues.Example.COM"}, irc, [])
         self.assertEqual(parsed["permalinkHost"], "issues.example.com")
-        with self.assertRaisesRegex(Invalid, "Invalid host"):
+        with self.assertRaisesRegex(Invalid, r"medical\.permalinkHost must be a host name\."):
             medical_config({**opts, "permalinkHost": "https://issues.example.com"}, irc, [])
         with self.assertRaisesRegex(Invalid, "medical member ID is reserved"):
             member({"id": "medical", "name": "Medical Captain", "account": "member-account"})

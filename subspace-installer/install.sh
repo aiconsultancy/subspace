@@ -3,6 +3,19 @@ set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+scratch=
+impeccable_stage=
+installer_lock_busy=false
+finish_install() {
+    local code=$?
+    [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
+    [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
+    # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
+    if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
+    exit "$code"
+}
+trap finish_install EXIT
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
@@ -16,16 +29,18 @@ prune_secrets=false
 dry_run=false
 no_systemd=false
 verify_toolchains=false
+wait_for_install_lock=true
 
 usage() {
     cat <<'USAGE'
 Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
-                  [--verify-toolchains]
+                  [--verify-toolchains] [--no-wait]
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
+Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 USAGE
 }
 
@@ -41,6 +56,7 @@ while (( $# )); do
         --dry-run) dry_run=true; shift ;;
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
+        --no-wait) wait_for_install_lock=false; shift ;;
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
@@ -75,13 +91,6 @@ caller=$(pwd -P)
 [[ -z $secrets || $secrets == /* ]] || secrets=$caller/$secrets
 [[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
 cd /
-# Officers with the API's agent listener get the generic Subspace API skill (lib/roles.py), which the
-# payload carries beside the installer. Say which file is missing rather than failing the render later.
-api_skill=$here/../agent-skills/opencode/subspace-tracker/SKILL.md
-if [[ $action != uninstall && ! -f $api_skill ]] &&
-    python3 -c 'import json, sys; sys.exit(0 if (json.load(open(sys.argv[1])).get("api") or {}).get("agentUrl") else 1)' "$config" 2>/dev/null; then
-    die 'The Subspace API skill agent-skills/opencode/subspace-tracker/SKILL.md is missing, and api.agentUrl needs it. Copy agent-skills/ beside subspace-installer/, or remove api.agentUrl.'
-fi
 if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
 fi
@@ -113,22 +122,63 @@ if "$dry_run"; then
     exit
 fi
 
-exec 9>/run/lock/subspace-fleet.lock
-flock 9
+# Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
+# exit 75 when another fleet installer holds it.
+acquire_install_lock() {
+    local code
+    exec 9>"$1"
+    if "$wait_for_install_lock"; then
+        flock 9
+    elif flock -n -E 75 9; then
+        :
+    else
+        code=$?
+        if (( code == 75 )); then
+            installer_lock_busy=true
+            printf 'subspace-fleet: installer lock held\n' >&2
+        fi
+        exit "$code"
+    fi
+}
+acquire_install_lock /run/lock/subspace-fleet.lock
 if ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
 
 scratch=$(mktemp -d)
-impeccable_stage=
-trap 'rm -rf -- "$scratch"; if [[ -n $impeccable_stage ]]; then rm -rf -- "$impeccable_stage"; fi' EXIT
+
+replace_file() {
+    install -m "$3" -- "$1" "$2.tmp"
+    mv -Tf -- "$2.tmp" "$2"
+}
 
 install_file() {
     local source=$1 destination=$2 mode=$3
     if ! cmp -s -- "$source" "$destination" || [[ $(stat -c %a -- "$destination") != "${mode#0}" ]]; then
-        install -m "$mode" -- "$source" "$destination.tmp"
-        mv -Tf -- "$destination.tmp" "$destination"
+        replace_file "$source" "$destination" "$mode"
         touch "$state/pending"
+    fi
+}
+
+# Each takes the payload's rows (lib/payload.py): <source> <installed path> <mode>, sources relative to $here.
+install_payload_files() {
+    local file destination mode
+    while read -r file destination mode; do
+        [[ $destination == - ]] && continue
+        install -d -m 0755 "$(dirname -- "$app/$destination")"
+        install_file "$here/$file" "$app/$destination" "$mode"
+    done <<< "$1"
+}
+
+# The manifest lists every payload file, so an unattended repair can check a bootstrap against it before reusing that
+# bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
+# restarts nothing: it is replaced without marking the install pending.
+install_payload_manifest() {
+    local -a sources
+    mapfile -t sources < <(cut -d ' ' -f1 <<< "$1")
+    (cd "$here" && sha256sum -- "${sources[@]}") > "$scratch/installer-payload.sha256"
+    if ! cmp -s -- "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256"; then
+        replace_file "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256" 0644
     fi
 }
 
@@ -487,30 +537,9 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-for program in runtime.py agentsview.py dashboard.py fleetctl.py github_app.py github_policy.py agent_files.py irc_accounts.py workspaces.py network.py roles.py medical.py sessions.py standard_channels.py fleet_records.py toolchains.py build_health.py screenshots.py memory.py mockups.py officer_code.py web.py crew_mapping.py fleet_checkout.py; do
-    install_file "$here/lib/$program" "$app/lib/$program" 0755
-done
-# The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
-install_file "$here/lib/cliproxy-panel.js" "$app/lib/cliproxy-panel.js" 0644
-install_file "$here/vm/postgres_check.py" "$app/lib/postgres_check.py" 0644
-# The screenshot tools' pinned versions and renderer, which runtime.py render installs from.
-install -d -m 0755 "$app/lib/screenshots"
-for asset in package.json package-lock.json mermaid-render.cjs flint-render.mjs; do
-    install_file "$here/lib/screenshots/$asset" "$app/lib/screenshots/$asset" 0644
-done
-install -d -m 0755 "$app/lib/git-hooks"
-install_file "$here/lib/git-hooks/pre-push" "$app/lib/git-hooks/pre-push" 0755
-# The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py).
-if [[ -f $api_skill ]]; then
-    install -d -m 0755 "$app/lib/agent-skills/subspace-tracker"
-    install_file "$api_skill" "$app/lib/agent-skills/subspace-tracker/SKILL.md" 0644
-fi
-for role in rear-admiral captain crew; do
-    install -d -m 0755 "$app/lib/roles/$role"
-    for template in "$here/lib/roles/$role/"*.md; do
-        install_file "$template" "$app/lib/roles/$role/${template##*/}" 0644
-    done
-done
+rows=$(python3 "$here/lib/payload.py")
+install_payload_files "$rows"
+install_payload_manifest "$rows"
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
     ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
 fi

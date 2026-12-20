@@ -12,23 +12,13 @@ import sys
 import tarfile
 import tempfile
 
-from runtime import Invalid, app_keys, extra_sources, fields, pattern, read_json, require, validate
+from payload import payload_entries
+from fleet_validate import Invalid
+from runtime import app_keys, extra_sources, fields, pattern, read_json, require, validate
 from runtime import IRC_CLIENT_PEM, irc_bundles
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
-FILES = (
-    "install.sh", "lib/runtime.py", "lib/fleetctl.py", "lib/dashboard.py", "lib/github_app.py", "lib/github_policy.py",
-    "lib/git-hooks/pre-push", "lib/agentsview.py", "lib/crew_mapping.py", "lib/fleet_checkout.py", "lib/irc_accounts.py",
-    "lib/mockups.py", "lib/officer_code.py", "lib/web.py", "lib/cliproxy-panel.js", "vm/postgres_check.py",
-    "lib/agent_files.py", "lib/workspaces.py", "lib/network.py", "lib/roles.py", "lib/medical.py", "lib/sessions.py",
-    "lib/standard_channels.py", "lib/fleet_records.py", "lib/toolchains.py", "lib/build_health.py", "lib/screenshots.py", "lib/memory.py",
-    "lib/screenshots/package.json", "lib/screenshots/package-lock.json", "lib/screenshots/mermaid-render.cjs",
-    "lib/screenshots/flint-render.mjs",
-    "lib/releases.tsv",
-    *(f"lib/roles/{role}/{template}" for role in ("rear-admiral", "captain", "crew") for template in ("AGENTS.md", "SKILL.md")),
-    *(f"lib/roles/captain/{name}.md" for name in ("CREW", "MOCKUP", "SESSION-HISTORY", "TOOLS", "WORKSPACE")),
-)
 REMOTE = """
 set -eu
 umask 077
@@ -51,7 +41,7 @@ def bundle(row, base):
     secrets = base / row["secrets"]
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name in FILES:
+        for name, _, _ in payload_entries(optional=False):
             add(archive, name, (PACKAGE / name).read_bytes(), 0o700)
         for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
             flags = os.O_NONBLOCK | os.O_NOFOLLOW
