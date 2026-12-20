@@ -107,6 +107,10 @@ restarts the services that use it.
 host. `--no-systemd` prepares units and validates configuration and Compose
 without activating systemd services or writing to the Subspace API.
 
+Guided setup's `--dry-run` installs no packages. Install any prerequisites it
+reports before retrying. Stargate needs the system CA bundle when looking up a
+release or fetching remotely, not when checking a staged or cached checkout.
+
 ### Model provider sign-in
 
 Select exact CLIProxyAPI model IDs. OpenCode routes the `codex` family to

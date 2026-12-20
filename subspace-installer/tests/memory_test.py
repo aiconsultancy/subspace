@@ -20,8 +20,6 @@ from memory import GIB, OFF  # noqa: E402
 import runtime  # noqa: E402
 import setup_stubs  # noqa: E402
 
-
-
 runtime.readable_without_credentials = lambda url: True
 
 # MemTotal of VMs sold as 16, 32, 64 and 128 GB, as /proc/meminfo reports them (in MiB).

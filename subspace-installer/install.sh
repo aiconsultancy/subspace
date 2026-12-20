@@ -320,6 +320,7 @@ SOURCE
 install_releases() {
     local tool target_arch version repo asset checksum member tag record previous
     while read -r tool target_arch version repo asset checksum member; do
+        [[ ${1:-$tool} == "$tool" ]] || continue
         [[ $target_arch == "$arch" ]] || continue
         [[ $tool != agentsview || ! -e $scratch/skip-agentsview ]] || continue
         [[ $tool != caddy || ! -e $scratch/skip-caddy ]] || continue
@@ -458,7 +459,7 @@ start_services() {
 if ! command -v python3 >/dev/null; then
     ensure_packages python3
 fi
-ensure_packages git ca-certificates
+command -v git >/dev/null || die 'Install git before checking the Stargate source.'
 # prepare checks the sites' certificates with openssl.
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
@@ -466,7 +467,9 @@ fi
 python3 "$runtime" prepare "${stargate_checkout[@]}" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 mapfile -t source < "$scratch/sources"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-stargate=$(python3 "$here/lib/stargate_source.py" "$app" "$(<"$scratch/stargate-checkout")")
+ensure_packages curl unzip
+install_releases bun
+python3 "$here/lib/stargate_source.py" "$app" "$scratch"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
 install_file "$scratch/fleet.json" "$etc/fleet.json" 0600
@@ -523,12 +526,6 @@ if [[ -d $scratch/sites ]]; then
 fi
 install_releases
 install_impeccable
-if [[ ! -f $stargate/.subspace-deps ]]; then
-    install -d -m 0700 "$scratch/bun-cache"
-    BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" "$app/bin/bun" install --cwd "$stargate" --frozen-lockfile --production --ignore-scripts
-    chmod -R a+rX "$stargate/node_modules"
-    touch "$stargate/.subspace-deps" "$state/pending"
-fi
 if [[ ${source[0]} == local ]]; then
     checkout_source irc "${source[1]}" "${source[2]}"
     [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'

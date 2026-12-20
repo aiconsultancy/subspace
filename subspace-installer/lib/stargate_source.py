@@ -43,12 +43,26 @@ def checkout_path(app, repo, ref):
     return app / "src" / f"stargate-{ref}-{key}"
 
 
+def selected_checkout(app, repo, ref):
+    base = checkout_path(app, repo, ref)
+    try:
+        target = base.with_suffix(".current").readlink()
+    except FileNotFoundError:
+        return base
+    require(target == Path(target.name) and target.name.startswith(base.name + "-"),
+            "Invalid installed Stargate generation selector.")
+    return base.parent / target
+
+
 def git(directory, *args, timeout=30):
     return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True).stdout.strip()
 
 
-def prerequisites():
+def require_git():
     require(shutil.which("git"), "Install git before checking the Stargate source.")
+
+
+def require_remote_trust():
     require(os.access(CA_BUNDLE, os.R_OK), "Install ca-certificates before checking the Stargate source.")
 
 
@@ -64,27 +78,83 @@ def read_checkout(directory):
         raise Invalid("The Stargate checkout does not match its verified source receipt. Re-run the installer.") from None
 
 
-def verified_checkout(repo, ref, directory, *, staged=False):
-    require(shutil.which("git"), "Install git before checking the Stargate source.")
-    source = read_checkout(directory)
-    require(source.pin() == {"repo": repo, "ref": ref}, "The Stargate checkout does not match the selected source.")
-    if staged:
-        require(not git(directory, "status", "--porcelain", "--untracked-files=all", "--ignored"),
-                "The staged Stargate checkout has changed since preflight.")
-    else:
-        try:
-            git(directory, "diff", "--quiet", "HEAD", "--")
-        except subprocess.SubprocessError:
-            raise Invalid("The installed Stargate checkout has changed since preflight.") from None
-    return source
-
-
-def stage_stargate(repo, ref, directory, cached, hint):
-    prerequisites()
+def verify_checkout(repo, ref, directory, *check, label):
     try:
-        previous = verified_checkout(repo, ref, cached)
+        source = read_checkout(directory)
+        require(source.pin() == {"repo": repo, "ref": ref}, "the checkout does not match the selected source")
+        require(not git(directory, *check), "the checkout has changed since preflight")
+        return source
+    except (OSError, Invalid, subprocess.SubprocessError) as error:
+        detail = str(error) if isinstance(error, Invalid) else "the checkout is unavailable or damaged"
+        raise Invalid(f"{label}: {detail}") from None
+
+
+def verify_staged(repo, ref, directory):
+    return verify_checkout(repo, ref, directory, "status", "--porcelain", "--untracked-files=all", "--ignored",
+                           label="Staged Stargate source")
+
+
+def verify_installed(repo, ref, directory):
+    return verify_checkout(repo, ref, directory, "status", "--porcelain", "--untracked-files=no",
+                           label="Installed Stargate source")
+
+
+def import_checkout(repo, ref, original, directory):
+    # Import the worktree and Git data, not caller-provided Git configuration, hooks or index state.
+    def ignore(path, names):
+        relative = Path(path).relative_to(original)
+        keep = {Path(".git"): {"objects", "refs", "packed-refs", "shallow", "HEAD", "subspace-source"},
+                Path(".git/refs"): {"tags"}}.get(relative)
+        if keep is not None:
+            return set(names) - keep
+        return {"info"} if relative == Path(".git/objects") else set()
+
+    shutil.copytree(original, directory, symlinks=True, ignore=ignore)
+    metadata = directory / ".git"
+    require(not metadata.is_symlink() and metadata.is_dir() and not any(p.is_symlink() for p in metadata.rglob("*")),
+            "The staged Stargate checkout needs self-contained Git metadata.")
+    require((metadata / "HEAD").read_text().strip() == ref, "The staged Stargate checkout does not match the selected source.")
+    git(directory, "init", "--quiet")
+    git(directory, "read-tree", ref)
+    return verify_staged(repo, ref, directory)
+
+
+def release_tags(directory, repo):
+    require_remote_trust()
+    tags = {}
+    for line in git(directory, "ls-remote", "--tags", repo, "refs/tags/v*", timeout=60).splitlines():
+        sha, _, name = line.partition("\t")
+        if not name.startswith("refs/tags/"):
+            continue
+        tag = name.removeprefix("refs/tags/").removesuffix("^{}")
+        if RELEASE.fullmatch(tag) and COMMIT_SHA.fullmatch(sha) and (name.endswith("^{}") or tag not in tags):
+            tags[tag] = sha
+    return tags
+
+
+def version(tag):
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def latest_release(repo, hint):
+    try:
+        tags = release_tags(Path("/"), repo)
+    except (OSError, subprocess.SubprocessError):
+        tags = {}
+    require(tags, f"Could not look up Stargate's latest release at {repo}. {hint} "
+            "Or pin a release with --stargate-ref <full SHA>.")
+    tag = max(tags, key=version)
+    return tag, tags[tag]
+
+
+def stage_stargate(repo, ref, directory, cached, hint, release=None):
+    require_git()
+    try:
+        previous = verify_installed(repo, ref, cached)
     except Invalid:
         previous = None
+    if not previous:
+        require_remote_trust()
     try:
         directory.mkdir(mode=0o700)
         git(directory, "init", "--quiet")
@@ -93,16 +163,16 @@ def stage_stargate(repo, ref, directory, cached, hint):
         require(git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref,
                 f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
         git(directory, "checkout", "--quiet", "--detach", ref)
-        release = previous.release if previous else ""
-        if not previous:
-            tags = git(directory, "ls-remote", "--tags", origin, "refs/tags/v*")
-            names = (line.split()[1].removeprefix("refs/tags/").removesuffix("^{}") for line in tags.splitlines()
-                     if line.split()[0] == ref)
-            release = max((name for name in names if RELEASE.fullmatch(name)), default="",
-                          key=lambda name: tuple(map(int, name[1:].split("."))))
+        if release is None:
+            release = previous.release if previous else max(
+                (tag for tag, sha in release_tags(directory, repo).items() if sha == ref), default="", key=version)
         if release:
             name = f"refs/tags/{release}"
-            git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", origin, f"{name}:{name}")
+            tag_origin = origin
+            if previous and release != previous.release:
+                require_remote_trust()
+                tag_origin = repo
+            git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", tag_origin, f"{name}:{name}")
             require(git(directory, "rev-parse", f"{name}^{{commit}}") == ref, "Stargate release tag moved during preflight.")
         (directory / RECEIPT).write_text(f"{repo}\n{ref}\n{release}\n")
         return read_checkout(directory)
@@ -110,18 +180,38 @@ def stage_stargate(repo, ref, directory, cached, hint):
         raise StargateSourceUnavailable(f"Could not fetch Stargate {ref[:12]} from {repo}. {hint}") from None
 
 
-def publish(app, checkout):
-    source = read_checkout(checkout)
-    verified_checkout(source.repo, source.ref, checkout, staged=True)
-    destination = checkout_path(app, source.repo, source.ref)
-    if destination.exists():
-        verified_checkout(source.repo, source.ref, destination)
-        return destination
-    with tempfile.TemporaryDirectory(prefix=".stargate-", dir=destination.parent) as stage:
-        candidate = Path(stage) / "checkout"
-        shutil.copytree(checkout, candidate, symlinks=True)
+def install_dependencies(app, checkout, cache):
+    subprocess.run([app / "bin/bun", "install", "--cwd", checkout, "--frozen-lockfile", "--production",
+                    "--ignore-scripts"], env={**os.environ, "BUN_INSTALL_CACHE_DIR": str(cache)},
+                   stdout=sys.stderr, check=True)
+    (checkout / ".subspace-deps").touch()
+
+
+def publish(app, repo, ref, checkout, cache):
+    base = checkout_path(app, repo, ref)
+    # The caller holds the installer lock. Interrupted staging directories are never active generations.
+    for leftover in base.parent.glob(".stargate-*"):
+        if leftover.is_dir() and not leftover.is_symlink():
+            shutil.rmtree(leftover)
+    try:
+        destination = selected_checkout(app, repo, ref)
+        verify_installed(repo, ref, destination)
+        if (destination / ".subspace-deps").is_file():
+            return destination
+    except (OSError, Invalid):
+        pass
+    with tempfile.TemporaryDirectory(prefix=".stargate-", dir=base.parent) as stage:
+        work = Path(stage)
+        candidate = work / "checkout"
+        import_checkout(repo, ref, checkout, candidate)
+        install_dependencies(app, candidate, cache)
+        verify_installed(repo, ref, candidate)
         subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
+        destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
         candidate.rename(destination)
+        selector = work / "current"
+        selector.symlink_to(destination.name)
+        selector.replace(base.with_suffix(".current"))
     return destination
 
 
@@ -136,6 +226,8 @@ def check_stargate_source(source, path, message, marker=None, also=(), alternate
 
 if __name__ == "__main__":
     try:
-        print(publish(*map(Path, sys.argv[1:])))
-    except (OSError, Invalid, subprocess.SubprocessError) as error:
+        app, scratch = map(Path, sys.argv[1:])
+        repo, ref, checkout = (scratch / "stargate-checkout").read_text().splitlines()
+        publish(app, repo, ref, Path(checkout), scratch / "bun-cache")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"subspace-fleet: {error}")

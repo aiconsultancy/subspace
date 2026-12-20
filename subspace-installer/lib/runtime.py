@@ -2,6 +2,7 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
+import contextlib
 from contextvars import ContextVar
 import difflib
 import fcntl
@@ -884,7 +885,9 @@ def incident_monitoring_environment(watches, values):
     return values if watches else {}
 
 
-def require_incident_monitoring_source(source):
+def require_incident_monitoring_source(cfg, source):
+    if not cfg["incidentMonitoring"]:
+        return
     check_stargate_source(
         source, "src/config/settings-schema.ts",
         "Incident monitoring requires a compatible Stargate revision. Choose --stargate-ref or disable monitoring.",
@@ -1111,9 +1114,7 @@ def names_plan(cfg):
 
 
 def stargate_crew_names_free(source):
-    """Whether the installed Stargate's crew plugin takes a crew member's name that differs from its ID. Stargate
-    releases to date refuse it ('Agent IDs must match assigned names'); a checkout that is not installed yet is
-    taken as refusing."""
+    """Whether this source's crew plugin accepts names that differ from their IDs."""
     team = source / "src/coordination/crew/team.ts"
     try:
         return "Agent IDs must match assigned names" not in team.read_text()
@@ -1519,25 +1520,19 @@ def require_officer_tool_sources(cfg, source):
             return False
         return isinstance(version, dict) and all(version.get(key) == value for key, value in capabilities.items())
 
-    def contracts(raw):
-        hint = (" Use an HTTPS origin or --preview-url tunnel to keep an older pin."
-                if "mockupPreviewsHttp" in capabilities else "")
-        require(compatible(raw), f"Stargate {ref[:12]} has incompatible officer tool interfaces. "
-                                 f"Select a compatible --stargate-ref.{hint}")
-
-    present = {path for path in paths if (source / path).is_file()}
-    raw = (source / manifest).read_text() if manifest in present else None
-    def missing(available):
-        first = next((path for path in paths if path not in available), None)
-        hint = (" Use --no-mockup-previews to keep a pin without preview support."
-                if first == f"scripts/{mockups.SCRIPT}" else "")
-        require(first is None, f"Stargate {ref[:12]} lacks {first}. Select a newer compatible --stargate-ref.{hint}")
-
-    missing(present)
-    contracts(raw)
+    first = next((path for path in paths if not (source / path).is_file()), None)
+    hint = (" Use --no-mockup-previews to keep a pin without preview support."
+            if first == f"scripts/{mockups.SCRIPT}" else "")
+    require(first is None, f"Stargate {ref[:12]} lacks {first}. Select a newer compatible --stargate-ref.{hint}")
+    hint = (" Use an HTTPS origin or --preview-url tunnel to keep an older pin."
+            if "mockupPreviewsHttp" in capabilities else "")
+    require(compatible((source / manifest).read_text()), f"Stargate {ref[:12]} has incompatible officer tool interfaces. "
+            f"Select a compatible --stargate-ref.{hint}")
 
 
-def require_decision_dm_source(source):
+def require_decision_dm_source(cfg, source):
+    if not (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
+        return
     check_stargate_source(
         source, "src/config/composition.ts",
         "Decision outcome DMs require a Stargate revision with signed dispatch and IRC decision DMs. "
@@ -1550,22 +1545,26 @@ def require_decision_dm_source(source):
     )
 
 
-def stargate_checkout(ref, repo=STARGATE_REPO):
+def stargate_checkout(ref, repo):
     return stargate_source_tools.checkout_path(APP, repo, ref)
 
 
 def fleet_stargate(cfg):
     source = cfg["stargate"]
-    return stargate_checkout(source["ref"], source.get("repo", STARGATE_REPO))
+    return stargate_source_tools.selected_checkout(APP, source["repo"], source["ref"])
 
 
 def installed_stargate(cfg):
     source = cfg["stargate"]
-    return stargate_source_tools.verified_checkout(source["repo"], source["ref"], fleet_stargate(cfg))
+    return stargate_source_tools.verify_installed(source["repo"], source["ref"], fleet_stargate(cfg))
 
 
-def stage_stargate(repo, ref, directory):
-    return stargate_source_tools.stage_stargate(repo, ref, directory, stargate_checkout(ref, repo), stargate_fetch_hint(repo))
+def stage_stargate(repo, ref, directory, release=None):
+    try:
+        cached = fleet_stargate({"stargate": {"repo": repo, "ref": ref}})
+    except (OSError, Invalid):
+        cached = stargate_checkout(ref, repo)
+    return stargate_source_tools.stage_stargate(repo, ref, directory, cached, stargate_fetch_hint(repo), release)
 
 
 def usage_guard_config(value):
@@ -2439,7 +2438,7 @@ def configure_git(person, user, home, prune, protected, workflow_repos=()):
             run("git", "config", "--global", "--replace-all", "--", key, value, user=user)
 
 
-def configure_github_officer_tools(cfg, homes):
+def configure_github_officer_tools(cfg, source, homes):
     registry_path = ETC / "officer-github.json"
     wrapper_path = APP / "bin/subspace-github-officer"
     registry = {}
@@ -2475,16 +2474,16 @@ def configure_github_officer_tools(cfg, homes):
         wrapper_path.unlink(missing_ok=True)
         return
     write(registry_path, json_text(registry), 0o644)
-    command = [*stargate_tool(cfg, "github-officer.ts"),
-               str(stargate_entry(cfg).parents[1] / "scripts/github-local-app.ts")]
+    command = [*stargate_tool(source, "github-officer.ts"),
+               str(stargate_entry(source).parents[1] / "scripts/github-local-app.ts")]
     write(wrapper_path, "#!/bin/sh\nSTARGATE_GITHUB_APP_CONFIG=" + shlex.quote(str(registry_path)) +
           ' exec ' + shlex.join(command) + ' "$@"\n', 0o755)
 
 
-def github_officer_mcp_command(cfg):
+def github_officer_mcp_command(source):
     return ["/usr/bin/env", f"STARGATE_GITHUB_APP_CONFIG={ETC / 'officer-github.json'}",
-            *stargate_tool(cfg, "github-officer-mcp.ts"),
-            str(stargate_entry(cfg).parents[1] / "scripts/github-local-app.ts")]
+            *stargate_tool(source, "github-officer-mcp.ts"),
+            str(stargate_entry(source).parents[1] / "scripts/github-local-app.ts")]
 
 
 def model_ref(family, model, effort=None):
@@ -2548,13 +2547,13 @@ def agent_socket(agent_id):
     return AGENT_SOCKETS / agent_id / "api.sock"
 
 
-def stargate_entry(cfg):
-    return fleet_stargate(cfg) / STARGATE_MAIN
+def stargate_entry(source):
+    return source / STARGATE_MAIN
 
 
-def stargate_tool(cfg, script):
+def stargate_tool(source, script):
     return [str(APP / "bin/bun"), "--config=/dev/null", "--no-env-file", "--no-install",
-            str(stargate_entry(cfg).parents[1] / "scripts" / script)]
+            str(stargate_entry(source).parents[1] / "scripts" / script)]
 
 
 def officer_media_target(cfg, person):
@@ -2563,23 +2562,23 @@ def officer_media_target(cfg, person):
             else ["--endpoint", subspace_mcp_url(cfg), "--actor", person["account"]])
 
 
-def officer_upload_command(cfg, person):
-    return [*stargate_tool(cfg, "officer-files.ts"), "--legacy-upload", "--rest", "--staging", "/tmp",
+def officer_upload_command(cfg, source, person):
+    return [*stargate_tool(source, "officer-files.ts"), "--legacy-upload", "--rest", "--staging", "/tmp",
             *officer_media_target(cfg, person)]
 
 
-def mockup_command(cfg, person):
+def mockup_command(cfg, source, person):
     home = STATE / "agents" / person["id"]
-    return [*stargate_tool(cfg, mockups.SCRIPT), "mcp", str(mockups.socket(person["id"])), str(mockups.staging(home))]
+    return [*stargate_tool(source, mockups.SCRIPT), "mcp", str(mockups.socket(person["id"])), str(mockups.staging(home))]
 
 
 def officer_file_exports(person):
     return STATE / "file-exports" / person["id"]
 
 
-def officer_publish_command(cfg, person):
+def officer_publish_command(cfg, source, person):
     stage = STATE / "agents" / person["id"] / "outbox"
-    command = [*stargate_tool(cfg, "officer-files.ts"), "--rest", "--staging", str(stage),
+    command = [*stargate_tool(source, "officer-files.ts"), "--rest", "--staging", str(stage),
                "--exports", str(officer_file_exports(person)), *officer_media_target(cfg, person)]
     if cfg["screenshots"]:
         command.extend(["--playwright", str(APP / "playwright/node_modules/playwright/index.mjs"),
@@ -2587,14 +2586,14 @@ def officer_publish_command(cfg, person):
     return command
 
 
-def subspace_bridge(cfg, agent_id):
+def subspace_bridge(cfg, source, agent_id):
     """Stargate's stdio MCP bridge to an officer's signing-proxy socket, as a command line."""
-    return [str(APP / "bin/bun"), str(stargate_entry(cfg)), "subspace", "mcp", "--socket", str(agent_socket(agent_id))]
+    return [str(APP / "bin/bun"), str(stargate_entry(source)), "subspace", "mcp", "--socket", str(agent_socket(agent_id))]
 
 
-def subspace_request(cfg, agent_id):
+def subspace_request(cfg, source, agent_id):
     """Stargate's command for a REST call to the hosted API on an officer's socket, before the path."""
-    return [str(APP / "bin/bun"), str(stargate_entry(cfg)), "subspace", "request", "--socket",
+    return [str(APP / "bin/bun"), str(stargate_entry(source)), "subspace", "request", "--socket",
             str(agent_socket(agent_id))]
 
 
@@ -2604,10 +2603,10 @@ SUBSPACE_REQUEST = APP / "bin/subspace-request"
 SUBSPACE_REQUEST_GRANT = {"action": "shell", "resource": "subspace-request *", "effect": "allow"}
 
 
-def subspace_request_script(cfg):
+def subspace_request_script(cfg, source):
     """SUBSPACE_REQUEST: the officer is the Linux user that runs it (ss-<id>), so crew, who run as their captain,
     act as the captain, as through its MCP server."""
-    request = subspace_request(cfg, "$officer")
+    request = subspace_request(cfg, source, "$officer")
     briefing = []
     if (cfg.get("api") or {}).get("channelStatus"):
         # Same officer and socket as ordinary signed requests. The gateway applies the interval only at Starbase.
@@ -2641,37 +2640,33 @@ def stargate_has_subspace_agents(source):
     return (source / SUBSPACE_AGENTS_FILE).is_file()
 
 
-def collects_usage(cfg):
-    source = stargate_entry(cfg).parents[1] / "src/backends/quota/collector-snapshot.ts"
+def collects_usage(cfg, source):
     return (cfg["usageGuard"]["enabled"] and "reportChannel" not in cfg["integrations"]["usage"]
-            and not web.management(cfg) and source.is_file())
+            and not web.management(cfg) and (source / "src/backends/quota/collector-snapshot.ts").is_file())
 
 
-def stargate_has_officer_model(cfg):
+def stargate_has_officer_model(source):
     """Whether the installed gateway accepts display-only officer model metadata."""
-    schema = fleet_stargate(cfg) / "src/transports/irc/config.ts"
+    schema = source / "src/transports/irc/config.ts"
     try:
         return "officerModel: Schema.optional" in schema.read_text()
     except (OSError, UnicodeDecodeError):
         return False
 
 
-def stargate_has_pr_close(cfg):
+def stargate_has_pr_close(source):
     """Whether the installed officer CLI and MCP share a pr-close operation."""
-    if cfg.get("stargate"):
-        cli = fleet_stargate(cfg) / "scripts/github-officer.ts"
-        try:
-            return '"pr-close": [' in cli.read_text()
-        except (OSError, UnicodeDecodeError):
-            pass
-    return False
+    try:
+        return '"pr-close": [' in (source / "scripts/github-officer.ts").read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
-def stargate_has_pull_request_repositories(cfg):
+def stargate_has_pull_request_repositories(source):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
     configuration sits beside its server, which moved between releases (FLEET_API_SERVERS in subspace-setup)."""
-    for schema in fleet_stargate(cfg).glob("src/**/api/v1/config.ts"):
+    for schema in source.glob("src/**/api/v1/config.ts"):
         try:
             if "pullRequestRepositories" in schema.read_text():
                 return True
@@ -2684,8 +2679,8 @@ ASSIGNMENT_REQUESTS_SOURCE = "src/config/composition.ts"
 ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 
 
-def stargate_has_assignment_requests(cfg):
-    schema = fleet_stargate(cfg) / ASSIGNMENT_REQUESTS_SOURCE
+def stargate_has_assignment_requests(source):
+    schema = source / ASSIGNMENT_REQUESTS_SOURCE
     return schema.is_file() and ASSIGNMENT_REQUESTS_MARKER in schema.read_text()
 
 
@@ -2693,14 +2688,16 @@ MORNING_SUMMARY_SOURCE = "src/config/composition.ts"
 MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
 
 
-def stargate_has_morning_summary(cfg):
+def stargate_has_morning_summary(source):
     """Whether the installed gateway takes agentDispatch.morningSummary. From v0.55.0 Stargate posts a Starbase
     briefing when the setting is absent, so the installer writes false to keep its documented default, off."""
-    schema = fleet_stargate(cfg) / MORNING_SUMMARY_SOURCE
+    schema = source / MORNING_SUMMARY_SOURCE
     return schema.is_file() and MORNING_SUMMARY_MARKER in schema.read_text()
 
 
-def require_assignment_requests_source(source):
+def require_assignment_requests_source(cfg, source):
+    if not (dispatch := cfg["agentDispatch"]) or not needs_assignment_requests(dispatch):
+        return
     check_stargate_source(source, ASSIGNMENT_REQUESTS_SOURCE,
                           "Agent dispatch needs a Stargate revision with assignment requests. "
                           "Select a compatible --stargate-ref or use --no-agent-dispatch.",
@@ -2716,6 +2713,8 @@ def require_ready_offer_parent_source(cfg, source):
 
 
 def require_subspace_agents(cfg, source):
+    if not enrolled(cfg):
+        return
     require(stargate_has_subspace_agents(source),
             f"api.enrolment needs a Stargate with its subspaceAgents section ({SUBSPACE_AGENTS_FILE}), from commit "
             f"{SUBSPACE_AGENTS_COMMIT[:12]} on, and Stargate {cfg['stargate']['ref'][:12]} has not got it. Set "
@@ -2741,19 +2740,11 @@ def require_stargate_capabilities(cfg, staged):
     """Use one resolved source for all install and rename capability checks."""
     require(all(cfg["stargate"][key] == value for key, value in staged.pin().items()),
             "The staged Stargate checkout does not match the selected source.")
-    source = staged.path
-    check_crew_ids(cfg, source)
-    if enrolled(cfg):
-        require_subspace_agents(cfg, source)
-    if (dispatch := cfg["agentDispatch"]) and needs_assignment_requests(dispatch):
-        require_assignment_requests_source(source)
-    for check in (require_usage_guard_source, require_fleet_chat_source, require_peer_message_source,
-                  require_slack_participant_source, require_officer_tool_sources, require_ready_offer_parent_source):
-        check(cfg, source)
-    if cfg["incidentMonitoring"]:
-        require_incident_monitoring_source(source)
-    if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
-        require_decision_dm_source(source)
+    for check in (check_crew_ids, require_subspace_agents, require_assignment_requests_source,
+                  require_usage_guard_source, require_fleet_chat_source, require_peer_message_source,
+                  require_slack_participant_source, require_officer_tool_sources, require_ready_offer_parent_source,
+                  require_incident_monitoring_source, require_decision_dm_source):
+        check(cfg, staged.path)
 
 
 def subspace_agents_settings(cfg, gateway_home):
@@ -2801,7 +2792,7 @@ def agent_socket_directories(cfg):
     return [agent_socket(person["id"]).parent for person in cfg["members"]]
 
 
-def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
+def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     """The officer's harness policy, plus the Subspace API's MCP tools when the agent listener or a hosted API is
     configured, and with a hosted API the officer's REST command (SUBSPACE_REQUEST).
 
@@ -2841,7 +2832,7 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
     if crew_mapping.enabled(cfg, person):
         commands.extend({"action": "shell", "resource": command, "effect": "allow"}
                         for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
-    if operations := github_officer_operations(cfg, person, pr_close=stargate_has_pr_close(cfg)):
+    if operations := github_officer_operations(cfg, person, pr_close=stargate_has_pr_close(source)):
         commands.append({"action": "shell", "resource": "subspace-github-officer --help", "effect": "allow"})
         commands.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
                         for operation in operations)
@@ -2864,22 +2855,22 @@ def harness_permissions(cfg, person, starter_grants=(), *, flint=False):
     return granted
 
 
-def irc_checkins(cfg):
+def irc_checkins(cfg, source):
     """Use the installed gateway capability. An older pin keeps its existing tool set."""
     return issue_dispatch_enabled(cfg) and (
-        fleet_stargate(cfg) / "src/gateway/irc-timers.ts").is_file()
+        source / "src/gateway/irc-timers.ts").is_file()
 
 
-def captain_permissions(cfg, person, *, flint=False):
+def captain_permissions(cfg, source, person, *, flint=False):
     """The captain root's stored grants: its harness policy plus the crew tools when it hosts crew, and the
     dispatch answer tool when agent dispatch is on."""
     if not person["crew"]:
-        return harness_permissions(cfg, person, flint=flint)
+        return harness_permissions(cfg, source, person, flint=flint)
     grants = list(CREW_EFFORT_GRANTS)
-    if irc_checkins(cfg):
+    if irc_checkins(cfg, source):
         grants.extend({"action": action, "resource": "irc", "effect": "allow"}
                       for action in ("stargate_timer", "fleet_timer"))
-    permissions = harness_permissions(cfg, person, grants, flint=flint)
+    permissions = harness_permissions(cfg, source, person, grants, flint=flint)
     return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if issue_dispatch_enabled(cfg) else [])]
 
 
@@ -3181,7 +3172,7 @@ def engine_password(seed, agent_id):
     return hmac.new(seed, agent_id.encode(), hashlib.sha256).hexdigest()
 
 
-def render_engine(cfg, person, home, workspace, engine_port, seed, documents, session_id, fleet_tools=False,
+def render_engine(cfg, source, person, home, workspace, engine_port, seed, documents, session_id, fleet_tools=False,
                   limits=None):
     agent_id = person["id"]
     user = f"ss-{agent_id}"
@@ -3195,7 +3186,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
         if worker["model"] not in models:
             models.append(worker["model"])
     flint = documents.get("flint", False)
-    permissions = harness_permissions(cfg, person, flint=flint)
+    permissions = harness_permissions(cfg, source, person, flint=flint)
     engine = {
         "model": harness_model(harness), "permissions": permissions,
         "providers": {PROVIDERS[family]: model_provider(cfg, family, models) for family, models in catalogue.items()},
@@ -3203,7 +3194,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
     if enrolled(cfg):
         # A hosted API: Stargate's stdio bridge to the officer's signing proxy, which signs as the officer with
         # its enrolled key. The engine holds no credential and names no agent.
-        engine["mcp"] = {"servers": {SUBSPACE_MCP: {"type": "local", "command": subspace_bridge(cfg, agent_id)}}}
+        engine["mcp"] = {"servers": {SUBSPACE_MCP: {"type": "local", "command": subspace_bridge(cfg, source, agent_id)}}}
     elif mcp_url := subspace_mcp_url(cfg):
         # The Subspace API's agent listener: the officer, and the crew sessions on this server, act as the
         # officer's own agent record, named by its IRC account. The listener needs no token.
@@ -3211,8 +3202,8 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
             "type": "remote", "url": mcp_url, "headers": {AGENT_HEADER: person["account"]},
         }}}
     if "mcp" in engine:
-        engine["mcp"]["servers"]["subspace_files"] = {"type": "local", "command": officer_upload_command(cfg, person), "timeout": 95_000}
-        engine["mcp"]["servers"]["subspace_publish"] = {"type": "local", "command": officer_publish_command(cfg, person), "timeout": 95_000}
+        engine["mcp"]["servers"]["subspace_files"] = {"type": "local", "command": officer_upload_command(cfg, source, person), "timeout": 95_000}
+        engine["mcp"]["servers"]["subspace_publish"] = {"type": "local", "command": officer_publish_command(cfg, source, person), "timeout": 95_000}
     if officer_history_enabled(cfg):
         engine.setdefault("mcp", {"servers": {}})["servers"][agentsview.MCP] = {
             "type": "local", "command": history_mcp(cfg),
@@ -3223,12 +3214,12 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
         }
     if mockups.enabled(cfg, person):
         engine.setdefault("mcp", {"servers": {}})["servers"][mockups.MCP] = {
-            "type": "local", "command": mockup_command(cfg, person),
+            "type": "local", "command": mockup_command(cfg, source, person),
             "timeout": 95_000 if mockups.cloudflare(cfg["mockupPreviews"]) else 35_000,
         }
     if has_repository_refresh(cfg, person):
         servers = engine.setdefault("mcp", {"servers": {}})["servers"]
-        servers["repo_refresh"] = {"type": "local", "command": repository_refresh_command(cfg), "timeout": 110000}
+        servers["repo_refresh"] = {"type": "local", "command": repository_refresh_command(source), "timeout": 110000}
     password = engine_password(seed, agent_id)
     header = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
     environment = {
@@ -3255,7 +3246,7 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
                 "system": documents["crew"][worker["id"]],
             }
         if session_id:
-            crew_package = fleet_stargate(cfg)
+            crew_package = source
             if person.get("signedPublicationRepos"):
                 crew_package /= SIGNED_CREW_PLUGIN
                 environment["STARGATE_GITHUB_APP_CONFIG"] = str(ETC / "officer-github.json")
@@ -3265,16 +3256,16 @@ def render_engine(cfg, person, home, workspace, engine_port, seed, documents, se
             }]
             if fleet_tools:
                 options = {"socketPath": str(fleet_socket(agent_id))}
-                if irc_checkins(cfg):
+                if irc_checkins(cfg, source):
                     options["ircTimers"] = True
                 if cfg.get("captainPeerMessages"):
                     options["peerMessages"] = True
                 engine["plugins"].append({
-                    "package": str(fleet_stargate(cfg) / "src/fleet"),
+                    "package": str(source / "src/fleet"),
                     "options": options,
                 })
             backend["sessionID"] = session_id
-        backend.update(agent=sessions.CAPTAIN_AGENT, permissions=captain_permissions(cfg, person, flint=flint),
+        backend.update(agent=sessions.CAPTAIN_AGENT, permissions=captain_permissions(cfg, source, person, flint=flint),
                        enforcePermissions=True)
     elif person["role"] == "rear_admiral" and session_id:
         # Agent dispatch pins the rear admiral's IRC registration to one root, which captains name as their
@@ -3335,7 +3326,7 @@ def memory_lines(cfg, installed=False, managed=True):
             *memory.swap_lines(cfg["memory"]["swap"], memory.swap_state(), result["total"], installed, managed)]
 
 
-def claude_backend(cfg, person, workspace, documents):
+def claude_backend(cfg, source, person, workspace, documents):
     """A Claude Agent SDK officer's Stargate backend, with the Subspace API's MCP server when it has the agent
     listener."""
     harness = person["harness"]
@@ -3348,7 +3339,7 @@ def claude_backend(cfg, person, workspace, documents):
     if enrolled(cfg):
         # The officer's own gateway process, as its own user, runs Stargate's bridge to its signing-proxy socket,
         # whose directory admits that user's group.
-        command, *arguments = subspace_bridge(cfg, person["id"])
+        command, *arguments = subspace_bridge(cfg, source, person["id"])
         backend["mcpServers"] = {SUBSPACE_MCP: {"type": "stdio", "command": command, "args": arguments}}
     elif mcp_url := subspace_mcp_url(cfg):
         # Stargate's Claude backend takes header values only from a helper command, and permits every
@@ -3358,9 +3349,9 @@ def claude_backend(cfg, person, workspace, documents):
             "headersHelper": f"{APP}/lib/runtime.py agent-header {person['account']}",
         }}
     if "mcpServers" in backend:
-        command, *args = officer_upload_command(cfg, person)
+        command, *args = officer_upload_command(cfg, source, person)
         backend["mcpServers"]["subspace_files"] = {"type": "stdio", "command": command, "args": args}
-        command, *args = officer_publish_command(cfg, person)
+        command, *args = officer_publish_command(cfg, source, person)
         backend["mcpServers"]["subspace_publish"] = {"type": "stdio", "command": command, "args": args}
     if officer_history_enabled(cfg):
         command, *args = history_mcp(cfg)
@@ -3368,15 +3359,15 @@ def claude_backend(cfg, person, workspace, documents):
             "type": "stdio", "command": command, "args": args,
         }
     if mockups.enabled(cfg, person):
-        command, *args = mockup_command(cfg, person)
+        command, *args = mockup_command(cfg, source, person)
         backend.setdefault("mcpServers", {})[mockups.MCP] = {"type": "stdio", "command": command, "args": args}
     if documents.get("flint"):
         backend.setdefault("mcpServers", {})["flint"] = {"type": "stdio", "command": str(screenshots.FLINT_MCP)}
     if person["role"] == "captain" and github_officer_operations(cfg, person):
-        command, *args = github_officer_mcp_command(cfg)
+        command, *args = github_officer_mcp_command(source)
         backend.setdefault("mcpServers", {})["github_officer"] = {"type": "stdio", "command": command, "args": args}
     if has_repository_refresh(cfg, person):
-        command, *args = repository_refresh_command(cfg)
+        command, *args = repository_refresh_command(source)
         backend.setdefault("mcpServers", {})["repo_refresh"] = {"type": "stdio", "command": command, "args": args}
     return backend
 
@@ -3578,7 +3569,7 @@ def check_remote_audit(cfg, bundles):
                       "Create the invite-only, secret channel before enabling mirroring.") from None
 
 
-def irc_officer(cfg, person, registration):
+def irc_officer(cfg, source, person, registration):
     server = {key: cfg["irc"][key] for key in ("host", "port", "tls")}
     if "caFile" in cfg["irc"]:
         server["caFile"] = str(ETC / "irc-ca.pem")
@@ -3605,7 +3596,7 @@ def irc_officer(cfg, person, registration):
         "agentAccounts": sorted({person["account"], *peers}),
     }
     model_profile = {}
-    if registration["backend"].get("type") == "opencode" and stargate_has_officer_model(cfg):
+    if registration["backend"].get("type") == "opencode" and stargate_has_officer_model(source):
         harness = person["harness"]
         model_profile["officerModel"] = {
             "model": model_ref(harness["family"], harness["model"]),
@@ -3658,7 +3649,7 @@ def render_proxy(cfg, management_key, *, stage=None):
                       env=env, service_options=memory.SHARED_OPTIONS)
 
 
-def usage_collector_units(cfg, management_key, stage):
+def usage_collector_units(cfg, source, management_key, stage):
     config = ETC / USAGE_COLLECTOR_CONFIG
     proxy = quota_proxy(cfg, ETC)
     own_file(stage / QUOTA_MANAGEMENT_KEY, management_key, PROXY)
@@ -3669,7 +3660,7 @@ def usage_collector_units(cfg, management_key, stage):
     proxy_unit = f"{PREFIX}proxy.service"
     description = "Collect Stargate provider quota"
     serve_unit(
-        USAGE_COLLECTOR, description, f"{APP}/bin/bun {stargate_entry(cfg)} usage collect --config {config}",
+        USAGE_COLLECTOR, description, f"{APP}/bin/bun {stargate_entry(source)} usage collect --config {config}",
         PROXY, oneshot=True, toolchain=False,
         unit_options=[f"After={proxy_unit}", f"Requisite={proxy_unit}", f"PartOf={proxy_unit}"],
         # The collector reads quota over HTTP. Hide the proxy's home before any OAuth files exist there.
@@ -3820,7 +3811,7 @@ def claude_history_units(person, home, destination):
     return [service, timer]
 
 
-def render_mockups(cfg):
+def render_mockups(cfg, source):
     options = cfg["mockupPreviews"]
     if not options["enabled"]:
         mockups.TMPFILES.unlink(missing_ok=True)
@@ -3842,7 +3833,7 @@ def render_mockups(cfg):
         private_sockets.append(path)
     write(mockups.TMPFILES, "\n".join(tmpfiles) + "\n", 0o644)
 
-    broker = [*stargate_tool(cfg, mockups.SCRIPT), "broker" if local else "broker-cloudflare",
+    broker = [*stargate_tool(source, mockups.SCRIPT), "broker" if local else "broker-cloudflare",
               str(home), str(sockets), mockups.address(options) + "/"]
     credential = None
     if not local:
@@ -4324,7 +4315,7 @@ def captain_tools_line(cfg):
     return line
 
 
-def policy_lines(cfg):
+def policy_lines(cfg, source):
     """--dry-run: each OpenCode officer's tool policy against the one installed in its engine configuration: the
     rules this run adds (+) and removes (-), in policy order, since the last matching rule wins. Officers with
     the same changes share one entry."""
@@ -4337,7 +4328,7 @@ def policy_lines(cfg):
         if person["harness"]["type"] != "opencode":
             continue
         path = ETC / f"opencode-{person['id']}.json"
-        policy = [text(rule) for rule in harness_permissions(cfg, person, flint=cfg["screenshots"])]
+        policy = [text(rule) for rule in harness_permissions(cfg, source, person, flint=cfg["screenshots"])]
         if not path.exists():
             new.append(f"{person['id']} ({len(policy)} rules)")
             continue
@@ -4438,7 +4429,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     sources = ETC / "repository-sources.json"
     reservations = read_json(sources, private=True) if sources.exists() else {}
 
-    request = ["runuser", "-u", user, "--", *subspace_request(cfg, rear["id"])]
+    source = installed_stargate(cfg).path
+    request = ["runuser", "-u", user, "--", *subspace_request(cfg, source, rear["id"])]
 
     def report(outcome, summary, repository=None):
         fleet_checkout.report_activity(request, outcome, summary, repository)
@@ -4483,7 +4475,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         except (HTTPError, URLError) as error:
             raise Invalid("GitHub repository visibility is unavailable.") from error
 
-    stargate = fleet_stargate(cfg)
+    stargate = source
     drain = fleet_checkout.drain_source(stargate)
     port = cfg["stargate"]["api"]["port"]
     # The installer uses the same maintenance lock. Capture the applied registration
@@ -4899,7 +4891,7 @@ def stakeholder_settings(cfg, tokens, backend, user, data, environment, *, quota
     return settings, writable
 
 
-def agent_dispatch_settings(cfg):
+def agent_dispatch_settings(cfg, source):
     """Stargate's agentDispatch block for the rear admiral's gateway, and the environment it reads.
 
     The block names only the token's variable; the token goes in the gateway's private runtime settings.
@@ -4915,7 +4907,7 @@ def agent_dispatch_settings(cfg):
         for name in (person["id"], person["name"]):
             if re.fullmatch(r"[A-Za-z0-9-]{1,64}", name) and name != person["account"]:
                 accounts[name] = person["account"]
-    supports_assignment_requests = needs_assignment_requests(dispatch) or stargate_has_assignment_requests(cfg)
+    supports_assignment_requests = stargate_has_assignment_requests(source)
     signed = dispatch["token"] is None
     api = {"socketPath": str(agent_socket(rear["id"]))} if signed else {
         "baseUrl": cfg["api"]["url"], "tokenEnv": DISPATCH_TOKEN_ENV,
@@ -4933,7 +4925,7 @@ def agent_dispatch_settings(cfg):
         block["morningSummary"] = summary
         if summary and not signed:
             block["morningSummary"] = {**summary, "socketPath": str(agent_socket(rear["id"]))}
-    elif stargate_has_morning_summary(cfg):
+    elif stargate_has_morning_summary(source):
         block["morningSummary"] = False
     reserved = [person["account"] for person in captains if person["crew"]
                 and all(worker.get("scheduling") == "human" for worker in person["crew"])]
@@ -4957,8 +4949,8 @@ def has_repository_refresh(cfg, person):
     return person["role"] == "rear_admiral" and bool(cfg.get("repositories"))
 
 
-def repository_refresh_command(cfg):
-    return [*stargate_tool(cfg, "repo-refresh.ts"), "mcp", "--socket", "/run/subspace-fleet-repo-refresh.sock"]
+def repository_refresh_command(source):
+    return [*stargate_tool(source, "repo-refresh.ts"), "mcp", "--socket", "/run/subspace-fleet-repo-refresh.sock"]
 
 
 def repository_refresh_policy(tool, repository, peer):
@@ -4990,7 +4982,7 @@ def repository_refresh_policy(tool, repository, peer):
     }
 
 
-def repository_refresh_units(cfg):
+def repository_refresh_units(cfg, source):
     rear = cfg["members"][0]
     if not has_repository_refresh(cfg, rear):
         (ETC / "repo-refresh.json").unlink(missing_ok=True)
@@ -5015,7 +5007,7 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target
 """, 0o644)
-    broker = " ".join([*stargate_tool(cfg, "repo-refresh.ts"), "serve", "--", "/usr/bin/python3",
+    broker = " ".join([*stargate_tool(source, "repo-refresh.ts"), "serve", "--", "/usr/bin/python3",
                        str(APP / "lib/runtime.py"), "repo-refresh-policy"])
     write(SYSTEMD / service_unit, f"""[Unit]
 Description=Fetch rear admiral repository origin refs
@@ -5082,6 +5074,7 @@ IPAddressAllow=localhost
 
 def render(cfg, extra, stargate, prune=False, *, install=True):
     require_stargate_capabilities(cfg, stargate)
+    source = stargate.path
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5104,7 +5097,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
     previous_units = unit_file.read_text().splitlines() if unit_file.exists() else []
     if install:
         # A dot keeps snapshot keys outside the alphabet accepted for model client keys.
-        snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
+        snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg, source) else None
         stage = ETC / "staged-proxy"
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
@@ -5113,7 +5106,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
             directory(stage, 0o700)
         units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
         if snapshot_key is not None:
-            units.extend(usage_collector_units(cfg, snapshot_key, stage))
+            units.extend(usage_collector_units(cfg, source, snapshot_key, stage))
         collector_uid = pwd.getpwnam(PROXY).pw_uid if snapshot_key is not None else None
         quota_settings = {}
     else:
@@ -5123,7 +5116,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
                           if name in installed_gateway}
         collector_uid = quota_settings.get("usageGuard", {}).get("snapshotOwnerUid")
         units = [unit for unit in previous_units if unit in (proxy_unit, *USAGE_COLLECTOR_UNITS)]
-    units.extend(repository_refresh_units(cfg))
+    units.extend(repository_refresh_units(cfg, source))
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
     limits = memory_plan(cfg)["limits"]
     directory(STATE / "sessions", 0o711)
@@ -5139,7 +5132,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
         # key and signing-proxy socket.
         own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", GATEWAY)
-        write(SUBSPACE_REQUEST, subspace_request_script(cfg), 0o755)
+        write(SUBSPACE_REQUEST, subspace_request_script(cfg, source), 0o755)
     elif AGENT_TMPFILES.exists():
         AGENT_TMPFILES.unlink()
     if not enrolled(cfg):
@@ -5151,7 +5144,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
     write(OFFICER_EXPORT_TMPFILES, f"e {STATE}/file-exports/* - - - 30d -\n", 0o644)
     install_screenshots(cfg)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
-    pr_close = stargate_has_pr_close(cfg)
+    pr_close = stargate_has_pr_close(source)
     homes = {}
     documents = {}
     for person in cfg["members"]:
@@ -5191,7 +5184,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg)
-    configure_github_officer_tools(cfg, homes)
+    configure_github_officer_tools(cfg, source, homes)
     reconcile_workspaces(cfg, homes)
     databases, engines = [], []
     registrations, environments = {}, {}
@@ -5210,14 +5203,14 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
         if harness["type"] == "opencode":
             pin = rear_session if person["role"] == "rear_admiral" else pins.get(agent_id)
             unit, backend, headers, database = render_engine(
-                cfg, person, home, workspace, ports[agent_id], seed, documents[agent_id], pin,
+                cfg, source, person, home, workspace, ports[agent_id], seed, documents[agent_id], pin,
                 fleet_tools=bool(controls[agent_id]),
                 limits=limits[agent_id])
             databases.append(database)
             units.append(unit)
             engines.append(unit)
         else:
-            backend = claude_backend(cfg, person, workspace, documents[agent_id])
+            backend = claude_backend(cfg, source, person, workspace, documents[agent_id])
             headers = {"CLIPROXYAPI_API_KEY": cfg["proxy"]["key"]}
         registrations[agent_id], password = irc_agent(cfg, person, backend)
         environments[agent_id] = {**headers, **password}
@@ -5253,7 +5246,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
         # A Claude Agent SDK officer's own gateway runs its tools, so it takes the officer's limits, as an engine
         # does; the shared gateway has no cap (memory.SHARED_OPTIONS).
         opts["service"] = memory.unit_options(limits[agent_id]) if native else memory.SHARED_OPTIONS
-        entry = irc_officer(cfg, person, registrations[agent_id])
+        entry = irc_officer(cfg, source, person, registrations[agent_id])
         check_sign_in(entry, entry["server"])
         if control := controls[agent_id]:
             # The captain uses Stargate's fleet plugin. The socket directory belongs to the
@@ -5263,7 +5256,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
             directory(gateway_home / "fleet-control", 0o2770, GATEWAY)
             entry.update(fleetControl=control, fleetChannels={"home": person["channel"],
                                                               "command": cfg["irc"]["commandChannel"]})
-            if rear_session and irc_checkins(cfg):
+            if rear_session and irc_checkins(cfg, source):
                 entry["checkInRear"] = rear["account"]
             opts["writable"].append(fleet_socket(agent_id).parent)
         opts["irc"].append(entry)
@@ -5306,7 +5299,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
             if "usageGuard" in settings:
                 directory(usage_guard_file().parent, 0o755, user)
                 writable.append(usage_guard_file().parent)
-            dispatch, dispatch_env = agent_dispatch_settings(cfg)
+            dispatch, dispatch_env = agent_dispatch_settings(cfg, source)
             if dispatch:
                 settings["agentDispatch"] = dispatch
                 environment.update(dispatch_env)
@@ -5321,7 +5314,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
                     "allowedNetworks": ["127.0.0.0/8", "::1/128"], "fleetName": cfg["name"],
                     "corsOrigins": cfg["stargate"]["api"]["corsOrigins"],
                 }
-                if stargate_has_pull_request_repositories(cfg) and (
+                if stargate_has_pull_request_repositories(source) and (
                         repositories := pull_request_repositories(cfg, homes)):
                     settings["api"]["pullRequestRepositories"] = repositories
         if options.get("bots"):
@@ -5359,7 +5352,7 @@ def render(cfg, extra, stargate, prune=False, *, install=True):
     else:
         for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
             (ETC / name).unlink(missing_ok=True)
-    previews = render_mockups(cfg)
+    previews = render_mockups(cfg, source)
     units.extend(previews)
     replaced = []
     if install:
@@ -5395,6 +5388,7 @@ def commission(prune, existing=False, *, restart_marker=None):
     reaches the session before the gateway restarts with it. That pass is best effort and renders nothing.
     """
     cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True))
+    stargate = installed_stargate(cfg)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pinned, failed = [], []
     for person in cfg["members"]:
@@ -5413,7 +5407,7 @@ def commission(prune, existing=False, *, restart_marker=None):
                 "directory": settings["directory"], "title": f"{cfg['slug']}/{person['id']}",
                 "crew": [worker["id"] for worker in person["crew"]],
                 "model": session_model(harness),
-                "permissions": (harness_permissions if rear else captain_permissions)(cfg, person, flint=flint),
+                "permissions": (harness_permissions if rear else captain_permissions)(cfg, stargate.path, person, flint=flint),
             }
             if person["crew"]:
                 # Stargate's crew state names the first repository's checkout as the default project, whether
@@ -5432,7 +5426,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_json(ETC / "extra-secrets.json", private=True), installed_stargate(cfg), prune, install=False)
+        render(cfg, read_json(ETC / "extra-secrets.json", private=True), stargate, prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5599,14 +5593,175 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
+def check_install_inputs(cfg, config, private, cache, saved_config, tail, verb, managed, prune, staged: stargate_source_tools.StagedStargate):
+    require_stargate_capabilities(cfg, staged)
+    source = staged.path
+    directory = Path(tail[-2]) if tail[-2] else None
+    previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
+    if saved_config and directory is None:
+        print("subspace-fleet: no secrets directory supplied. Keeping installed credentials.", file=sys.stderr)
+    saved_people = []
+    if saved_config and not prune:
+        saved_people = [saved_config["rearAdmiral"], *saved_config["captains"]]
+    if saved_config and previous and "slack" not in previous:
+        tokens = previous["tokens"]
+        previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
+            name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
+        }}
+    keys = app_keys(cfg["members"], directory, saved_people)
+    extra = extra_snapshot(cfg, directory, previous, prune)
+    bundles = irc_bundles(cfg, directory)
+    # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
+    site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
+    web.check_files(cfg["sites"], site_files)
+    web.check_host(cfg["sites"])
+    if local_gateway := cfg["loopbackGateway"]:
+        protected = {0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])}
+        protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
+        web.gateway_uid(local_gateway, cfg["sites"], protected)
+    if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
+        check_remote_audit(cfg, bundles)
+    for person in cfg["members"]:
+        check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
+    # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
+    unreadable = unreadable_repositories(cfg)
+    require(not unreadable, unreadable_message(unreadable))
+    # Officers whose model no signed-in account serves would stay silent, so both runs stop.
+    accounts = proxy_accounts()
+    unserved = unserved_officers(cfg, accounts)
+    require(not unserved, unserved_message(unserved, accounts))
+    if verb == "prepare":
+        stage = Path(tail[2])
+        (stage / "stargate-checkout").write_text(f"{staged.repo}\n{staged.ref}\n{source}\n")
+        if cfg["irc"]["mode"] == "local":
+            config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
+        (stage / "fleet.json").write_text(json_text(config))
+        (stage / "secrets.json").write_text(json_text(private))
+        (stage / "extra-secrets.json").write_text(json_text(extra))
+        for member_id, key in keys.items():
+            directory = stage / "github-apps" / member_id
+            directory.mkdir(parents=True)
+            (directory / "github-app.pem").write_text(key)
+        # fleet.json's systemPackages, validated as Debian package names, which install.sh installs with apt.
+        (stage / "system-packages").write_text("".join(f"{name}\n" for name in cfg["systemPackages"]))
+        # The base screenshot tools' packages for this distribution, unless screenshots are off.
+        wanted = screenshots.packages(screenshots.pins(), screenshots.release()) if cfg["screenshots"] else []
+        (stage / "screenshot-packages").write_text("".join(f"{name}\n" for name in wanted))
+        if not cfg["agentsview"]["enabled"]:
+            (stage / "skip-agentsview").touch()
+        if not web.enabled(cfg):
+            (stage / "skip-caddy").touch()
+        # Every file the sites name, which install.sh makes the whole of /etc/subspace-fleet/sites/.
+        for name, contents in site_files.items():
+            (stage / web.SECRETS).mkdir(mode=0o700, exist_ok=True)
+            (stage / web.SECRETS / name).write_bytes(contents)
+        if not cfg["impeccable"] or len(cfg["members"]) == 1:
+            (stage / "skip-impeccable").touch()
+        sources = [cfg["irc"]["mode"]]
+        if cfg["irc"]["mode"] == "local":
+            sources.extend(cfg["irc"]["compose"][key] for key in ("repo", "ref"))
+        (stage / "sources").write_text("\n".join(sources) + "\n")
+        # Supplied IRC certificate bundles: install.sh puts them in IRC_CERTS, where render gives each to its gateway.
+        for member_id, bundle in bundles.items():
+            (stage / "irc-certs").mkdir(mode=0o700, exist_ok=True)
+            (stage / "irc-certs" / f"{member_id}.pem").write_text(bundle)
+            installed = read_irc_bundle(irc_client_pem(member_id)) if os.access(IRC_CERTS, os.X_OK) else None
+            if installed and installed != bundle:
+                print(f"Replacing {member_id}'s IRC certificate {irc_fingerprint(installed, member_id)} with the "
+                      f"supplied {irc_fingerprint(bundle, member_id)}. Bind the new fingerprint on the IRC server.")
+    else:
+        count = sum(len(person["crew"]) for person in cfg["members"])
+        print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
+              f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
+        print(officer_models_line(cfg))
+        print(f"AgentsView: {'on' if cfg['agentsview']['enabled'] else 'off'}.")
+        if cfg["usageGuard"]["enabled"] and saved_config and "usageGuard" not in saved_config:
+            print("This upgrade enables the usage guard. Pass --no-usage-guard in guided setup to keep it off.")
+        print(usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
+        for line in names_plan(cfg):
+            print(line)
+        print(f"Standard IRC channels: {' '.join(cfg['irc']['channels'])} (Starbase, fleet command, then one "
+              "ship channel per captain)." + ("" if cfg["irc"]["mode"] == "local" else
+                                               " On a remote server the officers create them by joining, so they "
+                                               "need no registration; registering them with ChanServ is optional "
+                                               "and keeps their topic and modes when they empty. Only a server "
+                                               "that lets operators alone create channels needs them created "
+                                               "first."))
+        if audit := cfg["irc"]["auditChannel"]:
+            print(f"Fleet Audit: on ({audit})." + (" Seeded as a private channel." if cfg["irc"]["mode"] == "local"
+                  else " Register it as private and grant the officer accounts access before applying."))
+        else:
+            print("Fleet Audit: off.")
+        if cfg["captainPeerMessages"]:
+            count = sum(bool(person["crew"]) for person in cfg["members"][1:])
+            print(f"Captain peer messages requested for {count} crew-hosting captains. "
+                  "Routes become available once two or more are pinned.")
+        if issue_dispatch_enabled(cfg):
+            dispatch = cfg["agentDispatch"]
+            print(f"Agent dispatch is on: the rear admiral checks {cfg['api']['url']} every "
+                  f"{dispatch['pollIntervalSeconds']} seconds as its own API agent and offers issues in "
+                  f"{cfg['irc']['commandChannel']}.")
+        else:
+            print("Agent dispatch is off.")
+        if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
+            print("Decision outcome DMs are on for recording captains.")
+        if enrolled(cfg):
+            print(f"Subspace API at {cfg['api']['origin']}: each officer enrols its own key through "
+                  "Stargate and uses its signing proxy. No administrator token is kept in the fleet configuration.")
+        elif cfg["api"]:
+            address = fleet_records.fleet_api_address(cfg)
+            print(f"The Subspace API will record the fleet's Stargate Fleet API at {address}." if address else
+                  "Stargate's Fleet API is off, so the Subspace API will record no Fleet API address.")
+        if not cfg["repositories"] and len(cfg["members"]) > 1:
+            print("No repositories are configured, so captains have no crew: crew work in Git worktrees of "
+                  "their captain's checkouts.")
+        for line in session_root_lines(cfg):
+            print(line)
+        for line in slack_plan(cfg):
+            print(line)
+        if line := captain_tools_line(cfg):
+            print(line)
+        if repos := cfg["captainMergeRepositories"]:
+            print(f"Captain squash merges enabled for {', '.join(repos)}. "
+                  "Each captain needs a GitHub App with Contents write.")
+        for repo, branch in cfg["captainMergeTargets"].items():
+            print(f"Captain squash merges enabled for {repo} into {branch}. "
+                  "Each captain needs a GitHub App with Contents write.")
+        for person in cfg["members"]:
+            if repos := person.get("signedPublicationRepos"):
+                print(f"Signed crew publication for {person['id']} in {', '.join(repos.values())}. "
+                      "The App credential helper uses read-only Git access in those repositories.")
+        if repos := cfg["workflowRepositories"]:
+            print(f"Workflow file pushes enabled for {', '.join(repos)}. Each GitHub App installation that "
+                  "pushes there needs the Workflows permission approved.")
+        if checkout := cfg.get("fleetCheckout"):
+            print(f"Initiative repository checkouts use {checkout['defaultRepository']} as the explicit default "
+                  f"and apply additions during {checkout['calendar']} when the fleet reports idle.")
+        for line in policy_lines(cfg, source):
+            print(line)
+        for line in toolchain_plan(cfg):
+            print(line)
+        for line in screenshots.plan_lines(cfg["screenshots"], screenshots.pins(), screenshots.release()):
+            print(line)
+        preview = cfg["mockupPreviews"]
+        if mockups.local(preview):
+            print(f"Captain previews: Caddy on loopback port {preview['port']}; links use {mockups.address(preview)}.")
+        elif preview["enabled"]:
+            print(f"Captain previews: Cloudflare Access at {mockups.address(preview)}.")
+        else:
+            print("Captain previews are off.")
+        if options := cfg["officerCode"]:
+            names = ", ".join(route["url"] for route in officer_code.roster(options, cfg["members"]).values())
+            print(f"OfficerCode serves {names} on {options['address']}:443.")
+        for line in web.plan_lines(cfg["sites"]):
+            print(line)
+        print("Captain Impeccable skill is " + ("on." if cfg["impeccable"] else "off."))
+        for line in memory_lines(cfg, managed=managed):
+            print(line)
+        print("\n".join(irc_sign_in(cfg, bundles, installed=False)))
+
+
 def main(args):
-    if args[0] == "plan":
-        with tempfile.TemporaryDirectory(prefix="subspace-stargate-plan-") as stage:
-            return run_command(args, Path(stage))
-    return run_command(args)
-
-
-def run_command(args, plan_stage=None, *, validated_plan=None):
     verb, *tail = args
     checkout = None
     if verb in {"plan", "prepare"} and tail[:1] == ["--stargate-checkout"]:
@@ -5626,7 +5781,7 @@ def run_command(args, plan_stage=None, *, validated_plan=None):
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
-        cfg = validated_plan or validate(config, private, installed=prior)
+        cfg = validate(config, private, installed=prior)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5647,174 +5802,14 @@ def run_command(args, plan_stage=None, *, validated_plan=None):
                     print(root["notice"])
             render(cfg, read_json(cache, private=True), installed_stargate(cfg), prune)
             return
-        if validated_plan is None:
-            scratch = plan_stage if verb == "plan" else Path(tail[2])
-            source = (stargate_source_tools.verified_checkout(repo, ref, checkout, staged=True) if checkout is not None
-                      else stage_stargate(repo, ref, scratch / "stargate"))
-            require_stargate_capabilities(cfg, source)
-        directory = Path(tail[-2]) if tail[-2] else None
-        previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
-        if saved_config and directory is None:
-            print("subspace-fleet: no secrets directory supplied. Keeping installed credentials.", file=sys.stderr)
-        saved_people = []
-        if saved_config and not prune:
-            saved_people = [saved_config["rearAdmiral"], *saved_config["captains"]]
-        if saved_config and previous and "slack" not in previous:
-            tokens = previous["tokens"]
-            previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
-                name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
-            }}
-        keys = app_keys(cfg["members"], directory, saved_people)
-        extra = extra_snapshot(cfg, directory, previous, prune)
-        bundles = irc_bundles(cfg, directory)
-        # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
-        site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
-        web.check_files(cfg["sites"], site_files)
-        web.check_host(cfg["sites"])
-        if local_gateway := cfg["loopbackGateway"]:
-            protected = {0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])}
-            protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
-            web.gateway_uid(local_gateway, cfg["sites"], protected)
-        if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
-            check_remote_audit(cfg, bundles)
-        for person in cfg["members"]:
-            check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
-        # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
-        unreadable = unreadable_repositories(cfg)
-        require(not unreadable, unreadable_message(unreadable))
-        # Officers whose model no signed-in account serves would stay silent, so both runs stop.
-        accounts = proxy_accounts()
-        unserved = unserved_officers(cfg, accounts)
-        require(not unserved, unserved_message(unserved, accounts))
-        if verb == "prepare":
-            stage = Path(tail[2])
-            (stage / "stargate-checkout").write_text(str(source.path) + "\n")
-            if cfg["irc"]["mode"] == "local":
-                config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
-            (stage / "fleet.json").write_text(json_text(config))
-            (stage / "secrets.json").write_text(json_text(private))
-            (stage / "extra-secrets.json").write_text(json_text(extra))
-            for member_id, key in keys.items():
-                directory = stage / "github-apps" / member_id
-                directory.mkdir(parents=True)
-                (directory / "github-app.pem").write_text(key)
-            # fleet.json's systemPackages, validated as Debian package names, which install.sh installs with apt.
-            (stage / "system-packages").write_text("".join(f"{name}\n" for name in cfg["systemPackages"]))
-            # The base screenshot tools' packages for this distribution, unless screenshots are off.
-            wanted = screenshots.packages(screenshots.pins(), screenshots.release()) if cfg["screenshots"] else []
-            (stage / "screenshot-packages").write_text("".join(f"{name}\n" for name in wanted))
-            if not cfg["agentsview"]["enabled"]:
-                (stage / "skip-agentsview").touch()
-            if not web.enabled(cfg):
-                (stage / "skip-caddy").touch()
-            # Every file the sites name, which install.sh makes the whole of /etc/subspace-fleet/sites/.
-            for name, contents in site_files.items():
-                (stage / web.SECRETS).mkdir(mode=0o700, exist_ok=True)
-                (stage / web.SECRETS / name).write_bytes(contents)
-            if not cfg["impeccable"] or len(cfg["members"]) == 1:
-                (stage / "skip-impeccable").touch()
-            sources = [cfg["irc"]["mode"]]
-            if cfg["irc"]["mode"] == "local":
-                sources.extend(cfg["irc"]["compose"][key] for key in ("repo", "ref"))
-            (stage / "sources").write_text("\n".join(sources) + "\n")
-            # Supplied IRC certificate bundles: install.sh puts them in IRC_CERTS, where render gives each to its gateway.
-            for member_id, bundle in bundles.items():
-                (stage / "irc-certs").mkdir(mode=0o700, exist_ok=True)
-                (stage / "irc-certs" / f"{member_id}.pem").write_text(bundle)
-                installed = read_irc_bundle(irc_client_pem(member_id)) if os.access(IRC_CERTS, os.X_OK) else None
-                if installed and installed != bundle:
-                    print(f"Replacing {member_id}'s IRC certificate {irc_fingerprint(installed, member_id)} with the "
-                          f"supplied {irc_fingerprint(bundle, member_id)}. Bind the new fingerprint on the IRC server.")
-        else:
-            count = sum(len(person["crew"]) for person in cfg["members"])
-            print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
-                  f"IRC mode is {cfg['irc']['mode']}. Crew run as their captain and have no IRC accounts.")
-            print(officer_models_line(cfg))
-            print(f"AgentsView: {'on' if cfg['agentsview']['enabled'] else 'off'}.")
-            if cfg["usageGuard"]["enabled"] and saved_config and "usageGuard" not in saved_config:
-                print("This upgrade enables the usage guard. Pass --no-usage-guard in guided setup to keep it off.")
-            print(usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
-            for line in names_plan(cfg):
-                print(line)
-            print(f"Standard IRC channels: {' '.join(cfg['irc']['channels'])} (Starbase, fleet command, then one "
-                  "ship channel per captain)." + ("" if cfg["irc"]["mode"] == "local" else
-                                                   " On a remote server the officers create them by joining, so they "
-                                                   "need no registration; registering them with ChanServ is optional "
-                                                   "and keeps their topic and modes when they empty. Only a server "
-                                                   "that lets operators alone create channels needs them created "
-                                                   "first."))
-            if audit := cfg["irc"]["auditChannel"]:
-                print(f"Fleet Audit: on ({audit})." + (" Seeded as a private channel." if cfg["irc"]["mode"] == "local"
-                      else " Register it as private and grant the officer accounts access before applying."))
-            else:
-                print("Fleet Audit: off.")
-            if cfg["captainPeerMessages"]:
-                count = sum(bool(person["crew"]) for person in cfg["members"][1:])
-                print(f"Captain peer messages requested for {count} crew-hosting captains. "
-                      "Routes become available once two or more are pinned.")
-            if issue_dispatch_enabled(cfg):
-                dispatch = cfg["agentDispatch"]
-                print(f"Agent dispatch is on: the rear admiral checks {cfg['api']['url']} every "
-                      f"{dispatch['pollIntervalSeconds']} seconds as its own API agent and offers issues in "
-                      f"{cfg['irc']['commandChannel']}.")
-            else:
-                print("Agent dispatch is off.")
-            if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
-                print("Decision outcome DMs are on for recording captains.")
-            if enrolled(cfg):
-                print(f"Subspace API at {cfg['api']['origin']}: each officer enrols its own key through "
-                      "Stargate and uses its signing proxy. No administrator token is kept in the fleet configuration.")
-            elif cfg["api"]:
-                address = fleet_records.fleet_api_address(cfg)
-                print(f"The Subspace API will record the fleet's Stargate Fleet API at {address}." if address else
-                      "Stargate's Fleet API is off, so the Subspace API will record no Fleet API address.")
-            if not cfg["repositories"] and len(cfg["members"]) > 1:
-                print("No repositories are configured, so captains have no crew: crew work in Git worktrees of "
-                      "their captain's checkouts.")
-            for line in session_root_lines(cfg):
-                print(line)
-            for line in slack_plan(cfg):
-                print(line)
-            if line := captain_tools_line(cfg):
-                print(line)
-            if repos := cfg["captainMergeRepositories"]:
-                print(f"Captain squash merges enabled for {', '.join(repos)}. "
-                      "Each captain needs a GitHub App with Contents write.")
-            for repo, branch in cfg["captainMergeTargets"].items():
-                print(f"Captain squash merges enabled for {repo} into {branch}. "
-                      "Each captain needs a GitHub App with Contents write.")
-            for person in cfg["members"]:
-                if repos := person.get("signedPublicationRepos"):
-                    print(f"Signed crew publication for {person['id']} in {', '.join(repos.values())}. "
-                          "The App credential helper uses read-only Git access in those repositories.")
-            if repos := cfg["workflowRepositories"]:
-                print(f"Workflow file pushes enabled for {', '.join(repos)}. Each GitHub App installation that "
-                      "pushes there needs the Workflows permission approved.")
-            if checkout := cfg.get("fleetCheckout"):
-                print(f"Initiative repository checkouts use {checkout['defaultRepository']} as the explicit default "
-                      f"and apply additions during {checkout['calendar']} when the fleet reports idle.")
-            for line in policy_lines(cfg):
-                print(line)
-            for line in toolchain_plan(cfg):
-                print(line)
-            for line in screenshots.plan_lines(cfg["screenshots"], screenshots.pins(), screenshots.release()):
-                print(line)
-            preview = cfg["mockupPreviews"]
-            if mockups.local(preview):
-                print(f"Captain previews: Caddy on loopback port {preview['port']}; links use {mockups.address(preview)}.")
-            elif preview["enabled"]:
-                print(f"Captain previews: Cloudflare Access at {mockups.address(preview)}.")
-            else:
-                print("Captain previews are off.")
-            if options := cfg["officerCode"]:
-                names = ", ".join(route["url"] for route in officer_code.roster(options, cfg["members"]).values())
-                print(f"OfficerCode serves {names} on {options['address']}:443.")
-            for line in web.plan_lines(cfg["sites"]):
-                print(line)
-            print("Captain Impeccable skill is " + ("on." if cfg["impeccable"] else "off."))
-            for line in memory_lines(cfg, managed=managed):
-                print(line)
-            print("\n".join(irc_sign_in(cfg, bundles, installed=False)))
+        stargate_source_tools.require_git()
+        with contextlib.ExitStack() as stack:
+            scratch = (Path(tail[2]) if verb == "prepare" else
+                       Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-stargate-plan-"))))
+            target = scratch / "stargate"
+            source = (stargate_source_tools.import_checkout(repo, ref, checkout, target) if checkout is not None
+                      else stage_stargate(repo, ref, target))
+            check_install_inputs(cfg, config, private, cache, saved_config, tail, verb, managed, prune, source)
     elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,

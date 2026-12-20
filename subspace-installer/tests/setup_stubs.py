@@ -13,19 +13,19 @@ from stargate_source import StagedStargate
 
 
 def staged_files(runtime, files=()):
-    def stage(repo, ref, directory):
+    def stage(repo, ref, directory, release=None):
         directory.mkdir(parents=True, exist_ok=True)
         for name in files:
             path = directory / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        return StagedStargate(repo, ref, directory)
+        return StagedStargate(repo, ref, directory, release or "")
     return stage
 
 
 def installed_source(cfg):
     source = cfg["stargate"]
-    return StagedStargate(source["repo"], source["ref"], runtime.fleet_stargate(cfg))
+    return StagedStargate(source["repo"], source["ref"], runtime.stargate_checkout(source["ref"], source["repo"]))
 
 
 class OfflineStargateTest(unittest.TestCase):

@@ -32,7 +32,6 @@ import base64
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import io
 from ipaddress import ip_address
 import json
 import os
@@ -65,7 +64,7 @@ import postgres_check  # noqa: E402
 import private_network  # noqa: E402
 import setup_inputs  # noqa: E402
 import runtime  # noqa: E402
-from stargate_source import StagedStargate, prerequisites  # noqa: E402
+import stargate_source  # noqa: E402
 import standard_channels  # noqa: E402
 import toolchains  # noqa: E402
 INPUTS = Path("/root/fleet")
@@ -100,7 +99,6 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,23}")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 ORG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
-SHA = re.compile(r"[0-9a-f]{40}")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
@@ -1385,31 +1383,11 @@ def check_outbound(answers):
 
 
 def latest_stargate():
-    """Public Stargate's newest release (highest vX.Y.Z tag) as (tag, commit)."""
     try:
-        prerequisites()
-        output = run("git", "ls-remote", "--tags", runtime.STARGATE_REPO, "refs/tags/v*", capture=True, timeout=60)
+        stargate_source.require_git()
+        return stargate_source.latest_release(runtime.STARGATE_REPO, runtime.OUTBOUND_HELP)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
-    except FileNotFoundError:
-        raise SetupError("Install git before checking Stargate's latest public release.") from None
-    except SetupError:
-        output = ""
-    releases = {}
-    for line in output.splitlines():
-        sha, _, ref = line.partition("\t")
-        match = re.fullmatch(r"refs/tags/(v(\d+)\.(\d+)\.(\d+))(\^\{\})?", ref)
-        if match and SHA.fullmatch(sha):
-            tag, peeled = match.group(1), match.group(5)
-            version = tuple(int(part) for part in match.group(2, 3, 4))
-            # An annotated tag's peeled line (^{}) names the commit; prefer it.
-            if peeled or tag not in releases:
-                releases[tag] = (version, sha)
-    require(releases, f"Could not look up Stargate's latest release at {runtime.STARGATE_REPO}: the VM has no outbound "
-            "access to GitHub, or it is too slow. " + runtime.OUTBOUND_HELP
-            + " Or pin a release with --stargate-ref <full SHA>.")
-    tag = max(releases, key=lambda name: releases[name][0])
-    return tag, releases[tag][1]
 
 
 def usage_guard_answers(args, answers):
@@ -1439,7 +1417,7 @@ def prefer_installed_fleet(inputs):
     return read_json(path, inputs) if os.access(path, os.R_OK) else inputs
 
 
-def fleet_config(answers, members, irc_ref, stargate: StagedStargate, api_block=None, stargate_api=False, history=None):
+def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, stargate_api=False, history=None):
     # The fleet installer names Starbase, the command channel and the ship channels itself (standard_channels).
     slug = answers["slug"]
     extra_channels = demo_channels() if answers["demo"] else []
@@ -1609,7 +1587,7 @@ def fleet_config(answers, members, irc_ref, stargate: StagedStargate, api_block=
     operators = previous.get("operatorUsers", [])
     config["operatorUsers"] = list(dict.fromkeys([answers["operator"], *operators]))
     config["usageGuard"] = runtime.usage_guard_config(answers.get("usageGuard", {}))
-    config["stargate"] = stargate.pin()
+    config["stargate"] = stargate_pin
     if stargate_api:
         config["stargate"]["api"] = {"port": STARGATE_API_PORT}
     if api_block:
@@ -2233,29 +2211,22 @@ def install_copy(folder):
     return folder / FLEET_CONFIG
 
 
-def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, stargate, validated=None):
+def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, stargate):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
-    if dry_run and validated is not None:
-        # Already checked in-process before writing the plan. Run the remaining installer checks once.
-        capture = contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext()
-        try:
-            with capture:
-                runtime.run_command(["plan", str(config_path), str(Path(config_path).with_name(FLEET_SECRETS)),
-                                     str(secrets_dir or ""), "false"], validated_plan=validated)
-        except runtime.Invalid as error:
-            raise SetupError(str(error)) from None
-        return
     args = [INSTALLER / "install.sh", "--config", config_path, "--stargate-checkout", stargate.path]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
     if dry_run:
         args.append("--dry-run")
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
-    run(*args, capture=quiet)
+    try:
+        run(*args, capture=quiet)
+    except OSError as error:
+        raise SetupError(f"Could not run the fleet installer: {error.strerror}.") from None
 
 
-def preflight(config, private, before="the API changes", quiet=False, *, stargate, validated):
+def preflight(config, private, before="the API changes", quiet=False, *, stargate):
     """Check the fleet's inputs as the installer will (configuration, credentials, the secrets directory and
     pinned sessions), before setup changes the API or its database. A run the installer would refuse then
     migrates nothing and restarts nothing."""
@@ -2265,7 +2236,7 @@ def preflight(config, private, before="the API changes", quiet=False, *, stargat
         write_json(Path(scratch) / "fleet.secrets.json", private)
         secrets_dir = planned_secrets(config, Path(scratch))
         say(f"checking the fleet's configuration before {before}")
-        installer(config_path, dry_run=True, secrets_dir=secrets_dir, quiet=quiet, stargate=stargate, validated=validated)
+        installer(config_path, dry_run=True, secrets_dir=secrets_dir, quiet=quiet, stargate=stargate)
 
 
 def planned_secrets(config, scratch):
@@ -2298,7 +2269,7 @@ def select_stargate_source(repo_override, ref_override, prior_source, *, dispatc
             repo = prior_source.get("repo", runtime.STARGATE_REPO)
             ref = prior_source.get("ref") if ref_override is None else ref_override
         else:
-            label = "Stargate source (--stargate-repo)"
+            label = "--stargate-repo"
             repo, ref = repo_override, ref_override
             if ref is None and isinstance(prior_source, dict):
                 try:
@@ -2309,13 +2280,15 @@ def select_stargate_source(repo_override, ref_override, prior_source, *, dispatc
                     ref = prior_source.get("ref")
 
         repo = runtime.stargate_repo(repo, label)
+        release = None
         if ref in (None, "latest"):
             require(runtime.is_public_stargate(repo), f"Stargate repository {repo} requires --stargate-ref <full SHA>; "
                     "latest is public-only.")
-            tag, ref = latest_stargate()
-            if dispatch:
-                ref = runtime.shared_fleet_dispatch_ref(tag, ref)
-        return runtime.stargate_source({"repo": repo, "ref": ref}, runtime.STARGATE_REF, label, pin="--stargate-ref <full SHA>")
+            release, ref = latest_stargate()
+            if dispatch and (dispatch_ref := runtime.shared_fleet_dispatch_ref(release, ref)) != ref:
+                ref, release = dispatch_ref, ""
+        pin = runtime.stargate_source({"repo": repo, "ref": ref}, "", label, pin="--stargate-ref <full SHA>")
+        return {**pin, "release": release} if release is not None else pin
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
@@ -2339,8 +2312,8 @@ def same_remote_irc(answers, saved, installed):
             and previous_auth == answers.get("ircAuth"))
 
 
-def configure_decision_outcome_dms(answers, rear, stargate: StagedStargate):
-    """Resolve the saved preference against local API and Stargate capabilities before any writes."""
+def configure_decision_outcome_dms(answers, rear):
+    """Apply local eligibility; the shared capability check resolves the automatic preference."""
     mode = answers["decisionOutcomeMode"]
     answers.pop("decisionOutcomeDms", None)
     if mode == "off" or (mode == "auto" and answers.get("irc") != "local"):
@@ -2356,12 +2329,6 @@ def configure_decision_outcome_dms(answers, rear, stargate: StagedStargate):
         require(mode == "auto",
                 "Decision outcome DMs need an OpenCode rear admiral. Pass --no-decision-outcome-dms to opt out.")
         return
-    if mode == "auto":
-        try:
-            runtime.require_decision_dm_source(stargate.path)
-        except runtime.Invalid as error:
-            say(f"Leaving decision outcome DMs off. {error}")
-            return
     answers["decisionOutcomeDms"] = True
 
 
@@ -2390,10 +2357,10 @@ def monitoring_credentials(answers, watches):
     return runtime.incident_monitoring_environment(watches, values)
 
 
-def run_inputs(answers, members, secret_store, stargate: StagedStargate, irc_ref, api_block=None, stargate_api=False, token="",
-               history=None, dispatch_token=""):
+def run_inputs(answers, members, secret_store, stargate: stargate_source.StagedStargate, irc_ref, api_block=None,
+               stargate_api=False, token="", history=None, dispatch_token=""):
     """The fleet installer's inputs, fleet.json and its secrets, as a run writes them."""
-    config = fleet_config(answers, members, irc_ref, stargate, api_block, stargate_api, history)
+    config = fleet_config(answers, members, irc_ref, stargate.pin(), api_block, stargate_api, history)
     admin_token = "" if local_signed_api(config) else token
     private = fleet_secrets(secret_store, members, answers["admin"], admin_token, answers["irc"] == "local",
                             certificates=answers.get("ircAuth") == "certificate",
@@ -2410,7 +2377,7 @@ def run_inputs(answers, members, secret_store, stargate: StagedStargate, irc_ref
     return config, private
 
 
-def planned_run_inputs(answers, members, secret_store, stargate: StagedStargate, *, stargate_api):
+def planned_run_inputs(answers, members, secret_store, stargate: stargate_source.StagedStargate, *, stargate_api):
     """The inputs a real run writes, as far as is known before the API runs, for the installer's check: the
     API settings it will have (planned_api_block) and its Fleet API choice, with stand-ins for the tokens it will
     get."""
@@ -2426,6 +2393,21 @@ def checked_plan(config, private, stargate):
     cfg = runtime.validate(config, private, installed=installed)
     runtime.require_stargate_capabilities(cfg, stargate)
     return cfg
+
+
+def checked_run_inputs(answers, members, store, stargate, stargate_api):
+    def checked():
+        config, private = planned_run_inputs(answers, members, store, stargate, stargate_api=stargate_api)
+        return config, private, checked_plan(config, private, stargate)
+
+    try:
+        return checked()
+    except runtime.Invalid as error:
+        if answers["decisionOutcomeMode"] != "auto" or not answers.pop("decisionOutcomeDms", False):
+            raise
+        result = checked()
+        say(f"Leaving decision outcome DMs off. {error}")
+        return result
 
 
 def installed_stargate_source():
@@ -2462,7 +2444,7 @@ def checkout_files(source):
     return {str(path.relative_to(source)) for path in source.glob(FLEET_API_GLOB)} if source else set()
 
 
-def fleet_api_choice(setting, stargate: StagedStargate):
+def fleet_api_choice(setting, stargate: stargate_source.StagedStargate):
     """Enable the Fleet API only when requested and present in the selected checkout."""
     if setting == "off":
         return False
@@ -2811,10 +2793,11 @@ def require_names(problems):
             "there, then run setup again. Nothing was changed.")
 
 
-def stage_source(repo, ref, directory):
+def stage_source(repo, ref, directory, release=None):
     """Stage the source that this setup will inspect and install."""
     try:
-        return runtime.stage_stargate(repo, ref, directory)
+        return (runtime.stage_stargate(repo, ref, directory) if release is None else
+                runtime.stage_stargate(repo, ref, directory, release=release))
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
@@ -4133,7 +4116,7 @@ def staged_configure(args, *, stargate=None):
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            return configure(args, None if args.dry_run else staging, Path(scratch) / "stargate", stargate)
+            return configure(args, None if args.dry_run else staging, stargate if stargate is not None else Path(scratch) / "stargate")
         finally:
             INPUTS, GUARD = live, None
 
@@ -4203,7 +4186,8 @@ def setup(args):
     return staged_configure(args)
 
 
-def configure(args, staging, checkout, stargate):
+def configure(args, staging, source):
+    stargate = source if isinstance(source, stargate_source.StagedStargate) else None
     global INPUTS, GUARD
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
@@ -4212,7 +4196,8 @@ def configure(args, staging, checkout, stargate):
     check_outbound(answers)
     rear, captains = check_answers(answers)
     if stargate is None:
-        stargate = stage_source(**answers["stargate"], directory=checkout)
+        stargate = stage_source(**answers["stargate"], directory=source)
+    answers["stargate"] = stargate.pin()
     say(f"installing {stargate.describe()} from {stargate.repo}")
     if answers.get("agentsview") and answers.get("agentsviewReaderUrlFile"):
         writer, reader = agentsview_external_urls(answers)
@@ -4236,7 +4221,7 @@ def configure(args, staging, checkout, stargate):
             "existing PostgreSQL, restore a dump of that database there and set up a fresh VM with "
             "--database-url-file (installer README, 'An existing PostgreSQL').")
     members = roster(answers, rear, captains)
-    configure_decision_outcome_dms(answers, rear, stargate)
+    configure_decision_outcome_dms(answers, rear)
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
@@ -4287,11 +4272,8 @@ def configure(args, staging, checkout, stargate):
     if external_database(answers):
         for line in external_plan(answers, args.migrate):
             say(line)
-    planned_config, planned_private = planned_run_inputs(
-        answers, members, secret_store, stargate, stargate_api=stargate_api,
-    )
     try:
-        fleet = checked_plan(planned_config, planned_private, stargate)
+        planned_config, planned_private, fleet = checked_run_inputs(answers, members, secret_store, stargate, stargate_api)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
     if answers.get("localDemo") and not args.dry_run:
@@ -4323,7 +4305,7 @@ def configure(args, staging, checkout, stargate):
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
         with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
             installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)),
-                      stargate=stargate, validated=fleet)
+                      stargate=stargate)
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
@@ -4333,7 +4315,7 @@ def configure(args, staging, checkout, stargate):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    preflight(planned_config, planned_private, stargate=stargate, validated=fleet)
+    preflight(planned_config, planned_private, stargate=stargate)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4742,17 +4724,16 @@ def check_switch(answers, checkout):
             rear, captains = check_answers(switch)
             members = roster(switch, rear, captains)
             stargate = stage_source(**switch["stargate"], directory=checkout)
-            configure_decision_outcome_dms(switch, rear, stargate)
-            config, private = planned_run_inputs(switch, members, Secrets(switch["slug"], None), stargate,
-                                                 stargate_api=fleet_api_choice(switch["stargateApi"], stargate))
+            configure_decision_outcome_dms(switch, rear)
             try:
-                cfg = checked_plan(config, private, stargate)
+                config, private, cfg = checked_run_inputs(switch, members, Secrets(switch["slug"], None), stargate,
+                                                          fleet_api_choice(switch["stargateApi"], stargate))
             except runtime.Invalid as error:
                 raise SetupError(f"{error} The fleet installer would refuse the switch to the new names, so the "
                                  "rename stops here. Nothing was changed.") from None
             # Quietly: before the switch, the installer's plan would show the officers' current certificates
             # against their new accounts, which the rename binds to new certificates of its own.
-            preflight(config, private, "the rename changes anything", quiet=True, stargate=stargate, validated=cfg)
+            preflight(config, private, "the rename changes anything", quiet=True, stargate=stargate)
         finally:
             INPUTS = original
     crews = [person for person in cfg["members"][1:] if person["crew"]]

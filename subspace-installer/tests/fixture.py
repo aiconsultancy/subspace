@@ -38,6 +38,13 @@ SENTRY_TOKEN = "fixture-sentry-read-token"
 MEDICAL_ACCOUNT = "example-medical"
 
 
+def stargate_path(cfg=None):
+    import runtime
+
+    pin = (cfg or {}).get("stargate", {})
+    return runtime.stargate_checkout(pin.get("ref", runtime.STARGATE_REF), pin.get("repo", runtime.STARGATE_REPO))
+
+
 def legacy_names(config):
     """The example fleet as subspace-setup installed fleets before plain officer names: fleet-prefixed accounts
     (example-<id>), slot-named crew and no officerNames, which keeps those accounts and #<slug>-<id> ship channels."""
