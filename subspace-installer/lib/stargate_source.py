@@ -595,20 +595,31 @@ PINS_LOCK = ".pins.lock"
 def pins_lock(app):
     """Hold the pins lock (PINS_LOCK) in app/src, a directory only root can change, and yield True; without app/src
     yield False, holding nothing: there is nothing to pin or prune, and the caller must not reuse a generation."""
-    handle, why = engineer_trust.walk(app / "src", engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
-    if handle is None:
-        require(why is None, f"The installed sources cannot be trusted: {why}")
+    lock = open_pins_lock(app)
+    if lock is None:
         yield False
         return
-    try:
-        lock = os.open(PINS_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=handle)
-    finally:
-        os.close(handle)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield True
     finally:
         os.close(lock)
+
+
+def open_pins_lock(app):
+    """The pins lock's descriptor, opened for writing in app/src, a directory only root can change; None without
+    app/src (a first install); otherwise Invalid, naming the path and the cause."""
+    handle, why = engineer_trust.walk(app / "src", engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
+    if handle is None:
+        require(why is None, f"The installed sources cannot be trusted: {why}")
+        return None
+    try:
+        return os.open(PINS_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=handle)
+    except OSError as error:
+        raise Invalid(f"Cannot open the Stargate pins lock {app / 'src' / PINS_LOCK}: "
+                      f"{error.strerror or type(error).__name__}.") from None
+    finally:
+        os.close(handle)
 
 
 def pins_directory(app, *, create=False):
@@ -623,8 +634,26 @@ def pins_directory(app, *, create=False):
     return handle
 
 
-def check_pins(app):
-    """Refuse pins that pin, unpin and prune would refuse (pins_directory), before any live change."""
+def check_publication_ready(app):
+    """Before any live change, refuse what would stop publication: a pins lock that cannot be opened for writing or
+    locked, or pins that pin, unpin and prune would refuse (pins_directory). A lock another process holds is ready:
+    only a prepare's select, pin and record step holds it without the installer lock, and publication waits for it."""
+    lock = open_pins_lock(app)
+    if lock is not None:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        except OSError as error:
+            raise Invalid(f"Cannot lock the Stargate pins lock {app / 'src' / PINS_LOCK}: "
+                          f"{error.strerror or type(error).__name__}.") from None
+        finally:
+            os.close(lock)  # Releases it.
+    check_pin_directory(app)
+
+
+def check_pin_directory(app):
+    """Refuse pins that pin, unpin and prune would refuse (pins_directory)."""
     handle = pins_directory(app)
     if handle is not None:
         os.close(handle)
@@ -703,7 +732,13 @@ def pin_entries(app, *, remove_stale=False):
                     if (not stat.S_ISREG(info.st_mode) or info.st_uid not in engineer_trust.INSTALLER_OWNERS
                             or info.st_mode & 0o022 or info.st_size > engineer_trust.MAX_LINE_FILE):
                         continue  # A directory or anything else named like a pin is left alone.
-                    data = os.read(fd, engineer_trust.MAX_LINE_FILE + 1)
+                    data = b""
+                    while chunk := os.read(fd, engineer_trust.MAX_LINE_FILE + 1 - len(data)):
+                        data += chunk
+                        if len(data) > engineer_trust.MAX_LINE_FILE:
+                            break
+                    if len(data) != info.st_size:  # Changed or cut short while read: whether it is live is unknown.
+                        return None, f"{pins / name} read {len(data)} of {info.st_size} bytes"
                 finally:
                     os.close(fd)
                 try:

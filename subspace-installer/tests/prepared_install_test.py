@@ -2,6 +2,7 @@
 and prune, and install.sh's apply around them."""
 
 import copy
+import errno
 import fcntl
 import hashlib
 import io
@@ -373,6 +374,42 @@ class PreparedInstallTest(SourcePreflightCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         body = re.search(r"(?ms)^install_fleet\(\) \{\n.*?^\}", script).group(0)
         self.assertLess(body.index('check-prepared "$prepared_install"'), body.index("ensure_base_packages"))
+
+    def test_a_pins_lock_publication_cannot_open_or_take_is_refused_at_the_cutover_gate(self):
+        stage = self.root / "readonly-gate"
+        stage.mkdir(mode=0o700)
+        real_open, real_flock = source_tools.os.open, source_tools.fcntl.flock
+
+        def read_only(path, *args, **kwargs):
+            if path == source_tools.PINS_LOCK:
+                raise OSError(errno.EROFS, "Read-only file system")
+            return real_open(path, *args, **kwargs)
+
+        def unlockable(fd, operation):  # The gate's non-blocking attempt; the installer lock still works.
+            if operation & fcntl.LOCK_NB:
+                raise OSError(errno.ENOLCK, "No locks available")
+            return real_flock(fd, operation)
+
+        with patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            handoff = self.stage_handoff(stage)
+            for name, patched, cause in (("open", patch.object(source_tools.os, "open", side_effect=read_only),
+                                          "Cannot open the Stargate pins lock .*: Read-only file system"),
+                                         ("flock", patch.object(source_tools.fcntl, "flock", side_effect=unlockable),
+                                          "Cannot lock the Stargate pins lock .*: No locks available")):
+                with self.subTest(name), patched:
+                    with self.assertRaisesRegex(runtime.Invalid, cause):
+                        runtime.check_prepared(handoff)
+                    cutover = setup.InstallerCutover(handoff)
+                    with patch.object(runtime, "INSTALL_LOCK", self.root / "install.lock"), \
+                            patch.object(setup, "run", side_effect=AssertionError("a live change")), \
+                            self.assertRaisesRegex(setup.SetupError, cause):
+                        cutover.acquire()
+                    self.assertIsNone(cutover.lock)
+            # A prepare holding the lock (another open description) is not a failure: publication waits for it.
+            with source_tools.pins_lock(runtime.APP):
+                runtime.check_prepared(handoff)
+        self.assertFalse((self.root / "state").exists(), "nothing was published")
 
     def test_prepare_never_reuses_without_the_pins_lock(self):
         shutil.rmtree(runtime.APP / "src")

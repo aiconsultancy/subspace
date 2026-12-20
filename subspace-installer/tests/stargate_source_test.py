@@ -397,6 +397,26 @@ class SourceTest(SourcePreflightCase):
         self.assertTrue(first.is_dir())
         self.assertIn("kept every Stargate generation", stderr.getvalue())
 
+    def test_a_pin_read_short_keeps_its_generation(self):
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        stage = self.root / "live-stage"
+        stage.mkdir()
+        (stage / "prepared.json").write_text("{}\n")
+        source_tools.pin(runtime.APP, first, stage)
+        self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "second")))
+        real_read, reads = os.read, []
+
+        def short(fd, size):
+            reads.append(size)
+            return real_read(fd, size)[:-1] if len(reads) == 1 else b""  # Cut short, then end of file.
+
+        stderr = io.StringIO()
+        with patch.object(source_tools.os, "read", side_effect=short), contextlib.redirect_stderr(stderr):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir())
+        self.assertIn("kept every Stargate generation", stderr.getvalue())
+        self.assertIn(source_tools.pin_name(first, stage), stderr.getvalue())
+
     def test_pin_refuses_and_unpin_keeps_a_linked_pin_directory(self):
         generation = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
         elsewhere = self.root / "elsewhere"

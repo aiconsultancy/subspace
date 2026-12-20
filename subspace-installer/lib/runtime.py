@@ -6533,8 +6533,8 @@ def check_prepared(handoff, *, verify_source=False):
             "The installer's pinned Bun release changed after prepare. Re-run setup or the installer.")
     # The repository ID reservations again, before any live change, as preflight and render check them.
     check_repository_reservations(handoff.repositories)
-    # The pins too, so pin directory trouble stops the run before the cutover, not at publication.
-    stargate_source_tools.check_pins(APP)
+    # The pins lock and directory too, so either stops the run before the cutover, not at publication.
+    stargate_source_tools.check_publication_ready(APP)
     if verify_source:
         stargate_source_tools.verify_bun(handoff.directory / "bun", handoff.source.bun_digest)
         candidate = handoff.selected().path
@@ -6551,7 +6551,7 @@ def publish_prepared(directory, late=None):
     stargate_source_tools.verify_bun(directory / "bun", source.bun_digest)
     STATE.mkdir(parents=True, exist_ok=True)
     with stargate_source_tools.pins_lock(APP):
-        stargate_source_tools.check_pins(APP)  # Again under the pins lock, before the generation selector moves.
+        stargate_source_tools.check_pin_directory(APP)  # Again under the pins lock, before the selector moves.
         generation = stargate_source_tools.publish(APP, STATE / "pending", source,
                                                     reuse=source.path != directory / "stargate")
         stargate_source_tools.unpin(APP, source.path, directory)
