@@ -353,17 +353,17 @@ def stage_pin(app, choice, directory, hint, running=None):
     return stage_stargate(app, choice, directory, hint, running=running)
 
 
-def stage_stargate(app, selection, directory, hint, running=None):
+def stage_stargate(app, selection, directory, hint, running=None, *, mirror=None):
     """Fetch and check selection into directory, at its release tag (none for ""). Its caller has checked for Git
     (require_git)."""
     repo, ref, release = selection.repo, selection.ref, selection.release
-    cached, previous = previous_source(app, repo, ref, running)
-    if not previous or release and release != previous.release:
+    cached, previous = previous_source(app, repo, ref, running) if mirror is None else (None, None)
+    if mirror is None and (not previous or release and release != previous.release):
         require_remote_trust()
     try:
         directory.mkdir(mode=0o700)
         git(directory, "init", "--quiet")
-        origin = cached.as_uri() if previous else repo
+        origin = mirror.as_uri() if mirror is not None else cached.as_uri() if previous else repo
         git(directory, "fetch", "--quiet", "--no-tags", "--depth", "1", origin, ref, timeout=120)
         require(git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref,
                 f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
