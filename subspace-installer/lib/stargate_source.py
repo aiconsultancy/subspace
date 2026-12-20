@@ -32,6 +32,9 @@ ENTRYPOINT = "src/main.ts"
 RELEASES = Path(__file__).resolve().parent / "releases.tsv"
 ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
 MAX_BUN_ARCHIVE = 256 << 20
+# The most a receipt may hold: a source receipt is three short lines; a build receipt lists every dependency file
+# (a real generation's is about 5 MiB).
+RECEIPT_LIMITS = {RECEIPT: 4096, BUILD_RECEIPT: 64 << 20}
 
 
 class StargateSourceUnavailable(Invalid):
@@ -143,13 +146,19 @@ def require_remote_trust():
     require(os.access(CA_BUNDLE, os.R_OK), "Install ca-certificates before checking the Stargate source.")
 
 
+def read_receipt(directory, name, trusted):
+    """The text of directory's receipt name: a regular file only the trusted accounts can change, read bounded (its
+    RECEIPT_LIMITS), as UTF-8, without following links or blocking. Invalid if refused."""
+    text, why = engineer_trust.read_trusted(directory / name, trusted, RECEIPT_LIMITS[name])
+    require(text is not None, f"Unreadable Stargate receipt {name}: {why or 'it is missing'}.")
+    return text
+
+
 def read_checkout(directory, trusted):
     """The StagedStargate directory's receipt names, checked against its Git HEAD (and release tag). The receipt must
     be a regular file only the trusted accounts can change, read bounded, without following links or blocking."""
     try:
-        text, why = engineer_trust.read_trusted(directory / RECEIPT, trusted, engineer_trust.MAX_LINE_FILE)
-        require(text is not None, f"Unreadable Stargate checkout receipt: {why or 'it is missing'}.")
-        repo, ref, release, end = text.split("\n")
+        repo, ref, release, end = read_receipt(directory, RECEIPT, trusted).split("\n")
         require(repo and not end and COMMIT_SHA.fullmatch(ref) and (not release or RELEASE.fullmatch(release))
                 and git(directory, "rev-parse", "HEAD") == ref, "Invalid Stargate checkout receipt.")
         require(not release or git(directory, "rev-parse", f"refs/tags/{release}^{{commit}}") == ref,
@@ -206,9 +215,7 @@ def verify_installed(repo, ref, directory, *, bun_digest, published=False):
                              label="Installed Stargate source", trusted=engineer_trust.INSTALLER_OWNERS)
     require_entrypoint(directory)
     try:
-        receipt = directory / BUILD_RECEIPT
-        require(not receipt.is_symlink(), "The Stargate build receipt is not a regular file.")
-        record = json.loads(receipt.read_text())
+        record = json.loads(read_receipt(directory, BUILD_RECEIPT, engineer_trust.INSTALLER_OWNERS))
         binary, digest = record["bunDigest"], record["lockDigest"]
         asset, name = record["bunAsset"], record["lockName"]
         require(set(record) == {"source", "release", "bunAsset", "bunDigest", "lockDigest", "lockName", "files"}
@@ -222,7 +229,7 @@ def verify_installed(repo, ref, directory, *, bun_digest, published=False):
         require(record["files"] == inventory, "Installed Stargate dependency files differ from the build receipt.")
         require(not published or access,
                 "Installed Stargate files' owners or modes differ from their publication.")
-    except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, RecursionError) as error:
         raise Invalid("The installed Stargate generation has no readable build receipt.") from error
     files = git(directory, "-c", "core.quotePath=false", "ls-files", "--others", "--directory", "--no-empty-directory")
     require(all(path == "node_modules/" or path.endswith("/node_modules/") for path in files.splitlines()),
@@ -244,22 +251,30 @@ def cached_source(repo, ref, directory):
 
 
 def import_checkout(repo, ref, original, directory):
-    copy_checkout(ref, original, directory)
+    copy_checkout(ref, original, directory, trusted=engineer_trust.trusted_uids())  # verify_staged's owner rule
     return verify_staged(repo, ref, directory)
 
 
-def copy_checkout(ref, original, directory, *, prepared=False):
-    # Import the worktree and Git data, not caller-provided Git configuration, hooks or index state.
+def copy_checkout(ref, original, directory, *, trusted, prepared=False):
+    """Import the worktree and Git data, not caller-provided Git configuration, hooks or index state. The receipts
+    are read from original first, bounded and owned by trusted (read_receipt), and only the accepted text is
+    written into the copy, whose own ownership proves nothing about original's."""
+    receipts = {name: read_receipt(original, name, trusted) for name in ((RECEIPT, BUILD_RECEIPT) if prepared
+                                                                           else (RECEIPT,))}
+
     def ignore(path, names):
         relative = Path(path).relative_to(original)
-        receipts = (RECEIPT, BUILD_RECEIPT, BUN) if prepared else (RECEIPT,)
-        keep = {Path(".git"): {"objects", "refs", "packed-refs", "shallow", "HEAD", *(Path(name).name for name in receipts)},
+        keep = {Path(".git"): {"objects", "refs", "packed-refs", "shallow", "HEAD", *((Path(BUN).name,) if prepared
+                                                                                         else ())},
                 Path(".git/refs"): {"tags"}}.get(relative)
         if keep is not None:
             return set(names) - keep
         return {"info"} if relative == Path(".git/objects") else set()
 
     shutil.copytree(original, directory, symlinks=True, ignore=ignore)
+    for name, text in receipts.items():
+        with (directory / name).open("x", encoding="utf-8") as stream:
+            stream.write(text)
     metadata = directory / ".git"
     require(not metadata.is_symlink() and metadata.is_dir() and not any(p.is_symlink() for p in metadata.rglob("*")),
             "The staged Stargate checkout needs self-contained Git metadata.")
@@ -573,8 +588,10 @@ def unpin(app, generation, stage):
 
 
 def live_pin(path):
-    """Whether a pin file's prepared stage still exists; a pin whose stage is gone is stale."""
-    return (Path(path.read_text().strip()) / "prepared.json").is_file()
+    """Whether a pin file's prepared stage still exists; a pin whose stage is gone, or that cannot be read as root's
+    short file (bounded, without blocking), is stale."""
+    text, _ = engineer_trust.read_trusted(path, engineer_trust.INSTALLER_OWNERS, engineer_trust.MAX_LINE_FILE)
+    return text is not None and Path(text.strip()).is_absolute() and (Path(text.strip()) / "prepared.json").is_file()
 
 
 def pinned(app, generation):
@@ -616,7 +633,7 @@ def publish(app, pending, source, *, reuse=False):
         work = Path(stage)
         candidate = source.path if reuse else work / "checkout"
         if not reuse:
-            copy_checkout(source.ref, source.path, candidate, prepared=True)
+            copy_checkout(source.ref, source.path, candidate, trusted=engineer_trust.INSTALLER_OWNERS, prepared=True)
             # A fresh copy gets its published access first, so the one check below (verify_prepared, published)
             # covers a reused and a fresh generation alike, before the selector moves.
             normalise_generation(candidate)

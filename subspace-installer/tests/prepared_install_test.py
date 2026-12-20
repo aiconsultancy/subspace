@@ -14,6 +14,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -136,17 +137,16 @@ class PreparedInstallTest(SourcePreflightCase):
             # A warm VM's prepared run still owns its Bun.
             self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
 
-    def prepare_over_a_refused_receipt(self, damage):
-        """Run prepare with the selected, running generation's source receipt damaged: within a time limit, it must
-        build from the freshly staged source instead of reusing that generation. Returns the prepared source."""
-        scratch = self.root / "stage"
-        scratch.mkdir(mode=0o700)
+    def prepare_over_a_refused_receipt(self, damage, receipt=source_tools.RECEIPT):
+        """Run prepare with the selected, running generation's receipt (its source receipt unless given) damaged:
+        within a time limit, it must build from the freshly staged source instead of reusing that generation.
+        Returns the prepared source."""
+        scratch = Path(tempfile.mkdtemp(dir=self.root))
         source = stage_stargate(REPO, self.commit, scratch / "stargate")
         applied = self.publish(self.build(source))
         self.apply(applied)
-        damage(applied / source_tools.RECEIPT)
-        stage = self.root / "refused"
-        stage.mkdir(mode=0o700)
+        damage(applied / receipt)
+        stage = Path(tempfile.mkdtemp(dir=self.root))
         config = example_config()
         config.update(stargate=source.pin(), usageGuard={"enabled": False})
         runtime.write_private(scratch / "fleet.json", json.dumps(config).encode())
@@ -188,6 +188,15 @@ class PreparedInstallTest(SourcePreflightCase):
     def test_an_oversized_receipt_in_the_selected_generation_is_a_cache_miss_unread(self):
         # Sparse: refused by its size before any of it is read.
         self.prepare_over_a_refused_receipt(lambda receipt: os.truncate(receipt, 1 << 30))
+
+    def test_a_refused_build_receipt_in_the_selected_generation_is_a_cache_miss(self):
+        def fifo(receipt):
+            receipt.unlink()
+            os.mkfifo(receipt)
+        for name, damage in (("fifo", fifo), ("oversized", lambda receipt: os.truncate(receipt, 1 << 30)),
+                             ("bad UTF-8", lambda receipt: receipt.write_bytes(b'{"files": "\xff"}'))):
+            with self.subTest(name):
+                self.prepare_over_a_refused_receipt(damage, source_tools.BUILD_RECEIPT)
 
     def test_only_late_local_api_values_cross_into_the_prepared_run(self):
         stage = self.root / "late-inputs"
