@@ -108,6 +108,7 @@ VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
 LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
 LOCAL_DEMO_CA = ("local-demo-ca.crt", "local-demo-ca.key")
+LOCAL_DEMO_CONTROL_CA = Path("/etc/subspace-local-network/control.crt")
 LOCAL_DEMO_LEAF_DAYS = 825
 LOCAL_DEMO_RENEW_SECONDS = 30 * 86400
 LOCAL_DEMO_API_TLS = ("local-demo-api.crt", "local-demo-api.key")
@@ -159,6 +160,19 @@ TOOLCHAIN_RECORD = "toolchains.json"
 FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR = "fleet.json", "fleet.secrets.json", "fleet.secrets"
 INSTALLER_INPUTS = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR)
 HOST_INPUTS = "host-inputs"
+# The options a host may give a file from its upload (import_upload): None for a run-only input, which setup reads
+# on this run and never saves; otherwise the saved answer, as a path of keys, that names the persistent copy.
+UPLOAD_OPTIONS = {
+    "irc_operator_password_file": None,
+    "irc_operator_account_password_file": None,
+    "api_enrolment_token_file": None,
+    "irc_ca": ("ircCa",),
+    "database_url_file": ("databaseUrlFile",),
+    "database_ca_file": ("databaseCaFile",),
+    "agentsview_database_url_file": ("agentsviewDatabaseUrlFile",),
+    "agentsview_reader_url_file": ("agentsviewReaderUrlFile",),
+    "preview_cloudflare_credentials_file": ("mockupPreviews", "cloudflareCredentialsFile"),
+}
 INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth", HOST_INPUTS)
 # Where detection reads the repositories: the rear admiral's reference checkouts, which hold every repository,
 # private ones included, as the mirror service refreshes them. Officers' homes hold their per-user tools.
@@ -242,13 +256,16 @@ def write_json(path, data):
     write_private(path, json.dumps(data, indent=2, sort_keys=False) + "\n")
 
 
-def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True):
+def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True, output=None):
     """keep_stdin=False gives the command no standard input (unless input_text is its input), so it cannot read
-    on from setup's own: a script piped to 'subspace-setup token' over SSH, say."""
+    on from setup's own: a script piped to 'subspace-setup token' over SSH, say. output: a file for both of the
+    command's output streams."""
     stdin = subprocess.DEVNULL if input_text is None and not keep_stdin else None
+    streams = {"stdout": output, "stderr": subprocess.STDOUT} if output else {
+        "stdout": subprocess.PIPE if capture else None}
     try:
         result = subprocess.run([str(arg) for arg in args], check=False, text=True, env=env, input=input_text,
-                                stdin=stdin, stdout=subprocess.PIPE if capture else None, timeout=timeout)
+                                stdin=stdin, timeout=timeout, **streams)
     except subprocess.TimeoutExpired:
         raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} did not finish within "
                          f"{timeout} seconds.") from None
@@ -416,8 +433,10 @@ def parse_args(argv):
     parser.add_argument("--no-lockdown", dest="lockdown", action="store_false", default=None,
                         help="skip the inbound firewall and SSH hardening (not recommended; agent isolation stays)")
     parser.add_argument("--inputs", default=str(INPUTS), help=argparse.SUPPRESS)
-    parser.add_argument("--demo-network", nargs=3, help=argparse.SUPPRESS)
-    parser.add_argument("--result-irc-bundle", action="store_true", help=argparse.SUPPRESS)
+    # The host's local demo: its loopback Headscale port, and whether it needs a desktop key and an owner invite.
+    parser.add_argument("--demo-network-port", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--demo-desktop-key", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--demo-owner-invite", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="validate the inputs only, changing nothing")
     parser.add_argument("--non-interactive", action="store_true", help="never prompt; fail on missing answers")
     parser.add_argument("--initiative", help="adopt an existing initiative, by its UUID, as the fleet's, instead of "
@@ -4216,18 +4235,19 @@ def import_upload(args, live, upload):
     except OSError:
         raise SetupError("Cannot open the setup upload directory.") from None
 
-    run_only = {"irc_operator_password_file", "irc_operator_account_password_file", "api_enrolment_token_file"}
     locations = {}
+    host_inputs, run_only = staged_uploads()
     persistent_dir = None
     for key, value in vars(args).items():
         if not isinstance(value, str) or not value or (source := Path(value)).parent != upload:
             continue  # An explicit VM-local path that was not uploaded on this run.
-        if key in run_only:
-            target = INPUTS.parent / "run-only" / key
+        require(key in UPLOAD_OPTIONS, f"--{key.replace('_', '-')} does not take a file from the host upload.")
+        if UPLOAD_OPTIONS[key] is None:
+            target = run_only / key
         else:
             if persistent_dir is None:
-                (INPUTS / HOST_INPUTS).mkdir(mode=0o700, parents=True, exist_ok=True)
-                persistent_dir = Path(tempfile.mkdtemp(prefix="run-", dir=INPUTS / HOST_INPUTS))
+                host_inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
+                persistent_dir = Path(tempfile.mkdtemp(prefix="run-", dir=host_inputs))
             target = persistent_dir / key
         try:
             require(source.lstat().st_uid == SECRET_OWNER, f"The uploaded input {source.name} is not owned by root.")
@@ -4237,7 +4257,7 @@ def import_upload(args, live, upload):
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         runtime.write_private(target, data)
         setattr(args, key, str(target))
-        if key not in run_only:
+        if UPLOAD_OPTIONS[key] is not None:
             locations[str(target)] = str(live / target.relative_to(INPUTS))
     for value in vars(args).values():
         for item in value if isinstance(value, (tuple, list)) else (value,):
@@ -4248,57 +4268,92 @@ def import_upload(args, live, upload):
     return locations
 
 
-def relocated_uploads(answers, locations):
-    """Translate the staged copies in saved answers to where publication puts them, including preview settings."""
-    result = dict(answers)
-    for key in ("ircCa", "databaseUrlFile", "databaseCaFile", "agentsviewDatabaseUrlFile", "agentsviewReaderUrlFile"):
-        if (value := result.get(key)) in locations:
-            result[key] = locations[value]
-    preview = result.get("mockupPreviews") or {}
-    if (value := preview.get("cloudflareCredentialsFile")) in locations:
-        result["mockupPreviews"] = {**preview, "cloudflareCredentialsFile": locations[value]}
+def answer_strings(value):
+    """Every string in saved answers, at any depth."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from answer_strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def staged_uploads():
+    """Where import_upload stages this run's uploaded files, with INPUTS still the run's copy."""
+    return INPUTS / HOST_INPUTS, INPUTS.parent / "run-only"
+
+
+def relocated_uploads(answers, locations, staged):
+    """Translate the staged copies in saved answers (UPLOAD_OPTIONS) to where publication puts them. No answer may
+    still name a staged copy (staged_uploads)."""
+    result = json.loads(json.dumps(answers))
+    for path in filter(None, UPLOAD_OPTIONS.values()):
+        *parents, key = path
+        holder = result
+        for parent in parents:
+            holder = holder.get(parent) if isinstance(holder, dict) else None
+        if isinstance(holder, dict) and holder.get(key) in locations:
+            holder[key] = locations[holder[key]]
+    require(not any(Path(value).is_relative_to(folder) for value in answer_strings(result) for folder in staged),
+            "A saved answer still names a file in this run's scratch copy of the inputs.")
     return result
 
 
-def audit_results():
-    report = subprocess.run([HERE / "audit.sh"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace", check=False)
-    return {"audit.txt": report.stdout, "audit.exit": str(report.returncode) + "\n"}
+def prune_host_inputs(answers, live):
+    """Remove each earlier run's host-inputs/run-* from this run's copy once no saved answer names it, so that
+    publishing the copy removes it from the live inputs too."""
+    root = live / HOST_INPUTS
+    named = {Path(value).relative_to(root).parts[0] for value in answer_strings(answers)
+             if Path(value).is_relative_to(root) and Path(value) != root}
+    for folder in (INPUTS / HOST_INPUTS).glob("run-*"):
+        if folder.name not in named:
+            shutil.rmtree(folder)
 
 
-def demo_network_result(options):
-    port, desktop_key, owner_invite = options
-    require(desktop_key in {"yes", "no"} and owner_invite in {"yes", "no"}, "Invalid local demo options.")
+def privacy_audit(warning):
+    """Run the privacy audit once: show its report, and return it as the host's result files."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as output:
+        code = run(HERE / "audit.sh", check=False, output=output) or 0
+        output.seek(0)
+        report = output.read()
+    sys.stdout.write(report)
+    sys.stdout.flush()
+    if code:
+        say(warning)
+    return {"audit.txt": report, "audit.exit": f"{code}\n"}
+
+
+def demo_network_result(args):
+    """The local demo's Headscale for the host: installed, with the desktop key and owner invite it asked for."""
+    port = str(args.demo_network_port)
     script = HERE / "local-demo-network.sh"
     run(script, "install", port)
     try:
         result = {"address": run(script, "address", port, capture=True),
-                  "controlCA": Path("/etc/subspace-local-network/control.crt").read_text(),
-                  "fleetCA": (INPUTS / SECRETS_DIR / "local-demo-ca.crt").read_text()}
+                  "controlCA": LOCAL_DEMO_CONTROL_CA.read_text(),
+                  "fleetCA": (INPUTS / SECRETS_DIR / LOCAL_DEMO_CA[0]).read_text()}
     except (OSError, UnicodeError):
         raise SetupError("Cannot read the local demo's certificates.") from None
-    for action, requested in (("desktop-key", desktop_key), ("owner-invite", owner_invite)):
-        if requested == "yes":
+    for action, requested in (("desktop-key", args.demo_desktop_key), ("owner-invite", args.demo_owner_invite)):
+        if requested:
             result[action] = run(script, action, port, capture=True) + "\n"
     return json.dumps(result) + "\n"
 
 
-def host_results(args, upload):
-    values = (INPUTS / "summary.env").read_text()
-    summary = dict(line.split("=", 1) for line in values.splitlines())
-    files = {"summary.env": values, **audit_results()}
-    answers = read_json(INPUTS / "answers.json")
+def host_results(args, values, answers, results):
+    """The host's files from this run: its summary and what configure captured for it (results), and what the host
+    finalises with."""
+    files = {"summary.env": "".join(f"{key}={value}\n" for key, value in values.items()), **results}
     if answers["irc"] == "local":
         files["irc.password"] = irc_secret("irc-admin") + "\n"
-    elif args.result_irc_bundle:
-        files["irc-bundle.json"] = (INPUTS / "irc-bundle.json").read_text()
-    if summary["SUBSPACE_STARGATE_API"] == "1":
+    elif (bundle := INPUTS / "irc-bundle.json").is_file():
+        files["irc-bundle.json"] = bundle.read_text()
+    if values["SUBSPACE_STARGATE_API"] == "1":
         files["stargate-api.token"] = run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True) + "\n"
     if args.shared_api_target:
         files["fleet-registration.json"] = json.dumps(fleet_registration(answers)) + "\n"
-    if args.demo_network:
-        files["local-demo.json"] = demo_network_result(args.demo_network)
-    setup_inputs.write_results(upload, files)
+    return files
 
 
 def staged_configure(args):
@@ -4307,7 +4362,9 @@ def staged_configure(args):
     global INPUTS, GUARD
     live = INPUTS
     upload = Path(value) if (value := os.environ.get("SUBSPACE_SETUP_UPLOAD")) else None
-    require(not args.demo_network or (args.local_demo and upload), "Local demo networking requires a host demo install.")
+    require((args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite))
+            and (not args.demo_network_port or (args.local_demo and upload and not args.dry_run)),
+            "Local demo networking requires a host demo install.")
     if upload is not None:
         require(not live.resolve().is_relative_to(upload.resolve()), "The fleet inputs cannot be inside the upload.")
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
@@ -4316,10 +4373,10 @@ def staged_configure(args):
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
             if upload is None:
                 return configure(args, None if args.dry_run else staging)
-            locations = import_upload(args, live, upload)
-            configure(args, None if args.dry_run else staging, locations=locations)
+            locations, results = import_upload(args, live, upload), {}
+            outcome = configure(args, None if args.dry_run else staging, locations=locations, results=results)
             if not args.dry_run:
-                host_results(args, upload)
+                setup_inputs.write_results(upload, host_results(args, *outcome, results))
         finally:
             INPUTS, GUARD = live, None
 
@@ -4389,8 +4446,11 @@ def setup(args):
     return staged_configure(args)
 
 
-def configure(args, staging, *, locations=None):
+def configure(args, staging, *, locations=None, results=None):
+    """Set the fleet up and return (summary values, answers). results, for a host's run, gets the files the host
+    needs from steps it cannot repeat: the local demo's network and the privacy audit."""
     global INPUTS, GUARD
+    staged = staged_uploads()
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
     saved = read_json(INPUTS / "answers.json", {})
@@ -4451,7 +4511,7 @@ def configure(args, staging, *, locations=None):
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
     locations = locations or {}
-    saved_uploads = relocated_uploads(answers, locations)
+    saved_uploads = relocated_uploads(answers, locations, staged)
     if ingress:
         save_answers(saved_uploads)
     else:
@@ -4550,11 +4610,12 @@ def configure(args, staging, *, locations=None):
         run(HERE / "lockdown.sh", "revoke-metadata", revocations, *metadata)
     # Write Key Vault before publishing: if either fails, the next run reads the values back from it.
     secret_store.flush()
+    prune_host_inputs(saved_uploads, staging.live)
     # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
     staging.publish()
     INPUTS = staging.live
-    answers = relocated_uploads(answers, locations)
+    answers = relocated_uploads(answers, locations, staged)
     GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
     config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
     if certificates:
@@ -4668,6 +4729,9 @@ def configure(args, staging, *, locations=None):
         # Each repository's basic check as a crew member; a failure is reported, never fatal.
         run(FLEET_APP / "lib/runtime.py", "verify-toolchains", check=False)
 
+    if args.demo_network_port:
+        # Before the lockdown's rollback timer starts: the host confirms the lockdown only once this run has ended.
+        results["local-demo.json"] = demo_network_result(args)
     lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
@@ -4695,8 +4759,9 @@ def configure(args, staging, *, locations=None):
             retirement = error
             say(f"WARNING: {error}")
     values = summary(answers, members, stargate_api, installed, lockdown_id)
-    if run(HERE / "audit.sh", check=False):
-        say("WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
+    audit = privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
+    if results is not None:
+        results.update(audit)
     run("sync")  # Persist tokens, inputs and lockdown before the host reads them.
     channels = values["SUBSPACE_CHANNELS"].split()
     print()
@@ -4731,6 +4796,7 @@ def configure(args, staging, *, locations=None):
     if retirement:
         # Again last, where the summary and audit cannot scroll it away.
         say(f"WARNING: {retirement}")
+    return values, answers
 
 
 def remote_irc_next_step(answers, operator):

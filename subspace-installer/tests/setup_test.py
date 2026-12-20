@@ -19,8 +19,10 @@ import stat
 import subprocess
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -3430,26 +3432,25 @@ class ExternalDatabaseTests(unittest.TestCase):
         # URL and the CA files to a scratch directory they remove afterwards, and stop before reading anything back.
         root = Path(fleet_setup.HERE).parents[1]
         cases = (("install.sh", "mktemp -d /root/subspace-setup-run.XXXXXXXX", 'say "Running subspace-setup --dry-run',
-                  ['transient+=("$inputs")', "trap cleanup_setup_upload EXIT"], 'name=$inputs/$option'),
+                  ["trap cleanup_setup_upload EXIT", 'vm sudo -n rm -rf "$path"'], 'name=$inputs/$option'),
                  ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX'", 'Say "Running subspace-setup --dry-run',
-                  ["$transient.Add($inputs)", "} finally {", "'rm', '-rf'"], "$inputs/$option"))
+                  ["} finally { Remove-VmSetupScratch $inputs }", "'rm', '-rf', $Upload"], "$inputs/$option"))
         for name, scratch, branch, cleanup, operator_copy in cases:
             text = (root / name).read_text()
             with self.subTest(name):
                 self.assertIn(scratch, text)
-                for file in ("database-url", "database-ca.pem", "irc-ca-"):
+                for file in ("database-url", "database-ca.pem", "irc-ca"):
                     self.assertNotIn(f"/root/fleet/{file}", text)
                     self.assertIn(f"$inputs/{file}", text)
                 dry = text[text.index(branch):]
                 dry = dry[:dry.index("return") + len("return")]
                 self.assertNotIn("summary.env", dry)
                 self.assertNotRegex(dry, r"receive_setup_results|Receive-SetupResults")
-                # The dry run's installer copy goes in the scratch directory too, never over
+                # The receiver puts a dry run's installer copy in the scratch directory too, never over
                 # /opt/subspace/bootstrap, which only the real run replaces.
-                self.assertRegex(text, r'(send_payload "\$inputs" dry-run|Send-Payload \$inputs \'dry-run\')')
-                self.assertIn("publish-and-run", text)
+                self.assertRegex(dry, r'(send_payload "\$inputs" "\$\{setup_args\[@\]\}"|Send-Payload \$inputs \$setupArgs)')
                 # The scratch directory and the operator's password files are removed however the run ends, and
-                # passwords reach the private upload before publish-and-run acquires the setup lock.
+                # passwords reach the private upload before the receiver acquires the setup lock.
                 for part in cleanup:
                     self.assertIn(part, text)
                 self.assertLess(text.index(operator_copy), text.index(branch))
@@ -4302,6 +4303,150 @@ class HostedApi(BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+
+class HostUploadSetupTests(unittest.TestCase):
+    """A host installer's run of subspace-setup (a hosted fleet, for brevity): its upload, the inputs it leaves
+    and the results it returns."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        fleet_setup.INPUTS = self.root / "inputs"
+        fleet_setup.INPUTS.mkdir(mode=0o700)
+        self.state = self.root / "state"
+        self.events = []
+        users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0)}
+
+        def useradd(*command):
+            users[command[-1]] = SimpleNamespace(pw_uid=900 + len(users), pw_dir=str(command[command.index("--home-dir") + 1]))
+
+        def run(*command, **options):
+            name = Path(str(command[0])).name
+            if name == "local-demo-network.sh":
+                self.assertNotIn("lockdown.sh apply", self.events, "the demo's network comes before the lockdown")
+                if command[1] == "install":
+                    time.sleep(.2)  # A slow install: the lockdown's rollback timer must not be running yet.
+                self.events.append(f"{name} {command[1]}")
+                return {"address": "100.64.0.1"}.get(command[1], f"fixture {command[1]}")
+            if name in ("lockdown.sh", "audit.sh"):
+                self.events.append(" ".join([name, *map(str, command[1:2])]))
+            if name == "audit.sh":
+                options["output"].write("PASS fixture audit\n")
+                return 0
+            return ""
+
+        token = self.root / "enrolment-token"
+        token.write_text(HostedApi.token + "\n")
+        token.chmod(0o600)
+        self.base = ["--inputs", str(fleet_setup.INPUTS), "--non-interactive", "--operator", "operator", "--name",
+                     "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--api-url",
+                     "https://subspace.example.com", "--api-enrolment-token-file", str(token), "--irc", "remote",
+                     "--irc-host", "irc.example.com", "--irc-auth", "password",
+                     "--repositories", "https://git.example.com/example/project.git", *CREW]
+        for patcher in (
+                patch.object(fleet_setup, "SECRET_OWNER", os.getuid()), patch.object(fleet_setup, "FLEET_ETC", self.root / "etc"),
+                patch.object(fleet_setup.os, "geteuid", return_value=0), patch.object(fleet_setup, "say"),
+                patch.object(fleet_setup, "KeyVault", **{"return_value.get.return_value": None}),
+                patch.object(runtime, "STATE", self.state), patch.object(runtime, "run", side_effect=useradd),
+                patch.object(runtime.pwd, "getpwnam", users.__getitem__),
+                patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)),
+                patch.object(runtime.os, "chown"), patch.object(runtime.os, "fchown"),
+                patch.object(fleet_setup, "stargate_files", return_value={runtime.SUBSPACE_AGENTS_FILE}),
+                patch.object(fleet_setup, "hosted_checks"),
+                patch.object(fleet_setup, "hosted_name_problems", return_value=[]),
+                patch.object(runtime.agentsview, "check_writer"), patch.object(runtime.agentsview, "check_reader"),
+                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "installer"),
+                patch.object(fleet_setup.setup_inputs, "INHERITED_LOCK", 8),
+                patch.object(fleet_setup.sys, "stdout", io.StringIO())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def upload(self, **files):
+        """A host's private upload with these files, and the options naming them."""
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        options = []
+        for option, text in files.items():
+            (folder / option).write_text(text)
+            (folder / option).chmod(0o600)
+            options += [f"--{option.replace('_', '-')}", str(folder / option)]
+        return folder, options
+
+    def setup(self, upload, *options):
+        with patch.dict(os.environ, {"SUBSPACE_SETUP_UPLOAD": str(upload)}):
+            fleet_setup.setup(fleet_setup.parse_args([*self.base, *options]))
+        with tarfile.open(upload / "result.tgz") as archive:
+            return {name: archive.extractfile(name).read().decode() for name in archive.getnames()}
+
+    def test_a_rotated_uploaded_file_leaves_only_the_copy_the_answers_name(self):
+        live = fleet_setup.INPUTS
+        database = "history.example.com/agentsview?sslmode=verify-full"
+        for run, user in enumerate(("first", "second")):
+            upload, options = self.upload(agentsview_database_url_file=f"postgresql://{user}:fixture@{database}\n",
+                                          agentsview_reader_url_file=f"postgresql://reader:fixture@{database}\n")
+            results = self.setup(upload, *options)
+            self.assertEqual(results["audit.exit"], "0\n")
+            answers = fleet_setup.read_json(live / "answers.json")
+            saved = Path(answers["agentsviewDatabaseUrlFile"])
+            self.assertEqual(saved.read_text(), f"postgresql://{user}:fixture@{database}\n")
+            self.assertEqual(Path(answers["agentsviewReaderUrlFile"]).parent, saved.parent)
+            # Publication removed the earlier run's copy with the commit that stopped naming it.
+            self.assertEqual(list((live / fleet_setup.HOST_INPUTS).iterdir()), [saved.parent], run)
+            self.assertNotIn(str(upload), json.dumps(answers))
+            self.assertNotIn(str(Path(tempfile.gettempdir()) / "subspace-setup-"), json.dumps(answers))
+
+    def test_only_the_upload_table_s_options_may_name_the_upload(self):
+        self.assertEqual(set(fleet_setup.UPLOAD_OPTIONS) - set(vars(fleet_setup.parse_args([]))), set())
+        upload, _ = self.upload(name="Example Fleet\n")
+        with patch.dict(os.environ, {"SUBSPACE_SETUP_UPLOAD": str(upload)}), \
+                self.assertRaisesRegex(fleet_setup.SetupError, "--name does not take a file from the host upload"):
+            fleet_setup.setup(fleet_setup.parse_args([*self.base, "--name", str(upload / "name")]))
+
+    def test_no_saved_answer_may_still_name_a_staged_copy(self):
+        staged = fleet_setup.staged_uploads()
+        nested = {"mockupPreviews": {"extra": [str(staged[0] / "run-x/file")]}}
+        with self.assertRaisesRegex(fleet_setup.SetupError, "still names a file in this run's scratch"):
+            fleet_setup.relocated_uploads(nested, {}, staged)
+        moved = fleet_setup.relocated_uploads(
+            {"mockupPreviews": {"cloudflareCredentialsFile": str(staged[0] / "run-x/file")}},
+            {str(staged[0] / "run-x/file"): "/root/fleet/host-inputs/run-x/file"}, staged)
+        self.assertEqual(moved["mockupPreviews"]["cloudflareCredentialsFile"], "/root/fleet/host-inputs/run-x/file")
+
+    def test_the_demo_network_is_set_up_before_the_lockdown_and_returned_with_one_audit(self):
+        live = fleet_setup.INPUTS
+        (live / fleet_setup.SECRETS_DIR).mkdir(mode=0o700)
+        (live / fleet_setup.SECRETS_DIR / fleet_setup.LOCAL_DEMO_CA[0]).write_text("fixture fleet CA\n")
+        control = self.root / "control.crt"
+        control.write_text("fixture control CA\n")
+        args = fleet_setup.parse_args([*self.base, "--demo-network-port", "23456", "--demo-owner-invite"])
+        results = {}
+        with tempfile.TemporaryDirectory() as scratch, patch.object(fleet_setup, "LOCAL_DEMO_CONTROL_CA", control):
+            fleet_setup.INPUTS = Path(scratch) / "inputs"
+            try:
+                staging = fleet_setup.setup_inputs.Staging(live, fleet_setup.INPUTS, publishing=True)
+                values, answers = fleet_setup.configure(args, staging, locations={}, results=results)
+            finally:
+                fleet_setup.INPUTS, fleet_setup.GUARD = live, None
+        self.assertEqual([event for event in self.events if "isolate" not in event and "metadata" not in event],
+                         ["local-demo-network.sh install", "local-demo-network.sh address",
+                          "local-demo-network.sh owner-invite", "lockdown.sh apply", "lockdown.sh applied-id",
+                          "audit.sh"])
+        self.assertEqual(json.loads(results["local-demo.json"]), {
+            "address": "100.64.0.1", "controlCA": "fixture control CA\n", "fleetCA": "fixture fleet CA\n",
+            "owner-invite": "fixture owner-invite\n"})
+        self.assertEqual((results["audit.txt"], results["audit.exit"]), ("PASS fixture audit\n", "0\n"))
+        self.assertEqual(answers["name"], "Example Fleet")
+        files = fleet_setup.host_results(args, values, answers, results)
+        self.assertEqual(files["local-demo.json"], results["local-demo.json"])
+        self.assertIn("irc-bundle.json", files, "shared IRC's bundle, whenever the run wrote one")
+        self.assertIn("SUBSPACE_FLEET_NAME=Example Fleet\n", files["summary.env"])
+
+    def test_demo_network_options_need_a_host_demo_install(self):
+        for extra in (["--demo-owner-invite"], ["--demo-network-port", "23456"]):
+            with self.subTest(extra=extra), \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "Local demo networking requires a host demo install"):
+                fleet_setup.setup(fleet_setup.parse_args([*self.base, *extra]))
 
 
 class HostedApiSetupTests(unittest.TestCase):
@@ -5196,7 +5341,7 @@ class HostedApiSetupTests(unittest.TestCase):
 
     def test_the_host_installers_copy_the_token_for_the_run_only(self):
         # Without an SSH harness, check the text: the token file goes with the operator's password files, which
-        # reach the private upload before publish-and-run and are removed however the run ends. --api-url excludes
+        # reach the private upload before the receiver runs and are removed however the run ends. --api-url excludes
         # --api-target and --database-url-file before anything is copied.
         root = Path(fleet_setup.HERE).parents[1]
         shell, powershell = (root / "install.sh").read_text(), (root / "install.ps1").read_text()

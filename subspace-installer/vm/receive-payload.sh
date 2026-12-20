@@ -1,28 +1,29 @@
 #!/usr/bin/env bash
-# receive-payload.sh publish-and-run DEST UPLOAD -- SETUP_ARGS...
-# The host spools payload.tgz, source.json and operator files to its private UPLOAD before invoking this script
-# over the setup TTY. Publish at DEST, then exec its launcher under the same setup lock.
+# receive-payload.sh UPLOAD -- SETUP_ARGS...
+# The host spools payload.tgz, source.json, this receiver (receiver.sh) and operator files to its private UPLOAD,
+# then runs this copy by path over the setup TTY. Publish the payload, then exec its launcher under the same setup
+# lock: at the installed path, or for a dry run (--dry-run among SETUP_ARGS) at UPLOAD/bootstrap, which leaves the
+# installed command alone.
 #
 # Validate and publish under the setup lock. A first link migration is committed with its new tree; a receiver
 # killed before that commit leaves the old tree and link available to restore on the next upload.
 set -euo pipefail
-[[ ${1:-} == publish-and-run && ${4:-} == -- ]] || { echo 'receive-payload: expected publish-and-run DEST UPLOAD -- SETUP_ARGS' >&2; exit 2; }
-dest=$2 upload=$3
-shift 4
+[[ ${2:-} == -- ]] || { echo 'receive-payload: expected UPLOAD -- SETUP_ARGS' >&2; exit 2; }
+upload=$1
+shift 2
+payload_dir=/opt/subspace/bootstrap  # The one install path; tests rewrite it.
 command_path=/usr/local/sbin/subspace-setup
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
 [[ -d $upload && ! -L $upload && -O $upload && $(stat -c %a -- "$upload") == 700 ]] || die 'Invalid upload directory.'
-mode=install
-if [[ $dest == "$upload/bootstrap" ]]; then mode='dry-run'; fi
+mode=install dest=$payload_dir
+for arg do [[ $arg != --dry-run ]] || { mode=dry-run; dest=$upload/bootstrap; }; done
 [[ ${1:-} == setup || ( ${1:-} == irc-server && ${2:-} == setup && $mode == install ) ]] || die 'Expected a setup command.'
-dry=false
-for arg do [[ $arg != --dry-run ]] || dry=true; done
-[[ ( $mode == dry-run && $dry == true ) || ( $mode == install && $dry == false ) ]] || die 'Wrong destination for this setup mode.'
 for file in payload.tgz source.json; do
     [[ -f $upload/$file && ! -L $upload/$file && -O $upload/$file ]] || die "Invalid uploaded $file."
 done
 
-# A receiver is the first owner of the setup lock, after the upload is complete.
+# A receiver is the first owner of the setup lock, after the upload is complete. Keep in sync with take_setup_lock in
+# setup-launcher.sh, which adopts this lock.
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."

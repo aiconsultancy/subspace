@@ -113,7 +113,8 @@ The launcher takes the setup lock before opening bootstrap. These commands do
 not open bootstrap and do not need that lock:
 
 - `help`, `providers`, `status` and `stargate-token` use the launcher or
-  installed services and files.
+  installed services and files. Before the fleet is installed, `providers`
+  runs the payload's helper under the lock.
 - `lockdown confirm`, `lockdown rollback` and `lockdown status` use
   `/usr/local/sbin/subspace-lockdown` and report if lockdown has never been applied.
 

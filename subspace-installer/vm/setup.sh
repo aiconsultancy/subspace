@@ -44,6 +44,7 @@ command=${1:-setup}
 case $command in
     irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;
     lockdown) shift; helper "$here/lockdown.sh" "$@"; exit ;;
+    providers) shift; helper "$here/providers.sh" "$@"; exit ;;
     audit) helper "$here/audit.sh"; exit ;;
 esac
 exec python3 -B "$here/fleet_setup.py" "$@"

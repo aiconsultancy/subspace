@@ -212,6 +212,10 @@ class Staging:
             os.replace(staged, target)
         for target in removals:
             target.unlink(missing_ok=True)
+        # Folders the run removed, innermost first, now that their files are gone.
+        for folder in sorted(self.before[1].keys() - folders.keys(), reverse=True):
+            with contextlib.suppress(FileNotFoundError):
+                (self.live / folder).rmdir()
         for folder, mode in modes:
             os.chmod(folder, mode)
         shutil.rmtree(self.area)

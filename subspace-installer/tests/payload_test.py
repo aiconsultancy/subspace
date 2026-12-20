@@ -144,9 +144,12 @@ import subprocess
 import sys
 import time
 
-command = ' '.join(sys.argv[sys.argv.index('subspace-target') + 1:])
+host = next(index for index, arg in enumerate(sys.argv) if arg == 'subspace-target' or arg.startswith('lima-'))
+command = ' '.join(sys.argv[host + 1:])
 remote = shlex.split(command)
-if remote[:3] == ['sudo', '-n', 'mktemp']:
+if '-O' in sys.argv or remote == ['true']:
+    pass  # A control command for the shared connection, or a reachability check.
+elif remote[:3] == ['sudo', '-n', 'mktemp']:
     vm = Path(os.environ['FIXTURE_VM'])
     (vm / 'root').mkdir(exist_ok=True)
     run = Path(subprocess.check_output(['mktemp', '-d', vm / 'root/subspace-setup-run.XXXXXXXX'], text=True).strip())
@@ -154,36 +157,38 @@ if remote[:3] == ['sudo', '-n', 'mktemp']:
 elif remote[:4] == ['sudo', '-n', 'rm', '-rf']:
     for path in remote[4:]:
         shutil.rmtree(os.environ['FIXTURE_VM'] + path)
-elif remote[:4] == ['sudo', '-n', 'bash', '-c'] and 'cat >' in remote[4]:
-    upload, encoded = remote[-2:]
-    assert re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', encoded), 'the source record must be one Base64 operand'
-    source = base64.b64decode(encoded, validate=True)
-    assert source.endswith(b'\n') and set(json.loads(source)) == {'repo', 'commit', 'localChanges'}
-    target = Path(os.environ['FIXTURE_VM'] + upload)
-    if marker := os.environ.get('FIXTURE_SPOOL_STARTED'):
-        Path(marker).touch()
-        deadline = time.monotonic() + 8
-        while not Path(os.environ['FIXTURE_SPOOL_RELEASE']).exists() and time.monotonic() < deadline:
-            time.sleep(.025)
-        assert Path(os.environ['FIXTURE_SPOOL_RELEASE']).exists()
-    Path(os.environ['FIXTURE_RECORD']).write_bytes(source)
-    archive = sys.stdin.buffer.read()
-    Path(os.environ['FIXTURE_CAPTURE']).write_bytes(archive)
-    (target / 'payload.tgz').write_bytes(archive)
-    (target / 'source.json').write_bytes(source)
-elif remote[:4] == ['sudo', '-n', 'bash', '-c']:
-    _, _, shell, dash_c, script, name, receiver, verb, destination, upload, separator, *args = remote
-    assert (name, verb, separator) == ('bash', 'publish-and-run', '--')
-    code = base64.b64decode(receiver, validate=True)
-    Path(os.environ['FIXTURE_RECEIVER']).write_bytes(code)
+elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and (spool := re.fullmatch(r'umask 077(?:;| &&) cat > (/root/[^ ]+)', remote[4])):
+    target = Path(os.environ['FIXTURE_VM'] + spool[1])
+    data = sys.stdin.buffer.read()
+    if target.name == 'payload.tgz':
+        if marker := os.environ.get('FIXTURE_SPOOL_STARTED'):
+            Path(marker).touch()
+            deadline = time.monotonic() + 8
+            while not Path(os.environ['FIXTURE_SPOOL_RELEASE']).exists() and time.monotonic() < deadline:
+                time.sleep(.025)
+            assert Path(os.environ['FIXTURE_SPOOL_RELEASE']).exists()
+        Path(os.environ['FIXTURE_CAPTURE']).write_bytes(data)
+    elif target.name == 'source.json':
+        assert data.endswith(b'\n') and set(json.loads(data)) == {'repo', 'commit', 'localChanges'}
+        Path(os.environ['FIXTURE_RECORD']).write_bytes(data)
+    elif target.name == 'receiver.sh':
+        Path(os.environ['FIXTURE_RECEIVER']).write_bytes(data)
+    target.write_bytes(data)
+elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh'):
+    receiver, upload, separator, *args = remote[3:]
+    assert receiver == upload + '/receiver.sh' and separator == '--'
+    if record := os.environ.get('FIXTURE_SETUP_ARGS'):
+        Path(record).write_text(' '.join(args))
     vm = os.environ['FIXTURE_VM']
     if os.environ.get('FIXTURE_PUBLISH') != 'yes':
         shutil.copyfile(os.environ['FIXTURE_RESULTS'], vm + upload + '/result.tgz')
         sys.exit(0)
-    # Redirect the receiver's fixed system paths into the fake VM, then run its real loader.
-    code = patched(code, {path: vm.encode() + path for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup')})
-    result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), verb,
-                             vm + destination, vm + upload, separator, *args],
+    # Redirect the receiver's fixed system paths into the fake VM, then run the uploaded copy.
+    code = patched(Path(vm + receiver).read_bytes(),
+                   {path: vm.encode() + path for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup',
+                                                          b'/opt/subspace/bootstrap')})
+    Path(vm + receiver).write_bytes(code)
+    result = subprocess.run(['bash', vm + receiver, vm + upload, separator, *args],
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
     sys.exit(result.returncode)
 elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith('/result.tgz'):
@@ -301,9 +306,10 @@ else:
         return self.receiver_argv(json.dumps(record).encode() + b"\n", archive, mode, dest, args, upload)
 
     def receiver_argv(self, record, archive, mode="install", dest=None, args=None, upload=None):
-        """Spool the archive outside the lock and return the foreground publish-and-run command."""
+        """Spool the archive outside the lock and return the foreground receiver command."""
         code = patched(RECEIVER, {"/run/subspace-setup.lock": str(self.lock),
-                                  "/usr/local/sbin/subspace-setup": str(self.public)})
+                                  "/usr/local/sbin/subspace-setup": str(self.public),
+                                  "payload_dir=/opt/subspace/bootstrap": f"payload_dir={shlex.quote(str(self.installed))}"})
         if upload is None:
             upload = dest.parent if mode == "dry-run" else Path(tempfile.mkdtemp(dir=self.work))
         (upload / "payload.tgz").write_bytes(archive)
@@ -311,7 +317,8 @@ else:
             (upload / "source.json").write_bytes(record)
         if args is None:
             args = ["setup", "--dry-run"] if mode == "dry-run" else ["setup"]
-        return ["bash", "-c", code, "bash", "publish-and-run", str(dest or self.installed), str(upload), "--", *args]
+        (upload / "receiver.sh").write_text(code)
+        return ["bash", str(upload / "receiver.sh"), str(upload), "--", *args]
 
     def vm_mv(self, body):
         """Run body, which sees mv's arguments (-T -- SOURCE DEST), before each of the receiver's renames."""
@@ -526,6 +533,41 @@ exec {git} "$@"
         with tarfile.open(fileobj=io.BytesIO(self.archive()), mode="r:gz") as payload:
             self.assertNotIn(f"{PATHS[0]}/.env", payload.getnames())
         self.assertEqual(self.metadata(self.archive()), expected)
+
+    def test_local_demo_runs_the_host_path_and_finishes_from_this_runs_summary(self):
+        # install.sh --local-demo against the fake VM, on a fake Mac with a running Lima VM: setup gets the demo's
+        # network options as flags, and the desktop profile, its universe included, comes from this run's results.
+        host_home, profile = self.work / "host-home", self.work / "profile"
+        (host_home / ".lima/demo").mkdir(parents=True)
+        (host_home / ".lima/demo/ssh.config").write_text("")
+        for name, body in (("limactl", "[ \"$1\" = list ] && echo Running"), ("sw_vers", "echo 14.0"),
+                           ("uname", "if [ \"$1\" = -m ]; then echo arm64; else echo Darwin; fi"), ("curl", "exit 0")):
+            (self.tools / name).write_text(f"#!/bin/sh\n{body}\nexit 0\n")
+            (self.tools / name).chmod(0o755)
+        demo = {"address": "100.64.0.1", "controlCA": "fixture control CA\n", "fleetCA": "fixture fleet CA\n",
+                "desktop-key": "fixture key\n", "owner-invite": "fixture invite\n"}
+        with tarfile.open(self.results, "w:gz") as result:
+            for name, text in (("summary.env", "SUBSPACE_LOCKDOWN=0\nSUBSPACE_FLEET_UNIVERSE=movies\n"),
+                               ("audit.txt", "fixture audit\n"), ("audit.exit", "0\n"),
+                               ("local-demo.json", json.dumps(demo))):
+                entry = tarfile.TarInfo(name)
+                entry.size = len(text.encode())
+                result.addfile(entry, io.BytesIO(text.encode()))
+        _, env = self.archive_command()
+        env.update(HOME=str(host_home), SUBSPACE_DESKTOP_DIR=str(profile), FIXTURE_SETUP_ARGS=str(self.work / "args"))
+        run = subprocess.run(["bash", str(self.root / "install.sh"), "--local-demo", "--target", "demo"],
+                             cwd=self.work, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        state = self.home / "targets/demo"
+        args = (self.work / "args").read_text().split()
+        self.assertEqual(args[args.index("--demo-network-port"):][:4],
+                         ["--demo-network-port", (state / "local-demo-port").read_text().strip(), "--demo-desktop-key",
+                          "--demo-owner-invite"])
+        self.assertEqual((profile / "fleet-universe").read_text(), "movies\n")
+        self.assertEqual((profile / "owner-invite").read_text(), "fixture invite\n")
+        self.assertEqual(json.loads((profile / "embedded-network.json").read_text())["api_address"], "100.64.0.1")
+        self.assertIn("SUBSPACE_FLEET_UNIVERSE=movies\n", (state / "summary.env").read_text())
+        self.assertEqual(list((self.vm / "root").iterdir()), [], "the run's upload is removed")
 
     @unittest.skipUnless(BSDTAR, "needs libarchive tar (bsdtar)")
     def test_bsdtar_sends_metadata_and_payload_files(self):

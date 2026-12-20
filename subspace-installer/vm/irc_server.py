@@ -35,7 +35,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from fleet_setup import (PAYLOAD, SetupError, audit_results, password_file, read_json, require, run, say, setup_lock,
+from fleet_setup import (PAYLOAD, SetupError, password_file, privacy_audit, read_json, require, run, say, setup_lock,
                          write_json, write_private)
 import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
@@ -594,10 +594,10 @@ def setup(args):
         "SUBSPACE_IRC_HUMANS": " ".join(answers["humans"]), "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_LOCKDOWN": 1 if answers["lockdown"] else 0, "SUBSPACE_LOCKDOWN_ID": lockdown_id,
     }.items()))
-    if run(HERE / "audit.sh", check=False):
-        say("WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
+    audit = privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
     say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
     say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
+    return audit
 
 
 def add(source):
@@ -711,10 +711,10 @@ def main(argv):
         parser.add_argument("--non-interactive", action="store_true")
         args = parser.parse_args(rest)
         with setup_lock():
-            setup(args)
+            audit = setup(args)
             if upload := os.environ.get("SUBSPACE_SETUP_UPLOAD"):
                 setup_inputs.write_results(Path(upload), {"summary.env": (STATE / "summary.env").read_text(),
-                                                          "ca.pem": certificate(), **audit_results()})
+                                                          "ca.pem": certificate(), **audit})
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")
         with setup_lock():

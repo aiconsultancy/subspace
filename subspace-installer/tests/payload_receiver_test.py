@@ -1,7 +1,6 @@
 """The payload receiver on the VM (vm/receive-payload.sh) and the setup launcher it publishes (vm/setup-launcher.sh),
 run against a fake VM in a temporary directory."""
 
-import base64
 import fcntl
 import json
 import os
@@ -419,15 +418,6 @@ fi''')
         self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
         self.assert_no_staging()
 
-    def test_powershell_upload_command_fits_the_ssh_budget(self):
-        bootstrap = re.search(r"(?m)^\s*\$bootstrap = '([^']+)'$", (REPO / "install.ps1").read_text())[1]
-        record = base64.b64encode(json.dumps({"repo": "https://example.com/" + "x" * 1024,
-                                              "commit": "a" * 64, "localChanges": True}).encode())
-        fields = [b"sudo -n bash -c", bootstrap.encode(), b"bash", base64.b64encode(RECEIVER.encode()), b"publish-and-run",
-                  b"/root/subspace-setup-run.12345678/bootstrap", b"/root/subspace-setup-run.12345678", b"-- setup --dry-run"]
-        self.assertLess(len(b" ".join(fields)) + 2, 24 * 1024)
-        self.assertLess(len(record) + 512, 24 * 1024, "the spooling command carries the record separately")
-
     @receiver_tools
     def test_failed_launcher_refresh_restores_the_tree_launcher_and_source(self):
         vm = self.setup.parent
@@ -502,9 +492,9 @@ exec {git} "$@"
             stable = self.launcher("providers", "status", timeout=1)
             self.assertEqual((stable.returncode, stable.stdout.strip()), (0, "stable providers status"), stable.stderr)
             self.providers.unlink()
-            missing = self.launcher("providers", "status", timeout=1)
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("Run subspace-setup first", missing.stderr)
+            # Before the fleet is installed, the payload's helper runs, under the setup lock.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.launcher("providers", "status", timeout=.2)
             for command in ("help", "--help", "-h"):
                 result = self.launcher(command, timeout=1)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -512,8 +502,9 @@ exec {git} "$@"
             for command in ("irc-server", "secret", "token", "audit"):
                 with self.subTest(command=command), self.assertRaises(subprocess.TimeoutExpired):
                     self.launcher(command, timeout=.2)
+        self.assertEqual(self.launcher("providers", "status").returncode, 0)
         self.assertEqual(self.launcher("setup").returncode, 0)
-        self.assertEqual(seen.read_text().splitlines(), ["setup 8 held", "setup 8 held"])
+        self.assertEqual(seen.read_text().splitlines(), ["setup 8 held", "providers 8 held", "setup 8 held"])
 
     @receiver_tools
     def test_first_link_migration_restores_the_legacy_tree_and_its_lock_boundary(self):
@@ -562,8 +553,10 @@ fi''')
         self.assertEqual(os.readlink(pending_link), "fixture")
         self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
         self.assertTrue(os.access(dry.with_suffix(".setup"), os.X_OK))
-        invalid = self.receiver_command("wrong-mode", self.archive(), args=["setup", "--dry-run"])
-        self.assertNotEqual(subprocess.run(invalid, capture_output=True).returncode, 0)
+        invalid = self.receiver_command("irc-dry-run", self.archive(), args=["irc-server", "setup", "--dry-run"])
+        refused = subprocess.run(invalid, capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"Expected a setup command.", refused.stderr)
 
     @receiver_tools
     def test_interrupted_first_migration_recovers_the_legacy_link_and_tree_together(self):
@@ -642,7 +635,7 @@ import fleet_setup as setup
 setup.SETUP_LOCK = Path({str(self.lock)!r})
 setup.SECRET_OWNER = os.getuid()
 setup.os.geteuid = lambda: 0
-def configure(args, staging, *, locations):
+def configure(args, staging, *, locations, results):
     assert setup.setup_inputs.INHERITED_LOCK == 8
     staged = Path(args.database_url_file)
     assert staged.is_relative_to(staging.scratch)
@@ -657,9 +650,9 @@ def configure(args, staging, *, locations):
     setup.INPUTS = staging.live
     setup.write_json(staging.live / "answers.json", {{"irc": "local", "admin": "example-admin"}})
     setup.write_json(staging.live / "generated-secrets.json", {{"irc-example-admin": staged.read_text().strip()}})
-    (staging.live / "summary.env").write_text("SUBSPACE_STARGATE_API=0\\nSUBSPACE_FLEET_NAME=Fixture A\\n")
+    results.update({{"audit.txt": "fixture audit\\n", "audit.exit": "0\\n"}})
+    return {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}, {{"irc": "local", "admin": "example-admin"}}
 setup.configure = configure
-setup.audit_results = lambda: {{"audit.txt": "fixture audit\\n", "audit.exit": "0\\n"}}
 setup.main(sys.argv[1:])
 ''')
         archive_a = self.archive()

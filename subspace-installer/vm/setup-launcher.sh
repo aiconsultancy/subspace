@@ -36,9 +36,8 @@ case ${1:-setup} in
         sed -n '/^# BEGIN USAGE$/,/^# END USAGE$/{ /^# \(BEGIN\|END\) USAGE$/d; s/^# //; p; }' "${BASH_SOURCE[0]}"
         exit 0 ;;
     providers)
-        shift
-        [[ -x /opt/subspace-fleet/lib/providers.sh ]] || die 'The fleet is not installed yet. Run subspace-setup first.'
-        exec /opt/subspace-fleet/lib/providers.sh "$@" ;;
+        # The installed fleet's helper needs no lock. Before the fleet is installed, the payload's runs under it.
+        if [[ -x /opt/subspace-fleet/lib/providers.sh ]]; then shift; exec /opt/subspace-fleet/lib/providers.sh "$@"; fi ;;
     lockdown)
         case ${2:-} in
             confirm|rollback|status) shift; stable_lockdown "$@" ;;
@@ -55,6 +54,7 @@ case ${1:-setup} in
         ;;
 esac
 
+# Keep in sync with take_setup_lock in receive-payload.sh, whose lock this adopts.
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
     if [[ -v SUBSPACE_SETUP_LOCK_FD ]]; then
