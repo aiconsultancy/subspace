@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_journal as keys  # noqa: E402
+from engineer_model import ReportState  # noqa: E402
 import engineer_model  # noqa: E402
 import engineer_probes  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
@@ -121,7 +122,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertIn("installed unit missing or invalid", cause)
         self.assertTrue(json.loads(verification)["checks"]["gateway endpoint"])
         self.assertTrue(json.loads(verification)["checks"]["officer request"])
-        self.assertEqual(self.rows("SELECT state FROM reports"), [("sent",)])
+        self.assertEqual(self.rows("SELECT state FROM reports"), [(ReportState.SENT.value,)])
         self.assertIn("officer request", self.inbox.messages[0])
 
     def test_active_process_is_not_a_success_if_officer_request_is_broken(self):
@@ -708,13 +709,13 @@ class EngineerTest(unittest.TestCase):
         self.inbox.fail_to_join = False
         self.passes(1000, 1000)
         self.assertEqual(self.inbox.messages, queued)
-        self.assertEqual(self.rows("SELECT DISTINCT state FROM reports"), [("sent",)])
+        self.assertEqual(self.rows("SELECT DISTINCT state FROM reports"), [(ReportState.SENT.value,)])
 
     def test_a_lost_echo_is_held_for_inspection_and_not_replayed(self):
         self.fleet.faults[GATEWAY] = fault()
         self.inbox.echo_lost = True
         self.job.check()
-        self.assertEqual(self.rows("SELECT state FROM reports"), [("uncertain",)])
+        self.assertEqual(self.rows("SELECT state FROM reports"), [(ReportState.UNCERTAIN.value,)])
         self.inbox.echo_lost = False
         self.job.check()
         self.assertEqual(len(self.inbox.messages), 1)

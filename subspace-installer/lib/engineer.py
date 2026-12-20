@@ -95,6 +95,14 @@ class EngineerConfig:
     skipped_units: tuple
     pins: dict[str, str | None] | None = None
 
+    @property
+    def database(self):
+        return self.state_dir / "engineer.sqlite3"
+
+    @property
+    def check_lock(self):
+        return self.state_dir / "check.lock"
+
 
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
@@ -742,7 +750,7 @@ class Engineer:
                 self.alert(HELD_ALERTED, since, Fault(INSTALLER, f"held for {(now - since) // 60} min",
                                                       "an installer or maintenance has held its lock across passes"),
                            "held", {"heldSince": since})
-        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, **status}})
+        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, "lastRunID": self.journal.last_run_id(), **status}})
         if result.scan is None or result.scan.endpoints.get(IRC_CHECK) is not False:
             self.flush()
 

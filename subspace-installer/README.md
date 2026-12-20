@@ -3216,6 +3216,63 @@ off, before it checks the rest of the fleet.
 `subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
 service has stopped.
 
+### Chief Engineer acceptance
+
+Prove the Engineer on a disposable fleet VM, never on one that does work.
+Mark the VM with `sudo touch /etc/subspace-disposable`. Run each scenario as
+root from the installer copy on the VM. For the gateway scenarios, start a
+detached system service and **log out of every VM session** so the harness can
+inject the fault. Do not log back in until the run finishes. For example:
+
+```sh
+sudo systemd-run --collect --unit=engineer-acceptance \
+  /opt/subspace/bootstrap/subspace-installer/tests/engineer_acceptance.py break-gateway --yes
+exit
+```
+
+| Scenario | What it proves |
+| --- | --- |
+| `break-gateway` | Waits for logout, checkpoints the last run ID under the health-pass lock, makes the gateway's settings unreadable and stops it. It requires a newer restored run and a healthy non-deferred pass covering that run, restored file permissions, dashboard and officer request where applicable. It checks for logins throughout recovery. On timeout it restores the file and starts the gateway itself. |
+| `boot-baseline` | Before rebooting, record the current boot privately on the disposable fixture. Requires the marker, not `--yes`. |
+| `after-reboot` | Requires a different boot from the baseline on the same fixture. This boot's journal must show the Engineer started before the first login, then the harness runs `break-gateway`. |
+| `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
+| `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
+| `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
+
+Every destructive scenario refuses without both `--yes` and the marker and
+locks out other destructive acceptance runs through cleanup. Recovery
+waits use `--minutes` (20 by default). Reinstall cleanup holds the acceptance
+lock until systemd confirms that the installer has stopped. If it stalls,
+inspect the reapply unit and restore systemd access before retrying.
+The login check counts all sessions, including user managers on versions
+of systemd that list those separately. Use the supported Ubuntu 24.04 or
+Debian 12 image without lingering users. After the run, read the outcome and
+evidence path with `sudo journalctl -u engineer-acceptance.service`. Each run
+uses the Engineer's installed modules and opens its journal read-only. The
+shareable bundle under `/root/engineer-acceptance/` contains allowlisted
+observations and, on successful gateway recovery, the exact run, health pass
+and probe results used to accept it. Raw command lines, output and inventory
+go to a separate owner-only `/root/engineer-acceptance-private/` folder. Do not
+share it. Reinstall comparisons export results, not account or policy snapshots.
+
+Run the scenarios on one disposable VM per source configuration:
+
+| Source mode | Fixture |
+| --- | --- |
+| OSS | Public component sources; no deployment repository. |
+| Private-pin | Public component sources, with a private deployment repository for pins. |
+| Fork | A non-public Stargate fork, without a deployment repository. |
+| Mixed | For example, a non-public Subspace source alongside public Stargate, or a Stargate fork with a deployment repository. |
+
+Each bundle includes `source.json`: each component's origin classification
+and installed pin, without checkout paths or repository URLs. A deployment
+URL alone does not prove a private pin: pass `--fixture-cell private-pin`
+only on the fixture prepared for that cell. The harness independently checks
+the deployment checkout's committed `pins.json` against the installed refs
+and origins. Unknown origins, missing pins, unverified deployment pins, and
+dirty or unknown bootstrap payloads cannot produce commit-pinned evidence.
+This does not depend on the optional inventory command.
+
 ## Crew quota
 
 Set `usage.reportChannel` to a Slack channel that the rear admiral can post

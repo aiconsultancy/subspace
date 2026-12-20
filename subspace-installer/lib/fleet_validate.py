@@ -7,6 +7,25 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
+STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
+SUBSPACE_REPO = "https://github.com/aiconsultancy/subspace.git"
+GATEWAY_ACCOUNT = "ss-fleet-gateway"
+
+
+def same_repository(repo, canonical):
+    """Use the installer's URL spelling rules; path case is significant."""
+    def normalise(value):
+        if not isinstance(value, str):
+            return None
+        scheme, separator, path = value.partition("://")
+        host, slash, project = path.partition("/")
+        if not (separator and slash and host and project):
+            return None
+        return f"{scheme.lower()}://{host.lower()}/{project.rstrip('/').removesuffix('.git')}.git"
+
+    return (left := normalise(repo)) is not None and left == normalise(canonical)
+
+
 CHANNEL = re.compile(r"#[a-z0-9][a-z0-9_-]{0,48}")
 LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
 MEMBER_ID = re.compile(r"[a-z][a-z0-9-]{0,19}")
