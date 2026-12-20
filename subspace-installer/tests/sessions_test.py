@@ -366,6 +366,15 @@ def crew_fleet(*captains):
     return config, secrets
 
 
+def engineer_cache(cfg):
+    record = runtime.engineer_credentials.EngineerCredentials()
+    if cfg["irc"]["mode"] == "local":
+        record.choose_local(cfg["engineer"]["account"])
+    else:
+        record.choose_remote(runtime.engineer_credentials.irc_identity(cfg), "fixture-engineer-password")
+    return record.dump()
+
+
 class InstalledFleet(unittest.TestCase):
     """Render and commission against temporary /etc and /var/lib trees, without root or systemd."""
 
@@ -396,15 +405,18 @@ class InstalledFleet(unittest.TestCase):
             real_durable(path, text)
 
         for name, value in (("ETC", self.etc), ("STATE", self.state), ("SYSTEMD", self.systemd),
-                            ("SESSIONS", self.etc / "sessions")):
+                            ("SESSIONS", self.etc / "sessions"), ("UNITS", self.etc / "units"),
+                            ("RETIRED_UNITS", self.etc / "retired-units")):
             self.start(patch.object(runtime, name, value))
         self.start(patch.object(runtime.engineer_install, "SUDOERS_D", root / "sudoers.d"))
+        self.start(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
         # A non-enrolled render removes stale launchers and agent socket rules.
         # Redirect both APP and the paths computed from it at import time.
         self.installed_app = runtime.APP
         self.start(patch.object(runtime, "APP", root / "app"))
         self.start(patch.object(runtime, "SUBSPACE_REQUEST", runtime.APP / "bin/subspace-request"))
         self.start(patch.object(runtime, "AGENT_TMPFILES", root / "tmpfiles.d" / runtime.AGENT_TMPFILES.name))
+        self.start(patch.object(runtime, "RUN_TMPFILES", root / "tmpfiles.d" / runtime.RUN_TMPFILES.name))
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
@@ -625,6 +637,33 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(set(current.read_text().splitlines()), all_units)
         self.assertFalse(retired.exists())
 
+    def test_interrupted_roster_publication_never_loses_a_gateway(self):
+        current, retired = self.etc / "units", self.etc / "retired-units"
+        old, readded = "subspace-fleet-gateway-opencode.service", "subspace-fleet-gateway.service"
+        write = runtime.write.side_effect
+        for interruption in (1, 2):
+            with self.subTest(interruption=interruption):
+                current.write_text(f"{old}\n")
+                retired.write_text(f"{readded}\n")
+                writes = []
+
+                def interrupted(path, content, **kwargs):
+                    self.assertTrue(kwargs["durable"])
+                    write(path, content, **kwargs)
+                    writes.append(path)
+                    self.assertEqual(set(current.read_text().splitlines()) | set(retired.read_text().splitlines()),
+                                     {old, readded}, "a gateway fell out of both lists")
+                    if len(writes) == interruption:
+                        raise OSError("fixture interruption")
+
+                with patch.object(runtime, "write", side_effect=interrupted), self.assertRaisesRegex(OSError, "interruption"):
+                    runtime.record_units([readded], [old], [])
+                self.assertEqual(writes, [retired, current][:interruption])
+                self.assertEqual(set(retired.read_text().splitlines()), {old, readded})
+                runtime.record_units([readded], current.read_text().splitlines(), [])
+                self.assertEqual(current.read_text().splitlines(), [readded])
+                self.assertEqual(retired.read_text().splitlines(), [old])
+
     def test_postgres_history_is_installed_for_both_officers_and_removed_when_disabled(self):
         config, secrets = crew_fleet("ouzel")
         secrets.update(agentsviewDatabaseUrl=runtime.agentsview.managed_url("a" * 48),
@@ -791,9 +830,25 @@ class InstalledFleet(unittest.TestCase):
         sudoers.write_text(f"@includedir {drop_ins}\n")
         for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
             self.start(patch.object(runtime.engineer_install, name, value))
-        self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
+        self.start(patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
+        self.start(patch.object(runtime, "require_bootstrap", return_value=None))
+        self.start(patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()))
+        self.start(patch.object(runtime.engineer_install, "verify_sudo"))
+        self.start(patch.object(runtime.engineer_install, "parsed_policy", side_effect=lambda _: set(map(str, drop_ins.iterdir()))))
+        self.start(patch.object(runtime.engineer_install, "run", return_value=subprocess.CompletedProcess([], 0)))
+        self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        publish = runtime.installer_io.publish
+
+        def record_publish(staged, path, *, durable):
+            publish(staged, path, durable=durable)
+            if path.name == runtime.engineer_install.USER:
+                self.events.append(("write", path.name))
+
+        self.start(patch.object(runtime.installer_io, "publish", side_effect=record_publish))
         cfg = runtime.validate(config, secrets)
-        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
+                 "engineer": engineer_cache(cfg)}
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
@@ -1395,8 +1450,9 @@ class InstalledFleet(unittest.TestCase):
         runtime.validate({**config, "stargate": {}}, secrets)
         cfg = runtime.validate(config, secrets)
         with self.assertRaisesRegex(runtime.Invalid, "needs the fleet's enrolment token"):
-            runtime.extra_snapshot(cfg, None, {}, False)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["tokens"], extra["tokens"])
+            runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
+        snapshot = runtime.extra_snapshot(cfg, None, extra, False, installed=None, deferred=False)
+        self.assertEqual(snapshot["tokens"], extra["tokens"])
         with patch.object(runtime, "stargate_has_subspace_agents", return_value=False), \
                 self.assertRaisesRegex(runtime.Invalid, "has not got it"):
             runtime.render(cfg, extra)
@@ -1570,10 +1626,54 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
         self.assertEqual(key_file.read_text(), previous_key)
         self.assertTrue(collector.exists())
+        # The cutover is interrupted after it removed the collector's files, before it wrote proxy.json.
+        write = runtime.write
+
+        def interrupted(path, *args, **kwargs):
+            if path == proxy:
+                raise OSError("fixture interruption")
+            return write(path, *args, **kwargs)
+
+        with patch.object(runtime, "write", side_effect=interrupted), self.assertRaises(OSError):
+            runtime.main(["activate-proxy"])
+        self.assertFalse(collector.exists() or key_file.exists())
+        marker = stage / "cutover"
+        self.assertTrue(marker.is_file())
+        # A failed restage can remove every staged payload file without forgetting that activation started.
+        with (patch.object(runtime, "collects_usage", return_value=False),
+              patch.object(runtime, "render_proxy", side_effect=OSError("fixture restage failure")),
+              self.assertRaisesRegex(OSError, "restage failure")):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertFalse((stage / proxy.name).exists())
+        self.assertTrue(marker.is_file())
+        # Only activate-proxy can change the live config after a cutover has started.
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.main(["render", str(fleet), str(secrets), "false"])
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], previous_key)
+        self.assertEqual(runtime.read_json(stage / proxy.name)["management"]["secret-key"], old_key)
         runtime.main(["activate-proxy"])
+        self.assertFalse(marker.exists())
         self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], old_key)
         self.assertFalse(key_file.exists())
         self.assertFalse(collector.exists())
+
+    def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY.copy()}
+        cfg = runtime.validate(config, private)
+        stage = self.etc / "staged-proxy"
+        proxy = self.etc / "proxy.json"
+        runtime.write(proxy, '{"management": {"secret-key": "old-fixture"}}\n')
+        # As in --no-systemd, the render runs but activate-proxy does not.
+        runtime.render(cfg, extra)
+        self.assertTrue((stage / "proxy.json").exists())
+        self.assertFalse((stage / "cutover").exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], "old-fixture")
+        with patch.object(runtime, "collects_usage", return_value=False):
+            runtime.render(cfg, extra)
+        self.assertFalse((stage / "proxy.json").exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], MANAGEMENT_KEY["proxy-management-key"])
 
     def test_direct_polling_uses_the_supplied_management_key(self):
         config, private = crew_fleet("ouzel")
@@ -1626,6 +1726,19 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime, "stop_units", return_value=True):
             runtime.activate_proxy()
         (self.state / "pending").unlink()
+        # A checkout activation must not put back a rule the operator removed.
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        cfg = runtime.validate(config, private, checkout_rows=staged)
+        extra["engineer"] = engineer_cache(cfg)
+        runtime.write(self.etc / "extra-secrets.json", runtime.json_text(extra))
+        (self.state / "pending").unlink(missing_ok=True)
+        rule = runtime.engineer_install.rule()
+        rule.parent.mkdir(exist_ok=True)
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        rule.unlink()
+        self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
+        self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        grant = self.start(patch.object(runtime.engineer_install, "grant_sudo"))
         protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
         protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
         before = [(path.read_bytes(), path.stat().st_ino) for path in protected]
@@ -1643,6 +1756,9 @@ class InstalledFleet(unittest.TestCase):
         homes = {person["id"]: self.state / "agents" / person["id"] for person in cfg["members"]}
         runtime.provision_fleet_checkouts(config, private, cfg, homes)
 
+        self.assertFalse(rule.exists())
+        grant.assert_not_called()
+        self.assertTrue((self.etc / "engineer.json").exists())
         self.assertFalse(receipt.exists())
         self.assertFalse((self.state / "pending").exists())
         self.assertEqual([(path.read_bytes(), path.stat().st_ino) for path in protected], before)
@@ -1696,17 +1812,41 @@ class InstalledFleet(unittest.TestCase):
         cfg = runtime.validate(config, private)
         self.assertFalse(cfg["usageGuard"]["enabled"])
         self.assertIn("share the gateway user", runtime.usage_guard_line(cfg["usageGuard"], cfg["members"][0]))
-        self.assertNotIn("proxy-management-key", runtime.extra_snapshot(cfg, None, {}, False)["tokens"])
+        snapshot = runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
+        self.assertNotIn("proxy-management-key", snapshot["tokens"])
 
     def test_usage_guard_mints_a_management_key_once_and_keeps_it_on_upgrade(self):
         config, private = crew_fleet("ouzel")
         cfg = runtime.validate(config, private)
-        first = runtime.extra_snapshot(cfg, None, {}, False)
+        first = runtime.extra_snapshot(cfg, None, {}, False, installed=None, deferred=False)
         key = first["tokens"]["proxy-management-key"]
         self.assertRegex(key, r"^[a-f0-9]{64}$")
         self.assertNotEqual(key, private["proxyKey"])
-        self.assertEqual(runtime.extra_snapshot(cfg, None, first, False)["tokens"]["proxy-management-key"], key)
-        self.assertNotEqual(runtime.extra_snapshot(cfg, None, first, True)["tokens"]["proxy-management-key"], key)
+        for prune, kept in ((False, True), (True, False)):
+            again = runtime.extra_snapshot(cfg, None, first, prune, installed=None, deferred=False)
+            self.assertEqual(again["tokens"]["proxy-management-key"] == key, kept)
+
+    def test_rendered_gateway_units_are_inventory_targets(self):
+        config, secrets = crew_fleet("ouzel", "vireo")
+        config["captains"][1].update(harness={"type": "claude-sdk", "family": "claude"},
+                                     crew={"claude": {"count": 0}, "codex": {"count": 0}})
+        self.render(config, secrets)
+        gateways = set()
+        for path in self.systemd.glob("*.service"):
+            for line in path.read_text().splitlines():
+                if line.startswith("ExecStart=") and runtime.fleet_sections.parse_gateway_unit_argv(
+                        runtime.APP, line.removeprefix("ExecStart=").split()):
+                    self.assertIsNotNone(runtime.GATEWAY_UNIT.fullmatch(path.name))
+                    gateways.add(path.name)
+        self.assertEqual(gateways, {"subspace-fleet-gateway.service", "subspace-fleet-gateway-agent-vireo.service"})
+        sections = runtime.fleet_sections
+        self.assertEqual(runtime.RUN_TMPFILES.read_text().splitlines(),
+                         [f"d {sections.RUN_ROOT} 0711 root root -", f"d {sections.LAUNCH_RECORDS} 0755 root root -"])
+        runtime.directory.assert_any_call(sections.LAUNCH_RECORDS, 0o755)
+        self.assertEqual({path.parent for path in (runtime.AGENT_SOCKETS, sections.LAUNCH_RECORDS)},
+                         {sections.RUN_ROOT})
+        self.assertEqual(sum(f"d {sections.RUN_ROOT} " in path.read_text() for path in self.etc.parent.glob(
+            "tmpfiles.d/*")), 1, "one tmpfiles.d line remakes RUN_ROOT")
 
     def test_memory_limits_reach_every_unit_and_hand_made_ones_stay_and_are_reported(self):
         config, secrets = crew_fleet("ouzel", "vireo")
@@ -1955,6 +2095,101 @@ class InstalledFleet(unittest.TestCase):
                          json.loads((self.etc / "sessions/atlas.json").read_text())["sessionID"])
         self.assertEqual(bots["fleet-slack-atlas"]["backend"], irc["atlas"]["backend"])
 
+
+class LaunchRecordTests(unittest.TestCase):
+    """runtime.py launch-record, a gateway unit's ExecStartPre: it removes the old record, then writes what
+    fleet_sections.measure_launch measured (engineer_inventory_git_test.py tests the measurement)."""
+
+    UNIT = "subspace-fleet-gateway.service"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.records = Path(temp.name) / "launch"
+        self.records.mkdir()
+        self.record = self.records / f"{self.UNIT}.json"
+        self.record.write_text("an earlier start's record\n")
+        self.launch = runtime.fleet_sections.Launch("a" * 32, f"/opt/subspace-fleet/src/stargate-{'b' * 40}", "b" * 40,
+                                                    True, runtime.fleet_sections.Identity(1, 2, 3, 4))
+
+    def test_the_execstartpre_is_root_bounded_and_never_fails_the_start(self):
+        checkout = Path(f"/opt/subspace-fleet/src/stargate-{'b' * 40}")
+        self.assertEqual(runtime.fleet_sections.launch_record_command(Path("/opt/subspace-fleet"), checkout),
+                         ["-+/usr/bin/timeout", "--signal=KILL", "10s", "/opt/subspace-fleet/lib/runtime.py",
+                          "launch-record", "%n", str(checkout)])
+
+    def test_it_writes_only_its_own_units_measured_record(self):
+        seen = []
+
+        def measure(*args, scratch):
+            seen.append(args)
+            self.assertEqual((scratch, stat.S_IMODE(scratch.stat().st_mode)),
+                             (runtime.fleet_sections.launch_scratch(self.UNIT), 0o700))
+            (scratch / "git").mkdir()  # What Git leaves there, which the recorder removes.
+            return self.launch
+
+        with patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.records), \
+                patch.object(runtime.fleet_sections, "measure_launch", side_effect=measure), \
+                patch.object(runtime.os, "fchown"), patch.dict(os.environ, {"INVOCATION_ID": "a" * 32}):
+            runtime.record_launch(self.UNIT, self.launch.path)
+            with self.assertRaisesRegex(runtime.Invalid, "installer's gateway units"):
+                runtime.record_launch("../escape", self.launch.path)
+        self.assertEqual(runtime.fleet_sections.decode_launch(self.record.read_text()), self.launch)
+        self.assertEqual(stat.S_IMODE(self.record.stat().st_mode), 0o644)
+        self.assertEqual(seen, [(self.launch.path, "a" * 32, runtime.APP)])
+        self.assertEqual(sorted(path.name for path in self.records.iterdir()), [self.record.name])
+
+    def test_a_refused_or_killed_measurement_leaves_no_record(self):
+        with patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.records), \
+                patch.object(runtime.fleet_sections, "measure_launch", side_effect=runtime.Invalid("refused")), \
+                self.assertRaisesRegex(runtime.Invalid, "refused"):
+            runtime.record_launch(self.UNIT, self.launch.path)
+        self.assertFalse(self.record.exists())
+        # timeout --signal=KILL, the one deadline, kills a measurement that hangs after the old record is gone, or
+        # the publication of its record: the staged record is in the scratch directory, never beside the record.
+        launch = "Launch('a' * 32, LAUNCH_PATH, 'b' * 40, True, runtime.fleet_sections.Identity(1, 2, 3, 4))"
+        hangs = {"measurement": "def measure(*args, scratch):\n"
+                                "    (scratch / 'git').mkdir()  # Git's isolated repository, made before it hangs.\n"
+                                "    time.sleep(30)\n",
+                 "publication": "def measure(*args, scratch):\n"
+                                "    (scratch / 'git').mkdir()\n"
+                                f"    return runtime.fleet_sections.{launch}\n"
+                                "def replace(*args):\n"
+                                "    time.sleep(30)  # Killed with the record staged, before its rename.\n"
+                                "runtime.os.replace = replace\n"
+                                "runtime.os.fchown = lambda *args: None\n"}
+        for stage, hang in hangs.items():
+            self.record.write_text("an earlier start's record\n")
+            script = f"""
+import sys, time
+sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
+import runtime
+from pathlib import Path
+runtime.fleet_sections.LAUNCH_RECORDS = Path({str(self.records)!r})
+LAUNCH_PATH = {self.launch.path!r}
+{hang}
+runtime.fleet_sections.measure_launch = measure
+runtime.record_launch({self.UNIT!r}, LAUNCH_PATH)
+"""
+            killed = subprocess.run(["timeout", "--signal=KILL", "2s", sys.executable, "-B", "-c", script],
+                                    capture_output=True, timeout=30)
+            scratch = self.records / runtime.fleet_sections.launch_scratch(self.UNIT).name
+            with self.subTest(killed=stage):
+                self.assertIn(killed.returncode, (-9, 128 + 9), killed.stderr)  # timeout signals its own group too
+                self.assertEqual(list(self.records.iterdir()), [scratch], "only the unit's stranded scratch")
+                self.assertTrue((scratch / "git").is_dir())
+                staged = [path.name for path in scratch.iterdir() if path.name != "git"]
+                self.assertEqual(staged, [f"{self.record.name}.staged"] if stage == "publication" else [])
+            # The unit's next launch reclaims it, refused or recorded, so stranded scratch never piles up.
+            for measured in (runtime.Invalid("refused"), self.launch):
+                with self.subTest(killed=stage, measured=measured), \
+                        patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.records), \
+                        patch.object(runtime.fleet_sections, "measure_launch", side_effect=[measured]), \
+                        patch.object(runtime.os, "fchown"), contextlib.suppress(runtime.Invalid):
+                    (scratch / "git").mkdir(parents=True, exist_ok=True)
+                    runtime.record_launch(self.UNIT, self.launch.path)
+                self.assertFalse(os.path.lexists(scratch))
+            self.assertEqual(runtime.fleet_sections.decode_launch(self.record.read_text()), self.launch)
 
 if __name__ == "__main__":
     unittest.main()

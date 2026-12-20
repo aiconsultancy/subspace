@@ -38,6 +38,8 @@ api-token.json
 database-url
 operator-password
 irc.password
+# The Chief Engineer's settings, which name its IRC account and the fleet's paths.
+engineer.json
 /workos/
 # Fetched upstream checkouts and caches.
 /.cache/

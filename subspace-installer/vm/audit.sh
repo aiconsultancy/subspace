@@ -424,23 +424,43 @@ else
 fi
 
 # 9. The Chief Engineer's passwordless sudo: its own drop-in, exactly as the installer writes it, and only while
-# it is enabled in the installed definition and its service is installed.
-engineer_sudoers=/etc/sudoers.d/ss-fleet-engineer
-engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
-if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
-    if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1 ||
-            ! grep -qxF subspace-fleet-engineer.service /etc/subspace-fleet/units 2>/dev/null; then
-        fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Remove it or re-run the installer."
-    elif [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != 'root:root 440' ]] ||
-            ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then
-        fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
-    elif ! sudo -n -l -U ss-fleet-engineer 2>/dev/null | grep -qF 'NOPASSWD: ALL'; then
-        fail "sudo does not apply $engineer_sudoers. Check that /etc/sudoers includes /etc/sudoers.d."
+# it is enabled in the installed definition and its service is installed; then, separately, whether the Engineer
+# can run one harmless command through sudo without a password. The AUDIT_SUDOERS variables are for tests.
+sudoers=${AUDIT_SUDOERS:-/etc/sudoers}
+sudoers_d=${AUDIT_SUDOERS_D:-/etc/sudoers.d}
+engineer_sudoers=$sudoers_d/ss-fleet-engineer
+engineer_installed=false
+if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
+    if unit_file=$(systemctl show --property=FragmentPath --value subspace-fleet-engineer.service) && [[ -f $unit_file ]]; then
+        engineer_installed=true
     else
-        pass 'The Chief Engineer has the passwordless sudo its role needs, from its own drop-in.'
+        fail 'The Chief Engineer systemd service file is missing.'
     fi
 fi
-for leftover in /etc/sudoers.d/.ss-fleet-engineer.*; do
+if "$engineer_installed"; then
+    pass 'The Chief Engineer has an installed systemd service file.'
+    # engineer_install.py prefixes its errors as the installer's; a FAIL line says it without the prefix.
+    if identity_result=$(python3 -B "$here/../lib/engineer_install.py" identity 2>&1); then
+        pass "$identity_result"
+    else
+        fail "${identity_result#subspace-fleet: }"
+    fi
+    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" inspect "$sudoers" "$sudoers_d" 2>&1); then
+        pass "$rule_result"
+    else
+        fail "${rule_result#subspace-fleet: }"
+    fi
+    if probe_result=$(python3 -B "$here/../lib/engineer_install.py" probe 2>&1); then
+        pass "$probe_result"
+    else
+        fail "${probe_result#subspace-fleet: }"
+    fi
+elif [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
+    fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off or uninstalled. Remove it or re-run the installer."
+fi
+# The rule's own temporary name, and the inclusion probe's staged and published names (engineer_install.py
+# INCLUSION_PROBE).
+for leftover in "$sudoers_d"/.ss-fleet-engineer.* "$sudoers_d"/.subspace-engineer-check-* "$sudoers_d"/subspace-engineer-check-*; do
     [[ -e $leftover ]] && warn "$leftover is left over from an interrupted install. Remove it."
 done
 
