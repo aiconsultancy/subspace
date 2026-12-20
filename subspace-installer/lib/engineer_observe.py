@@ -25,6 +25,7 @@ systemctl, Docker and process reads use the injected runner and process function
 """
 
 from collections import namedtuple
+import json
 import os
 from pathlib import Path
 import re

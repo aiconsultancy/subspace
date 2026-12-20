@@ -23,6 +23,13 @@ from engineer_inventory_fixture import (MAIN, Runner, SourceInventoryTestCase, b
 
 
 class GatewayEvidenceTests(SourceInventoryTestCase):
+    def test_sudo_helper_prints_only_a_valid_process_sample(self):
+        command = [sys.executable, "-B", observe.__file__, "process"]
+        sample = subprocess.run([*command, str(os.getpid())], capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(json.loads(sample.stdout), json.loads(json.dumps(observe.process_command(os.getpid())._asdict())))
+        refused = subprocess.run([*command, "self"], capture_output=True, timeout=5)
+        self.assertEqual((refused.returncode, refused.stdout), (1, b""))
+
     def test_private_main_process_is_sampled_through_the_existing_sudo_grant(self):
         fx = self.fx
         fleet = fx.fleet({"stargate": {"ref": fx.st2}})
