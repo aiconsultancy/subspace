@@ -130,6 +130,7 @@ class Action(str, Enum):
     REAPPLY = "reapply"
     ESCALATE = "escalate"
     OBSERVE = "observe"
+    MODEL = "model"
     WATCH = "watch"  # Observe, never repair: a timer job's failing runs, which its timer runs again.
 
 
@@ -177,6 +178,11 @@ class Outcome(str, Enum):
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
     RESTORED = "restored"
     UNRESOLVED = "unresolved"
+    ANSWERED = "answered"
+    CLEARED = "cleared"
+    BACKOFF = "backoff"
+    HELD = "held"
+    FAILED = "failed"
     PENDING = "verification pending"  # Attempt charged, evidence incomplete; recheck without replay.
     OBSERVED = "observed"  # Recorded and reported only.
     REMOVED = "removed"  # A run's unit the readable inventory no longer lists: no ladder row, no escalation.
@@ -199,6 +205,8 @@ class Evidence(Enum):
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.PENDING: "recheck without repeating the repair",
+                    Outcome.CLEARED: "monitor", Outcome.ANSWERED: "read the request result",
+                    Outcome.BACKOFF: "retry after model backoff", Outcome.HELD: "inspect now", Outcome.FAILED: "inspect now",
                     Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed",
                     Outcome.UNVERIFIED: "check again after backoff"}
 
@@ -218,6 +226,7 @@ class ModelStatus(str, Enum):
     SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
     CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
     STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+    INTERRUPTED = "interrupted"  # An attempt that left nothing to recover; never replayed.
 
     @property
     def retryable(self):
@@ -723,3 +732,86 @@ MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+class JobKind(str, Enum):
+    FAULT = "fault"  # an escalated fault, one open job per target
+    REQUEST = "request"  # an operator request, one per caller and request ID
+
+
+class JobState(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    HELD = "held"
+    DONE = "done"
+    FAILED = "failed"  # a request that cannot be answered; final, like DONE
+
+
+FINAL = frozenset({JobState.DONE, JobState.FAILED})
+OPEN = frozenset(JobState) - FINAL
+RETIRABLE = OPEN - {JobState.RUNNING}
+JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, Outcome.CLEARED: JobState.DONE,
+             Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
+
+
+def _text(value, limit) -> bool:
+    try:
+        return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
+
+@dataclass(frozen=True)
+class Request:
+    caller: str
+    request_id: str
+    text: str
+    target: str | None = None
+
+    def __post_init__(self):
+        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
+            if not _text(value, limit):
+                raise ValueError(f"Invalid Engineer request {label}")
+        if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
+            raise ValueError("Invalid Engineer request target")
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    kind: JobKind
+    target: str | None
+    request: str | None
+    state: JobState
+    attempts: int
+    started: int | None
+    scan_failures: int
+    version: int
+
+
+@dataclass(frozen=True)
+class Receipt:
+    id: int
+    state: JobState
+    attempts: int
+    due: int | None
+    answer: str | None
+    cause: str | None
+
+
+@dataclass(frozen=True)
+class ModelSettlement:
+    """A model run's outcome and retry delay, observation, cause and optional answer."""
+    delay: int
+    outcome: Outcome
+    observed: str
+    cause: str
+    answer: str | None = None
+
+    def __post_init__(self):
+        if self.outcome not in JOB_STATE:
+            raise ValueError("Invalid model settlement outcome")
+
+    @property
+    def state(self):
+        return JOB_STATE[self.outcome]
