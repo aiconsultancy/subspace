@@ -3117,9 +3117,9 @@ or failed. It reapplies the installer, with the installed inputs, when a
 unit is missing or invalid, a setting has changed or a restart did not
 restore the service. If reapplying does not restore it either, it records a
 novel fault. It reports each repair to its IRC channel and queues the
-reports while IRC is down. The installer prepares the model access and
-request path described below. Model repairs, operator requests and update
-preparation come in a later release.
+reports while IRC is down. A separate model worker takes novel faults
+and admitted operator requests one at a time. Health checks do not wait
+for model calls. Preparing updates comes in a later release.
 
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
@@ -3155,21 +3155,90 @@ requests once IRC intake is available. It is empty by default. It cannot
 name an officer, the medical ship, the Engineer or the local IRC operator.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
-On the VM, the local intake will let root and `operatorUsers` submit requests
+On the VM, only root can submit local requests by default. To opt in another
+existing Linux user, list its account in `engineer.requestUsers` and apply the
+installer configuration; an account whose UID belongs to a fleet service is
+refused, whatever its name. `operatorUsers` does not grant request access:
+these requests can direct a model that has root-equivalent sudo. Requests go
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
-its socket there, and it will check the caller's Linux user on each connection.
+its socket there, and it checks the caller's Linux user on each connection:
+its UID, and the account name that UID has now, against the grant in
+`/etc/subspace-fleet/engineer-requests.json`, which it reads for every
+connection and which only an install writes (root's, mode 0644: UIDs and names
+are not secret; checkout and session updates leave it as it is). The kernel
+reports only a UID, so accounts that share one cannot be told apart: the
+installer refuses a requester whose name is not its UID's own account name.
+To revoke an account, drop it from `engineer.requestUsers` and apply the
+installer configuration. The installer's first step under its lock, before
+it installs anything or checks the rest of the configuration, reads only
+`engineer.enabled` and `engineer.requestUsers` and removes revoked names from
+the grant, by name alone; prepare then checks the host's accounts before
+packages, checkouts or services change. The next connection is refused without
+a restart, even if a later step fails or the configuration has another error.
+New identities are admitted only after the configuration checks, service
+activation and commissioning succeed, when the installer resolves the
+prepared requesters and their service-account exclusions again. Render and
+commissioning use the private installation snapshot. Publication checks the
+service accounts recorded by render and refuses to publish if a binding has
+changed. While the installer publishes the grant and clears the pending markers,
+`engineer-requests.json.publishing` keeps admission root-only. If that
+publication fails, the guard stays. If writing the guard during publication
+fails, the installer deletes the grant rather than publishing it unguarded.
+If the installer cannot narrow the grant, it first raises the guard, then
+waits briefly for any in-flight requests. It keeps the old grant so root
+access remains available. Uninstall deletes the grant only after shutdown,
+and removes the guard only after syncing that deletion. A successful operator
+install can admit non-root requesters again. `--no-systemd` leaves only the
+narrowed grant on install.
+`engineer.py status` reports `publicationGuard`: `true` means non-root requests
+are paused until a managed install successfully publishes the grant and durably
+clears the pending markers.
+The listener rechecks authorisation under `engineer-requests.json.lock`, a
+root-owned file with mode `0640` and the Engineer's group. If the lock is
+busy, the caller retries; if it is missing or unsafe, the listener reports
+that the request is unavailable. `engineer.py status` shows `lockHealth`.
+Revoke before removing an account so a later account with the
+same UID is not granted. `engineer.py status` shows the grant in effect and
+the observed listener (`stopped` without its runtime directory, `listening`
+with a socket, otherwise `retrying`), even if the grant is missing (`null`) or
+cannot be read (`grantError`). A missing or malformed grant refuses every
+request. As root or an `engineer.requestUsers`
+account, without IRC, Stargate or the Subspace API:
+
+```sh
+/opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'
+/opt/subspace-fleet/lib/engineer_requests.py request-status 1
+```
+
+A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
+starts with `-`. If admission is unconfirmed, retry with the same text and the
+printed `--request-id`, which returns the same number. Options go before `--`:
+`engineer_requests.py request --request-id UUID -- '-leading text'`.
+`request-status` shows the sanitised answer, or why there is none; everyone,
+root included, sees only their own requests. Do not include credentials in a
+request. The client reads no configuration.
+
+The intake answers one caller at a time. It checks the caller's Linux user
+before reading anything, so only root and users in `engineer.requestUsers`
+can hold it, each for at most one read deadline and the journal's bounded
+wait; a caller that times out retries with the same request ID.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
 proxy and no other service the fleet's firewall guards. The fleet's proxy client key is in
 `/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
 `0640`, readable by the Engineer's group), and each install rewrites it, so
-a rotated key reaches the Engineer. `engineer.json` also names the
-environment variable its model profile reads the key from.
-`/etc/subspace-fleet/engineer-opencode.json`, its model profile, holds its
-model and the proxy provider settings, and names no key, agents, MCP
-servers or plugins.
+a rotated key reaches the Engineer.
+`/etc/subspace-fleet/engineer-opencode.json` holds the model, provider and repair agent, but no credentials.
+The launcher uses a systemd deadline, keeps recovery receipts and rejects managed or project configuration.
+Failures that never reached the model (`UNAVAILABLE`, `PROVIDER_UNAVAILABLE`, `SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold.
+Active attempts are recovered, not replayed. No attempt starts while the proxy is down, and no repair runs while one may be live.
+Status lists the repairs skipped for that, and why each queued job last waited.
+A retired model job leaves its escalation backoff in place. The same target can escalate again only after a healthy pass expires that retry row.
+A receipt needs a matching completion record so that a stray file cannot trigger a retry or supply an answer.
+The launcher and its repair tools share the same trusted administrator account. The completion record and
+shell environment cleanup provide no protection against deliberate changes by that administrator.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
@@ -3210,6 +3279,63 @@ after verifying sudo, or stops, disables and removes them when the Engineer is
 off, before it checks the rest of the fleet.
 `subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
 service has stopped.
+
+### Chief Engineer acceptance
+
+Prove the Engineer on a disposable fleet VM, never on one that does work.
+Mark the VM with `sudo touch /etc/subspace-disposable`. Run each scenario as
+root from the installer copy on the VM. For the gateway scenarios, start a
+detached system service and **log out of every VM session** so the harness can
+inject the fault. Do not log back in until the run finishes. For example:
+
+```sh
+sudo systemd-run --collect --unit=engineer-acceptance \
+  /opt/subspace/bootstrap/subspace-installer/tests/engineer_acceptance.py break-gateway --yes
+exit
+```
+
+| Scenario | What it proves |
+| --- | --- |
+| `break-gateway` | Waits for logout, checkpoints the last run ID under the health-pass lock, makes the gateway's settings unreadable and stops it. It requires a newer restored run and a healthy non-deferred pass covering that run, restored file permissions, dashboard and officer request where applicable. It checks for logins throughout recovery. On timeout it restores the file and starts the gateway itself. |
+| `boot-baseline` | Before rebooting, record the current boot privately on the disposable fixture. Requires the marker, not `--yes`. |
+| `after-reboot` | Requires a different boot from the baseline on the same fixture. This boot's journal must show the Engineer started before the first login, then the harness runs `break-gateway`. |
+| `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
+| `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
+| `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
+
+Every destructive scenario refuses without both `--yes` and the marker and
+locks out other destructive acceptance runs through cleanup. Recovery
+waits use `--minutes` (20 by default). Reinstall cleanup holds the acceptance
+lock until systemd confirms that the installer has stopped. If it stalls,
+inspect the reapply unit and restore systemd access before retrying.
+The login check counts all sessions, including user managers on versions
+of systemd that list those separately. Use the supported Ubuntu 24.04 or
+Debian 12 image without lingering users. After the run, read the outcome and
+evidence path with `sudo journalctl -u engineer-acceptance.service`. Each run
+uses the Engineer's installed modules and opens its journal read-only. The
+shareable bundle under `/root/engineer-acceptance/` contains allowlisted
+observations and, on successful gateway recovery, the exact run, health pass
+and probe results used to accept it. Raw command lines, output and inventory
+go to a separate owner-only `/root/engineer-acceptance-private/` folder. Do not
+share it. Reinstall comparisons export results, not account or policy snapshots.
+
+Run the scenarios on one disposable VM per source configuration:
+
+| Source mode | Fixture |
+| --- | --- |
+| OSS | Public component sources; no deployment repository. |
+| Private-pin | Public component sources, with a private deployment repository for pins. |
+| Fork | A non-public Stargate fork, without a deployment repository. |
+| Mixed | For example, a non-public Subspace source alongside public Stargate, or a Stargate fork with a deployment repository. |
+
+Each bundle includes `source.json`: each component's origin classification
+and installed pin, without checkout paths or repository URLs. A deployment
+URL alone does not prove a private pin: pass `--fixture-cell private-pin`
+only on the fixture prepared for that cell. The harness independently checks
+the deployment checkout's committed `pins.json` against the installed refs
+and origins. Unknown origins, missing pins, unverified deployment pins, and
+dirty or unknown bootstrap payloads cannot produce commit-pinned evidence.
+This does not depend on the optional inventory command.
 
 ## Crew quota
 
@@ -3626,7 +3752,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
-| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts` and `deploymentRepository`. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts`, `requestUsers` (local Linux accounts, empty by default) and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |

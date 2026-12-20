@@ -239,6 +239,34 @@ Path(sys.argv[1]).write_text(str(child.pid))
         with patch("engineer_source_cache.group_exists", return_value=False), cache.locked(oss):
             self.assertFalse(proof.exists())
 
+    def test_sigterm_during_quarantine_publication_waits_for_the_stamp_and_the_lock_release(self):
+        oss = url(self.fx.subspace_oss)
+        root = self.fx.root / "publishing"
+        root.mkdir(mode=0o700)
+        previous, real_fsync, synced = signal.getsignal(signal.SIGTERM), os.fsync, []
+
+        def stuck(args, env=None, **options):
+            if "--filter=tree:0" in args:
+                raise git_reader.GroupUncertain(123456)
+            return git_reader.run(args, env, **options)
+
+        def fsync(fd):
+            signal.raise_signal(signal.SIGTERM)  # Between the stamp's write and its sync.
+            real_fsync(fd)
+            synced.append(fd)
+
+        cache = SourceCache(root, stuck, schemes=("file",))
+        with patch("engineer_source_cache.os.fsync", side_effect=fsync), \
+                self.assertRaises(git_reader.Terminated) as stopped:
+            cache.merge_base(oss, self.fx.u2, oss)
+        self.assertEqual((stopped.exception.code, len(synced)), (143, 1))
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+        lock, = root.glob("*.git.lock")
+        self.assertTrue(lock.read_text().startswith("123456 pin-proof-"))
+        with patch("engineer_source_cache.group_exists", return_value=True), \
+                self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
+            self.fail("the next run must not reuse the cache")
+
     def test_sigterm_with_an_unconfirmed_group_syncs_quarantine_and_exits_143(self):
         root = self.fx.root / "signal-quarantine"
         root.mkdir(mode=0o700)

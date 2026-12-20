@@ -16,6 +16,7 @@ from unittest.mock import patch
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
 sys.path.insert(0, str(VM.parent / "lib"))
+from engineer_model import ENGINEER_USER  # noqa: E402
 import fleet_setup  # noqa: E402
 from engineer_install import SUDOERS_D as ENGINEER_SUDOERS_D  # noqa: E402
 import network  # noqa: E402
@@ -1119,7 +1120,7 @@ engineer.main(sys.argv[1:], state=state)
         rule = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
         self.assertEqual(rule, runtime.engineer_install.SUDO_RULE)
         # install.sh revokes, and the audit checks, the drop-in the installer writes.
-        drop_in = str(ENGINEER_SUDOERS_D / runtime.engineer_install.USER)
+        drop_in = str(ENGINEER_SUDOERS_D / ENGINEER_USER)
         install = (VM.parent / "install.sh").read_text()
         self.assertEqual(re.search(r"^engineer_rule=(\S+)$", install, re.M).group(1), drop_in)
         audit = (VM / "audit.sh").read_text()
@@ -1214,6 +1215,8 @@ engineer.main(sys.argv[1:], state=state)
                 # With systemd, its jobs cannot be listed: retirement stops before any unit changes.
                 program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={VM.parent}",
                                       f"installer_lib={VM.parent / 'lib'}",
+                                      "request_grant=$etc/engineer-requests.json request_guard=$etc/engineer-requests.json.publishing",
+                                      "revoke_request_grant() { :; }",
                                       f"no_systemd={no_systemd}", "systemctl() { return 1; }",
                                       f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke,
                                       retire.replace("/etc/systemd/system", str(root / "systemd")),

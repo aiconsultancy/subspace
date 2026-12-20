@@ -3,7 +3,8 @@
 
 import argparse
 from collections import namedtuple
-from contextlib import closing
+from contextlib import closing, contextmanager
+import engineer_requests as intake
 from dataclasses import dataclass, replace
 import fcntl
 import json
@@ -15,6 +16,9 @@ import sys
 import time
 import traceback
 
+import re
+import engineer_jobs as jobs
+from engineer_launcher import check_model_settings
 import engineer_config
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
@@ -24,8 +28,8 @@ from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFI
                             SUDO, SWEEP_CHECK, SWEEP_INCOMPLETE, SYSTEMCTL, SYSTEMCTL_VERBS, Action, BootTime, CommandResult,
                             Evidence, Fault, LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult,
                             Settlement, cooldown_row, exponential, ladder_rows, not_restored, observed_settlement,
-                            reapply_paths, recheck_rows, refused_sign_in, runs, sample_stability, verification_record,
-                            verification_scan)
+                            reapply_paths, recheck_changes, refused_sign_in, runs, sample_stability,
+                            verification_record, verification_scan)
 from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job,
                              officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
@@ -56,7 +60,6 @@ REFUSAL_WINDOW = 24 * 3600
 HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
-
 
 def boot_time():
     """The elapsed clock, including suspend, and the boot that clock belongs to."""
@@ -90,6 +93,15 @@ class EngineerConfig:
     irc: IrcSettings
     units: tuple
     skipped_units: tuple
+    pins: dict[str, str | None] | None = None
+
+    @property
+    def database(self):
+        return self.state_dir / "engineer.sqlite3"
+
+    @property
+    def check_lock(self):
+        return self.state_dir / "check.lock"
 
 
 class Fleet:
@@ -128,6 +140,15 @@ class Fleet:
         aliases = {name: props for props in blocks.values() for name in props.get("Names", "").split()}
         by_name = {**aliases, **blocks}
         return {name: by_name[name] for name in names if name in by_name}, result.returncode
+
+    def recent_error_ids(self, unit):
+        """Message IDs of unit's recent errors: identifiers only. The output has no free text, only these and
+        journalctl's fixed cursor, timestamp and boot ID fields."""
+        if not unit or not UNIT.fullmatch(unit):
+            return []
+        result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
+                           "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
+        return re.findall(r'"MESSAGE_ID"\s*:\s*"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
 
     def scan(self):
         """One pass's observations, timestamped before systemd or endpoint I/O can delay the sample."""
@@ -267,9 +288,9 @@ class Fleet:
         return scan.after_repair(units, verified | definitions, failures)
 
 
-# What settling the finished reapply left (Engineer.settle_reapply): the scan that verified it, if any, the lock the
-# pass goes on with, whether its lease found both locks free, and the reapplier.Hold that holds the pass instead.
-Settled = namedtuple("Settled", "scan lock freed hold", defaults=(None,))
+# What settling the finished reapply left (Engineer.settle_reapply), unless a reapplier.Hold holds the pass instead:
+# the scan that verified it, if any, the lock the pass goes on with, and whether its lease found both locks free.
+Settled = namedtuple("Settled", "scan lock freed")
 
 
 def uncounted(lock):
@@ -285,6 +306,7 @@ class Engineer:
     def __init__(self, db, fleet, config, connect=connection, clock=time.time):
         self.fleet, self.config, self.connect = fleet, config, connect
         self.journal = Journal(db, clock)
+        self.skipped = []
         self.reapplies = reapplier.Reapplier(fleet, self.journal, config.state_dir)
         # Whether reapply staging needs a sweep: at startup, and after each settled reapply, until one completes.
         self.sweep_due = True
@@ -378,6 +400,7 @@ class Engineer:
     def write_escalation(self, run, fault, evidence):
         """Insert and settle the escalation of fault, observed from run's evidence, in the caller's transaction."""
         escalated = self.journal.insert_run(fault, [fault.key])
+        self.journal.queue_escalation(fault)
         self.write_observation(escalated, fault, fault.observed, {"escalates": run.id, "evidence": evidence},
                                climbs=self.observed_climbs(escalated))
 
@@ -391,6 +414,8 @@ class Engineer:
     def write_observed(self, fault, scan):
         """Insert and settle an observation in the caller's transaction."""
         run = self.journal.insert_run(fault, [fault.key])
+        if fault.action is Action.ESCALATE:
+            self.journal.queue_escalation(fault)
         self.write_observation(run, fault, fault.observed, {"checks": scan.checks()}, scan=scan,
                                climbs=self.observed_climbs(run))
 
@@ -401,7 +426,8 @@ class Engineer:
 
     def settle_unconfirmed(self, run, repair):
         """Settle a reapply launch that left no receipt, so ran nothing: no attempt is used, but the fleet waits a
-        minute, and it is reported once it has happened UNCONFIRMED_LIMIT times in a row."""
+        minute, and it is reported once it has happened UNCONFIRMED_LIMIT times in a row. Staging is swept after it,
+        as after any settled reapply (sweep_due)."""
         count, action = (self.journal.status(UNCONFIRMED_COUNT) or 0) + 1, run.fault.action
         alert = Fault(FLEET, f"{count} reapply launches unconfirmed", repair.reason, action)
         verification = {"launch": "unconfirmed", "inARow": count, "repairError": repair.reason}
@@ -410,6 +436,7 @@ class Engineer:
             self.write_observation(run, alert, "not started", verification, outcome=Outcome.DEFERRED, climbs=[cooldown],
                                    status={UNCONFIRMED_COUNT: count}, report=count == UNCONFIRMED_LIMIT,
                                    next_step="check the reapply launch")
+        self.sweep_due = True
 
     def verified(self, units, *, sample=True):
         """A new verification of units: the verify scan, whose pending evidence is its own run's alone. The pass goes
@@ -448,7 +475,7 @@ class Engineer:
         pending reason changes. The outcome and what was seen after come from every participant's
         result again (aggregate); the verification keeps its first checks and records the evidence that resolved each
         participant; a still-queued report is replaced. Only pending ladder rows still owned by this run take the
-        new outcome."""
+        new outcome: the journal's guarded update decides that (write_update), from the intended changes."""
         waiting = dict(verification["verificationPending"])
         now = self.journal.now()
         clock = verification.get("verificationClock", {})
@@ -466,7 +493,7 @@ class Engineer:
         resolved = {unit: results[unit] for unit in waiting if unit not in pending}
         if not resolved and pending == waiting:
             return None
-        action, checks = run.fault.action, scan.checks()
+        checks = scan.checks()
         updated = {**verification, "after": after, "units": {unit: result.value for unit, result in results.items()},
                    "unitReasons": reasons}
         if pending:
@@ -474,16 +501,14 @@ class Engineer:
         else:
             for key in ("verificationPending", "verifyingSince", "verificationClock"):
                 updated.pop(key, None)
-        climbs, clears = (), ()
+        changes, clears = (), ()
         if resolved:
             resolved_evidence = {unit: {"outcome": result.value, "at": now, "check": checks.get(unit)}
                                  for unit, result in resolved.items()}
             updated["resolved"] = {**verification.get("resolved", {}), **resolved_evidence}
-            owners = {*resolved, FLEET} if run.fleet_wide else resolved
-            rows = {target: self.journal.ladder(target, action) for target in owners}
-            climbs, clears = recheck_rows(run, resolved, outcome, rows)
+            changes, clears = recheck_changes(run, resolved, outcome)
         report = self.report(run, outcome, after, scan, verification.get("repairError"), results)
-        return Settlement(outcome, updated, report, climbs, clears, results, deadline), resolved
+        return Settlement(outcome, updated, report, (), clears, results, deadline, changes), resolved
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -553,6 +578,10 @@ class Engineer:
             self.record_observed(fault, scan)
             return scan, False
         run = self.journal.begin(fault, units)
+        if jobs.conflicts(self.journal, self.fleet):
+            self.journal.withdraw(run)
+            self.skipped.extend(units)
+            return scan, False
         repair = self.fleet.repair(fault)
         if repair.status is RepairStatus.BUSY:
             # Nothing changed and this scan was already accepted. Record the deferral, not its evidence twice.
@@ -578,28 +607,22 @@ class Engineer:
         units = sorted(fault.key for fault in faults)
         return Fault(FLEET, f"{len(units)} units", "; ".join(sorted({fault.cause for fault in faults})), action), units
 
-    def settle_reapply(self, run, repair, checked):
-        """The Settled step: the pass goes on (lock FREE) with the scan that verified the run,
-        if any. A launch that ran nothing is settled at once (settle_unconfirmed), with the lock as checked and no
-        lease. Otherwise its verification and the journal commit are under one lease on both installer locks, so no
-        installer can change the VM in between, and the lock is the lease's fresh one, never the reapply's own before
-        it ended; nothing is settled if the lease is not taken, and the unit is unloaded only after it ends. A lease
-        that never arrives, though no installer was seen holding a lock, holds the pass as a running reapply does
-        (reapplier.Hold, with the lease's reason), never as another installer's contention."""
-        if repair.status is RepairStatus.UNCONFIRMED:
-            self.settle_unconfirmed(run, repair)
-            self.sweep_due = True
-            return Settled(None, checked, False)
+    def settle_reapply(self, run):
+        """Settle run, which the poll chose to try, as a Settled step (the pass goes on, lock FREE, with the scan that
+        verified it, if any), or a reapplier.Hold. Only the resolution under one lease on both installer locks
+        commits, so no installer can change the VM in between: the unit and receipt as they are then, a receipt or
+        unit that appeared since the poll included, and the lock is the lease's fresh one, never the reapply's own
+        before it ended. Nothing is settled if the lease is not taken, and the unit is unloaded only after it ends. A
+        lease that never arrives, though no installer was seen holding a lock, holds the pass as a running reapply
+        does (with the lease's reason), never as another installer's contention."""
         with self.fleet.lease() as lease:
             if lease.lock is LockState.UNKNOWN:
-                return Settled(None, lease.lock, False, reapplier.Hold(run, lease.why or reapplier.LEASE_UNAVAILABLE))
+                return self.reapplies.held(run, lease.why or reapplier.LEASE_UNAVAILABLE)
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
-            # The first poll only chose to try: what commits is the unit and receipt as they are under the lease, so
-            # a receipt completed in between settles as completed.
             match self.reapplies.resolve(run):
                 case reapplier.Hold() as hold:
-                    return Settled(None, lease.lock, True, hold)
+                    return hold._replace(freed=True)
                 case reapplier.Settle(_, repair) if repair.status is RepairStatus.UNCONFIRMED:
                     self.settle_unconfirmed(run, repair)
                     scan = None
@@ -625,8 +648,10 @@ class Engineer:
 
     def wait_for_reapply(self, held, checked):
         self.hold(held)
-        # A held lock may be the Engineer's own reapply's, never counted as another installer's.
-        return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason)
+        # A held lock may be the Engineer's own reapply's, never counted as another installer's; a lease that found
+        # both locks free still ends a held episode (freed).
+        return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason,
+                          freed=held.freed)
 
     def sweep_reapplies(self):
         """The one owner of reapply cleanup, on a free pass once it is due (sweep_due), at most once a pass. Only a
@@ -687,6 +712,7 @@ class Engineer:
         """One pass, recorded. Malformed input never ends supervision: as any other fault, it is reported once and
         then backs off until a pass succeeds; a free lock seen before it still ends a held episode, and a held one
         starts none."""
+        self.skipped.clear()
         previous = self.journal.status(HELD_SINCE)
         checked = self.fleet.installer_lock()
         try:
@@ -712,6 +738,10 @@ class Engineer:
         once, and send any queued reports unless the pass saw IRC down."""
         pending = self.pending()
         now, status = self.journal.now(), result.to_status(pending=pending)
+        if result.scan is not None:
+            jobs.retire(self.journal, result.scan)
+        if self.skipped:
+            status["skippedRepairs"] = self.skipped
         since = self.held_since(result, previous, now)
         self.expire_refused()
         if since is not None:
@@ -720,7 +750,7 @@ class Engineer:
                 self.alert(HELD_ALERTED, since, Fault(INSTALLER, f"held for {(now - since) // 60} min",
                                                       "an installer or maintenance has held its lock across passes"),
                            "held", {"heldSince": since})
-        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, **status}})
+        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, "lastRunID": self.journal.last_run_id(), **status}})
         if result.scan is None or result.scan.endpoints.get(IRC_CHECK) is not False:
             self.flush()
 
@@ -732,16 +762,17 @@ class Engineer:
             return self.observe_only(Fault(INSTALLER_CHECK, "check failed", "could not check the installer locks"), checked,
                                      checked)
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
+        # The poll only decides whether to try settlement; settle_reapply resolves the run again under its lease.
         match self.reapplies.poll():
+            case reapplier.Settle(run, _):
+                step = self.settle_reapply(run)
             case reapplier.Hold() as held:
-                return self.wait_for_reapply(held, checked)
-            case reapplier.Settle(run, repair):
-                step = self.settle_reapply(run, repair, checked)
-                if step.hold is not None:
-                    return self.wait_for_reapply(step.hold, checked)
+                step = held
             case None:
                 step = Settled(None, checked, False)
-        scan, lock, freed, _ = step
+        if isinstance(step, reapplier.Hold):
+            return self.wait_for_reapply(step, checked)
+        scan, lock, freed = step
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)
         self.journal.recover_reports()
@@ -772,7 +803,10 @@ class Engineer:
             if action is Action.REAPPLY:
                 # The reapply changes the VM after this pass, which saw the lock free: what it saw counts first.
                 self.expire(scan)
-                return PassResult(checked, lock, scan, self.reapplies.launch(fault, units), freed)
+                launched = self.reapplies.launch(fault, units)
+                if launched is None:
+                    self.skipped.extend(units)
+                return PassResult(checked, lock, scan, launched, freed)
             scan, deferred = self.carry_out(fault, units, scan)
             if deferred:
                 return PassResult(checked, LockState.HELD, scan, freed=freed)
@@ -830,7 +864,7 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(paths.state, paths.config, interval, irc_settings, targets(supported),
-                          skipped)
+                          skipped, {name: spec.get("ref") for name, spec in data["components"].items()})
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -851,24 +885,65 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval)
 
 
+@contextmanager
+def opened(path):
+    """What run, check and model-worker share: the configuration at the resolved path and its journal."""
+    config = load_config(path)
+    config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(config.database)) as db:
+        yield config, db
+
+
+def status(args):
+    """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
+    intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
+    result = {"localIntake": intake.describe()}
+    try:
+        config = load_config(args.config.resolve())
+    except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
+        result.update(configError=f"Engineer configuration unavailable ({type(error).__name__})",
+                      summaryError="Engineer journal summary unavailable without a valid configuration")
+    else:
+        result["skippedUnits"] = list(config.skipped_units)
+        try:
+            summary = jobs.summary_at(config.database)
+            json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
+            result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
+        else:
+            result.update(summary)
+    print(json.dumps(result))
+
+
+def passes(args, once):
+    """Run repair passes under the check lock. Only the long-running service starts local request intake."""
+    with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
+        if not once:
+            intake.start(config.database)
+        run_passes(Engineer(db, Fleet(config), config), lock, once=once)
+
+
+def model_worker(args):
+    path = args.config.resolve()
+    with opened(path) as (config, db):
+        check_model_settings(path)  # Only the worker needs the model settings.
+        jobs.ModelWorker(Journal(db), Fleet(config), config, path).loop()
+
+
+VERBS = {"run": lambda args: passes(args, once=False), "check": lambda args: passes(args, once=True),
+         "status": status, "model-worker": model_worker}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status"))
+    parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.verb != "status":
         require(args.config == ENGINEER_CONFIG and not ENGINEER_CONFIG.is_symlink(),
                 f"Engineer repairs require the installed configuration at {ENGINEER_CONFIG}")
-    config = load_config(args.config)
-    directory = config.state_dir
-    database = directory / "engineer.sqlite3"
-    if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
-        return
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
+    VERBS[args.verb](args)
 
 
 if __name__ == "__main__":

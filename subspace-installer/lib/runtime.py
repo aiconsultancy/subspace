@@ -3,7 +3,9 @@
 
 import argparse
 import base64
+from contextlib import nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass
 import difflib
 import fcntl
 import grp
@@ -27,11 +29,19 @@ import time
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import durable_file
+import engineer_admission
+import engineer_grant
+import people
+from fleet_validate import LINUX_USER, linux_users
+from agent_files import staged_json_text, read_staged_json
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
 import crew_mapping
 import engineer_credentials
 import engineer_install
+import engineer_model
+from fleet_proxy import PROXY_KEY_ENV
 import engineer_source
 import installer_io
 import fleet_records
@@ -453,7 +463,7 @@ def slack_participants(value, label, operators):
     if "issueIntake" in settings:
         boolean(settings["issueIntake"])
     if "modelProxyUser" in settings:
-        pattern(settings["modelProxyUser"], r"[a-z_][a-z0-9_-]{0,31}", f"{label}.modelProxyUser")
+        pattern(settings["modelProxyUser"], LINUX_USER, f"{label}.modelProxyUser")
         require(slack_loopback_port(backend["url"]) is not None, f"{label}.modelProxyUser needs a loopback engine.")
 
 
@@ -1235,7 +1245,7 @@ def integrations_config(cfg):
         for name in teams.get("channels", []):
             string(name, "Teams channel ID", 1024)
         if "socketGroup" in teams:
-            pattern(teams["socketGroup"], r"[a-z_][a-z0-9_-]{0,31}", "Teams socket group")
+            pattern(teams["socketGroup"], LINUX_USER, "Teams socket group")
         hosts = teams.get("attachmentFileHosts", [])
         require(isinstance(hosts, list) and len(hosts) <= 4, "Teams attachmentFileHosts accepts up to four hosts.")
         for name in hosts:
@@ -1254,9 +1264,9 @@ def integrations_config(cfg):
 
 def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
-    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts"
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers"
     value = fields(value, "engineer", allowed)
-    if not engineer_install.enabled(value):
+    if (users := engineer_admission.policy(value)) is None:
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
     medical_accounts = [medical["account"]] if medical else []
@@ -1282,6 +1292,7 @@ def engineer_config(value, irc, agents, medical):
             "model": parse_model_ref(value["model"], "engineer model") if "model" in value
             else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
+            "requestUsers": users,
             "deploymentRepository": None if repository is None else pattern(
                 repository, HTTPS_GIT_URL, "engineer deploymentRepository Git URL")}
 
@@ -1927,12 +1938,7 @@ def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=N
         status.setdefault("fleet", dispatch_options.get("fleet", slug))
     require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
-    operators = cfg.get("operatorUsers", [])
-    require(isinstance(operators, list), "operatorUsers must be an array.")
-    operators = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", "Linux operator username") for user in operators]
-    require(all(not user.startswith("ss-") for user in operators), "Fleet service users cannot be operators.")
-    if check_files:
-        slack_model_proxy_uids(agents, operators)
+    operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
                            "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories crewSignedPublicationRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
@@ -2133,7 +2139,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     elif isinstance(group, int):
         gid = group
     else:
-        gid = grp.getgrnam(group).gr_gid
+        gid = group_id(group)
     installer_io.install_text(path, content, mode, uid, gid, durable=durable, no_acl=no_acl,
                               before_publish=(lambda _staged: mark_install_pending()) if pending else None)
 
@@ -2324,13 +2330,41 @@ def extra_snapshot(cfg, directory, previous, prune, *, installed, deferred):
     return extra
 
 
+def passwd_entry(user):
+    if not isinstance(user, str):
+        return user
+    try:
+        return pwd.getpwnam(user)
+    except (OSError, KeyError) as error:
+        raise people.IdentityError(f"Cannot look up Linux user {user}: {error}") from error
+
+
+def owner_ids(owner):
+    """(UID, GID) to own a file as owner. A provisioned service account shares through its named group
+    (people.ServiceAccount.gid), never its passwd primary GID."""
+    if isinstance(owner, people.ServiceAccount):
+        return owner.pw_uid, owner.gid
+    current = passwd_entry(owner)
+    return current.pw_uid, current.pw_gid
+
+
+def group_id(group):
+    if isinstance(group, int):
+        return group
+    try:
+        return grp.getgrnam(group).gr_gid
+    except (OSError, KeyError) as error:
+        raise people.IdentityError(f"Cannot look up Linux group {group}: {error}") from error
+
+
 def directory(path, mode, owner="root", group=None):
     if not path.exists():
         path.mkdir(mode=mode)
     info = path.lstat()
     require(stat.S_ISDIR(info.st_mode), f"Expected a directory at {path}.")
-    uid = pwd.getpwnam(owner).pw_uid
-    gid = grp.getgrnam(group or owner).gr_gid
+    uid, gid = owner_ids(owner)
+    if group is not None:
+        gid = group_id(group)
     if (info.st_uid, info.st_gid) != (uid, gid):
         os.chown(path, uid, gid, follow_symlinks=False)
     if stat.S_IMODE(info.st_mode) != mode:
@@ -2340,7 +2374,7 @@ def directory(path, mode, owner="root", group=None):
 def account_matches(user, home, current):
     """Whether this Linux account still matches its fleet registration."""
     try:
-        uid = (STATE / "identity" / user).read_text().strip()
+        uid = str(people.registered_uid(STATE / "identity" / user))
     except FileNotFoundError:
         return False
     return installer_io.registration_matches(uid, home, current)
@@ -2359,40 +2393,52 @@ def gateway_account(person=None):
 
 
 def engineer_account():
-    return engineer_install.USER, STATE / "engineer"
+    return engineer_model.ENGINEER_USER, STATE / "engineer"
 
 
-def account(user, home, mode=0o700, group=None):
+def account(user, home, mode=0o700, group=None, *, accounts=None):
     registry = STATE / "identity"
-    directory(registry, 0o700)
+    accounts = accounts or people.Accounts()
     try:
-        current = pwd.getpwnam(user)
-    except KeyError:
-        run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
-        current = pwd.getpwnam(user)
-        write(registry / user, f"{current.pw_uid}\n")
-    require(account_matches(user, home, current),
-            installer_io.ACCOUNT_COLLISION.format(user=user))
-    directory(home, mode, user, group)
-    return home
+        directory(registry, 0o700)
+        try:
+            current = accounts.by_name(user)
+        except KeyError:
+            run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home,
+                "--shell", "/usr/sbin/nologin", user)
+            current = accounts.by_name(user)
+            write(registry / user, f"{current.pw_uid}\n")
+        require(account_matches(user, home, current) and accounts.binds(user, current.pw_uid),
+                f"Linux user {user} is outside this fleet. Resolve the account collision.")
+        # The fleet's named group (useradd --user-group), never the passwd primary GID, is the one it shares through.
+        service = people.ServiceAccount(current, group_id(user))
+        directory(home, mode, service, group)
+    except Invalid as error:
+        raise people.IdentityError(str(error)) from error
+    except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+        raise people.IdentityError(f"Cannot verify or provision Linux user {user}: {error}") from error
+    return service
 
 
-def provision_accounts(cfg):
-    """Create the accounts needed by fleet services and their isolation rules."""
+def provision_accounts(cfg, *, provision=None):
+    """Create the shared and officer accounts, returning the firewall role map."""
     directory(STATE, 0o755)
     directory(STATE / "agents", 0o711)
-    account(*gateway_account())
+    provision = provision or account
+    def create(user, home):
+        provision(user, home)
+        return user
+
+    gateway = create(*gateway_account())
+    officers = {}
     for person in cfg["members"]:
-        account(*officer_account(person))
+        officers[person["id"]] = create(*officer_account(person))
     # Keep the session directory's group stable even when the viewer is off.
-    account(VIEW, STATE / "view")
-    if officer_history_enabled(cfg):
-        account(VIEW_READER, STATE / "view-reader")
-    if web.enabled(cfg):
-        account(web.USER, STATE / "web")
-    if cfg["engineer"]:
-        # Before the firewall renders, which lets it reach the model proxy.
-        account(*engineer_account())
+    view = create(VIEW, STATE / "view")
+    return {"officers": officers, "gateway": gateway, "view": view,
+            "history": create(VIEW_READER, STATE / "view-reader") if officer_history_enabled(cfg) else None,
+            "web": create(web.USER, STATE / "web") if web.enabled(cfg) else None,
+            "engineer": create(*engineer_account()) if cfg["engineer"] else None}
 
 
 def serve_unit(name, description, command, user, after=(), env=None, user_paths=(), post_start=None,
@@ -2589,10 +2635,6 @@ def session_model(harness):
     """An officer's model as an OpenCode session records it."""
     return {"providerID": PROVIDERS[harness["family"]], "id": harness["model"],
             **({"variant": harness["effort"]} if harness["effort"] else {})}
-
-
-# The environment variable an OpenCode model profile reads the fleet's proxy client key from.
-PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
 
 
 def model_provider(cfg, family, models):
@@ -2876,14 +2918,14 @@ def run_directories():
           "root -\n", 0o644)
 
 
-def agent_socket_directories(cfg):
+def agent_socket_directories(cfg, owners):
     """Each officer's socket directory: the gateway's, entered only by the officer's engine group (mode 2750),
     under parents that only root writes. Made now and, through tmpfiles.d, at every boot before the gateway."""
     lines = [f"d {AGENT_SOCKETS} 0711 root root -"]
     directory(AGENT_SOCKETS, 0o711)
     for person in cfg["members"]:
         path, group = agent_socket(person["id"]).parent, f"ss-{person['id']}"
-        directory(path, 0o2750, GATEWAY, group)
+        directory(path, 0o2750, owners.gateway, owners.officer(person["id"]).gid)
         lines.append(f"d {path} 2750 {GATEWAY} {group} -")
     write(AGENT_TMPFILES, "".join(f"{line}\n" for line in lines), 0o644)
     return [agent_socket(person["id"]).parent for person in cfg["members"]]
@@ -3253,7 +3295,7 @@ def publish_ready(pins):
     for agent_id, session_id in pinned.items():
         marker = ready_marker(agent_id)
         if not marker.is_file() or marker.is_symlink() or marker.read_text() != f"{session_id}\n":
-            sessions.write_durable(marker, f"{session_id}\n")
+            durable_file.write_durable(marker, f"{session_id}\n", 0o600)
 
 
 def officer_tool_environment(cfg, person, home):
@@ -3270,11 +3312,11 @@ def engine_password(seed, agent_id):
 
 
 def render_engine(cfg, person, home, workspace, engine_port, seed, documents, session_id, fleet_tools=False,
-                  limits=None):
+                  limits=None, *, ownership):
     agent_id = person["id"]
     user = f"ss-{agent_id}"
     database_dir = STATE / "sessions" / agent_id
-    directory(database_dir, 0o2750, user, VIEW)
+    directory(database_dir, 0o2750, *ownership)
     harness = person["harness"]
     # One provider per model family on this server: the captain's and its crew's.
     catalogue = {harness["family"]: [harness["model"]]}
@@ -3577,13 +3619,13 @@ def own_file(path, content, user, *, durable=False):
     """Atomically install a regular, user-owned file with mode 0600; with durable, its contents are synced before it
     is published (the caller syncs the directory), even when the file already matches, which an earlier writer may
     have left unsynced."""
-    account = pwd.getpwnam(user)
+    uid, gid = owner_ids(user)
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
-    if (not durable and info and stat.S_ISREG(info.st_mode)
-            and (info.st_uid, info.st_gid) == (account.pw_uid, account.pw_gid) and stat.S_IMODE(info.st_mode) == 0o600):
+    if (not durable and info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (uid, gid)
+            and stat.S_IMODE(info.st_mode) == 0o600):
         try:
             if private_file(path) == content.encode("ascii"):
                 return
@@ -3594,7 +3636,7 @@ def own_file(path, content, user, *, durable=False):
         temp = Path(stream.name)
         try:
             os.fchmod(stream.fileno(), 0o600)
-            os.fchown(stream.fileno(), account.pw_uid, account.pw_gid)
+            os.fchown(stream.fileno(), uid, gid)
             stream.write(content)
             if durable:
                 stream.flush()
@@ -3605,7 +3647,7 @@ def own_file(path, content, user, *, durable=False):
             temp.unlink(missing_ok=True)
 
 
-def irc_certificates(cfg):
+def irc_certificates(cfg, owners):
     """Give each officer's gateway user its IRC certificate bundle: the installed or supplied one, else a new one.
 
     The installer keeps it across upgrades; install.sh puts a supplied bundle in place before rendering.
@@ -3617,7 +3659,7 @@ def irc_certificates(cfg):
         if bundle is None:
             bundle = new_irc_bundle(person["account"])
         irc_fingerprint(bundle, str(path))
-        own_file(path, bundle, gateway_account(person)[0])
+        own_file(path, bundle, owners[gateway_account(person)[0]])
 
 
 def irc_sign_in(cfg, bundles=None, installed=True):
@@ -3715,8 +3757,9 @@ def irc_officer(cfg, person, registration):
     }
 
 
-def render_proxy(cfg, management_key, *, stage=None):
-    home = account(PROXY, STATE / "proxy")
+def render_proxy(cfg, management_key, *, stage=None, provision=None):
+    home = STATE / "proxy"
+    current = (provision or account)(PROXY, home)
     proxy = cfg["proxy"]
     panel = web.management(cfg)
     options = {
@@ -3743,18 +3786,19 @@ def render_proxy(cfg, management_key, *, stage=None):
         write(stage / config_path.name, json_text(options), 0o640, PROXY)
     # CLIProxyAPI keeps the panel it downloads beside its config unless told otherwise; /etc is read-only to it.
     env = {"MANAGEMENT_STATIC_PATH": str(home / "static")} if panel else None
-    return serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}", PROXY, user_paths=[home],
-                      env=env, service_options=memory.SHARED_OPTIONS)
+    unit = serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}",
+                      PROXY, user_paths=[home], env=env, service_options=memory.SHARED_OPTIONS)
+    return unit, current.pw_uid
 
 
-def usage_collector_units(cfg, management_key, stage):
+def usage_collector_units(cfg, management_key, stage, account):
     config = ETC / USAGE_COLLECTOR_CONFIG
     proxy = quota_proxy(cfg, ETC)
-    own_file(stage / QUOTA_MANAGEMENT_KEY, management_key, PROXY)
+    own_file(stage / QUOTA_MANAGEMENT_KEY, management_key, account)
     own_file(stage / config.name, json_text({"usageCollector": {
         "enabled": True, "providers": list(USAGE_GUARD_MODELS),
         "proxy": proxy, "snapshotFile": str(USAGE_SNAPSHOT),
-    }}), PROXY)
+    }}), account)
     proxy_unit = f"{PREFIX}proxy.service"
     description = "Collect Stargate provider quota"
     serve_unit(
@@ -3929,14 +3973,15 @@ def claude_history_units(person, home, destination):
     return [service, timer]
 
 
-def render_mockups(cfg):
+def render_mockups(cfg, *, provision, owners):
     options = cfg["mockupPreviews"]
     if not options["enabled"]:
         mockups.TMPFILES.unlink(missing_ok=True)
         return []
     # The web server, whose account render() creates first, reads the published previews through the group.
     local = mockups.local(options)
-    home = account(mockups.USER, STATE / mockups.STORE, 0o2750 if local else 0o700, web.USER if local else None)
+    home = STATE / mockups.STORE
+    publisher = provision(mockups.USER, home, 0o2750 if local else 0o700, owners[web.USER].gid if local else None)
     sockets = mockups.SOCKETS
     directory(sockets, 0o711)
     tmpfiles = [f"d {sockets} 0711 root root -"]  # run_directories() remakes their parent, RUN_ROOT.
@@ -3945,7 +3990,7 @@ def render_mockups(cfg):
     for captain in captains:
         path = mockups.socket(captain).parent
         group = f"ss-{captain}"
-        directory(path, 0o2750, mockups.USER, group)
+        directory(path, 0o2750, publisher, owners.officer(captain).gid)
         tmpfiles.append(f"d {path} 2750 {mockups.USER} {group} -")
         private_sockets.append(path)
     write(mockups.TMPFILES, "\n".join(tmpfiles) + "\n", 0o644)
@@ -3960,7 +4005,7 @@ def render_mockups(cfg):
                        user_paths=[home, *private_sockets], toolchain=False, umask="0027", credential=credential)]
 
 
-def render_web(cfg, ports, seed, tokens, after):
+def render_web(cfg, ports, seed, tokens, after, *, owners):
     """The fleet's one web server (lib/web.py): previews, the officer code view and the operator's sites."""
     layout = web.Layout(ETC / "web", STATE / "web" / "caddy", STATE / mockups.STORE)
     caddy, adapted = layout.settings / "Caddyfile", layout.settings / "caddy.json"
@@ -3981,13 +4026,14 @@ def render_web(cfg, ports, seed, tokens, after):
         files = web.site_files(cfg["sites"], None, ETC / web.SECRETS)
         plan = web.render(cfg, layout, officer, files, web.tokens(cfg["sites"], files),
                           tokens.get("proxy-management-key"), APP / "bin/caddy")
-        directory(layout.storage, 0o700, web.USER)
+        web_account = owners[web.USER]
+        directory(layout.storage, 0o700, web_account)
         for folder in (layout.settings, *(layout.settings / name for name in web.FOLDERS)):
-            directory(folder, 0o750, group=web.USER)
+            directory(folder, 0o750, group=web_account.gid)
         for name, content in plan.files.items():
-            write(layout.settings / name, content, 0o640, web.USER)
-        write(caddy, plan.caddyfile, 0o640, web.USER)
-        write(adapted, json_text(plan.config), 0o640, web.USER)
+            write(layout.settings / name, content, 0o640, web_account.gid)
+        write(caddy, plan.caddyfile, 0o640, web_account.gid)
+        write(adapted, json_text(plan.config), 0o640, web_account.gid)
         write(listeners, "".join(f"{line}\n" for line in plan.endpoints), 0o644)
     if not cfg["officerCode"]:
         officer_sites.unlink(missing_ok=True)
@@ -4025,38 +4071,21 @@ def agent_egress(values):
     return list(dict.fromkeys(entries))
 
 
-def slack_model_proxy_uids(agents, operators):
-    settings = [person.get("slack", {}).get("participants", {}) for person in agents]
-    users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
-    uids = set()
-    for user in users:
-        require(user not in operators and not user.startswith("ss-"),
-                "A Slack participant's modelProxyUser must be its dedicated service account.")
-        try:
-            uid = pwd.getpwnam(user).pw_uid
-            primary_name = pwd.getpwuid(uid).pw_name
-        except KeyError:
-            raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
-        require(uid != 0 and primary_name == user,
-                "A Slack participant's modelProxyUser needs its own unprivileged UID.")
-        uids.add(uid)
-    return uids
+@dataclass(frozen=True)
+class FirewallUsers:
+    officers: dict[str, str]
+    gateway: str
+    view: str
+    web: str | None
+    history: str | None
+    engineer: str | None
+    collector: str | None
 
-
-def operator_uids(cfg):
-    """The operatorUsers' UIDs, as the kernel names them."""
-    try:
-        return {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
-    except KeyError:
-        raise Invalid("Every operatorUsers entry must name an existing Linux account.") from None
-
-
-def render_firewall(cfg, engines, admins, collector_uid=None):
-    """The fleet's firewall; admins are the operatorUsers' UIDs (operator_uids)."""
-    service_ids = {int(path.read_text()) for path in (STATE / "identity").iterdir()}
-    require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
-    officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
-    gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
+def render_firewall(cfg, engines, hosts: people.HostPeople, operators, users: FirewallUsers):
+    """Render the firewall from the same host identities already checked in network preflight."""
+    bindings = hosts.identities.fleet
+    officers = {officer: bindings[user] for officer, user in users.officers.items()}
+    gateway_uid = bindings[users.gateway]
     clients = {*officers.values(), gateway_uid}
     native = [person for person in cfg["members"] if person["harness"]["type"] == "claude-sdk"]
     irc = cfg["irc"]
@@ -4076,7 +4105,7 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
     # Only an origin on this host needs the rule (others leave by another interface), so one that does not resolve
     # is reported and left out, not fatal.
     web_allowed = set()
-    web_uid = pwd.getpwnam(web.USER).pw_uid if web.enabled(cfg) else None
+    web_uid = bindings[users.web] if users.web else None
     if web_uid is not None:
         web_ports, origins = web.egress(cfg, engines)
         for number in web_ports & engine_clients.keys():
@@ -4092,9 +4121,9 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
     if cfg["agentsview"]["enabled"]:
         ports["agentsview"] = cfg["agentsview"]["port"]
     history_reader = None
-    if officer_history_enabled(cfg):
+    if users.history:
         ports["agentsview-history"] = cfg["agentsview"]["historyPort"]
-        history_reader = pwd.getpwnam(VIEW_READER).pw_uid
+        history_reader = bindings[users.history]
     if cfg["stargate"]["api"]:
         ports["stargate-api"] = cfg["stargate"]["api"]["port"]
     preview_clients = set()
@@ -4105,13 +4134,12 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
-    participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
-    proxy_clients = set(participant_uids)
-    if collector_uid is not None:
-        proxy_clients.add(collector_uid)
-    if cfg["engineer"]:
+    proxy_clients = set(hosts.identities.proxies.values())
+    if users.collector:
+        proxy_clients.add(bindings[users.collector])
+    if users.engineer:
         # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-        proxy_clients.add(pwd.getpwnam(engineer_install.USER).pw_uid)
+        proxy_clients.add(bindings[users.engineer])
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -4120,8 +4148,7 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = {0, *admins, *service_ids, *clients, *proxy_clients, web_uid}
-        local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
+        local_gateway_uid = hosts.gateway_passwd.pw_uid
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
             service_clients.setdefault(service, set()).add(local_gateway_uid)
@@ -4134,11 +4161,11 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
                 engine_clients[port].add(local_gateway_uid)
                 targets.add(port)
         gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases, local_gateway["httpsEgress"])
-    # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
-    loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
+    # A loopback site's listener is for its resolved overlay node's forwarding alone.
+    loopback_sites = {(site["address"], site["port"]): {hosts.identities.overlays[site["overlayUser"]]}
                       for site in cfg["sites"] if "overlayUser" in site}
     config = ETC / "firewall.nft"
-    write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
+    write(config, network.rules(ports, operators, clients, bindings[users.view],
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
                                 loopback_sites=loopback_sites, history_reader=history_reader,
                                 web_uid=web_uid, web_allowed=web_allowed, engine_clients=engine_clients,
@@ -4248,8 +4275,7 @@ def verify_toolchains():
     (a tool that merely runs is not enough; one the system already provides, such as Python, passes when its
     version meets the request); then the repository's own check, if fleet.json gives one. Reports pass or fail
     per repository and never fails the install."""
-    cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                   check_files=False)
+    cfg = checked_config(ETC)
     captains = [person for person in cfg["members"] if person["role"] == "captain"]
     build_health(cfg, "verify")
     if not cfg["repositories"] or not captains:
@@ -4290,8 +4316,7 @@ def install_screenshots(cfg):
 def check_screenshots():
     """Verify page screenshots and Mermaid rendering as a captain with crew (else any captain, else the rear
     admiral) with its tool environment. Reports pass or fail and never fails the install."""
-    cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                   check_files=False)
+    cfg = checked_config(ETC)
     if not cfg["screenshots"]:
         print("Screenshot check: screenshots are off (\"screenshots\": false in fleet.json).")
         return
@@ -4515,10 +4540,11 @@ def unserved_message(unserved, accounts):
             "--rear-admiral-model, harness or engineer.model in fleet.json; installer README, 'Officer models').")
 
 
-def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
+def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True, provision=None):
     if not cfg["repositories"]:
         return None
-    cache = account(REPOS, STATE / "repositories", 0o711)
+    cache = STATE / "repositories"
+    (provision or account)(REPOS, cache, 0o711)
     directory(STATE / "references", 0o711)
     rear = cfg["members"][0]["id"]
     references = STATE / "references" / rear
@@ -4945,7 +4971,7 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, service_passwords, others, operators):
+def engineer_units(cfg, service_passwords, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Turned off,
     its settings stay until install.sh's start_engineer has retired the units that read them."""
     path = ETC / "engineer.json"
@@ -4960,19 +4986,19 @@ def engineer_units(cfg, service_passwords, others, operators):
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
-        stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), model=profile["model"],
-        bootstrap=installer_io.BOOTSTRAP_CHECKOUT, operators=operators, proxy_key_env=PROXY_KEY_ENV)
+        stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), session_model=session_model(choice),
+        bootstrap=installer_io.BOOTSTRAP_CHECKOUT)
     # The profile first, so engineer.json never names a profile that is not there yet.
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
-    write(ETC / "engineer-opencode.json", json_text(profile), 0o640, gid, no_acl=True)
+    write(ETC / "engineer-opencode.json", json_text(engineer_install.model_profile(profile, APP)), 0o640, gid, no_acl=True)
     write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
 
 
-def medical_units(cfg, extra, service_passwords, after):
+def medical_units(cfg, extra, service_passwords, after, *, provision):
     path = ETC / "medical.json"
     medical = cfg["medical"]
     if medical is None:
@@ -4985,7 +5011,8 @@ def medical_units(cfg, extra, service_passwords, after):
     settings.update(irc=irc, token=credentials[SENTRY_TOKEN[-1]],
                     target=medical["target"]["account"] if medical["target"] else None)
     write(path, json_text(settings))
-    home = account(MEDICAL, STATE / "medical")
+    home = STATE / "medical"
+    provision(MEDICAL, home)
     service = serve_unit(
         "medical", "Poll Sentry for fleet errors",
         f"{APP}/lib/medical.py %d/{path.name} {home}/receipts.sqlite3",
@@ -5288,7 +5315,10 @@ def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        engineer_install.verified_identity_or_revoke(STATE)
+        try:
+            engineer_install.verified_identity_or_revoke(STATE)
+        except Invalid as error:
+            raise people.IdentityError(str(error)) from error
         if install:
             engineer_install.check_sudo()
 
@@ -5304,9 +5334,28 @@ def after_engineer_render(cfg, install):
     engineer_install.verify_sudo()
 
 
-def render(cfg, extra, prune=False, *, install=True):
+def resolve_hosts(cfg, *, accounts, strict=True, services=None, admit=None):
+    """Resolve service and operator identities independently and check only their network role separation. admit
+    checks the retained Engineer grant against the service identities first, so no dashboard error can skip it."""
+    hosts = people.resolve(people.inputs(cfg, services), state=STATE, strict=strict, accounts=accounts)
+    if admit is not None:
+        admit(hosts)
+    operators = people.operator_uids(cfg["operators"], accounts)
+    people.check_separation(hosts, operators)
+    if gateway := cfg["loopbackGateway"]:
+        web.check_gateway_host(gateway, hosts.gateway_passwd)
+    return hosts, operators
+
+
+def render(cfg, extra, prune=False, *, install=True, stage=None):
     before_engineer_render(cfg, install)
-    render_fleet(cfg, extra, prune, install=install)
+    if install:
+        # Refuse operator overlap and unsafe gateway ownership before creating accounts or writing firewall rules.
+        accounts = people.Accounts()
+        admit = None if stage is None else (
+            lambda hosts: engineer_admission.check_retained(engineer_grant.PATH, hosts, accounts=accounts))
+        resolve_hosts(cfg, accounts=accounts, admit=admit)
+    render_fleet(cfg, extra, prune, install=install, request_stage=stage)
     after_engineer_render(cfg, install)
 
 
@@ -5322,14 +5371,21 @@ def service_irc_passwords(cfg, extra):
     return passwords
 
 
-def render_fleet(cfg, extra, prune, *, install):
-    service_passwords = service_irc_passwords(cfg, extra)
+def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
+    """Install the firewall with resolved people, or render for maintenance without resolving them."""
     check_crew_ids(cfg)
-    operators = operator_uids(cfg)  # Before anything is written: every operatorUsers entry must exist.
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-    provision_accounts(cfg)
+    accounts, active = people.Accounts(), {}
+
+    def provision(user, home, *args):
+        entry = active[user] = account(user, home, *args, accounts=accounts)
+        return entry
+
+    roles = provision_accounts(cfg, provision=provision)
+    service_passwords = service_irc_passwords(cfg, extra)
+    owners = people.Owners(active, roles)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
     pins = captain_pins(cfg, roots)
@@ -5361,10 +5417,12 @@ def render_fleet(cfg, extra, prune, *, install):
                   or (ETC / USAGE_COLLECTOR_CONFIG).exists() or legacy_cutover())
         if staged:
             directory(stage, 0o700)
-        units = [render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"), stage=stage if staged else None)]
+        proxy, proxy_uid = render_proxy(cfg, snapshot_key or tokens.get("proxy-management-key"),
+                                        stage=stage if staged else None, provision=provision)
+        units = [proxy]
         if snapshot_key is not None:
-            units.extend(usage_collector_units(cfg, snapshot_key, stage))
-        collector_uid = pwd.getpwnam(PROXY).pw_uid if snapshot_key is not None else None
+            units.extend(usage_collector_units(cfg, snapshot_key, stage, owners[PROXY]))
+        collector_uid = proxy_uid if snapshot_key is not None else None
         quota_settings = {}
     else:
         # Checkout changes and commissioning restart the engines and gateway with their installed quota settings.
@@ -5389,7 +5447,7 @@ def render_fleet(cfg, extra, prune, *, install):
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
         # key and signing-proxy socket.
         require_subspace_agents(cfg)
-        own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", GATEWAY)
+        own_file(gateway_home / ENROLMENT_TOKEN, extra["tokens"][ENROLMENT_TOKEN] + "\n", owners.gateway)
         write(SUBSPACE_REQUEST, subspace_request_script(cfg), 0o755)
     elif AGENT_TMPFILES.exists():
         AGENT_TMPFILES.unlink()
@@ -5414,7 +5472,7 @@ def render_fleet(cfg, extra, prune, *, install):
         if subspace_mcp_url(cfg) or enrolled(cfg):
             run("mkdir", "-p", "-m", "700", "--", home / "outbox", user=user)
             directory(STATE / "file-exports", 0o711)
-            directory(officer_file_exports(person), 0o2750, user, GATEWAY)
+            directory(officer_file_exports(person), 0o2750, owners.officer(agent_id), owners.gateway.gid)
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
@@ -5441,9 +5499,9 @@ def render_fleet(cfg, extra, prune, *, install):
     units.extend(crew_mapping_units(cfg))
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
-        sockets = agent_socket_directories(cfg)
+        sockets = agent_socket_directories(cfg, owners)
     configure_github_officer_tools(cfg, homes)
-    reconcile_workspaces(cfg, homes)
+    reconcile_workspaces(cfg, homes, provision=provision)
     databases, engines = [], []
     registrations, environments = {}, {}
     controls = {person["id"]: fleet_control(cfg, person, pins.get(person["id"]), rear_session, gateway_home, pins)
@@ -5463,7 +5521,7 @@ def render_fleet(cfg, extra, prune, *, install):
             unit, backend, headers, database = render_engine(
                 cfg, person, home, workspace, ports[agent_id], seed, documents[agent_id], pin,
                 fleet_tools=bool(controls[agent_id]),
-                limits=limits[agent_id])
+                limits=limits[agent_id], ownership=(owners.officer(agent_id), owners[VIEW].gid))
             databases.append(database)
             units.append(unit)
             engines.append(unit)
@@ -5475,13 +5533,13 @@ def render_fleet(cfg, extra, prune, *, install):
     after = [f"{PREFIX}proxy.service", *engines]
     medical_after = []
     if cfg["irc"]["auth"] == "certificate":
-        irc_certificates(cfg)
+        irc_certificates(cfg, owners)
     if cfg["irc"]["mode"] == "local":
         local_unit = render_irc(cfg, service_passwords, extra)
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
-    units.extend(medical_units(cfg, extra, service_passwords, medical_after))
+    units.extend(medical_units(cfg, extra, service_passwords, medical_after, provision=provision))
     groups = {}
     rear = cfg["members"][0]
     default_group = gateway_group(shared=gateway_account(rear)[0] != GATEWAY)
@@ -5510,8 +5568,8 @@ def render_fleet(cfg, extra, prune, *, install):
             # The captain uses Stargate's fleet plugin. The socket directory belongs to the
             # gateway and admits only this captain's engine group; the evidence ledger is the gateway's alone.
             directory(STATE / "fleet-control", 0o711)
-            directory(fleet_socket(agent_id).parent, 0o2750, GATEWAY, f"ss-{agent_id}")
-            directory(gateway_home / "fleet-control", 0o2770, GATEWAY)
+            directory(fleet_socket(agent_id).parent, 0o2750, owners.gateway, owners.officer(agent_id).gid)
+            directory(gateway_home / "fleet-control", 0o2770, owners.gateway)
             entry.update(fleetControl=control, fleetChannels={"home": person["channel"],
                                                               "command": cfg["irc"]["commandChannel"]})
             if rear_session and irc_checkins(cfg):
@@ -5556,7 +5614,7 @@ def render_fleet(cfg, extra, prune, *, install):
             if install and cfg["usageGuard"]["enabled"]:
                 settings["usageGuard"] = usage_guard_settings(cfg, gateway_home, collector_uid)
             if "usageGuard" in settings:
-                directory(usage_guard_file().parent, 0o755, user)
+                directory(usage_guard_file().parent, 0o755, owners[user])
                 writable.append(usage_guard_file().parent)
             dispatch, dispatch_env = agent_dispatch_settings(cfg)
             if dispatch:
@@ -5613,24 +5671,26 @@ def render_fleet(cfg, extra, prune, *, install):
     else:
         for name in ("agentsview-postgres.env", "agentsview-reader.env", "agentsview-reader.toml"):
             (ETC / name).unlink(missing_ok=True)
-    previews = render_mockups(cfg)
+    previews = render_mockups(cfg, provision=provision, owners=owners)
     units.extend(previews)
     replaced = []
     if install:
+        users = FirewallUsers(**roles, collector=PROXY if collector_uid is not None else None)
+        admit = None if request_stage is None else (lambda hosts: engineer_admission.check_rendered(
+            request_stage, hosts, engineer_grant.PATH, accounts=accounts))
+        hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids(), admit=admit)
         replaced = web.migrate(ETC, SYSTEMD)
-        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
-    elif web_unit in previous_units:
-        # The paired management panel's credential is also install-only.
-        units.append(web_unit)
-    # Checkout changes keep the installed listeners and network policy.
-    if install:
-        units.insert(0, render_firewall(cfg, ports, operators, collector_uid))
+        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=owners))
+        units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
     else:
+        # Checkout changes keep the installed listeners and network policy.
+        if web_unit in previous_units:
+            units.append(web_unit)
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, service_passwords, units, operators))
+    units.extend(engineer_units(cfg, service_passwords, units))
     record_units(units, previous_units, replaced)
     publish_ready(pins)
 
@@ -5656,13 +5716,16 @@ def publish_list(path, names):
         write(path, fleet_sections.encode_unit_list(names), durable=True)
 
 
-def commission(prune, existing=False, *, restart_marker=None):
+def commission(prune, existing=False, *, restart_marker=None, stage=None):
     """Pin every crew-hosting captain's root session on its running engine; re-render once if any is new.
 
     With existing, only reconcile already pinned roots on engines that answer now, so a changed policy
     reaches the session before the gateway restarts with it. That pass is best effort and renders nothing.
     """
-    cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True))
+    inputs = ETC if stage is None else stage
+    config = (read_json(inputs / "fleet.json", private=True) if stage is None
+              else read_staged_json(stage / "fleet.json", owner=engineer_grant.OWNER))
+    cfg = validate(config, read_json(inputs / "secrets.json", private=True))
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pinned, failed = [], []
     for person in cfg["members"]:
@@ -5700,7 +5763,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_protected_cache(ETC / "extra-secrets.json", missing_ok=False), prune, install=False)
+        render(cfg, read_protected_cache(inputs / "extra-secrets.json", missing_ok=False), prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5828,7 +5891,6 @@ def history_read(port):
     binary = str(APP / "bin/agentsview")
     os.execv(binary, [binary, "replica", "pg", "serve", *agentsview.VIEW_FLAGS.split(), "--port", port])
 
-
 def view_config(source, destination):
     configure_view(Path(destination), Path(source).read_text())
 
@@ -5882,7 +5944,10 @@ def read_or_defer(verb, read, *args):
 def engineer_preflight(cfg, verb, bootstrap, manifest):
     if not cfg["engineer"] or verb not in {"plan", "prepare"}:
         return
-    read_or_defer(verb, engineer_install.check_account, STATE)
+    try:
+        read_or_defer(verb, engineer_install.check_account, STATE)
+    except Invalid as error:
+        raise people.IdentityError(str(error)) from error
     policy = read_or_defer(verb, engineer_install.preflight)
     # Only an installed sudo's policy can be proved; without sudo, the real run installs it and checks it then.
     if verb == "plan":
@@ -5904,11 +5969,100 @@ def engineer_notes(cfg, verb, policy):
         print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
 
 
+def checked_config(directory):
+    """The installed-format fleet.json and secrets.json in directory, validated without checking the files they
+    name, as the commands that run on an installed fleet read them."""
+    return validate(read_json(directory / "fleet.json", private=True),
+                    read_json(directory / "secrets.json", private=True), check_files=False)
+
+
+def usage_guard_summary(tail):
+    configured = checked_config(ETC)
+    print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
+
+
+def stage_arg(tail):
+    if tail[:1] == ["--stage"]:
+        require(len(tail) >= 2, "--stage takes the private installer staging directory.")
+        return Path(tail[1]), tail[2:]
+    return None, tail
+
+
+def render_command(tail):
+    """Converge the installed fleet using only the private installer snapshot."""
+    stage, tail = stage_arg(tail)
+    require(stage is not None and len(tail) == 1, "render takes --stage DIR PRUNE")
+    prune, = tail
+    require(prune in ("true", "false"), "render's PRUNE must be true or false.")
+    config = read_staged_json(stage / "fleet.json", owner=engineer_grant.OWNER)
+    cfg = validate(config, read_json(stage / "secrets.json", private=True), installed=config)
+    check_inputs(cfg, config, installed_only=True)
+    # Say once per install which captains keep a root other than the workspace, and why.
+    for root in captain_roots(cfg).values():
+        if root["notice"]:
+            print(root["notice"])
+    render(cfg, read_json(stage / "extra-secrets.json", private=True), prune == "true", stage=stage)
+
+
+def check_inputs(cfg, saved_config, *, installed_only):
+    """Check the validated fleet's installed state and Stargate source."""
+    installed = ETC / "fleet.json"
+    slug_path = STATE / "slug"
+    if slug_path.exists() and os.access(slug_path, os.R_OK):
+        require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    if os.access(SESSIONS, os.R_OK | os.X_OK):
+        # Refuse a changed crew roster or first repository before anything is installed.
+        captain_pins(cfg)
+        rear_pin(cfg)
+    # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot read it
+    # leaves the check to the real run.
+    if saved_config is not None or not installed.exists():
+        check_new_crew_named(cfg, saved_config or {})
+    require_usage_guard_source(cfg, installed_only=installed_only)
+    require_fleet_chat_source(cfg, installed_only=installed_only)
+    if cfg["incidentMonitoring"] and not installed_only:
+        require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
+    require_peer_message_source(cfg, installed_only=installed_only)
+    require_slack_participant_source(cfg, installed_only=installed_only)
+    require_officer_tool_sources(cfg, installed_only=installed_only)
+    if not installed_only:
+        require_ready_offer_parent_source(cfg, installed_only=False)
+    if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
+        require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=installed_only)
+
+
+def prepare_flags(verb, tail):
+    """Return managed, reapply and the positional inputs without modifying the arguments."""
+    flags, positional = set(), []
+    for arg in tail:
+        if arg not in {"--no-systemd", "--reapply"}:
+            positional.append(arg)
+            continue
+        require(arg not in flags, f"Duplicate {arg} option.")
+        flags.add(arg)
+    require("--reapply" not in flags or verb == "prepare", "--reapply is only for a real upgrade.")
+    require("--no-systemd" not in flags or verb == "plan", "--no-systemd is only a plan option here.")
+    return "--no-systemd" not in flags, "--reapply" in flags, positional
+
+
 def main(args):
     verb, *tail = args
+    stage = None
+    if verb == "commission":
+        stage, tail = stage_arg(tail)
+    boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
+                if verb in {"prepare", "render", "commission"} else nullcontext())
+    with boundary:
+        if verb == "render" and tail[:1] == ["--stage"]:
+            return render_command(tail)
+        run_command(verb, tail, stage=stage)
+
+
+def run_command(verb, tail, *, stage=None):
     manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
     if verb in {"plan", "prepare"}:
         parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", add_help=False, allow_abbrev=False)
+        managed_flag, reapply, tail = prepare_flags(verb, tail)
         parser.add_argument("--payload-manifest", type=Path)
         parser.add_argument("--bootstrap-preview", type=Path)
         options, tail = parser.parse_known_args(tail)
@@ -5923,45 +6077,36 @@ def main(args):
     managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
+    if verb in {"prepare", "plan"}:
+        managed = managed and managed_flag
     if verb in {"prepare", "plan", "render"}:
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
+        staged_json_text("fleet.json", config)
         installed = read_or_defer(verb, installed_fleet_config, ETC / "fleet.json")
         saved_config = None if installed is DEFERRED else installed
         # If the read was deferred, do not apply defaults meant for a first install.
         cfg = validate(config, private, installed={} if installed is DEFERRED else saved_config)
         engineer_policy = engineer_preflight(cfg, verb, bootstrap, manifest)
-        slug_path = STATE / "slug"
-        if slug_path.exists() and os.access(slug_path, os.R_OK):
-            require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-        if os.access(SESSIONS, os.R_OK | os.X_OK):
-            # Refuse a changed crew roster or first repository before anything is installed.
-            captain_pins(cfg)
-            rear_pin(cfg)
-        # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
-        # read it leaves the check to the real run.
-        if installed is not DEFERRED:
-            check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
-        require_usage_guard_source(cfg, installed_only=verb == "render")
-        require_fleet_chat_source(cfg, installed_only=verb == "render")
-        if cfg["incidentMonitoring"] and verb != "render":
-            require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
-        require_peer_message_source(cfg, installed_only=verb == "render")
-        require_slack_participant_source(cfg, installed_only=verb == "render")
-        require_officer_tool_sources(cfg, installed_only=verb == "render")
-        if verb != "render":
-            require_ready_offer_parent_source(cfg, installed_only=False)
-        if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
-            require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
-                                       installed_only=verb == "render")
         if verb == "render":
+            check_inputs(cfg, saved_config, installed_only=True)
             # Say once per install which captains keep a root other than the workspace, and why.
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_protected_cache(cache, missing_ok=False), prune)
+            render(cfg, read_protected_cache(cache, missing_ok=False), prune, stage=stage)
             return
+        preparing = verb == "prepare"
+        users = cfg["engineer"]["requestUsers"] if cfg["engineer"] else None
+        accounts = people.Accounts()
+        def admit(hosts):
+            with engineer_admission.pinned(engineer_grant.PATH, lock=preparing, accounts=accounts) as admission:
+                admission.check(users, hosts.identities, reapply=reapply)
+
+        resolve_hosts(cfg, accounts=accounts, strict=preparing, admit=admit)
+        web.check_listeners(cfg["sites"])
+        check_inputs(cfg, saved_config, installed_only=False)
         directory = Path(tail[-2]) if tail[-2] else None
         if saved_config and directory is None:
             print("subspace-fleet: no secrets directory supplied. Keeping installed credentials.", file=sys.stderr)
@@ -5983,11 +6128,6 @@ def main(args):
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
-        web.check_host(cfg["sites"])
-        if local_gateway := cfg["loopbackGateway"]:
-            protected = {0, *operator_uids(cfg)}
-            protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
-            web.gateway_uid(local_gateway, cfg["sites"], protected)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:
@@ -6145,7 +6285,7 @@ def main(args):
     elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,
-                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None)
+                   restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None, stage=stage)
     elif verb == "engine":
         engine(tail[0], attach="attach" in tail[1:])
     elif verb == "launch-record":
@@ -6156,8 +6296,7 @@ def main(args):
     elif verb == "maintenance":
         maintain(tail[0])
     elif verb == "prepare-builds":
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
+        cfg = checked_config(ETC)
         require(not build_health(cfg, "prepare"), "Some accounts need build preparation.")
     elif verb == "verify-toolchains":
         verify_toolchains()
@@ -6165,8 +6304,7 @@ def main(args):
         check_screenshots()
     elif verb == "swap":
         # Make sure the VM has swap (lib/memory.py). Never fails the install: a problem is reported.
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
+        cfg = checked_config(ETC)
         for line in memory.apply_swap(cfg["memory"]["swap"], memory.swap_state(), memory.total_memory()):
             print(line)
     elif verb == "preview-publisher":
@@ -6186,9 +6324,9 @@ def main(args):
                                lambda: subprocess.run(["systemctl", "start", unit], check=False))
     elif verb == "memory-summary":
         # The install summary: each engine's limits and why, limits set by hand, and the VM's swap.
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
-        for line in memory_lines(cfg, installed=True, managed="no-systemd" not in tail):
+        require(not tail or tail in (["--no-systemd"], ["no-systemd"]), "memory-summary takes only --no-systemd.")
+        cfg = checked_config(ETC)
+        for line in memory_lines(cfg, installed=True, managed=not tail):
             print(line)
     elif verb == "share-database":
         share_database(tail[0])

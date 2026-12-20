@@ -32,7 +32,15 @@ REAPPLY_UNIT = re.compile(rf"{REAPPLY}-[1-9][0-9]*-[0-9]+\.service")
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
-UNITS = (ENGINEER_SERVICE, DAILY_CHECK, DAILY_TIMER)
+STATE = Path("/var/lib/subspace-fleet")
+ENGINEER_RUNTIME = "subspace-fleet-engineer"
+REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
+ATTEMPT_RECEIPT_BYTES = 4096
+ANSWER_BYTES = (ATTEMPT_RECEIPT_BYTES - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
+CAUSE_BYTES = 256  # A model job's stored cause, so that any valid receipt fits one local request frame.
+MODEL_WORKER = "subspace-fleet-engineer-model.service"
+BAD_INPUT = (KeyError, TypeError, ValueError)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER)
 RUNUSER = "/usr/sbin/runuser"
 SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
 INSTALLER_CHECK = "installer lock check"
@@ -122,6 +130,11 @@ def unit_of(target):
     return target.removesuffix(RUNS)
 
 
+def clip(text, limit):
+    """text cut to at most limit UTF-8 bytes, never mid-character; None stays None."""
+    return None if text is None else text.encode()[:limit].decode("utf-8", errors="ignore")
+
+
 class Action(str, Enum):
     """What the Engineer does about a fault. The journal stores the value."""
     RELOAD = "reload"
@@ -130,6 +143,7 @@ class Action(str, Enum):
     REAPPLY = "reapply"
     ESCALATE = "escalate"
     OBSERVE = "observe"
+    MODEL = "model"
     WATCH = "watch"  # Observe, never repair: a timer job's failing runs, which its timer runs again.
 
 
@@ -164,12 +178,15 @@ class Run(namedtuple("Run", "id started fault units launch_at", defaults=(None,)
 # repair rows are dropped, keeping the action that restored it (its clears).
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
+# A recheck's intended outcome for a ladder row, which the journal applies only to a row still pending from its run.
+Change = namedtuple("Change", "target action outcome")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
 # unit's Outcome, decide what follows (Engineer.accept) and are not stored apart from the verification.
 # deadline_faults, the confirmed failures its verification deadline added (verification_scan), are not stored either:
-# the pass folds them into its status once the settlement commits (Engineer.accept).
-Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults",
-                        defaults=((), (), None, MappingProxyType({})))
+# the pass folds them into its status once the settlement commits (Engineer.accept). A recheck has changes (Change)
+# instead of climbs.
+Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults changes",
+                        defaults=((), (), None, MappingProxyType({}), ()))
 
 
 class Outcome(str, Enum):
@@ -177,6 +194,11 @@ class Outcome(str, Enum):
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
     RESTORED = "restored"
     UNRESOLVED = "unresolved"
+    ANSWERED = "answered"
+    CLEARED = "cleared"
+    BACKOFF = "backoff"
+    HELD = "held"
+    FAILED = "failed"
     PENDING = "verification pending"  # Attempt charged, evidence incomplete; recheck without replay.
     OBSERVED = "observed"  # Recorded and reported only.
     REMOVED = "removed"  # A run's unit the readable inventory no longer lists: no ladder row, no escalation.
@@ -199,6 +221,8 @@ class Evidence(Enum):
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.PENDING: "recheck without repeating the repair",
+                    Outcome.CLEARED: "monitor", Outcome.ANSWERED: "read the request result",
+                    Outcome.BACKOFF: "retry after model backoff", Outcome.HELD: "inspect now", Outcome.FAILED: "inspect now",
                     Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed",
                     Outcome.UNVERIFIED: "check again after backoff"}
 
@@ -208,6 +232,21 @@ class RepairStatus(Enum):
     FAILED = "failed"
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
     UNCONFIRMED = "unconfirmed"  # systemd never showed the reapply's unit and it left no receipt: nothing known done.
+
+
+class ModelStatus(str, Enum):
+    VERIFIED = "verified"  # The session ended normally and its exported model matches.
+    UNVERIFIED = "unverified"  # A receipt or model result could not be verified.
+    UNAVAILABLE = "unavailable"  # Required settings or credentials were unavailable before inference.
+    PROVIDER_UNAVAILABLE = "provider_unavailable"  # The provider failed before any output or tool use.
+    SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
+    CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
+    STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+    INTERRUPTED = "interrupted"  # An attempt that left nothing to recover; never replayed.
+
+    @property
+    def retryable(self):
+        return self in {ModelStatus.UNAVAILABLE, ModelStatus.PROVIDER_UNAVAILABLE, ModelStatus.SYSTEMD_FAILED}
 
 
 class LockState(Enum):
@@ -513,15 +552,14 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
     return climbs, clears
 
 
-def recheck_rows(run, resolved, outcome, rows):
-    """Write only rows still pending from this run. Restoration clears older rows on the same target."""
+def recheck_changes(run, resolved, outcome):
+    """The ladder outcomes a recheck intends (Change), and the older rows a restoration would clear (Clear): the
+    journal applies each only to a row still pending from this run (Journal.write_update)."""
     updates = {**resolved, FLEET: outcome} if run.fleet_wide else resolved
-    climbs = [Climb(target, run.fault.action, row.attempts, row.after, result)
-              for target, result in updates.items() if (row := rows[target]) is not None
-              and row.run == run.id and row.outcome is Outcome.PENDING]
-    clears = [Clear(row.target, row.action) for row in climbs
-              if row.outcome is Outcome.RESTORED and row.target != FLEET]
-    return climbs, clears
+    changes = tuple(Change(target, run.fault.action, result) for target, result in updates.items())
+    clears = tuple(Clear(target, run.fault.action) for target, result in updates.items()
+                   if result is Outcome.RESTORED and target != FLEET)
+    return changes, clears
 
 
 def cooldown_row(run, attempts, now):
@@ -704,3 +742,176 @@ class PassResult:
         if self.stopped is not None:
             status["deferred"] = self.stopped
         return status
+
+MODEL_AGENT = "engineer"
+MODEL_STEPS = 8
+ENGINEER_USER = "ss-fleet-engineer"
+ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+class JobKind(str, Enum):
+    FAULT = "fault"  # an escalated fault, one open job per target
+    REQUEST = "request"  # an operator request, one per caller and request ID
+
+
+class JobState(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    HELD = "held"
+    DONE = "done"
+    FAILED = "failed"  # a request that cannot be answered; final, like DONE
+
+
+FINAL = frozenset({JobState.DONE, JobState.FAILED})
+OPEN = frozenset(JobState) - FINAL
+RETIRABLE = OPEN - {JobState.RUNNING}
+JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, Outcome.CLEARED: JobState.DONE,
+             Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
+
+
+def valid_text(value, limit) -> bool:
+    """Whether value is non-blank UTF-8 text (no lone surrogate), without NUL, of at most limit bytes."""
+    try:
+        return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
+
+@dataclass(frozen=True)
+class Request:
+    caller: str
+    request_id: str
+    text: str
+    target: str | None = None
+
+    def __post_init__(self):
+        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, REQUEST_TEXT_LIMIT)):
+            if not valid_text(value, limit):
+                raise ValueError(f"Invalid Engineer request {label}")
+        if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
+            raise ValueError("Invalid Engineer request target")
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    kind: JobKind
+    target: str | None
+    request: str | None
+    state: JobState
+    attempts: int
+    started: int | None
+    scan_failures: int
+    version: int
+
+
+def valid_request_number(value):
+    return type(value) is int and 1 <= value < 2**63
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """A request's state as its caller sees it: the one rule for the journal's receipts and the client's."""
+    id: int
+    state: JobState
+    attempts: int
+    due: int | None
+    answer: str | None
+    cause: str | None
+
+    def __post_init__(self):
+        if not (valid_request_number(self.id) and isinstance(self.state, JobState)
+                and type(self.attempts) is int and self.attempts >= 0
+                and (self.due is None or type(self.due) is int and self.due >= 0)
+                and all(value is None or isinstance(value, str) for value in (self.answer, self.cause))):
+            raise ValueError("Invalid Engineer request receipt")
+
+
+@dataclass(frozen=True)
+class ModelSettlement:
+    """A model run's outcome and retry delay, observation, cause and optional answer."""
+    delay: int
+    outcome: Outcome
+    observed: str
+    cause: str
+    answer: str | None = None
+
+    def __post_init__(self):
+        if self.outcome not in JOB_STATE:
+            raise ValueError("Invalid model settlement outcome")
+
+    @property
+    def state(self):
+        return JOB_STATE[self.outcome]
+
+
+INSTALLER_HELD = LOCK_HELD
+
+
+class ReportState(str, Enum):
+    """The journal's delivery state for an IRC report."""
+
+    QUEUED = "queued"
+    SENDING = "sending"
+    SENT = "sent"
+    UNCERTAIN = "uncertain"
+
+
+class LastPass:
+    """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
+
+    @classmethod
+    def completed(cls, at, scan, run_id):
+        return CompletedPass(at, scan.checks(), tuple(scan.faults), run_id)
+
+    @classmethod
+    def held(cls, at, since, scan=None):
+        return HeldPass(at, since, scan.checks() if scan else {}, tuple(scan.faults) if scan else ())
+
+    @classmethod
+    def from_status(cls, status):
+        if status is None:
+            return None
+        if not isinstance(status, dict) or type(status.get("at")) is not int:
+            raise ValueError("lastPass must be an object with an at field")
+        at, checks, faults = status["at"], status.get("checks", {}), status.get("faults", [])
+        if not isinstance(checks, dict) or any(type(value) is not bool for value in checks.values()):
+            raise ValueError("Invalid lastPass checks")
+        if not isinstance(faults, list) or any(not isinstance(value, str) for value in faults):
+            raise ValueError("Invalid lastPass faults")
+        if "deferred" in status:
+            if not isinstance(status["deferred"], str) or type(status.get("heldSince", at)) is not int:
+                raise ValueError("Invalid held pass")
+            return HeldPass(at, status.get("heldSince", at), checks, tuple(faults), status["deferred"])
+        run_id = status.get("lastRunID", 0)  # Older completed passes prove no particular run.
+        if type(run_id) is not int or run_id < 0 or "heldSince" in status:
+            raise ValueError("Invalid completed pass")
+        return CompletedPass(at, checks, tuple(faults), run_id)
+
+
+@dataclass(frozen=True)
+class CompletedPass(LastPass):
+    at: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+    run_id: int
+
+    def to_status(self):
+        return {"at": self.at, "checks": self.checks, "faults": list(self.faults), "lastRunID": self.run_id}
+
+    def healthy(self, key, run_id):
+        return self.run_id >= run_id and self.checks.get(key) is True
+
+
+@dataclass(frozen=True)
+class HeldPass(LastPass):
+    at: int
+    held_since: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+
+    reason: str = LOCK_HELD
+
+    def to_status(self):
+        return {"at": self.at, "deferred": self.reason, "heldSince": self.held_since,
+                "checks": self.checks, "faults": list(self.faults)}

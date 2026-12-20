@@ -6,10 +6,19 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 scratch=
 impeccable_stage=
 installer_lock_busy=false
+clean_scratch() {
+    if [[ -n $scratch ]]; then
+        rm -rf -- "$scratch" || return
+        scratch=
+    fi
+    if [[ -n $impeccable_stage ]]; then
+        rm -rf -- "$impeccable_stage" || return
+        impeccable_stage=
+    fi
+}
 finish_install() {
     local code=$?
-    [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
-    [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
+    clean_scratch || code=1
     # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
     if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
     exit "$code"
@@ -23,9 +32,18 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 installer_lib=
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
+request_grant=$etc/engineer-requests.json
+# Shared with lib/engineer_grant.py, which validates it with the same pattern. Revocation needs only this.
+if ! IFS= read -r request_guard_suffix < "$here/lib/engineer-admission.guard" ||
+    [[ ! $request_guard_suffix =~ ^\.[a-z]+$ ]]; then
+    printf 'subspace-fleet: The installer payload is incomplete; reinstall it.\n' >&2
+    exit 1
+fi
+request_guard=$request_grant$request_guard_suffix
 state=/var/lib/subspace-fleet
 docker_gpg_sha256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
 action=install
+reapply=false
 config=
 secrets=
 app_secrets=
@@ -66,6 +84,7 @@ while (( $# )); do
         --dry-run) dry_run=true; shift ;;
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
+        --reapply) reapply=true; shift ;;
         --no-wait) wait_for_install_lock=false; shift ;;
         --bootstrap-preview) bootstrap_preview=${2:?missing bootstrap directory}; shift 2 ;;
         --help|-h) usage; exit ;;
@@ -78,6 +97,7 @@ if [[ -n $bootstrap_preview ]]; then
     bootstrap_preview=$(realpath -- "$bootstrap_preview")
 fi
 
+[[ $reapply == false || ( $action == upgrade && $dry_run == false ) ]] || die '--reapply needs a real upgrade.'
 if [[ $action == prepare-engineer-sudo ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && $dry_run == false &&
        $no_systemd == false && $verify_toolchains == false ]] || die 'prepare-engineer-sudo accepts no fleet or dry-run options.'
@@ -111,11 +131,80 @@ acquire_install_lock() {
 # A mutating run takes the lock before it reads anything installed; a dry run takes none.
 if ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi
 
+staged_input_limit() {
+    # Shared with lib/agent_files.py, which validates it with the same pattern; read under the installer lock, so
+    # an incomplete payload goes through the same revocation as a failed snapshot.
+    local limit
+    IFS= read -r limit < "$here/lib/staged-input.bytes" && [[ $limit =~ ^[1-9][0-9]{0,9}$ ]] && printf '%s\n' "$limit"
+}
+
+snapshot_config() {
+    # perl-base is Essential on the supported systems, including hosts that have not installed Python yet.
+    # Open non-blocking before checking the descriptor so a FIFO cannot hold the installer or retain its old grant.
+    perl -MFcntl=O_RDONLY,O_NONBLOCK -e '
+        sysopen(my $source, $ARGV[0], O_RDONLY | O_NONBLOCK) or exit 1;
+        -f $source or exit 1;
+        my $remaining = $ARGV[1] + 1;
+        while ($remaining) {
+            my $size = sysread($source, my $bytes, $remaining < 65536 ? $remaining : 65536);
+            defined($size) or exit 1;
+            last unless $size;
+            $remaining -= $size;
+            exit 1 unless $remaining;
+            print $bytes or exit 1;
+        }
+        close(STDOUT) or exit 1;
+    ' -- "$1" "$staged_input_bytes" > "$2"  # agent_files.MAX_BYTES, also enforced by the staged readers.
+}
+
+revoke_request_grant() {
+    # Succeeds once the guard is durable; an unconfirmed drain of existing handlers is reported, not failed.
+    if ! mkdir -p -- "$etc" ||
+        ! { (set -o noclobber; : > "$request_guard") 2>/dev/null || [[ -e $request_guard || -L $request_guard ]]; } ||
+        ! sync -- "$etc"; then
+        printf 'subspace-fleet: Could not durably raise the Engineer admission guard.\n' >&2
+        return 1
+    fi
+    # New non-root requests are already refused. Give existing handlers a bounded drain using the shared lock.
+    command -v python3 >/dev/null && python3 -B "$here/lib/engineer_admission.py" drain ||
+        printf 'subspace-fleet: %s\n' >&2 \
+            'Non-root Engineer admissions are guarded; the handler drain could not be confirmed.'
+}
+request_files_present() {
+    # Unlike Bash's file tests, lstat distinguishes absence from denied access. perl-base is Essential.
+    perl -MErrno=ENOENT -e 'exit(lstat($ARGV[0]) ? 0 : $! == ENOENT ? 1 : 2)' -- "$1"
+}
+prepare_request_grant() {
+    local code
+    local -r invalid_policy=65  # Narrowed successfully, but bad policy stops the installation.
+    if ! command -v python3 >/dev/null; then
+        if request_files_present "$request_grant"; then
+            revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+            bootstrap_python || return
+        elif [[ $? == 1 ]]; then
+            return 0  # Nothing to revoke on a new install before Python is installed.
+        else
+            revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+            return 1
+        fi
+    fi
+    if python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then return 0
+    else code=$?
+    fi
+    if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
+    revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+    printf 'subspace-fleet: Could not prepare Engineer admissions; non-root requests are closed.\n' >&2
+    return "$code"
+}
+
 resolve_inputs() {
     local caller
     case $action in uninstall|prepare-engineer-sudo) return 0 ;; esac
     config=${config:-$etc/fleet.json}
-    [[ -f $config ]] || die 'Supply a fleet config with --config.'
+    if [[ ! -f $config ]]; then
+        if ! "$dry_run"; then revoke_request_grant || die 'Could not guard local requests.'; fi
+        die 'Supply an existing fleet config with --config.'
+    fi
     if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
         secrets=${secrets:-$etc/secrets.json}
     else
@@ -148,7 +237,15 @@ snapshot_inputs() {
     mkdir -m 0700 -- "$scratch/pycache"
     export PYTHONPYCACHEPREFIX="$scratch/pycache" PYTHONDONTWRITEBYTECODE=1
     if [[ -n $config ]]; then
-        python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
+        if "$dry_run"; then
+            python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
+        elif ! staged_input_bytes=$(staged_input_limit); then
+            revoke_request_grant || die 'Could not guard local requests.'
+            die 'The installer payload is incomplete; reinstall it.'
+        elif ! snapshot_config "$config" "$scratch/input-fleet.json"; then
+            revoke_request_grant || die 'Could not guard local requests.'
+            die 'Could not snapshot the fleet configuration.'
+        fi
         config=$scratch/input-fleet.json
     fi
 }
@@ -193,8 +290,22 @@ bootstrap_python() {
         ensure_packages python3
     fi
 }
-bootstrap_python
+finalise_install() {
+    local admission_error=0
+    python3 -B "$app/lib/engineer_admission.py" publish "$scratch" "$@" || admission_error=$?
+    # Fleet activation is complete independently of admission. A changed grant remains guarded through this sync.
+    rm -f -- "$state/pending-fleet-checkouts" "$state/pending" && sync -- "$state" || return
+    (( admission_error == 0 )) || return "$admission_error"
+    clean_scratch || return
+    python3 -B "$app/lib/engineer_admission.py" finish
+}
+
+if "$dry_run"; then bootstrap_python; fi
 snapshot_inputs
+if ! "$dry_run" && [[ $action == install || $action == upgrade ]]; then
+    prepare_request_grant || exit
+    bootstrap_python
+fi
 
 # With systemd running, --no-systemd stages files that a running Chief Engineer would act on: refused, before anything
 # else changes, while the Engineer is installed or the candidate enables it. Otherwise it works as it always has.
@@ -224,7 +335,7 @@ if "$dry_run"; then
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
-        if "$no_systemd"; then plan+=(no-systemd); fi
+        if "$no_systemd"; then plan+=(--no-systemd); fi
         python3 "${installer_lib:?}/runtime.py" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
@@ -453,9 +564,10 @@ load_engineer_units() {
 }
 
 uninstall() {
+    revoke_engineer_sudo
+    revoke_request_grant || die "Could not revoke local request access."
     local list sorted unit
     local -a units=() inventories=() ingress_cleanup=(remove)
-    revoke_engineer_sudo
     load_engineer_units "$here/lib"  # Uninstall takes no snapshot.
     for list in "$etc/units" "$etc/retired-units"; do
         if [[ -e $list || -L $list ]]; then
@@ -484,6 +596,15 @@ uninstall() {
     rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"  # The Engineer's settings go only once its units have.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
         /usr/sbin/nft delete table inet subspace_fleet
+    fi
+    pid1=$(cat /proc/1/comm 2>/dev/null || true)
+    if ! "$no_systemd" || [[ -n $pid1 && $pid1 != systemd ]]; then
+        # Do not reopen admission if deletion fails or is not durable.
+        if ! { rm -f -- "$request_grant" && sync -- "$etc" && rm -f -- "$request_guard"; }; then
+            die 'Could not remove the local Engineer request grant durably; non-root requests remain guarded.'
+        fi
+    else
+        printf 'subspace-fleet: Unit shutdown was not checked; retaining the guarded Engineer grant.\n' >&2
     fi
     rm -rf -- "$app"
     rm -f -- /usr/local/bin/subspace-fleetctl "$etc/units" "$etc/retired-units" "$state/pending"
@@ -739,7 +860,9 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "${installer_lib:?}/runtime.py" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" \
+grant_options=()
+if "$reapply"; then grant_options+=(--reapply); fi
+python3 "${installer_lib:?}/runtime.py" prepare "${grant_options[@]}" --payload-manifest "$manifest" "$config" "$secrets" "$scratch" \
     "$app_secrets" "$prune_secrets"
 if [[ -e $scratch/engineer-enabled ]]; then
     prepare_engineer_sudo "${installer_lib:?}"
@@ -828,7 +951,7 @@ if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; the
 fi
 # installer_lib ends here. From render on, every helper runs from $app/lib: the published, verified, root-owned copy
 # that units and runuser'd officers run too, never the staged tree in this run's scratch directory.
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+python3 "$app/lib/runtime.py" render --stage "$scratch" "$prune_secrets"
 start_engineer
 python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
 python3 "$app/lib/runtime.py" check
@@ -842,7 +965,7 @@ fi
 if ! "$no_systemd"; then
     # Update pinned captain sessions' permissions on their running engines before the gateway
     # restarts with the new policy. Best effort: the full commission below reports any failure.
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
+    python3 "$app/lib/runtime.py" commission --stage "$scratch" "$prune_secrets" existing
 fi
 start_services
 if "$no_systemd"; then
@@ -851,7 +974,7 @@ else
     # Crew need their captain's root session, created on the running engine. The gateway serves a
     # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.
     commissioned=true
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+    python3 "$app/lib/runtime.py" commission --stage "$scratch" "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
     if [[ -e $scratch/restart-after-commission ]]; then
         unit_files_reloaded=false  # The commission re-rendered the units.
         python3 "$app/lib/runtime.py" check
@@ -876,9 +999,10 @@ fi
 python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
 # The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
 summary=(memory-summary)
-if "$no_systemd"; then summary+=(no-systemd); fi
+if "$no_systemd"; then summary+=(--no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
-    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
+    finalise_install "${grant_options[@]}"
 fi
-printf 'Fleet installation complete.\n'
+# Admission has committed; a closed output pipe must not turn a successful install into a failure.
+printf 'Fleet installation complete.\n' || true

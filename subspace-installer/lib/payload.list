@@ -49,6 +49,7 @@ lib/officer_code.py lib/officer_code.py 0755
 lib/web.py lib/web.py 0755
 lib/crew_mapping.py lib/crew_mapping.py 0755
 lib/fleet_checkout.py lib/fleet_checkout.py 0755
+lib/fleet_proxy.py lib/fleet_proxy.py 0755
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
 lib/cliproxy-panel.js lib/cliproxy-panel.js 0644
 vm/postgres_check.py lib/postgres_check.py 0644
@@ -76,3 +77,16 @@ lib/roles/crew/SKILL.md lib/roles/crew/SKILL.md 0644
 lib/engineer_config.py lib/engineer_config.py 0644
 lib/engineer_reapplier.py lib/engineer_reapplier.py 0644
 lib/engineer_reapply_unit.py lib/engineer_reapply_unit.py 0644
+
+lib/engineer_launcher.py lib/engineer_launcher.py 0755
+lib/engineer_systemd.py lib/engineer_systemd.py 0755
+lib/engineer-shell lib/engineer-shell 0755
+lib/engineer_settlement.py lib/engineer_settlement.py 0755
+lib/engineer_jobs.py lib/engineer_jobs.py 0755
+lib/engineer_requests.py lib/engineer_requests.py 0755
+lib/people.py lib/people.py 0644
+lib/engineer_grant.py lib/engineer_grant.py 0644
+lib/engineer-admission.guard lib/engineer-admission.guard 0644
+lib/staged-input.bytes lib/staged-input.bytes 0644
+lib/engineer_admission.py lib/engineer_admission.py 0644
+lib/durable_file.py lib/durable_file.py 0644

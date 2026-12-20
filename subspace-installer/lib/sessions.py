@@ -14,12 +14,12 @@ from pathlib import Path
 import re
 import secrets
 import sys
-import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+import durable_file
 
 SESSION_ID = re.compile(r"ses_[A-Za-z0-9]+")
 CAPTAIN_AGENT = "build"
@@ -126,32 +126,8 @@ def read_record(path):
     return value
 
 
-def write_durable(path, text):
-    """Replace a root-only file atomically, with its contents and the rename on disk first."""
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
-        temp = Path(stream.name)
-        try:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-            stream.close()
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
-    sync_directory(path.parent)
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def write_record(path, value):
-    write_durable(path, json.dumps(value, indent=2) + "\n")
+    durable_file.write_durable(path, json.dumps(value, indent=2) + "\n", 0o600)
 
 
 class SessionRecord:
@@ -176,7 +152,7 @@ class SessionRecord:
         if value.get("confirmed"):
             write_record(self.confirmed, value)
             self.pending.unlink(missing_ok=True)
-            sync_directory(self.pending.parent)
+            durable_file.sync_directory(self.pending.parent)
         else:
             write_record(self.pending, value)
 

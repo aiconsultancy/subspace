@@ -1210,11 +1210,9 @@ class SetupInputsTests(unittest.TestCase):
             runtime.web.check_files([site], files)
         self.assertFalse(source.exists())
         # The real run creates the overlay account before its preflight; a dry run on a fresh VM reports it.
-        with patch.object(runtime.web, "owned", return_value=True), \
-                patch.object(runtime.web, "listening", return_value=[]), \
-                patch.object(runtime.web.pwd, "getpwnam", side_effect=KeyError), \
+        with patch.object(runtime.people.pwd, "getpwnam", side_effect=KeyError), \
                 self.assertRaisesRegex(runtime.Invalid, "overlayUser subspace-local-network is not a Linux account"):
-            runtime.web.check_host([site])
+            runtime.people.overlay_uids(runtime.people.overlay_users([site]), runtime.people.Accounts())
         with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), patch.object(fleet_setup, "run") as run:
             fleet_setup.local_demo_network_user()
         self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))
@@ -2368,7 +2366,7 @@ class SetupInputsTests(unittest.TestCase):
         installed = []
         events = []
         state = Path(self.directory.name) / "state"
-        users = {"root": SimpleNamespace(pw_uid=0), "operator": SimpleNamespace(pw_uid=1000)}
+        users = {"root": SimpleNamespace(pw_uid=0, pw_gid=0), "operator": SimpleNamespace(pw_uid=1000)}
 
         def useradd(*command):
             user, home = command[-1], command[command.index("--home-dir") + 1]
@@ -2394,7 +2392,7 @@ class SetupInputsTests(unittest.TestCase):
                 return {"token": "senr1." + "B" * 64}
             return api.call(method, path, body)
         with patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                patch.object(runtime.pwd, "getpwnam", users.__getitem__), patch.object(runtime, "STATE", state), \
+                patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()), patch.object(runtime.pwd, "getpwnam", users.__getitem__), patch.object(runtime, "STATE", state), \
                 patch.object(runtime, "run", side_effect=useradd), \
                 patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \
                 patch.object(runtime.os, "chown"), patch.object(runtime.os, "fchown"), \
@@ -3189,7 +3187,8 @@ class AgentDispatchSetupTests(unittest.TestCase):
             (registry / "ss-vireo").write_text("999\n")
             (registry / "ss-wren").write_text("904\n")
             users["ss-wren"].pw_dir = str(state / "other")
-            with patch.object(runtime, "STATE", state), patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__):
+            with (patch.object(runtime, "STATE", state), patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()),
+                  patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__)):
                 args = fleet_setup.isolation_args(answers, config, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), "5432", str(fleet_setup.AGENT_API_PORT)])
@@ -4881,7 +4880,7 @@ class HostedApiSetupTests(unittest.TestCase):
         if key_vault:
             first += ["--key-vault", "example-vault"]
         events = []
-        users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0)}
+        users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0, pw_gid=0)}
         rules = ["--operator", "operator", "--protect-metadata"]
         for uid, user in enumerate(explicit, start=901):
             if user != gateway_user:
@@ -4928,7 +4927,7 @@ class HostedApiSetupTests(unittest.TestCase):
         with patch.object(fleet_setup.os, "geteuid", return_value=0), patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "KeyVault", **{"return_value.get.return_value": None}), \
                 patch.object(runtime, "STATE", state), patch.object(runtime, "run", side_effect=useradd), \
-                patch.object(runtime.pwd, "getpwnam", users.__getitem__), \
+                patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()), patch.object(runtime.pwd, "getpwnam", users.__getitem__), \
                 patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \
                 patch.object(runtime.os, "chown"), patch.object(runtime.os, "fchown"), \
                 patch.object(fleet_setup, "stargate_files", return_value={runtime.SUBSPACE_AGENTS_FILE}), \

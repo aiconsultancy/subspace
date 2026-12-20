@@ -19,7 +19,9 @@ record, including every attempt count, backoff and due time.
         journal.write_settlement(run_id, settlement, status=None)
                                                       a run's Settlement: its report, ladder rows (Climb), each Clear
                                                       target's older repair rows dropped, and status values
-        journal.write_update(run_id, settlement)      a rechecked run, its queued report and its ladder writes
+        journal.write_update(run_id, settlement)      a rechecked run, its queued report, and its intended ladder
+                                                      changes (Change) and clears, each where a guarded update finds
+                                                      the row still pending from the run
     journal.queue_report(run_id, message)         queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run ID, message, refusals,
                                                   first refused)
@@ -40,12 +42,40 @@ Standard library only.
 """
 
 from collections import namedtuple
+from dataclasses import dataclass, fields
+from engineer_model import LastPass, ReportState
+from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
+                            Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
+from fleet_validate import UNIT_NAME_LIMIT
+BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
+
+
+class JournalDataError(ValueError):
+    """Stored data that no valid write produces. The caller cannot fix it, and a retry will not."""
+
+
+SQLITE_BUSY, SQLITE_LOCKED = 5, 6  # SQLite's primary result codes for contention.
+
+
+def contention(error):
+    """Whether a journal error is only contention, another connection holding a lock this one needs, which the
+    caller retries. Python 3.11 and later give the SQLite result code; 3.10 only an OperationalError's message."""
+    code = getattr(error, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF in {SQLITE_BUSY, SQLITE_LOCKED}
+    message = str(error) if isinstance(error, sqlite3.OperationalError) else ""
+    return message == "database is locked" or message.startswith("database table is locked")
+
+
+class RequestReused(ValueError):
+    """A request ID came back with different text: the caller must choose a new ID."""
+
 from contextlib import closing, contextmanager
 import json
 import sqlite3
 import time
 
-from engineer_model import FLEET, Action, BootTime, Fault, Outcome, Run
+from engineer_model import FLEET, BootTime, Run
 
 # The status keys: the last pass; when another installer was first seen holding its lock across passes; IRC's last
 # refusal of the Engineer's sign-in, and when to try again; the unconfirmed reapply launches in a row; and, for each
@@ -77,18 +107,97 @@ CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
 CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
 VERSION = 2
+RECENT_RUN_LIMIT = 6
+JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
+    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
+    request TEXT, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
+    due INTEGER NOT NULL DEFAULT 0, started INTEGER, answer TEXT, cause TEXT, scan_failures INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 0
+)""", """CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
+    WHERE kind='request' OR state NOT IN ('done', 'failed')""")
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
 def prepare(db, *, create=True):
-    db.execute("PRAGMA busy_timeout = 5000")
+    db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if create and version == 0:
-        db.executescript(SCHEMA + f"PRAGMA user_version={VERSION};")
-        version, = db.execute("PRAGMA user_version").fetchone()
+    if create and version == VERSION and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='model_job_identity'").fetchone():
+        return
+    if create and version in (0, VERSION):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            version, = db.execute("PRAGMA user_version").fetchone()
+            if version == 0:
+                for statement in SCHEMA.split(";"):
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version={VERSION}")
+                version = VERSION
+            if version == VERSION:
+                for statement in JOB_SCHEMA:
+                    db.execute(statement)
     if version != VERSION:
         raise ValueError("Unsupported Engineer journal schema")
+
+
+JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
+
+
+def text(column, limit, nullable=False):
+    """(the check, the projection) of a text column of at most limit UTF-8 bytes, read as bytes."""
+    types = "'text', 'null'" if nullable else "'text'"
+    return (f"typeof({column}) IN ({types}) AND coalesce(length(CAST({column} AS BLOB)), 0) <= {limit}",
+            f"CAST({column} AS BLOB)")
+
+
+def integer(column):
+    """(the check, the projection) of an integer column."""
+    return f"typeof({column}) = 'integer'", column
+
+
+def _bounded(columns):
+    """Guard SQL projections from trusted {column: (check, projection)}: valid, the conjunction of the checks, and
+    each projection only for a valid row."""
+    projections = ", ".join(f"CASE WHEN valid THEN {value} END AS {column}" for column, (_, value) in columns.items())
+    return projections, " AND ".join(check for check, _ in columns.values())
+
+
+REQUEST_COLUMNS = {"target": text("target", UNIT_NAME_LIMIT, nullable=True),
+                   "request": text("request", REQUEST_TEXT_LIMIT)}
+RECEIPT_COLUMNS = {"state": text("state", max(len(state.value) for state in JobState)),
+                   "attempts": integer("attempts"), "due": integer("due"),
+                   "answer": text("answer", ANSWER_BYTES, nullable=True),
+                   "cause": text("cause", CAUSE_BYTES, nullable=True)}
+
+
+def job_row(cursor, values):
+    row = dict(zip((column[0] for column in cursor.description), values))
+    return Job(**{**row, "kind": JobKind(row["kind"]), "state": JobState(row["state"])})
+
+
+class InvalidJournal(ValueError):
+    """The journal does not contain readable acceptance observations."""
+
+
+class InvalidLastPass(InvalidJournal):
+    """The journal does not contain a readable last-pass observation."""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    runs: tuple[dict, ...]
+    run_ids: frozenset[int]
+    reports: dict[int, ReportState]
+    last_pass: LastPass | None
+
+
+def run_record(row):
+    run = dict(row)
+    run["units"] = json.loads(run["units"])
+    if run["verification"] is not None:
+        run["verification"] = json.loads(run["verification"])
+    return run
 
 
 class Journal:
@@ -105,9 +214,52 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
+            return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
         with cls.read_only(path) as journal:
             return journal.summary()
+
+    def _rows(self, sql, params=()):
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        return cursor.execute(sql, params).fetchall()
+
+    def snapshot(self, after):
+        self.db.execute("BEGIN")
+        try:
+            return Snapshot(tuple(self.runs_after(after)), self.run_ids(), self.report_states(), self.last_pass())
+        except (sqlite3.Error, TypeError, ValueError) as error:
+            if isinstance(error, InvalidJournal):
+                raise
+            raise InvalidJournal("could not read an acceptance journal snapshot") from error
+        finally:
+            self.db.rollback()
+
+    def last_run_id(self):
+        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM runs").fetchone()[0]
+
+    def runs_after(self, run_id, *, target=None, outcome: Outcome | None = None):
+        value = outcome.value if outcome is not None else None
+        return [run_record(row) for row in self._rows(
+            "SELECT * FROM runs WHERE id>? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
+            (run_id, target, target, value, value))]
+
+    def run_ids(self):
+        return frozenset(run for run, in self.db.execute("SELECT id FROM runs"))
+
+    def report_states(self):
+        try:
+            return {run: ReportState(state) for run, state in self.db.execute("SELECT run, state FROM reports")}
+        except (sqlite3.Error, ValueError) as error:
+            raise InvalidJournal("could not observe report delivery states") from error
+
+    def last_pass(self):
+        try:
+            return LastPass.from_status(self.status("lastPass"))
+        except (TypeError, ValueError) as error:
+            raise InvalidLastPass("the Engineer's lastPass is malformed") from error
+
+    def set_last_pass(self, last_pass):
+        self.set_status("lastPass", last_pass.to_status())
 
     def summary(self):
         cursor = self.db.cursor()
@@ -118,7 +270,8 @@ class Journal:
             run["units"] = json.loads(run["units"])
             if run["verification"] is not None:
                 run["verification"] = json.loads(run["verification"])
-        return {"lastPass": self.status(LAST_PASS), "lastRun": run, "ircRejected": self.status(REJECTED),
+        jobs = self.job_counts() if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone() else {}
+        return {"modelJobs": jobs, "lastPass": self.status(LAST_PASS), "lastRun": run, "ircRejected": self.status(REJECTED),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
@@ -193,15 +346,17 @@ class Journal:
         self.write_run(run_id, settlement)
         if settlement.report is not None:
             self.db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'", (settlement.report, run_id))
-        # A recheck cannot reinsert an expired row or update one written by another run.
-        changed = set()
-        for climb in settlement.climbs:
+        # A recheck cannot reinsert an expired row or update one written by another run: the guarded update (owner
+        # and pending) applies each intended change, and only a restoration it applied clears older rows.
+        restored = set()
+        for change in settlement.changes:
             row = self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND run=? AND outcome=?",
-                                  (climb.outcome.value, climb.target, climb.action.value, run_id, Outcome.PENDING.value))
-            if row.rowcount and climb.outcome is Outcome.RESTORED:
-                changed.add((climb.target, climb.action))
+                                  (change.outcome.value, change.target, change.action.value, run_id,
+                                   Outcome.PENDING.value))
+            if row.rowcount and change.outcome is Outcome.RESTORED:
+                restored.add((change.target, change.action))
         for target, kept in settlement.clears:
-            if (target, kept) in changed:
+            if (target, kept) in restored:
                 self.write_clear(target, kept, run_id)
 
     def write_run(self, run_id, settlement):
@@ -292,3 +447,160 @@ class Journal:
             self.db.execute("DELETE FROM status WHERE key=?", (key,))
         else:
             self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))
+
+    def withdraw(self, run):
+        with self.db:
+            self.db.execute("DELETE FROM runs WHERE id=? AND outcome=?", (run.id, Outcome.STARTED.value))
+
+    def queue_escalation(self, fault):
+        """Called inside the same transaction as the escalation observation."""
+        self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, key, target) VALUES (?, ?, ?)",
+                        (JobKind.FAULT.value, fault.key, fault.key))
+
+    def begin_escalation(self, fault):
+        with self.db:
+            run = self.insert_run(fault, [fault.key])
+            self.queue_escalation(fault)
+        return run
+
+    def recent(self, target):
+        return self.db.execute("SELECT started, action, outcome FROM runs WHERE target=? ORDER BY id DESC LIMIT ?",
+                               (target or "operator request", RECENT_RUN_LIMIT)).fetchall()
+
+    def repair_in_progress(self):
+        return self.db.execute(f"SELECT 1 FROM runs WHERE outcome=? AND action NOT IN ({','.join('?' * len(OBSERVED))})"
+                               " LIMIT 1", (Outcome.STARTED.value, *(a.value for a in OBSERVED))).fetchone() is not None
+
+    @contextmanager
+    def request_write_slot(self):
+        """Wait for SQLite's writer before final authorisation. enqueue_request commits under the admission lock;
+        this rolls back any transaction left open by a refusal or exception."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        finally:
+            self.db.rollback()
+
+    def enqueue_request(self, request: Request):
+        identity = (JobKind.REQUEST.value, request.caller, request.request_id)
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, caller, key, target, request) "
+                            "VALUES (?, ?, ?, ?, ?)", (*identity, request.target, request.text))
+            projected, valid = _bounded(REQUEST_COLUMNS)
+            row = self.db.execute(f"""
+                SELECT id, valid, {projected}
+                FROM (SELECT id, target, request, {valid} AS valid
+                      FROM model_jobs WHERE kind=? AND caller=? AND key=?)""",
+                                  identity).fetchone()
+            try:
+                if row is None or not row[1] or not valid_request_number(row[0]):
+                    raise ValueError("Invalid stored request")
+                id_, _, target, saved_text = row
+                saved = Request(request.caller, request.request_id, saved_text.decode("utf-8"),
+                                None if target is None else target.decode("utf-8"))
+            except (TypeError, ValueError):
+                raise JournalDataError("Invalid stored Engineer request") from None
+            if request != saved:
+                raise RequestReused("Request ID was reused with different input")
+        return id_
+
+    def request_result(self, caller, job_id) -> Receipt | None:
+        """The caller's request job_id as a Receipt, None if it has none, or JournalDataError for a row no valid
+        write makes. The query checks every projected value first, each text column's type and byte limit and each
+        number's type, and returns none of them for an invalid row, so nothing oversized or
+        mistyped is read. Text is decoded here, not in sqlite3's fetch: invalid UTF-8 is bad receipt data, not a
+        failed SQL query, and a blob never passes as text because its bytes happen to decode."""
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        projected, valid = _bounded(RECEIPT_COLUMNS)
+        row = cursor.execute(f"""
+            SELECT id, valid, {projected}
+            FROM (SELECT id, state, attempts, due, answer, cause, {valid} AS valid
+                  FROM model_jobs WHERE id=? AND kind=? AND caller=?)""",
+                             (job_id, JobKind.REQUEST.value, caller)).fetchone()
+        if row is None:
+            return None
+        try:
+            if not row["valid"]:
+                raise ValueError("Invalid stored receipt")
+            state = JobState(row["state"].decode("utf-8"))
+            return Receipt(row["id"], state, row["attempts"], row["due"] if state is JobState.QUEUED else None,
+                           *(None if row[key] is None else row[key].decode("utf-8") for key in ("answer", "cause")))
+        except (ValueError, TypeError):
+            raise JournalDataError("Invalid stored Engineer request receipt") from None
+
+    def job_counts(self):
+        return dict(self.db.execute("SELECT state, COUNT(*) FROM model_jobs GROUP BY state"))
+
+    def jobs(self, clause, *args):
+        cursor = self.db.cursor()
+        cursor.row_factory = job_row
+        return cursor.execute(f"SELECT {JOB_COLUMNS} FROM model_jobs " + clause, args)
+
+    def running_jobs(self):
+        return self.jobs("WHERE state=?", JobState.RUNNING.value).fetchall()
+
+    def open_jobs(self):
+        return self.jobs(f"WHERE state IN ({','.join('?' * len(OPEN))}) ORDER BY id", *(s.value for s in OPEN)).fetchall()
+
+    def due_job(self):
+        return self.jobs("WHERE state=? AND due<=? ORDER BY due, id LIMIT 1", JobState.QUEUED.value,
+                         self.now()).fetchone()
+
+    def _transition(self, job, allowed_states, *assignments, conditions=()):
+        changes = ", ".join(sql for sql, *_ in assignments)
+        values = tuple(value for _, *params in assignments for value in params)
+        states = tuple(state.value for state in allowed_states)
+        extra, bound = zip(*conditions) if conditions else ((), ())
+        where = " AND ".join((f"id=? AND version=? AND state IN ({','.join('?' * len(states))})", *extra))
+        return self.db.execute(f"UPDATE model_jobs SET {changes}, version=version+1 "
+                               f"WHERE {where}", (*values, job.id, job.version, *states, *bound)).rowcount > 0
+
+    def claim(self, job):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.running_jobs() or self.repair_in_progress():
+                return None
+            now = self.now()
+            won = self._transition(job, (JobState.QUEUED,), ("state=?", JobState.RUNNING.value),
+                                   ("attempts=attempts+1",), ("started=?", now), ("scan_failures=0",),
+                                   conditions=(("due<=?", now),))
+            return self.jobs("WHERE id=?", job.id).fetchone() if won else None
+
+    def defer_job(self, job, delay):
+        return self._defer(job, delay)
+
+    def defer_after_scan_failure(self, job, delay):
+        return self._defer(job, delay, ("scan_failures=scan_failures+1",))
+
+    def _defer(self, job, delay, *assignments):
+        with self.db:
+            now = self.now()
+            return self._transition(job, (JobState.QUEUED,), ("due=?", now + delay), *assignments, conditions=(("due<=?", now),))
+
+    def requeue_unstarted(self, job, delay):
+        with self.db:
+            return self._transition(job, (JobState.RUNNING,), ("state=?", JobState.QUEUED.value),
+                                    ("attempts=attempts-1",), ("started=NULL",), ("due=?", self.now() + delay))
+
+    def settle_job(self, job, settlement, verification, report_for=None):
+        with self.db:
+            won = self._transition(job, (JobState.RUNNING,), ("state=?", settlement.state.value),
+                                   ("due=?", self.now() + settlement.delay),
+                                   ("answer=?", clip(settlement.answer, ANSWER_BYTES)),
+                                   ("cause=?", clip(settlement.cause, CAUSE_BYTES)), ("started=NULL",))
+            if won:
+                run = self.db.execute(
+                    "INSERT INTO runs (target, observed, cause, action, started, outcome, verification, units) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job.target or "operator request", settlement.observed, settlement.cause, Action.MODEL.value,
+                     job.started, settlement.outcome.value, json.dumps(verification),
+                     json.dumps([job.target] if job.target else []))).lastrowid
+                if report_for is not None:
+                    self.queue_report(run, report_for(run))
+        return won
+
+    def retire_job(self, job, reason):
+        with self.db:
+            return self._transition(job, RETIRABLE, ("state=?", JobState.DONE.value), ("cause=?", reason),
+                                    conditions=(("kind=?", JobKind.FAULT.value),))
