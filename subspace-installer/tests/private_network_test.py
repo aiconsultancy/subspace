@@ -1252,16 +1252,17 @@ engineer.main(sys.argv[1:], state=state)
     def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         prepare = script.index('python3 "$runtime" prepare ')
         later = script.index('install -d -m 0755 "$app"', prepare)
         fragment = script[prepare:script.index("\n", later)]
         with tempfile.TemporaryDirectory() as folder:
             rule = Path(folder) / "ss-fleet-engineer"
             rule.write_text("fixture rule\n")
-            program = "\n".join((f"engineer_rule={rule}", revoke,
+            program = "\n".join((f"engineer_rule={rule}", revoke, validate,
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
                                  'python3() { [[ $2 == prepare ]]; }',
-                                 'load_engineer_units() { [[ ! -e $engineer_rule ]]; }',
+                                 'load_engineer_units() { [[ ! -e $engineer_rule ]]; engineer_unit_names=(subspace-fleet-engineer.service); }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))

@@ -124,15 +124,20 @@ def install_text(path, content, mode, uid, gid, *, durable, before_publish=None,
         with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False,
                                          encoding="utf-8") as stream:
             temp = Path(stream.name)
-            os.fchown(stream.fileno(), uid, gid)
-            os.fchmod(stream.fileno(), mode)
+            fd = stream.fileno()
+            os.fchown(fd, uid, gid)
+            if no_acl:
+                # The inherited ACL is masked by mkstemp's 0600. Remove it before widening the mode or writing.
+                try:
+                    os.removexattr(fd, ACCESS_ACL)
+                except OSError as error:
+                    if error.errno not in NO_XATTRS:
+                        raise
+            os.fchmod(fd, mode)
             stream.write(content)
             if durable:
                 stream.flush()
-                os.fsync(stream.fileno())
-        if no_acl and has_access_acl(temp):
-            os.removexattr(temp, ACCESS_ACL)
-            os.chmod(temp, mode)  # The ACL's mask, not the mode asked for, showed as the group bits.
+                os.fsync(fd)
         if before_publish is not None:
             before_publish(temp)
         publish(temp, path, durable=durable)

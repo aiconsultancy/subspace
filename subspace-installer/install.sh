@@ -81,33 +81,7 @@ if [[ $action == prepare-engineer-sudo ]]; then
        $no_systemd == false && $verify_toolchains == false ]] || die 'prepare-engineer-sudo accepts no fleet or dry-run options.'
 elif [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
-else
-    config=${config:-$etc/fleet.json}
-    [[ -f $config ]] || die 'Supply a fleet config with --config.'
-    if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
-        secrets=${secrets:-$etc/secrets.json}
-    else
-        if [[ -z $secrets ]]; then
-            secrets=${config%.json}.secrets.json
-            if [[ $action == upgrade && ! -e $secrets && -f $etc/secrets.json ]]; then
-                secrets=$etc/secrets.json
-            fi
-        fi
-        if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
-            app_secrets=${config%.json}.secrets
-        fi
-    fi
-    [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
-    [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
 fi
-# Officers' commands, such as git, run as their own users from this directory, and fail where they cannot reach it:
-# below a private home or /root, or in a cloud agent's work folder. Run from /, with paths made absolute against
-# the physical directory, so a symlink on the way that changes afterwards cannot move them.
-caller=$(pwd -P)
-[[ -z $config || $config == /* ]] || config=$caller/$config
-[[ -z $secrets || $secrets == /* ]] || secrets=$caller/$secrets
-[[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
-cd /
 if ! "$dry_run"; then
     (( EUID == 0 )) || die 'Run the installer as root.'
 fi
@@ -132,6 +106,35 @@ acquire_install_lock() {
 }
 # A mutating run takes the lock before it reads anything installed; a dry run takes none.
 if ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi
+
+resolve_inputs() {
+    local caller
+    case $action in uninstall|prepare-engineer-sudo) return 0 ;; esac
+    config=${config:-$etc/fleet.json}
+    [[ -f $config ]] || die 'Supply a fleet config with --config.'
+    if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
+        secrets=${secrets:-$etc/secrets.json}
+    else
+        if [[ -z $secrets ]]; then
+            secrets=${config%.json}.secrets.json
+            if [[ $action == upgrade && ! -e $secrets && -f $etc/secrets.json ]]; then
+                secrets=$etc/secrets.json
+            fi
+        fi
+        if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
+            app_secrets=${config%.json}.secrets
+        fi
+    fi
+    [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
+    [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
+    # Keep paths absolute when we leave the caller's possibly inaccessible working directory for /.
+    caller=$(pwd -P)
+    [[ $config == /* ]] || config=$caller/$config
+    [[ $secrets == /* ]] || secrets=$caller/$secrets
+    [[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
+}
+resolve_inputs
+cd /
 
 # Plan, the systemd-mode check and prepare use the same candidate, even if the caller edits the input meanwhile:
 # for a mutating run, snapshotted under the installer lock.
@@ -296,25 +299,19 @@ reload_pending_units() {
     if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
 }
 
-# Once per render: whether systemd has reloaded the unit files render wrote (activate_units).
-units_reloaded=false
-# The one activation rule: of the units given, those with an [Install] section are enabled, after one reload if the
-# install is pending, then started, or restarted when it is pending. Each step's failure is returned.
+# Finish reload and enablement before the cutover hook. Then start the units, or restart if the install is pending.
 activate_units() {
-    local unit verb=start
+    local before_start=$1 unit verb=start
     local -a enableable=()
+    shift
     for unit; do
         if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
     done
-    if [[ -e $state/pending ]]; then
-        verb=restart
-        if ! "$units_reloaded"; then
-            reload_unit_files || return
-            units_reloaded=true
-        fi
-    fi
+    reload_pending_units || return
     (( ${#enableable[@]} )) || return 0
     systemctl enable --no-reload -- "${enableable[@]}" || return
+    "$before_start" || return
+    if [[ -e $state/pending ]]; then verb=restart; fi
     systemctl "$verb" -- "${enableable[@]}"
 }
 
@@ -344,11 +341,11 @@ validate_unit_names() {
 
 # For live retirement, stop loaded instances of sockets and timers first, then the other units and queued jobs
 # (including what a trigger started meanwhile). Do not change files until both reads and stops have succeeded.
-# In either mode, record the reload obligation before disabling or removing unit files and their enablement links.
+# Callers validate the whole batch first. In either mode, record the reload obligation before disabling or removing
+# unit files and their enablement links.
 retire_unit_files() {
     local unit
     local -a patterns=() present=() links=() files=()
-    validate_unit_names "$@"
     if ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
         stop_loaded triggers "${patterns[@]}" || return
@@ -375,7 +372,6 @@ load_engineer_units() {
     listing=$(python3 "$here/lib/engineer_install.py" units) || return
     [[ -n $listing ]] || die 'The Chief Engineer unit inventory is empty.'
     mapfile -t engineer_unit_names <<< "$listing"
-    validate_unit_names "${engineer_unit_names[@]}"
 }
 
 uninstall() {
@@ -597,15 +593,18 @@ start_engineer() {
         rm -f -- "$etc/engineer.json"
         return
     fi
-    reload_pending_units
     if "$no_systemd"; then return; fi
-    activate_units "${engineer_unit_names[@]}"
+    activate_units true "${engineer_unit_names[@]}"
 }
 
 is_engineer_unit() {
     local unit
     for unit in "${engineer_unit_names[@]}"; do [[ $1 == "$unit" ]] && return 0; done
     return 1
+}
+
+activate_staged_proxy() {
+    if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy; fi
 }
 
 start_services() {
@@ -624,9 +623,13 @@ start_services() {
     for unit in "${retired[@]}"; do
         is_engineer_unit "$unit" || removing+=("$unit")
     done
-    if (( ${#removing[@]} )); then retire_unit_files "${removing[@]}"; else reload_pending_units; fi
+    if (( ${#removing[@]} )); then
+        validate_unit_names "${removing[@]}"
+        retire_unit_files "${removing[@]}"
+    fi
     if [[ ! -e $state/pending ]]; then
         # Restore the table even if another firewall reload removed it while the unit stayed active.
+        reload_pending_units
         systemctl reload-or-restart subspace-fleet-firewall.service
     fi
     local publisher
@@ -635,8 +638,7 @@ start_services() {
     # the units below, or here if activating them fails. A failure to share only warns: the next install tries again.
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
-    if { [[ -f $etc/staged-proxy/proxy.json ]] && ! python3 "$app/lib/runtime.py" activate-proxy; } ||
-        ! activate_units "${units[@]}"; then
+    if ! activate_units activate_staged_proxy "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
     fi
@@ -663,6 +665,7 @@ else
     revoke_engineer_sudo
 fi
 load_engineer_units
+validate_unit_names "${engineer_unit_names[@]}"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
@@ -767,7 +770,6 @@ else
     python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
     if [[ -e $scratch/restart-after-commission ]]; then
         python3 "$app/lib/runtime.py" check
-        units_reloaded=false  # Commissioning rendered again.
         start_services
     fi
     "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'

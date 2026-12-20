@@ -4337,7 +4337,7 @@ class PayloadInstallTests(unittest.TestCase):
                                                     Path("/opt/subspace-fleet"))
         service, daily, timer = units = list(files)
         program = r"""
-app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false units_reloaded=false
+app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
 here=$3 python=$4
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
@@ -4387,7 +4387,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 expected=["render", "daemon-reload", f"enable --no-reload -- {service} {timer}",
                           f"restart -- {service} {timer}", "fleet-check"]),
             "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
-            "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"]),
+            "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"], marker=True),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
             "off, --no-systemd offline: files and settings go": dict(
@@ -4439,6 +4439,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                         self.assertTrue(marker.exists(), "the failed reload left a persistent obligation")
                     else:
                         marker.unlink(missing_ok=True)
+                    if on and not scenario.get("render_status"):
+                        marker.touch()  # A successful render changed systemd's definitions.
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
                         (systemd / unit).write_text(files[unit])
@@ -4500,7 +4502,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                                          "retire_unit_files", "is_engineer_unit", "start_services"))
         program = r"""
 etc=$1 state=$1 app=$1 no_systemd=false
-engineer_unit_names=() units_reloaded=false
+engineer_unit_names=()
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 systemctl() { printf '%s\n' "$*" >> "$1.calls"; }
 python3() { printf 'python3 %s\n' "$*" >> "$etc/calls"; }

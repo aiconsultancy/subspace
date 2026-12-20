@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Validate fleet inputs and converge the system configuration."""
 
-import base64
 import argparse
+import base64
 from contextvars import ContextVar
 import difflib
 import fcntl
@@ -2264,9 +2264,11 @@ def json_text(data):
     return json.dumps(data, indent=2, ensure_ascii=True) + "\n"
 
 
-def mark_install_pending():
+def mark_install_pending(path=None):
     if TRACK_INSTALL_CHANGES.get():
         (STATE / "pending").touch()
+        if path is not None and path.is_relative_to(SYSTEMD):
+            (STATE / "pending-unit-reload").touch()
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, no_acl=False):
@@ -2280,7 +2282,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     else:
         gid = grp.getgrnam(group).gr_gid
     installer_io.install_text(path, content, mode, uid, gid, durable=durable, no_acl=no_acl,
-                              before_publish=(lambda _staged: mark_install_pending()) if pending else None)
+                              before_publish=(lambda _staged: mark_install_pending(path)) if pending else None)
 
 
 def run(*args, user=None, quiet=False):

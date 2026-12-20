@@ -106,12 +106,12 @@ restarts the services that use it.
 `--dry-run` requires Python 3 and validates the inputs without changing the
 installed fleet. `--no-systemd` prepares units and validates configuration and
 Compose without activating systemd services or writing to the Subspace API.
-When PID 1 is systemd, `--no-systemd` (install, upgrade or `uninstall`) is
-refused before anything changes while the [Chief Engineer](#chief-engineer) is
-installed or the config enables it: a running Engineer would act on the staged
-files. Run without `--no-systemd`, or turn the Engineer off with a normal run
-first. With the Engineer neither installed nor enabled, `--no-systemd` works
-as it always has.
+When PID 1 is systemd, the `--no-systemd` check needs `python3`. An install,
+upgrade or `uninstall` is refused before anything changes if the
+[Chief Engineer](#chief-engineer) is installed or the config enables it: a
+running Engineer would act on the staged files. Run without `--no-systemd`, or
+turn the Engineer off with a normal run first. With the Engineer neither
+installed nor enabled, `--no-systemd` works as it always has.
 
 ### Model provider sign-in
 

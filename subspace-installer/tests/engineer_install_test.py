@@ -460,6 +460,25 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual((root / "retired-units").read_text().split(), sorted(units))
             self.assertTrue((root / "pending").exists())
 
+    def test_only_a_changed_systemd_file_marks_unit_reload_pending(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            units = state / "systemd"
+            units.mkdir()
+            unit = units / "subspace-fleet-example.service"
+            install_pending, reload_pending = (state / name for name in ("pending", "pending-unit-reload"))
+            with patch.multiple(runtime, STATE=state, SYSTEMD=units), \
+                    patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()):
+                runtime.write(unit, "[Install]\n", 0o644)
+                self.assertTrue(install_pending.exists() and reload_pending.exists())
+                install_pending.unlink()
+                reload_pending.unlink()
+                runtime.write(unit, "[Install]\n", 0o644)
+                self.assertFalse(install_pending.exists() or reload_pending.exists())
+                runtime.write(state / "fixture.json", "{}")
+                self.assertTrue(install_pending.exists())
+                self.assertFalse(reload_pending.exists())
+
     def test_the_engineers_unit_inventory_is_one_tuple(self):
         files = engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                             Path("/etc/subspace-fleet/engineer.json"), Path("/opt/subspace-fleet"))
@@ -486,19 +505,38 @@ class SettingsTests(unittest.TestCase):
             path.chmod(0o640)
             runtime.installer_io.install_text(path, "{}", 0o640, *ids, durable=False, no_acl=True)
             self.assertFalse(runtime.installer_io.has_access_acl(path))
-            # A staged file a default ACL gave one loses it before it is published, with the mode asked for.
+            # mkstemp inherits the named ACL entry but masks it to 0600. It must be removed before the write.
+            os.setxattr(folder, "system.posix_acl_default", acl)
             real = tempfile.NamedTemporaryFile
+            remove = os.removexattr
+            writes = []
 
             def acl_file(*args, **kwargs):
                 stream = real(*args, **kwargs)
-                os.setxattr(stream.name, runtime.installer_io.ACCESS_ACL, acl)
+                self.assertTrue(runtime.installer_io.has_access_acl(stream.name))
+                write = stream.write
+
+                def check_write(content):
+                    self.assertFalse(runtime.installer_io.has_access_acl(stream.name))
+                    self.assertEqual(os.fstat(stream.fileno()).st_mode & 0o777, 0o640)
+                    writes.append(content)
+                    return write(content)
+
+                stream.write = check_write
                 return stream
 
-            with patch.object(runtime.installer_io, "publish", wraps=runtime.installer_io.publish) as publish:
-                with patch.object(runtime.installer_io.tempfile, "NamedTemporaryFile", side_effect=acl_file):
-                    runtime.installer_io.install_text(path, '{"changed": true}', 0o640, *ids, durable=False,
-                                                      no_acl=True)
+            def remove_before_widening(fd, name):
+                self.assertIsInstance(fd, int)
+                self.assertEqual(os.fstat(fd).st_mode & 0o777, 0o600)
+                self.assertEqual(os.fstat(fd).st_size, 0)
+                return remove(fd, name)
+
+            with patch.object(runtime.installer_io, "publish", wraps=runtime.installer_io.publish) as publish, \
+                    patch.object(runtime.installer_io.tempfile, "NamedTemporaryFile", side_effect=acl_file), \
+                    patch.object(os, "removexattr", side_effect=remove_before_widening):
+                runtime.installer_io.install_text(path, '{"changed": true}', 0o640, *ids, durable=False, no_acl=True)
             publish.assert_called_once()
+            self.assertEqual(writes, ['{"changed": true}'])
             self.assertFalse(runtime.installer_io.has_access_acl(path))
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o640")
 
@@ -534,6 +572,20 @@ class SettingsTests(unittest.TestCase):
                         part.write_text("installed\n")
                         self.assertEqual((allowed(off), allowed()), (False, False))
                         part.unlink()
+                (drop_ins / engineer_install.USER).symlink_to(root / "missing")
+                self.assertFalse(allowed(off), "a dangling sudo rule still counts as installed")
+                (drop_ins / engineer_install.USER).unlink()
+                broken = root / "invalid.json"
+                broken.write_text("{")
+                with self.assertRaisesRegex(SystemExit, r"invalid\.json is not valid UTF-8 JSON"):
+                    allowed_command = ["allow-no-systemd", str(broken)]
+                    engineer_install.main(allowed_command)
+                drop_ins.chmod(0o600)
+                with patch.object(os, "geteuid", return_value=1234), patch.object(os, "access", return_value=False), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertTrue(allowed(off), "a non-root dry run defers the unreadable rule check")
+                    self.assertIn(f"The real run checks: Cannot search {drop_ins}", output.getvalue())
+                    self.assertFalse(allowed(on), "a known enabled candidate is still refused")
         self.assertIn("run without --no-systemd, or turn the Engineer off with a normal run first",
                       engineer_install.NO_SYSTEMD_REFUSED)
 
@@ -541,18 +593,24 @@ class SettingsTests(unittest.TestCase):
         installer = Path(__file__).resolve().parents[1]
         script = (installer / "install.sh").read_text()
         lock = script.index('\nif ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi\n')
-        self.assertLess(lock, script.index("\nsnapshot_inputs\n"))
+        self.assertLess(lock, script.index("\nresolve_inputs\n"))
+        self.assertLess(script.index("\nresolve_inputs\n"), script.index("\nsnapshot_inputs\n"))
         self.assertLess(script.index("\nsnapshot_inputs\n"), script.index("\ncheck_systemd_mode\n"))
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("acquire_install_lock", "snapshot_inputs", "systemd_running",
+                            for name in ("acquire_install_lock", "resolve_inputs", "snapshot_inputs", "systemd_running",
                                          "check_systemd_mode"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "pid1").write_text("systemd\n")
             config, lockfile = root / "fleet.json", root / "installer.lock"
             config.write_text(json.dumps({"engineer": {"enabled": False}}))
+            installed = root / "installed"
+            installed.mkdir()
+            sidecar = root / "fleet.secrets.json"
+            sidecar.touch()
             body = r"""
 here=$1 action=upgrade config=$2 no_systemd=true dry_run=false scratch= wait_for_install_lock=true
+etc=$3/installed secrets= app_secrets= prune_secrets=false
 installer_lock_busy=false
 export TMPDIR=$3
 trap 'if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi' EXIT
@@ -562,6 +620,8 @@ python3() {  # engineer_install.py allow-no-systemd CONFIG, as the snapshot show
 }
 """ + functions.replace("/proc/1/comm", str(root / "pid1")) + r"""
 acquire_install_lock "$4"
+resolve_inputs
+[[ $secrets == "$etc/secrets.json" ]] || die 'used stale secrets selection'
 snapshot_inputs
 check_systemd_mode
 printf 'mutation\n' > "$3/mutated"
@@ -572,6 +632,8 @@ printf 'mutation\n' > "$3/mutated"
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 # While the second run waits, the installed definition turns the Engineer on.
                 config.write_text(json.dumps({"engineer": {"enabled": True}}))
+                sidecar.unlink()
+                (installed / "secrets.json").touch()
             _, stderr = waiting.communicate(timeout=10)
             self.assertEqual(waiting.returncode, 1, stderr)
             self.assertIn("the Chief Engineer is enabled", stderr)

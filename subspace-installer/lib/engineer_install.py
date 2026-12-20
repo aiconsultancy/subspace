@@ -262,8 +262,12 @@ NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it
 
 def installed():
     """Whether any part of the Chief Engineer is installed: a unit file, its settings or its sudo rule."""
-    paths = [*(SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json", rule()]
-    return any(os.path.lexists(path) for path in paths)
+    paths = [*(SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json"]
+    if any(os.path.lexists(path) for path in paths):
+        return True
+    if os.geteuid() and SUDOERS_D.is_dir() and not os.access(SUDOERS_D, os.X_OK):
+        raise installer_io.unreadable(f"Cannot search {SUDOERS_D} to check for the Chief Engineer's sudo rule.")
+    return os.path.lexists(SUDOERS_D / USER)
 
 
 def enabled(raw):
@@ -327,9 +331,15 @@ def main(argv, *, state=STATE):
         elif argv == ["units"]:
             print(*UNITS, sep="\n")
         elif argv[:1] == ["allow-no-systemd"] and len(argv) <= 2:
-            candidate = argv[1:] and mapping(json.loads(Path(argv[1]).read_text()), "fleet.json")
-            require(not installed() and not (candidate and enabled(candidate.get("engineer", {}))),
-                    NO_SYSTEMD_REFUSED)
+            try:
+                candidate = mapping(json.loads(Path(argv[1]).read_text()), argv[1]) if len(argv) == 2 else None
+            except (json.JSONDecodeError, UnicodeError):
+                raise Invalid(f"{argv[1]} is not valid UTF-8 JSON.") from None
+            require(not (candidate and enabled(candidate.get("engineer", {}))), NO_SYSTEMD_REFUSED)
+            try:
+                require(not installed(), NO_SYSTEMD_REFUSED)
+            except installer_io.Deferred as deferred:
+                print(deferred)
         elif argv == ["check-sudo"]:
             check_sudo()
         elif argv[:1] == ["inspect"] and len(argv) == 3:
