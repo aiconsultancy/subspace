@@ -3156,9 +3156,9 @@ their own requests. Do not include credentials in a request. Both verbs ignore
 a `--config` given before them: they read no configuration.
 
 The intake answers one caller at a time. It checks the caller's Linux user
-before reading anything, so only root and users in `engineer.requestUsers` can hold it, each
-for at most one read deadline and the journal's bounded wait; a caller that
-times out retries with the same request ID.
+before reading anything, so only root and users in `engineer.requestUsers`
+can hold it, each for at most one read deadline and the journal's bounded
+wait; a caller that times out retries with the same request ID.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the

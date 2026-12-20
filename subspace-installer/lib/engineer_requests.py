@@ -11,7 +11,6 @@ overload policy would be more machinery than a local operator intake needs."""
 
 import argparse
 from contextlib import closing, contextmanager, suppress
-from dataclasses import asdict, fields
 import json
 from pathlib import Path
 import socket
@@ -23,7 +22,7 @@ import time
 import uuid
 
 from engineer_journal import BUSY_MS, Journal, RequestReused
-from engineer_model import ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request, valid_text
+from engineer_model import ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, Receipt, Request, valid_text
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
@@ -37,8 +36,6 @@ TIMEOUT = 2
 ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
-RECEIPT_FIELDS = {field.name for field in fields(Receipt)}
-JOB_STATES = {state.value for state in JobState}
 # Every reply is tagged with its kind, and each phase has its own legal kinds: the client decides from the kind
 # alone, and any other reply leaves the result unconfirmed. A refusal is final, and its text here is what is shown.
 READY, ADMITTED, RECEIPT, RETRY = "ready", "admitted", "receipt", "retry"
@@ -120,50 +117,48 @@ def decode(uid, request):
 
 
 def answer(journal, uid, query):
-    """Answer a valid query, retrying on lock contention and raising other journal errors."""
+    """The journal's answer to a valid query; its errors are handle's."""
     try:
         if isinstance(query, Request):
             return tagged(ADMITTED, id=journal.enqueue_request(query))
         # Every caller, root included, sees only their own requests.
         receipt = journal.request_result(caller(uid), query)
-        return tagged("not-found") if receipt is None else tagged(RECEIPT, **asdict(receipt))
+        return tagged("not-found") if receipt is None else tagged(RECEIPT, **receipt.to_wire())
     except RequestReused:
         return tagged("reused")
-    except sqlite3.Error as error:
-        # Never the request's text in the log.
-        print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
-        code = getattr(error, "sqlite_errorcode", None) or 0
-        if (code & 0xFF) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
-            return tagged(RETRY)
-        raise
 
 
 def handle(conn, journal, operators, credentials=peer_uid):
-    """Reset the backoff only on a delivered, final answer to a query that reached the journal."""
+    """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
+    journal asks the caller to retry, and any other journal error, after that, restarts the listener."""
     conn.settimeout(TIMEOUT)
-    touched = False
     try:
         uid = credentials(conn)
         if uid not in operators:
-            reply = tagged("not-authorised")
-        else:
-            # Authorise before the client sends its body; no claimed identity is consulted.
-            send(conn, tagged(READY))
-            try:
-                query = decode(uid, receive(conn))
-            except (ValueError, RecursionError):
-                reply = tagged("invalid")
-            else:
-                reply = answer(journal, uid, query)
-                touched = True
+            send(conn, tagged("not-authorised"))
+            return False
+        # Authorise before the client sends its body; no claimed identity is consulted.
+        send(conn, tagged(READY))
+        try:
+            query = decode(uid, receive(conn))
+        except (ValueError, RecursionError):
+            send(conn, tagged("invalid"))
+            return False
+        try:
+            reply = answer(journal, uid, query)
+        except sqlite3.Error as error:
+            # Never the request's text in the log.
+            print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
+            with suppress(OSError):
+                conn.settimeout(TIMEOUT)
+                send(conn, tagged(RETRY))
+            if ((getattr(error, "sqlite_errorcode", None) or 0) & 0xFF) not in {sqlite3.SQLITE_BUSY,
+                                                                                sqlite3.SQLITE_LOCKED}:
+                raise
+            return False
         conn.settimeout(TIMEOUT)
         send(conn, reply)
-        return touched and reply["reply"] != RETRY
-    except sqlite3.Error:
-        with suppress(OSError):
-            conn.settimeout(TIMEOUT)
-            send(conn, tagged(RETRY))
-        raise
+        return True
     except (OSError, struct.error):
         return False  # An unconfirmed result, which the client retries with the same request ID.
 
@@ -217,38 +212,59 @@ def start(database, operators):
     return thread
 
 
-def protocol_reply(reply, phase, request=None):
-    """reply, if it is one of phase's legal kinds with that kind's exact shape; anything else, an out-of-phase
-    refusal included, raises ValueError and leaves the result unconfirmed."""
+def reply_kind(reply, phase):
+    """reply's kind if phase allows it; anything else, an out-of-phase refusal included, leaves the result
+    unconfirmed."""
     kind = reply.get("reply") if isinstance(reply, dict) else None
     if kind not in PHASES[phase]:
         raise ValueError("Engineer reply out of phase")
-    body = {key: value for key, value in reply.items() if key != "reply"}
-    if kind in REFUSALS or kind in {READY, RETRY}:
-        valid = reply == tagged(kind)
-    elif kind == ADMITTED:
-        valid = body.keys() == {"id"} and valid_request_number(body["id"])
-    else:
-        valid = (body.keys() == RECEIPT_FIELDS and body["id"] == request["id"] and body["state"] in JOB_STATES
-                 and type(body["attempts"]) is int and body["attempts"] >= 0
-                 and (body["due"] is None or type(body["due"]) is int and body["due"] >= 0)
-                 and all(body[key] is None or isinstance(body[key], str) for key in ("answer", "cause")))
-    if not valid:
+    return kind
+
+
+def bare(reply, kind):
+    """The shared check for a reply without a body (ready, retry or a refusal): exactly what tagged() makes."""
+    if reply != tagged(kind):
         raise ValueError("Invalid Engineer reply")
-    return kind, body
+    return kind, None
+
+
+def hello_reply(reply):
+    return bare(reply, reply_kind(reply, "hello"))
+
+
+def admitted_reply(reply):
+    """(kind, request number) of a submission's reply."""
+    kind = reply_kind(reply, "request")
+    if kind != ADMITTED:
+        return bare(reply, kind)
+    if reply.keys() != {"reply", "id"} or not valid_request_number(reply["id"]):
+        raise ValueError("Invalid Engineer reply")
+    return kind, reply["id"]
+
+
+def receipt_reply(reply, number):
+    """(kind, Receipt) of a status query's reply about request number."""
+    kind = reply_kind(reply, "status")
+    if kind != RECEIPT:
+        return bare(reply, kind)
+    receipt = Receipt.from_wire({key: value for key, value in reply.items() if key != "reply"})
+    if receipt.id != number:
+        raise ValueError("Invalid Engineer reply")
+    return kind, receipt
 
 
 def exchange(request, path=SOCKET):
-    """(kind, body) of the Engineer's reply to request: a refusal of the caller in the handshake, or the verb's."""
+    """(kind, value) of the Engineer's reply to request: a refusal of the caller in the handshake, or the verb's."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(TIMEOUT)
         conn.connect(str(path))
-        hello = protocol_reply(receive(conn, ANSWER_TIMEOUT), "hello")
+        hello = hello_reply(receive(conn, ANSWER_TIMEOUT))
         if hello[0] != READY:
             return hello
         conn.settimeout(TIMEOUT)
         send(conn, request)
-        return protocol_reply(receive(conn, ANSWER_TIMEOUT), request["op"], request)
+        reply = receive(conn, ANSWER_TIMEOUT)
+        return admitted_reply(reply) if request["op"] == "request" else receipt_reply(reply, request["id"])
 
 
 def add_verbs(verbs):
@@ -265,7 +281,7 @@ def add_verbs(verbs):
 
 # argparse's converters for the request verbs.
 def request_text(value):
-    if not valid_text(value):
+    if not valid_text(value, REQUEST_TEXT_LIMIT):
         raise argparse.ArgumentTypeError(f"Request must be non-empty UTF-8 text of at most {REQUEST_TEXT_LIMIT} bytes.")
     return value
 
@@ -288,13 +304,13 @@ def submit(args):
     a retryable or an unexpected reply, it names the request ID, args.request_id or a new UUID, a retry must reuse."""
     key = args.request_id or str(uuid.uuid4())
     try:
-        kind, body = exchange({"op": "request", "requestID": key, "text": args.text})
+        kind, number = exchange({"op": "request", "requestID": key, "text": args.text})
         if kind == ADMITTED:
-            print(body["id"], flush=True)
+            print(number, flush=True)
             return
         if kind in REFUSALS:
             sys.exit(REFUSALS[kind])
-    except (OSError, ValueError, RecursionError, KeyboardInterrupt):
+    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         pass
     sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
 
@@ -302,11 +318,11 @@ def submit(args):
 def lookup(args):
     """Print the state and result of the caller's request args.number."""
     try:
-        kind, body = exchange({"op": "status", "id": args.number})
-    except (OSError, ValueError, RecursionError, KeyboardInterrupt):
+        kind, receipt = exchange({"op": "status", "id": args.number})
+    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         kind = RETRY
     if kind == RETRY:
         sys.exit("Engineer request status unavailable; try again.")
     if kind in REFUSALS:
         sys.exit(REFUSALS[kind])
-    print(json.dumps(body))
+    print(json.dumps(receipt.to_wire()))

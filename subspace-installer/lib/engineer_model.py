@@ -3,7 +3,7 @@
 The service, its probes, journal, installer and engineer_settlement all use these. Standard library only.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from enum import Enum
 from pathlib import Path
 import re
@@ -121,7 +121,7 @@ JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, O
              Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
 
 
-def valid_text(value, limit=REQUEST_TEXT_LIMIT) -> bool:
+def valid_text(value, limit) -> bool:
     """Whether value is non-blank UTF-8 text (no lone surrogate), without NUL, of at most limit bytes."""
     try:
         return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
@@ -160,12 +160,30 @@ class Job:
 
 @dataclass(frozen=True)
 class Receipt:
+    """A request's state as its caller sees it: the one rule for the journal's receipts and the client's."""
     id: int
     state: JobState
     attempts: int
     due: int | None
     answer: str | None
     cause: str | None
+
+    def __post_init__(self):
+        if not (type(self.id) is int and 1 <= self.id < 2**63 and isinstance(self.state, JobState)
+                and type(self.attempts) is int and self.attempts >= 0
+                and (self.due is None or type(self.due) is int and self.due >= 0)
+                and all(value is None or isinstance(value, str) for value in (self.answer, self.cause))):
+            raise ValueError("Invalid Engineer request receipt")
+
+    @classmethod
+    def from_wire(cls, value):
+        """The receipt a reply carries; ValueError for any other shape."""
+        if not isinstance(value, dict) or value.keys() != {field.name for field in fields(cls)}:
+            raise ValueError("Invalid Engineer request receipt")
+        return cls(**{**value, "state": JobState(value["state"])})
+
+    def to_wire(self):
+        return {**asdict(self), "state": self.state.value}
 
 
 @dataclass(frozen=True)

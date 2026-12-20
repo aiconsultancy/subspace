@@ -2,6 +2,7 @@
 """Validate fleet inputs and converge the system configuration."""
 
 import base64
+from collections import namedtuple
 from contextvars import ContextVar
 import difflib
 import fcntl
@@ -2020,8 +2021,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
-    if check_files:
-        slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
                            "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories crewSignedPublicationRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
@@ -2061,6 +2060,8 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not (irc.get("permissionSource") == "subspace" and medical and medical["target"]),
             "Medical IRC messages require standalone permissions for their service account.")
     engineer = engineer_config(cfg.get("engineer", {}), irc, agents, medical)
+    # The fleet's people as the kernel names them, resolved once where the host's accounts can be read.
+    humans = human_uids(agents, operators, engineer) if check_files else None
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -2178,7 +2179,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "fleetCheckout": checkout,
         "repositoryNotes": repository_notes(cfg.get("repositories", [])),
         "repositoryChecks": repository_checks(cfg.get("repositories", [])),
-        "integrations": integrations, "operators": operators, "protectedBranches": protected,
+        "integrations": integrations, "operators": operators, "humanUids": humans, "protectedBranches": protected,
         "captainMergeRepositories": sorted(set(merge_checkouts.values())),
         "captainMergeTargets": {github_repository(repositories[key]["url"]): target
                                 for key, target in merge_targets.items()},
@@ -4103,17 +4104,30 @@ def slack_model_proxy_uids(agents, operators):
     return uids
 
 
-def operator_uids(cfg):
-    """The operatorUsers' UIDs, as the kernel names them."""
-    return user_uids(cfg["operators"], "operatorUsers")
+HumanUids = namedtuple("HumanUids", "operators requests")
 
 
-def engineer_request_uids(cfg):
-    """engineer.requestUsers' UIDs, checked on their own: SO_PEERCRED sees a UID, so a name that resolves to a
-    registered fleet service's is refused, whatever it is called."""
-    uids = user_uids((cfg["engineer"] or {}).get("requestUsers", []), "engineer.requestUsers")
-    refuse_service_uids(uids, "Engineer request users")
+def human_uids(agents, operators, engineer):
+    """The UIDs of the fleet's people: operatorUsers, for the dashboard, and engineer.requestUsers, for local
+    Engineer requests, each list kept apart. SO_PEERCRED and the firewall see only a UID, so a request user cannot be
+    a registered fleet service or a Slack participant's model proxy account, whatever its name; the loopback gateway
+    refuses both lists (web.gateway_uid)."""
+    requests = engineer["requestUsers"] if engineer else []
+    proxies = slack_model_proxy_uids(agents, [*operators, *requests])
+    uids = HumanUids(user_uids(operators, "operatorUsers"), user_uids(requests, "engineer.requestUsers"))
+    require(not uids.requests & (fleet_service_uids() | proxies),
+            "Fleet service and model proxy UIDs cannot be Engineer request users.")
     return uids
+
+
+def gateway_protected(humans):
+    """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services."""
+    return {0, *humans.operators, *humans.requests, *fleet_service_uids()}
+
+
+def fleet_humans(cfg):
+    """cfg's HumanUids, resolved now if cfg was validated without reading the host (validate's check_files)."""
+    return cfg["humanUids"] or human_uids(cfg["members"], cfg["operators"], cfg["engineer"])
 
 
 def fleet_service_uids():
@@ -4125,10 +4139,6 @@ def fleet_service_uids():
         return set()
 
 
-def refuse_service_uids(uids, label):
-    require(not uids & fleet_service_uids(), f"Fleet service UIDs cannot be {label}.")
-
-
 def user_uids(users, label):
     try:
         return {pwd.getpwnam(user).pw_uid for user in users}
@@ -4136,8 +4146,9 @@ def user_uids(users, label):
         raise Invalid(f"Every {label} entry must name an existing Linux account.") from None
 
 
-def render_firewall(cfg, engines, admins, collector_uid=None):
-    """The fleet's firewall; admins are the operatorUsers' UIDs (operator_uids)."""
+def render_firewall(cfg, engines, humans, collector_uid=None):
+    """The fleet's firewall; humans are its people's HumanUids."""
+    admins = humans.operators
     service_ids = fleet_service_uids()
     require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
@@ -4190,7 +4201,7 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
         for uid in preview_clients:
             allowed.update(network.destinations(LOOPBACK, ports["previews"], uid))
     service_clients = {"previews": preview_clients} if preview_clients else {}
-    participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])
+    participant_uids = slack_model_proxy_uids(cfg["members"], cfg["operators"])  # human_uids checked the rest
     proxy_clients = set(participant_uids)
     if collector_uid is not None:
         proxy_clients.add(collector_uid)
@@ -4205,7 +4216,7 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = {0, *admins, *service_ids, *clients, *proxy_clients, web_uid}
+        protected = gateway_protected(humans) | clients | proxy_clients | {web_uid}
         local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
@@ -5357,8 +5368,7 @@ def render(cfg, extra, prune=False, *, install=True):
 
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
-    operators = operator_uids(cfg)  # Before anything is written: every operatorUsers entry must exist.
-    request_uids = engineer_request_uids(cfg)
+    humans = fleet_humans(cfg)  # Before anything is written: every person's account must exist.
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5648,13 +5658,13 @@ def render_fleet(cfg, extra, prune, *, install):
         units.append(web_unit)
     # Checkout changes keep the installed listeners and network policy.
     if install:
-        units.insert(0, render_firewall(cfg, ports, operators, collector_uid))
+        units.insert(0, render_firewall(cfg, ports, humans, collector_uid))
     else:
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units, request_uids))
+    units.extend(engineer_units(cfg, extra, units, humans.requests))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
@@ -5900,8 +5910,6 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb in {"plan", "prepare"}:
-            engineer_request_uids(cfg)
         if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
             print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         if verb == "prepare" and cfg["engineer"]:
@@ -5957,9 +5965,7 @@ def main(args):
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
         if local_gateway := cfg["loopbackGateway"]:
-            protected = {0, *operator_uids(cfg)}
-            protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
-            web.gateway_uid(local_gateway, cfg["sites"], protected)
+            web.gateway_uid(local_gateway, cfg["sites"], gateway_protected(cfg["humanUids"]))
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

@@ -25,7 +25,7 @@ import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as intake  # noqa: E402
 import runtime  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus, valid_text  # noqa: E402
+from engineer_model import PROXY_CHECK, REQUEST_TEXT_LIMIT, JobState, ModelStatus, Receipt, valid_text  # noqa: E402
 
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"
@@ -145,11 +145,12 @@ class RequestsTest(Fixture):
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
-        cfg = {"operators": ["viewer"], "engineer": {"requestUsers": []}}
+        cfg = {"members": [], "operators": ["viewer"], "engineer": {"requestUsers": []}, "humanUids": None}
         conn = Mock()
         with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=OPERATOR)):
-            self.assertEqual(runtime.operator_uids(cfg), {OPERATOR})
-            self.assertFalse(intake.handle(conn, Mock(), {0, *runtime.engineer_request_uids(cfg)},
+            humans = runtime.fleet_humans(cfg)
+            self.assertEqual(humans, runtime.HumanUids({OPERATOR}, set()))
+            self.assertFalse(intake.handle(conn, Mock(), {0, *humans.requests},
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]), intake.tagged("not-authorised"))
@@ -172,8 +173,8 @@ class RequestsTest(Fixture):
         self.assertIn(b"\\ud800", escaped)
         _, sent = self.handle(None, raw=escaped)
         self.assertEqual(sent[-1], intake.tagged("invalid"))
-        self.assertFalse(valid_text("bad \udcff byte"))
-        self.assertTrue(valid_text("å" * (limit // 2)))
+        self.assertFalse(valid_text("bad \udcff byte", limit))
+        self.assertTrue(valid_text("å" * (limit // 2), limit))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
         # Every spelling uuid reads is one request ID.
         self.assertEqual(intake.canonical_request_id("{" + REQUEST_ID.upper() + "}"), REQUEST_ID)
@@ -225,8 +226,8 @@ class RequestsTest(Fixture):
         self.assertFalse(self.socket.exists(), "the listener removes its socket when it stops")
         self.start_server()
         self.assertEqual(intake.exchange(submission(), path=self.socket), ("admitted", first))
-        _, status = intake.exchange({"op": "status", "id": first["id"]}, path=self.socket)
-        self.assertEqual((status["state"], status["attempts"]), ("queued", 0))
+        _, status = intake.exchange({"op": "status", "id": first}, path=self.socket)
+        self.assertEqual((status.state, status.attempts), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
 
     def test_the_backoff_resets_only_after_a_final_reply_and_a_broken_journal_restarts_the_listener(self):
@@ -343,7 +344,7 @@ class RequestsTest(Fixture):
         config = SimpleNamespace(state_dir=self.path, pins={}, irc=SimpleNamespace(channel="#example-engineering"))
 
         def answer(_settings, _state_dir, context, job_id, _root):
-            self.assertEqual(job_id, accepted["id"])
+            self.assertEqual(job_id, accepted)
             self.assertEqual(context["operatorRequest"], submission()["text"])
             attempt_path(self.path, job_id).mkdir(parents=True)
             write_receipt(attempt_path(self.path, job_id),
@@ -355,8 +356,8 @@ class RequestsTest(Fixture):
                                       invoke=answer)
             worker.step()
             worker.step()
-        _, receipt = intake.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
-        self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]),
+        _, receipt = intake.exchange({"op": "status", "id": accepted}, path=self.socket)
+        self.assertEqual((receipt.state, receipt.answer, receipt.cause),
                          ("done", "The fixture gateway is responding.", "model verified"))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
@@ -422,9 +423,10 @@ class CommandLineTest(Fixture):
 
     def test_the_request_verbs_never_resolve_a_configuration_path(self):
         with patch.object(Path, "resolve", side_effect=AssertionError("resolved")), \
-                patch.object(intake, "exchange", return_value=("admitted", {"id": 3})), redirect_stdout(StringIO()):
+                patch.object(intake, "exchange", return_value=("admitted", 3)), redirect_stdout(StringIO()):
             engineer.main(["--config", "relative/engineer.json", "request", "Check example-captain"])
-        with patch.object(intake, "exchange", return_value=("receipt", {"id": 3, "state": "queued"})), \
+        receipt = Receipt(3, JobState.QUEUED, 0, 0, None, None)
+        with patch.object(intake, "exchange", return_value=("receipt", receipt)), \
                 patch.object(Path, "resolve", side_effect=AssertionError("resolved")), redirect_stdout(StringIO()):
             engineer.main(["--config", "relative/engineer.json", "request-status", "3"])
 
@@ -440,7 +442,7 @@ class CommandLineTest(Fixture):
             def flush(self):
                 raise KeyboardInterrupt
 
-        with patch.object(intake, "exchange", return_value=("admitted", {"id": 7})), redirect_stdout(Output()), \
+        with patch.object(intake, "exchange", return_value=("admitted", 7)), redirect_stdout(Output()), \
              self.assertRaisesRegex(SystemExit, f"--request-id {REQUEST_ID}"):
             engineer.main(["request", "Check example-captain", "--request-id", REQUEST_ID])
 
@@ -453,7 +455,12 @@ class CommandLineTest(Fixture):
                  (ready, intake.tagged("not-authorised")), (ready, {"reply": "mystery", "error": "No"}),
                  ({}, {"reply": "admitted", "id": 1}), ({"ready": True}, {"reply": "admitted", "id": 1}),
                  ({"reply": "ready", "extra": 1}, {"reply": "admitted", "id": 1}),
-                 ({"reply": "admitted", "id": 1}, {}), (intake.tagged(intake.RETRY), {}))
+                 ({"reply": "admitted", "id": 1}, {}), (intake.tagged(intake.RETRY), {}),
+                 # Another request's receipt, or one in a state no job has.
+                 (ready, {"reply": "receipt", "id": 2, "state": "queued", "attempts": 0, "due": 0, "answer": None,
+                          "cause": None}),
+                 (ready, {"reply": "receipt", "id": 1, "state": "lost", "attempts": 0, "due": 0, "answer": None,
+                          "cause": None}))
         for hello, reply in cases:
             with self.subTest(hello=hello, reply=reply), patch.object(intake.socket, "socket") as socket_factory:
                 conn = socket_factory.return_value.__enter__.return_value
