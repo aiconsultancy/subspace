@@ -5,12 +5,11 @@ import re
 
 from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
-from stargate_pin import Hold, Pin, hold_applies, parse_hold, parse_pin
+from stargate_pin import Hold, Pin, PinError, hold_applies, ordered_tags, parse_hold, parse_pin, release_pattern
 
 RUNTIME = "subspace-installer/lib/runtime.py"
 HOLD = "subspace-installer/stargate-hold.json"
 STABLE = {"subspace": "subspace-desktop-v*", "stargate": "v*"}
-VERSION = r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})"
 
 
 @dataclass(frozen=True)
@@ -25,22 +24,6 @@ class RecommendedPair:
     subspace: Release
     stargate: Release
     hold: Hold | None  # only while it applies
-
-
-def pattern_for(tag_pattern):
-    """The pins.json convention: one placeholder for a numeric release, no pre-releases."""
-    if not isinstance(tag_pattern, str) or len(tag_pattern) > 160 or tag_pattern.count("*") != 1:
-        raise FetchError("a release tag pattern must contain exactly one version placeholder (*)")
-    prefix, suffix = tag_pattern.split("*")
-    return re.compile(re.escape(prefix) + VERSION + re.escape(suffix))
-
-
-def ordered_tags(tags, pattern):
-    found = []
-    for tag in tags:
-        if match := pattern.fullmatch(tag):
-            found.append((tuple(map(int, match.groups())), tag))
-    return [tag for _, tag in sorted(found, reverse=True)]
 
 
 @dataclass(frozen=True)
@@ -65,7 +48,11 @@ def release_stream(component, provenance, upstream, tag_pattern):
     if provenance.model == "oss" and component == "stargate":
         return None
     desired, oss = upstream
-    return Stream(oss if provenance.model == "private-fork" else desired.repo, pattern_for(tag_pattern))
+    try:
+        pattern = release_pattern(tag_pattern)
+    except PinError as error:
+        raise FetchError(str(error)) from None
+    return Stream(oss if provenance.model == "private-fork" else desired.repo, pattern)
 
 
 def release_candidates(cache, stream):
@@ -100,7 +87,7 @@ def read_recommendation(objects, commit):
         raise FetchError("the candidate has no installer runtime.py")
     try:
         return Recommendation(parse_pin(runtime), parse_hold(read_file(objects, commit, HOLD, 8192)))
-    except ValueError as error:
+    except PinError as error:
         raise FetchError(f"the candidate's {error}") from None
 
 
@@ -116,6 +103,8 @@ def recommended_pair(cache, subspace, stargate_repo, *, today):
     if tags.get(tag) != commit:
         raise FetchError("the recommended Stargate tag does not name the installer's pinned commit")
     cache.fetch_release(stargate_repo, tag, commit)
-    latest = ordered_tags(tags, pattern_for(STABLE["stargate"]))[0]
-    hold = recommended.hold if hold_applies(recommended.hold, tag, latest, today) else None
+    releases = ordered_tags(tags)
+    if not releases:
+        raise FetchError("the Stargate remote has no stable release tag")
+    hold = recommended.hold if hold_applies(recommended.hold, tag, releases[0], today) else None
     return RecommendedPair(subspace, Release(stargate_repo, tag, commit), hold)

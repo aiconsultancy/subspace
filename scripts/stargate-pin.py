@@ -53,8 +53,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "subspace-installer/lib"))
-from stargate_pin import (LAPSED, NOT_THE_PIN, REF_LINE, RELEASE_LINE, SHA, SUPERSEDED, hold_lapse,  # noqa: E402
-                          parse_hold, parse_pin, version)
+from stargate_pin import (LAPSED, NOT_THE_PIN, REF_LINE, RELEASE_LINE, SHA, SUPERSEDED, Hold, Pin,  # noqa: E402
+                          PinError, hold_lapse, parse_hold, parse_pin, version)
 
 RUNTIME = ROOT / "subspace-installer/lib/runtime.py"
 HOLD = ROOT / "subspace-installer/stargate-hold.json"
@@ -147,47 +147,30 @@ def release_url(tag: str) -> str:
     return f"https://github.com/{STARGATE}/releases/tag/{urllib.parse.quote(tag)}"
 
 
-def read_pin(text: str) -> dict:
-    """STARGATE_RELEASE and STARGATE_REF from runtime.py's text (stargate_pin.parse_pin)."""
-    try:
-        pin = parse_pin(text)
-    except ValueError as error:
-        raise Invalid(str(error)) from None
-    return {"release": pin.release, "sha": pin.ref}
-
-
 def write_pin(text: str, release: str, sha: str) -> str:
     """runtime.py's text with the pin moved; nothing else changes."""
-    read_pin(text)
+    parse_pin(text)
     if version(release) is None or not SHA.fullmatch(sha):
         raise Invalid(f"not a release and commit: {release} {sha}")
     text = RELEASE_LINE.sub(f'STARGATE_RELEASE = "{release}"', text)
     return REF_LINE.sub(f'STARGATE_REF = "{sha}"', text)
 
 
-def read_hold(text: str | None):
-    """The hold (stargate_pin.parse_hold); None when there is none."""
-    try:
-        return parse_hold(text)
-    except ValueError as error:
-        raise Invalid(str(error)) from None
-
-
-def state(github: GitHub, pin: dict, hold, today: datetime.date) -> dict:
+def state(github: GitHub, pin: Pin, hold: Hold | None, today: datetime.date) -> dict:
     """Everything the report, the check and the bump pull request need."""
     latest = github.latest()
     latest["sha"] = github.commit_of(latest["tag"])
     if latest["sha"] is None:
         raise Invalid(f"Stargate's latest release {latest['tag']} has no tag")
-    labelled = latest["sha"] if pin["release"] == latest["tag"] else github.commit_of(pin["release"])
-    pinned = {"sha": pin["sha"], "release": pin["release"], "labelled": labelled,
-              "tag": pin["release"] if labelled == pin["sha"] else None}
+    labelled = latest["sha"] if pin.release == latest["tag"] else github.commit_of(pin.release)
+    pinned = {"sha": pin.ref, "release": pin.release, "labelled": labelled,
+              "tag": pin.release if labelled == pin.ref else None}
     result = {"repository": STARGATE, "pinned": pinned, "latest": latest, "between": [],
               "hold": hold.as_json() if hold else None, "notes": [], "state": "current"}
-    if pin["sha"] == latest["sha"]:
+    if pin.ref == latest["sha"]:
         if pinned["tag"] is None:
             raise Invalid(f"the pin is {latest['tag']}'s commit but STARGATE_RELEASE says "
-                          f"{pin['release']}; run scripts/stargate-pin.py --update")
+                          f"{pin.release}; run scripts/stargate-pin.py --update")
         if hold:
             result["notes"].append("stargate-hold.json is no longer needed: remove it.")
         return result
@@ -356,10 +339,10 @@ def main(argv: list[str] | None = None, github: GitHub | None = None,
     today = today or datetime.date.today()
     try:
         text = RUNTIME.read_text()
-        pin = read_pin(text)
-        hold = read_hold(HOLD.read_text() if HOLD.exists() else None)
+        pin = parse_pin(text)
+        hold = parse_hold(HOLD.read_text() if HOLD.exists() else None)
         result = state(github, pin, hold, today)
-    except Invalid as error:
+    except (Invalid, PinError) as error:
         print(f"stargate-pin: {error}", file=sys.stderr)
         return INVALID
     except Unreachable as error:

@@ -40,10 +40,11 @@ class FetchError(RuntimeError):
 
 
 class Store(Enum):
-    """The cache's stores: per remote, blob-filtered ancestry (merge_base), one-tag-deep releases and the full-blob
-    integration mirror (work_store); and the one deployment repository."""
-    ANCESTRY = "ancestry"
-    RELEASE = "release"
+    """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
+    (merge_base), one-tag-deep releases and the full-blob integration mirror (work_store). The deployment repository
+    has the one store of its own."""
+    ANCESTRY = ""
+    RELEASE = "release-"
     INTEGRATION = "integration"
     DEPLOYMENT = "deployment"
 
@@ -119,11 +120,12 @@ class SourceCache:
             self._verify_remote_pin(repo, commit)
             flags = ("--filter=blob:none", "--refmap=")
             pin = self._fetch_commit(dest, repo, commit, PIN_REF,
-                                     f"history for {commit[:12]} from {display_url(repo)}", *flags)
+                                     f"history for {commit[:12]} from {display_url(repo)}", *flags, expected=commit)
             if inspect_pin is not None:
                 # The pin has been verified at its own remote. This local probe uses the trees already fetched.
                 inspect_pin(self.local_objects(dest), pin)
-            upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
+            upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags,
+                                          expected=None)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok:
                 raise FetchError(f"could not check the cache's history: Git exit {shallow.returncode}")
@@ -145,7 +147,7 @@ class SourceCache:
         self.check_remote(repo)
         with self.fetching(repo, Store.DEPLOYMENT) as dest:
             commit = self._fetch_commit(dest, repo, "HEAD", PIN_REF, "the deployment repository",
-                                        "--refmap=", "--depth=1")
+                                        "--refmap=", "--depth=1", expected=None)
             self.compact(dest)
             updated = self.git(dest, "update-ref", "--no-deref", "HEAD", commit)
             if not updated.ok:
@@ -200,6 +202,15 @@ class SourceCache:
 
         return objects
 
+    def store_path(self, repo, store=Store.ANCESTRY):
+        """Where repo's store of that kind lives."""
+        if store is Store.DEPLOYMENT:
+            return self.root.parent / "deployment.git"
+        key = hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]
+        if store is Store.INTEGRATION:
+            return self.integration_root / f"{key}.git"
+        return self.root / f"{store.value}{key}.git"
+
     @contextmanager
     def work_store(self, repo, *, pins=()):
         """Refresh a separate full-blob mirror; optionally bring in exact (remote, commit) inputs.
@@ -222,7 +233,7 @@ class SourceCache:
             for remote, commit in pins:
                 self._verify_remote_pin(remote, commit)
                 self._fetch_commit(dest, remote, commit, f"refs/engineer/inputs/{commit}",
-                                   f"work store input from {display_url(remote)}", "--refmap=")
+                                   f"work store input from {display_url(remote)}", "--refmap=", expected=commit)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok or shallow.stdout.strip() != "false":
                 raise FetchError("the work store history is shallow or its completeness is unknown")
@@ -238,27 +249,19 @@ class SourceCache:
             raise FetchError("the integration cache directory is not private")
         return root
 
-    def store_path(self, repo, store=Store.ANCESTRY):
-        """Where repo's store of that kind lives; each has its own lock."""
-        if store is Store.DEPLOYMENT:
-            return self.root.parent / "deployment.git"
-        key = hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]
-        if store is Store.INTEGRATION:
-            return self.integration_root / f"{key}.git"
-        return self.root / f"{'release-' if store is Store.RELEASE else ''}{key}.git"
-
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):
         try:
-            with self.locked(repo, self.store_path(repo, store)) as dest:
+            with self.locked(repo, store) as dest:
                 yield dest
         except GroupUncertain as error:
             raise FetchError(str(error)) from None
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
-    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected=None):
-        """A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected):
+        """Fetch wanted into ref and return the commit it resolves to, which must be expected unless that is None.
+        A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
         cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
         if not cleared.ok:
             raise FetchError(f"could not clear the old ref for {what}: Git exit {cleared.returncode}")
@@ -267,21 +270,20 @@ class SourceCache:
             raise FetchError(f"could not fetch {what}: Git exit {fetched.returncode}")
         resolved = self.git(dest, "rev-parse", "--verify", f"{ref}^{{commit}}")
         sha = resolved.stdout.strip()
-        expected = wanted if expected is None and wanted != "HEAD" else expected
         if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (expected is not None and sha != expected):
             reason = f"the fetch did not supply the expected commit for {what}"
             raise FetchError(reason if resolved.ok else f"{reason}: Git exit {resolved.returncode}")
         return sha
 
     @contextmanager
-    def locked(self, oss, dest=None):
-        """The store at dest, by default oss's ancestry store, under its exclusive lock.
+    def locked(self, oss, store=Store.ANCESTRY):
+        """oss's store of that kind (store_path) under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
         the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
         command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
         never hidden behind a pending signal."""
-        dest = self.store_path(oss) if dest is None else dest
+        dest = self.store_path(oss, store)
         handled = threading.current_thread() is threading.main_thread()
         self.signals = pending = []
         unrecorded = False
@@ -366,7 +368,7 @@ class SourceCache:
             if not made.ok:
                 raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
             self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
-                               "--depth=1", "--filter=tree:0")
+                               "--depth=1", "--filter=tree:0", expected=commit)
         except GroupUncertain as error:
             uncertain = True
             error.scratch = scratch.name

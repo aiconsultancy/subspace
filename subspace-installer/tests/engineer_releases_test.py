@@ -15,6 +15,7 @@ from engineer_inventory import Provenance  # noqa: E402
 from engineer_releases import (HOLD, RUNTIME, STABLE, Release, Stream, recommended_pair, release_candidates,  # noqa: E402
                                release_stream)
 from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
+from stargate_pin import ordered_tags, parse_pin, version  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 
 
@@ -146,6 +147,17 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(commit_file(objects, commit, "absent.txt"), (None, None))
         self.assertIn("not a regular file", commit_file(objects, linked, "link")[1])
         self.assertIn("larger than 3 bytes", commit_file(objects, commit, "a*b.txt", 3)[1])
+
+    def test_one_release_grammar_reads_the_pin_and_orders_the_tags(self):
+        ref = "a" * 40
+        self.assertEqual(parse_pin(f'STARGATE_RELEASE = "v1.2.3"\nSTARGATE_REF = "{ref}"\n').release, "v1.2.3")
+        for tag in ("v1234567890.0.0", "v1.2.3-rc.1", "v\u0661.2.3"):
+            with self.subTest(tag=tag):
+                self.assertIsNone(version(tag))
+                self.assertEqual(ordered_tags([tag]), [])
+                with self.assertRaisesRegex(ValueError, "STARGATE_RELEASE is not a vX.Y.Z tag"):
+                    parse_pin(f'STARGATE_RELEASE = "{tag}"\nSTARGATE_REF = "{ref}"\n')
+        self.assertEqual(ordered_tags(["v1.9.0", "v1.10.0", "other"]), ["v1.10.0", "v1.9.0"])
 
 
 if __name__ == "__main__":
