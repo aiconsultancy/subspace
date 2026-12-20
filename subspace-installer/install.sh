@@ -516,9 +516,6 @@ start_services() {
         systemctl start "$publisher" || true
         return 1
     fi
-    if [[ -e $scratch/engineer-sudo && ${source[2]} == local ]]; then
-        python3 -B "$app/lib/runtime.py" confirm-engineer-seed || return
-    fi
     rm -f -- "$etc/retired-units"
 }
 

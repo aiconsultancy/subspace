@@ -1,25 +1,19 @@
 """Build the Engineer's settings and manage its sudoers rule; runtime.py provisions the account and units."""
 
-from dataclasses import dataclass, field, replace
-from enum import Enum, auto
-import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
-import secrets
 import stat
 import sys
 import tempfile
-from typing import Callable, TypedDict
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
-from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
+from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
-IRC_PASSWORD = ("fleet-engineer", "irc-password")
 # The model the Engineer will use unless engineer.model names another.
 DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
@@ -38,168 +32,8 @@ PROBE_TIMEOUT = 30
 SETUP_INPUTS = Path("/root/fleet")
 
 
-class Identity(TypedDict):
-    mode: str
-    host: str
-    port: int
-    tls: bool
-    account: str
-
-
-def irc_identity(cfg) -> Identity:
-    irc = cfg["irc"]
-    return {"mode": irc["mode"], "host": irc["host"].lower().rstrip("."), "port": irc["port"],
-            "tls": irc["tls"], "account": cfg["engineer"]["account"].lower()}
-
-
-def password_hash(password):
-    return hashlib.sha256(password.encode()).hexdigest()
-
-
-@dataclass(frozen=True)
-class Slot:
-    identity: Identity
-    password: str = field(repr=False)
-    generated: bool = False
-
-    @classmethod
-    def from_json(cls, value):
-        return cls(value["identity"], value[IRC_PASSWORD[-1]], value["generated"])
-
-    def to_json(self):
-        return {"identity": self.identity, IRC_PASSWORD[-1]: self.password, "generated": self.generated}
-
-
-@dataclass
-class History:
-    local_hashes: set[str] = field(default_factory=set)
-    seeded: dict[str, str] = field(default_factory=dict)
-    offered: dict[str, str] = field(default_factory=dict)
-    last_remote: tuple[Identity, str] | None = None
-
-    @classmethod
-    def from_json(cls, saved):
-        remote = saved.get("lastRemote")
-        return cls(set(saved.get("localPasswordHashes", ())), dict(saved.get("seededLocalAccounts", {})),
-                   dict(saved.get("offeredLocalAccounts", {})), (remote["identity"], remote["hash"]) if remote else None)
-
-    def to_json(self):
-        result = {"localPasswordHashes": sorted(self.local_hashes), "seededLocalAccounts": self.seeded,
-                  "offeredLocalAccounts": self.offered}
-        if self.last_remote:
-            identity, digest = self.last_remote
-            result["lastRemote"] = {"identity": identity, "hash": digest}
-        return {key: value for key, value in result.items() if value}
-
-    def record_local(self, slot, *, confirmed=False):
-        digest = password_hash(slot.password)
-        self.local_hashes.add(digest)
-        if confirmed:
-            self.seeded[slot.identity["account"]] = digest
-
-    def record_remote(self, slot):
-        self.last_remote = (slot.identity, password_hash(slot.password))
-
-
-class LocalSeed(Enum):
-    MATCH = auto()
-    UNVERIFIED = auto()
-    OFFLINE = auto()
-
-
-SeedProbe = Callable[[str, str | None], LocalSeed]
-
-
-def choose_local(identity: Identity, supplied: str | None, slot: Slot | None, history: History,
-                 login_works: SeedProbe | None) -> Slot:
-    account = identity["account"]
-    kept = slot is not None and slot.identity["account"] == account
-    if supplied is None and kept:
-        return replace(slot, identity=identity)
-    require(supplied is not None or account not in history.seeded,
-            f"The Chief Engineer's local IRC account was already seeded; keep {'/'.join(IRC_PASSWORD)} "
-            "with its existing password when pruning, or choose a new engineer.account.")
-    if supplied is not None:
-        digest = password_hash(supplied)
-        require(history.last_remote is None or digest != history.last_remote[1],
-                "The supplied Chief Engineer password belongs to remote IRC. "
-                f"Remove or replace {'/'.join(IRC_PASSWORD)} to use local IRC again.")
-        if digest in (history.seeded.get(account), history.offered.get(account)):
-            return Slot(identity, supplied)
-    if account in history.seeded or account in history.offered:
-        if login_works is None:
-            raise Deferred("The real run reconciles the Chief Engineer's local password with Ergo.")
-        status = login_works(account, supplied)
-        hint = " Start IRC, then re-run." if status is LocalSeed.OFFLINE else ""
-        require(status is LocalSeed.MATCH,
-                "Cannot verify a replacement for the Chief Engineer's local IRC account. Change the password in "
-                "Ergo first so a login succeeds, or choose a new engineer.account. To retry an interrupted "
-                f"activation, supply its previous password in {'/'.join(IRC_PASSWORD)}.{hint}")
-    return Slot(identity, supplied) if supplied is not None else Slot(identity, secrets.token_urlsafe(32), True)
-
-
-def choose_remote(identity: Identity, supplied: str | None, slot: Slot | None, history: History) -> Slot:
-    candidate = supplied if supplied is not None else slot.password if slot and slot.identity == identity else None
-    key = IRC_PASSWORD[-1]
-    require(candidate is not None,
-            f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
-    digest = password_hash(candidate)
-    require(digest not in history.local_hashes,
-            f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
-            "secrets directory with the remote server's credential.")
-    require(history.last_remote is None or history.last_remote == (identity, digest)
-            or history.last_remote[1] != digest,
-            "The supplied Chief Engineer IRC password matches the credential saved for the previous "
-            f"endpoint; supply this server's password in {'/'.join(IRC_PASSWORD)}.")
-    return Slot(identity, candidate)
-
-
-def credentials(cfg, supplied, previous, prune, *, login_works=None):
-    """Choose pending slots. Nothing is proved seeded until activation confirms a login."""
-    slots = {mode: Slot.from_json(previous[mode]) for mode in ("local", "remote") if mode in previous}
-    slots = {mode: slot for mode, slot in slots.items() if not prune or slot.generated}
-    history = History.from_json(previous)
-    if cfg["engineer"]:
-        identity = irc_identity(cfg)
-        mode = identity["mode"]
-        password = secret_text(supplied, "/".join(IRC_PASSWORD)) if supplied is not None else None
-        if mode == "local":
-            slots[mode] = choose_local(identity, password, slots.get(mode), history, login_works)
-            history.record_local(slots[mode])
-        else:
-            slots[mode] = choose_remote(identity, password, slots.get(mode), history)
-            history.record_remote(slots[mode])
-    return {**history.to_json(), **{mode: slot.to_json() for mode, slot in slots.items()}}
-
-
-def cached_password(cfg, saved):
-    identity = irc_identity(cfg)
-    value = saved.get(identity["mode"])
-    slot = Slot.from_json(value) if value else None
-    require(slot is not None and slot.identity == identity and isinstance(slot.password, str),
-            "The saved Chief Engineer IRC credential does not match this endpoint and account. Re-run install.sh.")
-    return slot.password
-
-
-def offer_seed(saved, account, digest):
-    """Carry a recorded activation attempt into the history without claiming it seeded the account."""
-    history = History.from_json(saved)
-    history.offered[account] = digest
-    saved.update(history.to_json())
-
-
-def confirm_seed(saved, login_works: SeedProbe):
-    """Commit a seed only after a live login; an unsuccessful activation leaves the intent intact."""
-    slot = Slot.from_json(saved["local"])
-    history = History.from_json(saved)
-    account = slot.identity["account"]
-    if history.seeded.get(account) == password_hash(slot.password):
-        return False
-    require(login_works(account, slot.password) is LocalSeed.MATCH,
-            "Could not confirm the Chief Engineer's local IRC seed after activation. Check Ergo and retry the install.")
-    history.record_local(slot, confirmed=True)
-    saved.update(history.to_json())
-    return True
+class Deferred(Invalid):
+    """A plan cannot read an input that the real run must check."""
 
 
 def rule(drop_ins=None):
@@ -250,10 +84,6 @@ def check_sudoers(*, prove=False):
         return True
     parsed_policy(SUDOERS)  # A read-only check cannot prove inclusion of a file that does not exist.
     return False
-
-
-class Deferred(Invalid):
-    """A plan cannot read an input that the real run must check."""
 
 
 def check_identity(state):

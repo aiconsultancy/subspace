@@ -3116,23 +3116,17 @@ seconds (300). `model` records the model it will use
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
 
-Local Ergo seeds the account and channel. The installer uses a supplied password
-or generates one if needed. On remote IRC, register the account, grant it the
-channel and put its password in `<secrets-dir>/fleet-engineer/irc-password`
-(mode `0600`). A saved password belongs to its IRC endpoint and SASL account.
-Use a distinct remote password: the installer rejects passwords previously used
-on local IRC, even after a credential change or a prune. When switching between
-remote IRC endpoints or SASL accounts, replace the saved password with this
-server's credential. The installer refuses a supplied password that matches the
-one saved for the previous endpoint or account. It keeps local and remote
-credentials separately, so switching to remote IRC does not lose the local
-credential. When switching back, remove a leftover remote password file.
-Once activation tries to seed a local account, a different password must pass a
-local SASL login, even if the activation was interrupted. If IRC is down, start
-it and re-run, retry the previous password, or choose a new `engineer.account`.
-Preparing or rendering a password, including with `--no-systemd`, does not count
-as an activation attempt. Pruning keeps generated credentials and the
-credential history.
+Local Ergo seeds the account and channel with an installer-generated password.
+The installer keeps one local password per account, even when pruning, changing
+accounts or switching to remote IRC. Remove any `fleet-engineer/irc-password`
+file before using local IRC. To change the local password, choose a new
+`engineer.account`. If the credential cache was lost and the newly generated
+password cannot sign in to the old Ergo account, choose a new account.
+
+On remote IRC, register the account, grant it the channel and supply its password
+in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a distinct remote
+password. Even after pruning, the installer refuses a password used on local IRC
+or the last remote password if it belonged to a different endpoint or account.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

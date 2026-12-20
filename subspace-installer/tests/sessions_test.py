@@ -366,6 +366,15 @@ def crew_fleet(*captains):
     return config, secrets
 
 
+def engineer_cache(cfg):
+    record = runtime.engineer_credentials.EngineerCredentials()
+    if cfg["irc"]["mode"] == "local":
+        record.choose_local(cfg["engineer"]["account"])
+    else:
+        record.choose_remote(runtime.engineer_credentials.irc_identity(cfg), "fixture-engineer-password")
+    return record.dump()
+
+
 class InstalledFleet(unittest.TestCase):
     """Render and commission against temporary /etc and /var/lib trees, without root or systemd."""
 
@@ -800,7 +809,7 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
-                 "engineer": runtime.engineer_install.credentials(cfg, b"fixture-engineer-password", {}, False)}
+                 "engineer": engineer_cache(cfg)}
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
@@ -1636,7 +1645,7 @@ class InstalledFleet(unittest.TestCase):
         # A checkout activation must not put back a rule the operator removed.
         config["engineer"] = {"enabled": True, "account": "example-engineer"}
         cfg = runtime.validate(config, private, checkout_rows=staged)
-        extra["engineer"] = runtime.engineer_install.credentials(cfg, b"fixture-engineer-password", {}, False)
+        extra["engineer"] = engineer_cache(cfg)
         runtime.write(self.etc / "extra-secrets.json", runtime.json_text(extra))
         (self.state / "pending").unlink(missing_ok=True)
         rule = runtime.engineer_install.rule()

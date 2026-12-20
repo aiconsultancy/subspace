@@ -4296,25 +4296,6 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
-    def test_seed_confirmation_follows_successful_local_activation_and_never_runs_with_no_systemd(self):
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        start = re.search(r"(?ms)^start_services\(\) \{\n.*?^\}\n", script).group(0)
-        with tempfile.TemporaryDirectory() as folder:
-            scratch = Path(folder)
-            (scratch / "units").touch()
-            (scratch / "engineer-sudo").touch()
-            program = r'''
-app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; source=("" "" local)
-disable_units() { :; }
-systemctl() { printf '%s\n' "$1"; }
-python3() { case ${*: -1} in preview-publisher) echo fixture.service ;; *) printf '%s\n' "${*: -1}" ;; esac; }
-''' + start + '\nstart_services\n'
-            skipped = subprocess.run(["bash", "-euc", program, "seed", scratch, "true"], capture_output=True, text=True, check=True)
-            self.assertIn("Activation skipped (--no-systemd)", skipped.stdout)
-            self.assertNotIn("confirm-engineer-seed", skipped.stdout)
-            started = subprocess.run(["bash", "-euc", program, "seed", scratch, "false"], capture_output=True, text=True, check=True)
-            self.assertEqual(started.stdout.splitlines()[-2:], ["start", "confirm-engineer-seed"])
-
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

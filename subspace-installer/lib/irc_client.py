@@ -84,11 +84,10 @@ class IRC:
                 raise IrcError("IRC rejected the command.")
         raise IrcError("IRC did not confirm the command.")
 
-    def authenticate(self, account, password, realname, *, nick=None):
-        """Prove SASL PLAIN without completing registration or joining a channel."""
-        self.nick = nick or account
+    def register(self, account, password, channel, realname):
+        self.nick = account
         self.send("CAP LS 302")
-        self.send(f"NICK {self.nick}")
+        self.send(f"NICK {account}")
         self.send(f"USER {account} 0 * :{realname}")
         self.send("CAP REQ :sasl echo-message")
         registration_errors = ("410", "421", "431", "432", "433", "436", "437", "461", "462", "464", "465")
@@ -104,10 +103,6 @@ class IRC:
         if len(encoded) % 400 == 0:
             self.send("AUTHENTICATE +")
         self.wait(lambda verb, *_: verb == "903", sasl_errors)
-        return registration_errors
-
-    def register(self, account, password, channel, realname):
-        registration_errors = self.authenticate(account, password, realname)
         self.send("CAP END")
         self.wait(lambda verb, args, _: verb == "001" and args.split()[:1] == [account], registration_errors)
         self.send(f"JOIN {channel}")
