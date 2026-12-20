@@ -242,7 +242,7 @@ class UpdateFixture(Host):
         at v1.1.0, or keeping the current release."""
         return self.release("1.1.0", stargate=("v0.2.0", self.st2), auth=("certificate",))
 
-    def private_deployment(self, inputs=None):
+    def fleet_deployment(self, inputs=None):
         """example-org/fleet-deployment.git: pins.json pinning Subspace v1.0.0 and Stargate v0.1.0 by tag and commit
         as the deployment template does, the template's real update-pins.py, the installation's fleet/ inputs and a kit
         check. Returns the bare remote."""

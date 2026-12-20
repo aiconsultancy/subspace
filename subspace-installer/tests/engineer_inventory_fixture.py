@@ -187,7 +187,8 @@ class Runner:
 
 class Host:
     """Empty upstream Subspace and Stargate remotes and an installer-style host, with the helpers that give them
-    history: each fixture builds its own on top."""
+    history: each fixture builds its own on top. The inventory helpers (config, roster, payload, gateway and launch
+    records) stay here on purpose: the update tests run the inventory over their own history in later pull requests."""
 
     def __init__(self, root):
         self.root = Path(root)

@@ -89,7 +89,7 @@ class ReleaseTests(FixtureTestCase):
 
 class DeploymentTests(FixtureTestCase):
     def test_two_pins_move_with_the_real_update_pins_script(self):
-        work = self.clone(self.fx.private_deployment())
+        work = self.clone(self.fx.fleet_deployment())
         self.fx.clean_release()
         pins = json.loads(Path(work, "pins.json").read_text())
         self.assertEqual({name: (pin["release"], pin["commit"]) for name, pin in pins.items()},
@@ -102,7 +102,7 @@ class DeploymentTests(FixtureTestCase):
                          {"subspace": (tag("1.1.0"), self.fx.releases["1.1.0"]), "stargate": ("v0.2.0", self.fx.st2)})
 
     def test_synced_template_helper_fails_the_kit_check_until_fixed(self):
-        work = self.clone(self.fx.private_deployment())
+        work = self.clone(self.fx.fleet_deployment())
         helper = git("show", f"{self.fx.clean_release()}:{TEMPLATE_HELPER}", cwd=self.fx.subspace_oss)
         Path(work, "scripts/new-helper.sh").write_text(helper)  # as an agent-kit sync of v1.1.0 would
         failed = run_checks(work)
