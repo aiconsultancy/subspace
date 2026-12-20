@@ -47,6 +47,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $Root 'subspace-installer/pack-payload.ps1')
 $SubspaceHome = if ($env:SUBSPACE_HOME) { $env:SUBSPACE_HOME } else { Join-Path $HOME '.subspace' }
 $PayloadDir = '/opt/subspace/bootstrap'
 $SetupCmd = '/opt/subspace/bootstrap.setup'
@@ -461,23 +462,30 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish = 'install') {
+function New-VmSetupScratch {
+    $path = (Get-VmOutput @('sudo', '-n', 'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX')).Trim()
+    if ($path -cnotmatch '\A/root/subspace-setup-run\.[A-Za-z0-9]{8}\z') { Die 'Invalid setup scratch directory from the VM.' }
+    return $path
+}
+
+function Send-Payload([string]$Upload, [string]$Publish = 'install') {
     # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory (dry-run), which leaves the installed
     # subspace-setup command alone.
-    Say "Copying the installer to $PayloadDir on the VM."
-    . (Join-Path $Root 'subspace-installer/pack-payload.ps1')
+    $destination = if ($Publish -eq 'dry-run') { "$Upload/bootstrap" } else { $script:PayloadDir }
+    Say "Copying the installer to $destination on the VM."
     $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$([Guid]::NewGuid())"
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     $tarball = Join-Path $scratch 'payload.tgz'
     $record = Join-Path $scratch 'source.json'
     try {
-        try { New-Payload $Root $scratch } catch { Die $_.Exception.Message }
+        try { $null = New-Payload $Root $scratch } catch { Die $_.Exception.Message }
         $scriptB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $scratch 'receiver.sh')))
         $sourceB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($record))
         # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive. install.sh's send_payload
         # sends the same loader.
-        $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3 $4'
-        $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64, $Publish)
+        $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3 $4 $5'
+        $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $destination, $sourceB64, $Publish, $Upload)
+        if (($receiver -join ' ').Length -ge 24KB) { Die 'The encoded payload receiver exceeds the 24 KB SSH command budget.' }
         $receipt = Join-Path $scratch 'receipt'
         if ((Send-VmInput $tarball $receiver $receipt) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
         if ([IO.File]::ReadAllText($receipt).TrimEnd([char[]]"`r`n") -cnotmatch "\ASUBSPACE-PAYLOAD-PUBLISHED-2:${Publish}:([0-9a-f]{32})\z") {
@@ -800,7 +808,6 @@ function Invoke-Install {
     # subspace-setup --dry-run changes nothing on the VM: the files it is given go to a scratch directory that
     # is removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
     $dryRun = $Passthrough -contains '--dry-run'
-    $inputs = '/root/fleet'
     # Directories on the VM that hold this run's own copies (a dry run's files, the IRC operator's passwords),
     # removed when the run ends, however it ends.
     $transient = New-Object System.Collections.Generic.List[string]
@@ -810,11 +817,8 @@ function Invoke-Install {
         if ($DatabaseUrlFile) { Die '--api-url uses an API on another host, which keeps its own database: leave out --database-url-file.' }
     } elseif ($ApiEnrolmentTokenFile) { Die '--api-enrolment-token-file goes with --api-url.' }
     try {
-        if ($dryRun) {
-            $inputs = (Get-VmOutput @('sudo', '-n', 'mktemp', '-d', '/root/subspace-setup-dry-run.XXXXXXXX')).Trim()
-            if ($inputs -cnotmatch '\A/root/subspace-setup-dry-run\.[A-Za-z0-9]{8}\z') { Die 'Invalid dry-run directory from the VM.' }
-            $transient.Add($inputs)
-        }
+        $inputs = New-VmSetupScratch
+        $transient.Add($inputs)
         if ($IrcTarget) {
             $ircState = Join-Path (Join-Path $SubspaceHome 'targets') $IrcTarget
             $irc = Read-Env (Join-Path $ircState 'summary.env')
@@ -865,7 +869,7 @@ function Invoke-Install {
         }
         # The IRC operator's passwords are for this run only: checked here, copied to the VM only after the
         # installer, never into the fleet's inputs, and removed when the run ends, however it ends.
-        $operatorDir = if ($dryRun) { $inputs } else { '/root/subspace-setup-operator' }
+        $operatorDir = $inputs
         $operatorFiles = @(@('irc-operator-password', $IrcOperatorPasswordFile), @('irc-operator-account-password', $IrcOperatorAccountPasswordFile), @('api-enrolment-token', $ApiEnrolmentTokenFile))
         foreach ($pair in $operatorFiles) {
             $option, $file = $pair
@@ -874,17 +878,16 @@ function Invoke-Install {
 
         # The dry run's installer copy goes beside its files and is removed with them, so the installed
         # /opt/subspace/bootstrap and the subspace-setup command stay as the last real run left them.
-        $publication = if ($dryRun) { Send-Payload "$inputs/bootstrap" 'dry-run' } else { Send-Payload }
+        $publication = if ($dryRun) { Send-Payload $inputs 'dry-run' } else { Send-Payload $inputs }
         foreach ($pair in $operatorFiles) {
             $option, $file = $pair
             if (-not $file) { continue }
-            $transient.Add($operatorDir)
             $operatorScript = "umask 077 && mkdir -p $operatorDir && cat > $operatorDir/$option"
             if ((Send-VmInput (Resolve-Path -LiteralPath $file).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $operatorScript))) -ne 0) { Die "Could not copy the --$option-file to the VM." }
             $Passthrough.AddRange([string[]]@("--$option-file", "$operatorDir/$option"))
         }
 
-        $setupArgs = @('setup')
+        $setupArgs = @('setup', '--upload-inputs', $inputs)
         if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
         $setupArgs += $Passthrough
         $quoted = ($setupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
@@ -961,12 +964,17 @@ function Invoke-Install {
 
 function Invoke-IrcServer {
     Connect-Target
-    $publication = Send-Payload
-    $setupArgs = @('irc-server', 'setup')
-    if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
-    $setupArgs += $Passthrough
-    $quoted = ($setupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
-    if ((Invoke-Vm @('sudo', $SetupCmd, '--payload-id', $publication, $quoted) -Tty) -ne 0) { Die 'IRC server setup failed on the host; read its output above.' }
+    $inputs = New-VmSetupScratch
+    try {
+        $publication = Send-Payload $inputs
+        $setupArgs = @('irc-server', 'setup')
+        if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
+        $setupArgs += $Passthrough
+        $quoted = ($setupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
+        if ((Invoke-Vm @('sudo', $SetupCmd, '--payload-id', $publication, $quoted) -Tty) -ne 0) { Die 'IRC server setup failed on the host; read its output above.' }
+    } finally {
+        if ((Invoke-Vm @('sudo', '-n', 'rm', '-rf', $inputs)) -ne 0) { Write-Warning "Remove $inputs on the VM by hand." }
+    }
     Save-Private (Join-Path $State 'summary.env') @('sudo', '-n', 'cat', '/root/irc/summary.env')
     Confirm-Lockdown
     $ca = Get-VmOutput @('sudo', '-n', 'subspace-setup', 'irc-server', 'ca')

@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# receive-payload.sh DEST RECORD MODE: publish the payload archive on standard input at DEST, with RECORD, its Base64
-# source record, as DEST/source.json. MODE is install, which also makes /usr/local/sbin/subspace-setup the payload's
-# launcher, or dry-run, which leaves the installed command alone. Both host installers send this file, read from the
-# archive they send.
+# receive-payload.sh DEST RECORD MODE UPLOAD: receive the archive in this run's private UPLOAD directory and
+# publish it at DEST with the Base64 RECORD decoded as source.json. Install mode also provisions the stable
+# launcher and providers command; dry-run leaves them alone. Host packagers issue this receiver with the archive.
 #
 # Validate and publish under the setup lock. A first link migration is committed with its new tree; a receiver
 # killed before that commit leaves the old tree and link available to restore on the next upload.
 set -euo pipefail
-dest=$1 record=$2 mode=$3
+dest=$1 record=$2 mode=$3 upload=$4
 command_path=/usr/local/sbin/subspace-setup
+providers_path=/opt/subspace-fleet/lib/providers.sh
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
 [[ $mode == install || $mode == dry-run ]] || die "unknown mode $mode."
+[[ -d $upload && ! -L $upload && -O $upload && $(stat -c %a -- "$upload") == 700 ]] || die 'Invalid upload directory.'
+[[ $mode != dry-run || $dest == "$upload/bootstrap" ]] || die 'Dry-run payload must stay in its upload directory.'
 
 # Kept identical to setup-launcher.sh: both must lock before opening any code under bootstrap.
 take_setup_lock() {
@@ -49,6 +51,9 @@ restore_previous() {
     elif [[ $mode == install && -f $state/link ]]; then
         rm -f -- "$command_path" || return
     fi
+    if [[ -f $state/providers ]] && cmp -s -- "$state/providers" "$providers_path"; then
+        rm -f -- "$providers_path" || return
+    fi
     if [[ -d $previous ]]; then mv -T -- "$previous" "$dest" || return; fi
     rm -rf -- "$state"
 }
@@ -62,14 +67,15 @@ if [[ ! -e $dest && ! -L $dest ]]; then
     done
 fi
 rm -rf -- "$dest.new" "$dest".new.* "$dest".old.* "$dest.setup.new"
-if [[ $mode == install ]]; then rm -f -- "$command_path.new"; fi
-stage=$(mktemp -d -- "$dest.new.XXXXXX") old='' backup=''
+if [[ $mode == install ]]; then rm -f -- "$command_path.new" "$providers_path.new"; fi
+stage=$(mktemp -d -- "$dest.new.XXXXXX") old='' backup='' providers_new=''
 restore() {
     # The staged tree's rename is the last required operation and the commit point.
     if [[ -n $old && -d $stage ]]; then
         restore_previous "$old" || echo "receive-payload: could not put the previous payload back from $old." >&2
     fi
     rm -rf -- "$stage" "$dest.setup.new"
+    if [[ -n $providers_new ]]; then rm -f -- "$providers_new"; fi
     if [[ -n $backup && -z $old ]]; then rm -rf -- "$backup"; fi
 }
 trap restore EXIT
@@ -90,6 +96,18 @@ require_file() {
     [[ -f $stage/$path && ! -L $stage/$path ]] || die "The payload has no $path."
 }
 
+require_directory() {
+    local path=$1 parent=$1 entry
+    validate_path "$path"
+    while [[ -n $parent ]]; do
+        [[ -d $stage/$parent && ! -L $stage/$parent ]] || die "The payload has no real $parent directory."
+        [[ $parent == */* ]] || break
+        parent=${parent%/*}
+    done
+    entry=$(find "$stage/$path" -mindepth 1 -maxdepth 1 -print -quit) || die "Could not inspect $path."
+    [[ -n $entry ]] || die "The payload's $path directory is empty."
+}
+
 manifest_required() {
     # Same row grammar as lib/payload.py, without depending on Python before bootstrap.
     listed_paths "$1" | LC_ALL=C awk 'BEGIN { FS = " +" }
@@ -101,12 +119,12 @@ manifest_required() {
 
 listed_paths() {
     iconv -f UTF-8 -t UTF-8 < "$1" |
-        LC_ALL=C awk 'NR == 1 && /^\357\273\277/ { exit 1 }
-            { sub(/\r$/, ""); if (/[[:cntrl:]]|\302[\200-\237]/) exit 1 } length && !/^#/ { print }'
+        LC_ALL=C awk -f "$stage/subspace-installer/host-payload/lines.awk"
 }
 
 check_payload() {
     local root=subspace-installer lists=subspace-installer/host-payload rows required executables path
+    require_file "$lists/lines.awk"
     require_file "$root/lib/payload.list"
     require_file "$lists/required"
     require_file "$lists/executables"
@@ -116,20 +134,22 @@ check_payload() {
     while IFS= read -r path; do
         [[ -n $path ]] || continue
         require_file "$path"
-    done <<< "$rows"$'\n'"$required"
-    local path_rule='^([A-Za-z0-9._/-]+)( optional)?$'
+    done <<< "$rows"
+    while IFS= read -r path; do
+        case $path in */) require_directory "${path%/}" ;; '') ;; *) require_file "$path" ;; esac
+    done <<< "$required"
     while IFS= read -r path; do
         [[ -n $path ]] || continue
-        [[ $path =~ $path_rule ]] || die "Invalid executable payload path: $path."
-        path=${BASH_REMATCH[1]}
-        validate_path "$path"
-        if [[ ${BASH_REMATCH[2]} && ! -e $stage/$path && ! -L $stage/$path ]]; then continue; fi
+        [[ $path =~ ^[A-Za-z0-9._/-]+$ ]] || die "Invalid executable payload path: $path."
         require_file "$path"
         [[ -x $stage/$path ]] || die "The payload's ${path##*/} is not executable."
     done <<< "$executables"
 }
 
-tar --warning=no-unknown-keyword --no-same-owner -xzf - -C "$stage" || die 'could not unpack the payload.'
+archive=$(mktemp -- "$upload/payload.XXXXXXXX")
+cat > "$archive" || die 'could not receive the payload archive.'
+tar --warning=no-unknown-keyword --no-same-owner -xzf "$archive" -C "$stage" || die 'could not unpack the payload.'
+rm -f -- "$archive"
 check_payload
 for path in source.json publication-id; do
     [[ ! -e $stage/$path && ! -L $stage/$path ]] || die "the payload must not carry its own $path."
@@ -138,6 +158,8 @@ base64 -d <<<"$record" > "$stage/source.json" || die 'the source record is not B
 publication=$(tr -d '-' < /proc/sys/kernel/random/uuid)
 [[ $publication =~ ^[0-9a-f]{32}$ ]] || die 'could not generate a payload publication ID.'
 printf '%s\n' "$publication" > "$stage/publication-id"
+[[ ! -e $upload/publication-id && ! -L $upload/publication-id ]] || die 'This upload directory already has a publication ID.'
+(umask 077; printf '%s\n' "$publication" > "$upload/publication-id")
 chmod 644 "$stage/source.json"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
@@ -165,6 +187,12 @@ if "$migrate"; then
         : > "$backup/link"
     fi
 fi
+if [[ $mode == install && ! -e $providers_path && ! -L $providers_path ]]; then
+    mkdir -p -- "${providers_path%/*}"
+    providers_new=$providers_path.new
+    install -m 755 -- "$stage/subspace-installer/vm/providers.sh" "$providers_new"
+    cp -- "$providers_new" "$backup/providers"
+fi
 [[ ! -e $dest && ! -L $dest || -d $dest && ! -L $dest ]] || die "$dest is not a directory."
 : > "$backup/ready"
 old=$aside
@@ -172,6 +200,9 @@ if [[ -d $dest ]]; then
     mv -T -- "$dest" "$old" || die "could not move $dest aside."
 fi
 mv -Tf -- "$dest.setup.new" "$dest.setup" || die "could not publish the launcher $dest.setup."
+if [[ -n $providers_new ]]; then
+    mv -Tf -- "$providers_new" "$providers_path" || die "could not publish the providers helper."
+fi
 if "$migrate"; then
     # A legacy direct link must never see the new tree. Switch it while the destination is absent.
     if ! { ln -sfnT -- "$dest.setup" "$command_path.new" && mv -Tf -- "$command_path.new" "$command_path"; }; then

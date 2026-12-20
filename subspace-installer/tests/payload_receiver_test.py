@@ -5,6 +5,7 @@ import base64
 import fcntl
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import shutil
@@ -22,7 +23,10 @@ class ReceiverTests(PayloadFixture):
     def real_setup_fixture(self):
         return patched((REPO / "subspace-installer/vm/setup.sh").read_text(), {
             "(( EUID == 0 )) || die 'Run with sudo.'": ": # fixture setup",
-            ". /etc/os-release": "ID=ubuntu VERSION_ID=24.04", "apt-get ": "true "})
+            ". /etc/os-release": "ID=ubuntu VERSION_ID=24.04", "apt-get ": "true ",
+            "/usr/local/sbin/subspace-setup": str(self.public),
+            "/opt/subspace/bootstrap/subspace-installer/vm/setup.sh": str(self.installed / "subspace-installer/vm/setup.sh"),
+            "/opt/subspace/bootstrap.setup": str(self.installed.with_suffix(".setup"))})
 
     def test_manifest_lists_itself_as_required(self):
         manifest = REPO / "subspace-installer/lib/payload.list"
@@ -358,15 +362,11 @@ fi''')
         self.assert_no_staging()
 
     @receiver_tools
-    def test_an_optional_executable_must_be_executable_if_shipped(self):
-        executables = self.root / "subspace-installer/host-payload/executables"
-        executables.write_text(patched(executables.read_text(), {
-            "subspace-installer/tests/smoke.sh\n": "subspace-installer/tests/smoke.sh optional\n"}))
+    def test_a_listed_executable_must_have_its_execute_bit(self):
         smoke = self.root / "subspace-installer/tests/smoke.sh"
-        smoke.unlink()
         self.archive(publish=True)
         before = self.installed_files()
-        smoke.write_text("#!/bin/sh\nexit 0\n")
+        smoke.chmod(0o644)
         self.assertIn("The payload's smoke.sh is not executable.", self.archive(publish=True, fails=True))
         self.assertEqual(self.installed_files(), before)
         smoke.chmod(0o755)
@@ -381,6 +381,56 @@ fi''')
         self.assertIn("The payload has no subspace-installer/vm/local-demo-network.sh.",
                       self.archive(publish=True, fails=True))
         self.assertEqual(self.installed_files(), before)
+
+    def test_required_covers_the_compose_build_context_copy_sources(self):
+        required = {line for line in (REPO / "subspace-installer/host-payload/required").read_text().splitlines()
+                    if line and not line.startswith("#")}
+        for component in ("subspace-api", "subspace-irc"):
+            compose = (REPO / component / "compose.yaml").read_text()
+            self.assertRegex(compose, r"(?m)^\s+context: \.$")
+            contexts = {name: (REPO / component / path).resolve().relative_to(REPO).as_posix()
+                        for name, path in re.findall(r"(?m)^\s+(\w+): (\.\./[\w-]+)$", compose)}
+            self.assertIn(f"{component}/", required)
+            dockerfile = (REPO / component / "Dockerfile").read_text()
+            stages = set(re.findall(r"(?im)^FROM .+ AS ([\w-]+)$", dockerfile))
+            for line in dockerfile.splitlines():
+                if not line.startswith("COPY "):
+                    continue
+                args = shlex.split(line)[1:]
+                origin = next((arg.split("=", 1)[1] for arg in args if arg.startswith("--from=")), None)
+                if origin in stages:
+                    continue
+                context = contexts[origin] if origin else component
+                for source in [arg for arg in args if not arg.startswith("--")][:-1]:
+                    paths = list((REPO / context).glob(source)) if source != "." else [REPO / context]
+                    if not any(char in source for char in "*?["):
+                        self.assertTrue(paths, line)
+                    for path in paths:
+                        relative = path.relative_to(REPO).as_posix()
+                        if path.is_dir():
+                            self.assertIn(relative + "/", required)
+                        else:
+                            self.assertTrue(relative in required or any(parent.as_posix() != context
+                                            and parent.as_posix() + "/" in required for parent in Path(relative).parents), line)
+
+    @receiver_tools
+    def test_an_empty_web_build_input_cannot_replace_the_previous_payload(self):
+        self.archive(publish=True)
+        before = self.installed_files()
+        launcher = self.installed.with_suffix(".setup").read_bytes()
+        (self.root / "subspace-web/src/build-input.fixture").unlink()
+        self.assertIn("subspace-web/src directory is empty", self.archive(publish=True, fails=True))
+        self.assertEqual(self.installed_files(), before, "including the previous source.json")
+        self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
+        self.assert_no_staging()
+
+    def test_powershell_upload_command_fits_the_ssh_budget(self):
+        bootstrap = re.search(r"(?m)^\s*\$bootstrap = '([^']+)'$", (REPO / "install.ps1").read_text())[1]
+        record = base64.b64encode(json.dumps({"repo": "https://example.com/" + "x" * 1024,
+                                              "commit": "a" * 64, "localChanges": True}).encode())
+        fields = [b"sudo -n bash -c", bootstrap.encode(), b"bash", base64.b64encode(RECEIVER.encode()),
+                  b"/root/subspace-setup-run.12345678/bootstrap", record, b"dry-run", b"/root/subspace-setup-run.12345678"]
+        self.assertLess(len(b" ".join(fields)) + 2, 24 * 1024)
 
     @receiver_tools
     def test_failed_launcher_refresh_restores_the_tree_launcher_and_source(self):
@@ -504,7 +554,7 @@ fi''')
     def test_a_dry_run_gets_its_own_launcher_and_leaves_the_installed_command(self):
         self.assertEqual(self.receive("installed", self.archive()).returncode, 0)
         dry = self.work / "inputs/bootstrap"
-        dry.parent.mkdir()
+        dry.parent.mkdir(mode=0o700)
         pending_link = self.public.with_suffix(".new")
         pending_link.symlink_to("fixture")
         result = self.receive("dry", self.archive(), mode="dry-run", dest=dry)
@@ -538,7 +588,6 @@ fi''')
     @receiver_tools
     def test_a_merge_base_relink_still_routes_through_the_launcher(self):
         vm = self.setup.parent
-        self.setup.write_text(self.real_setup_fixture())
         (vm / "fleet_setup.py").write_text(f'''
 from pathlib import Path
 import setup_inputs
@@ -546,27 +595,86 @@ with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected secon
     assert setup_inputs.INHERITED_LOCK == 8
     print("configured through launcher")
 ''')
-        self.assertEqual(self.receive("new", self.archive()).returncode, 0)
         live_setup = self.installed / "subspace-installer/vm/setup.sh"
         # The actual merge-base setup.sh relink stanza, with just its system path redirected to the fixture.
         relink = '''if ! "$dry_run" && [[ $(readlink /usr/local/sbin/subspace-setup 2>/dev/null) != "$here/setup.sh" ]]; then
     ln -sfnT "$here/setup.sh" /usr/local/sbin/subspace-setup
 fi'''
         relink = patched(relink, {"/usr/local/sbin/subspace-setup": shlex.quote(str(self.public))})
+        decoy = self.work / "unexpected/subspace-installer/vm"
+        decoy.mkdir(parents=True)
+        (decoy / "setup.sh").write_text("exit 88\n")
+        self.setup.write_text(patched(self.real_setup_fixture(), {"set -euo pipefail": f'''set -euo pipefail
+if [[ ${{SUBSPACE_SETUP_LAUNCHED:-}} != 1 ]]; then
+    here={shlex.quote(str(decoy))}; dry_run=false
+    {relink}
+fi'''}))
+        self.assertEqual(self.receive("new", self.archive()).returncode, 0)
         subprocess.run(["bash", "-ec", 'here=$1; dry_run=false\n' + relink, "legacy", str(live_setup.parent)], check=True)
         self.assertEqual(self.public.readlink(), live_setup)
         with self.lock.open("rb+") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertIn("stable fleetctl memory", self.launcher("status", timeout=1).stdout)
+            subprocess.run(["ln", "-sfnT", live_setup, self.public], check=True)
             with subprocess.Popen(["bash", "-c", 'exec 8</dev/null; exec "$@"', "fixture", str(self.public)],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as setup:
                 try:
                     with self.assertRaises(subprocess.TimeoutExpired):
                         setup.communicate(timeout=.2)
+                    self.assertEqual(self.public.readlink(), decoy / "setup.sh", "relinked after Bash opened setup.sh")
                 finally:
                     fcntl.flock(held, fcntl.LOCK_UN)
                 stdout, stderr = setup.communicate(timeout=6)
         self.assertEqual((setup.returncode, stdout.strip()), (0, "configured through launcher"), stderr)
+
+    @receiver_tools
+    def test_a_later_runs_upload_cannot_replace_the_inputs_of_the_admitted_run(self):
+        self.setup.write_text(self.real_setup_fixture())
+        live = self.work / "fleet"
+        live.mkdir(mode=0o700)
+        vm_library = REPO / "subspace-installer/vm"
+        self.setup.with_name("fleet_setup.py").write_text(f'''
+from pathlib import Path
+import os, sys
+sys.path.insert(0, {str(vm_library)!r})
+import fleet_setup as setup
+setup.SETUP_LOCK = Path({str(self.lock)!r})
+setup.SECRET_OWNER = os.getuid()
+setup.os.geteuid = lambda: 0
+def configure(args, staging):
+    assert setup.setup_inputs.INHERITED_LOCK == 8
+    staged = Path(args.database_url_file)
+    assert staged.is_relative_to(staging.scratch)
+    print(staged.read_text().strip())
+    staging.publish()
+    assert Path(args.upload_locations[str(staged)]).read_text() == staged.read_text()
+setup.configure = configure
+setup.main(sys.argv[1:])
+''')
+        archive = self.archive()
+        command = self.receiver_command("a")
+        upload_a = Path(command[-1])
+        private = upload_a / "database-url"
+        private.write_text("A's fixture URL\n")
+        private.chmod(0o600)
+        first = subprocess.run(command, input=archive, capture_output=True, env={**os.environ, "PATH": self.vm_path})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        id_a = first.stdout.decode().strip().rsplit(":", 1)[1]
+        upload_b = self.work / "other-upload"
+        upload_b.mkdir(mode=0o700)
+        (upload_b / "database-url").write_text("B's fixture URL\n")
+        marker_b = upload_b / "publication-id"
+        marker_b.write_text("b" * 32 + "\n")
+        marker_b.chmod(0o600)
+        # Also overwrite the previous shared destination: no admitted run reads it as an uploaded input.
+        (live / "database-url").write_text("B's fixture URL\n")
+        wrong = self.launcher("--payload-id", id_a, "setup", "--inputs", str(live), "--upload-inputs", str(upload_b))
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("do not belong to this payload publication", wrong.stderr)
+        result = self.launcher("--payload-id", id_a, "setup", "--inputs", str(live), "--upload-inputs", str(upload_a),
+                               "--database-url-file", str(private))
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "A's fixture URL"), result.stderr)
+        self.assertEqual((live / "host-inputs/database_url_file").read_text(), "A's fixture URL\n")
 
     @receiver_tools
     def test_setup_refuses_if_another_upload_published_after_its_receipt(self):

@@ -158,7 +158,8 @@ TOOLCHAIN_RECORD = "toolchains.json"
 # token): once a run has published, setup reads and writes them only through GUARD.
 FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR = "fleet.json", "fleet.secrets.json", "fleet.secrets"
 INSTALLER_INPUTS = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR)
-INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth")
+HOST_INPUTS = "host-inputs"
+INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth", HOST_INPUTS)
 # Where detection reads the repositories: the rear admiral's reference checkouts, which hold every repository,
 # private ones included, as the mirror service refreshes them. Officers' homes hold their per-user tools.
 REFERENCES = Path("/var/lib/subspace-fleet/references")
@@ -415,6 +416,7 @@ def parse_args(argv):
     parser.add_argument("--no-lockdown", dest="lockdown", action="store_false", default=None,
                         help="skip the inbound firewall and SSH hardening (not recommended; agent isolation stays)")
     parser.add_argument("--inputs", default=str(INPUTS), help=argparse.SUPPRESS)
+    parser.add_argument("--upload-inputs", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="validate the inputs only, changing nothing")
     parser.add_argument("--non-interactive", action="store_true", help="never prompt; fail on missing answers")
     parser.add_argument("--initiative", help="adopt an existing initiative, by its UUID, as the fleet's, instead of "
@@ -4202,6 +4204,54 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
+def import_upload(args, live):
+    """Import only this invocation's uploaded files, after the launcher and setup lock have admitted it."""
+    upload = args.upload_inputs
+    if upload is None:
+        return {}
+    publication = os.environ.get("SUBSPACE_SETUP_PAYLOAD_ID", "")
+    try:
+        info = upload.lstat()
+        require(upload.is_absolute() and upload.resolve() == upload and stat.S_ISDIR(info.st_mode)
+                and info.st_uid == SECRET_OWNER and stat.S_IMODE(info.st_mode) == 0o700,
+                "Invalid setup upload directory.")
+        require(re.fullmatch(r"[0-9a-f]{32}", publication)
+                and secret_file(upload / "publication-id", "--upload-inputs", "publication ID") == publication,
+                "The uploaded inputs do not belong to this payload publication.")
+    except OSError:
+        raise SetupError("Cannot open the setup upload directory.") from None
+
+    persistent = ("irc_ca", "database_url_file", "database_ca_file", "agentsview_database_url_file",
+                  "agentsview_reader_url_file", "preview_cloudflare_credentials_file")
+    run_only = ("irc_operator_password_file", "irc_operator_account_password_file", "api_enrolment_token_file")
+    locations = {}
+    for key in (*persistent, *run_only):
+        value = getattr(args, key)
+        if not value or (source := Path(value)).parent != upload:
+            continue  # An explicit VM-local path that was not uploaded on this run.
+        target = (INPUTS / HOST_INPUTS if key in persistent else INPUTS.parent / "run-only") / key
+        try:
+            require(source.lstat().st_uid == SECRET_OWNER, f"The uploaded input {source.name} is not owned by root.")
+            data = runtime.private_file(source)
+        except (OSError, ValueError):
+            raise SetupError(f"Cannot read private uploaded input {source.name}.") from None
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        runtime.write_private(target, data)
+        setattr(args, key, str(target))
+        if key in persistent:
+            locations[str(target)] = str(live / HOST_INPUTS / key)
+    return locations
+
+
+def relocated_uploads(answers, locations):
+    """Translate the staged copies in saved answers to where publication puts them, including preview settings."""
+    if isinstance(answers, dict):
+        return {key: relocated_uploads(value, locations) for key, value in answers.items()}
+    if isinstance(answers, str):
+        return locations.get(answers, answers)
+    return answers
+
+
 def staged_configure(args):
     """Configure with the fleet's inputs copied: a dry run discards its copy; a real run publishes its own once the
     installer's check has passed (configure), and works on the live inputs from then on."""
@@ -4211,6 +4261,7 @@ def staged_configure(args):
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
+            args.upload_locations = import_upload(args, live)
             return configure(args, None if args.dry_run else staging)
         finally:
             INPUTS, GUARD = live, None
@@ -4342,10 +4393,12 @@ def configure(args, staging):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
+    locations = getattr(args, "upload_locations", {})
+    saved_uploads = relocated_uploads(answers, locations)
     if ingress:
-        save_answers(answers)
+        save_answers(saved_uploads)
     else:
-        save_answers_keeping_ingress(answers, saved)
+        save_answers_keeping_ingress(saved_uploads, saved)
     if enrolment:
         store_enrolment_token(enrolment)
     # A dry run neither reads nor writes Key Vault: a value the copied store lacks is made up for validation.
@@ -4444,6 +4497,7 @@ def configure(args, staging):
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
     staging.publish()
     INPUTS = staging.live
+    answers = relocated_uploads(answers, locations)
     GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
     config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
     if certificates:

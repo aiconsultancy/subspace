@@ -76,13 +76,16 @@ if [[ ! -e $tree && ! -L $tree ]]; then
         [[ ! -f $ready || -L ${ready%/*} ]] || die 'A payload upload stopped mid-swap. Rerun the upload.'
     done
 fi
+publication=''
 if [[ ${1:-} == --payload-id ]]; then
     [[ ${2:-} =~ ^[0-9a-f]{32}$ ]] || die 'Invalid payload publication ID.'
     [[ -f $tree/publication-id && ! -L $tree/publication-id && $(< "$tree/publication-id") == "$2" ]] ||
         die 'The payload published by this upload is no longer installed. Rerun the host installer.'
+    publication=$2
     shift 2
 fi
 entry=$tree/subspace-installer/vm/setup.sh
 # Only an upload checks a version's contract. This launcher may survive an upload of a newer tree.
 [[ -f $entry && ! -L $entry && -x $entry ]] || die 'The payload has no executable setup.sh. Run the host installer again.'
-SUBSPACE_SETUP_LAUNCHED=1 SUBSPACE_SETUP_LOCK_FD=8 exec "$entry" "$@"
+# Routing and lock ownership are distinct: setup_inputs consumes the descriptor variable when it adopts the lock.
+SUBSPACE_SETUP_LAUNCHED=1 SUBSPACE_SETUP_LOCK_FD=8 SUBSPACE_SETUP_PAYLOAD_ID="$publication" exec "$entry" "$@"

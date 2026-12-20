@@ -39,8 +39,7 @@ scratch() { GIT_INDEX_FILE="$work/index" GIT_OBJECT_DIRECTORY="$work/git/objects
 listed() {
     iconv -f UTF-8 -t UTF-8 < "subspace-installer/host-payload/$1" > "$work/raw" ||
         die "Could not read the payload $1 list as UTF-8."
-    awk 'NR == 1 && /^\357\273\277/ { exit 1 }
-         { sub(/\r$/, ""); if (/[[:cntrl:]]|\302[\200-\237]/) exit 1 } length && !/^#/ { print }' \
+    awk -f subspace-installer/host-payload/lines.awk \
         "$work/raw" > "$work/$1" || die "Invalid encoding or control character in the payload $1 list."
 }
 
@@ -116,7 +115,7 @@ record_checkout() (
     previous=$(checked_git die 'Could not read the committed payload tree' git ls-tree "$head" -- "$@")
     current=$(checked_git die 'Could not read the snapshot tree' snap ls-tree "$tree" -- "$@")
     if [ "$previous" = "$current" ]; then dirty=false; else dirty=true; fi
-    printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty"
+    printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty" > "$work/source.json"
 )
 
 pack_checkout() (
@@ -148,7 +147,7 @@ pack_release() (
     awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {
             print; exit }' "$work/modes" > "$work/private" || die 'Could not check the release payload modes.'
     require_public
-    printf '{"repo":null,"commit":null,"localChanges":null}\n'
+    printf '{"repo":null,"commit":null,"localChanges":null}\n' > "$work/source.json"
 )
 
 listed roots
@@ -162,8 +161,8 @@ done < "$work/roots"
 listed excludes
 git_entry=$(find . ! -name . -prune -name .git -print) || die 'Could not check whether the installer tree has .git.'
 if [ -n "$git_entry" ]; then
-    pack_checkout "$@" > "$work/source.json"
+    pack_checkout "$@"
 else
-    pack_release "$@" > "$work/source.json"
+    pack_release "$@"
 fi
 mv -- "$work/payload.tgz" "$work/source.json" "$work/receiver.sh" "$out/"

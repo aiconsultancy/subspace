@@ -10,7 +10,7 @@ function Read-PayloadList([string]$Root, [string]$Name) {
     }
 }
 
-function Get-PlainPayloadPath([string]$Root, [string]$Entry, [switch]$Optional) {
+function Get-PlainPayloadPath([string]$Root, [string]$Entry) {
     $parent = $Root
     $parts = $Entry.Split('/')
     for ($i = 0; $i -lt $parts.Count; $i++) {
@@ -19,11 +19,7 @@ function Get-PlainPayloadPath([string]$Root, [string]$Entry, [switch]$Optional) 
             throw "Invalid payload path: $Entry"
         }
         $parent = Join-Path $parent $part
-        try { $item = Get-Item -LiteralPath $parent -Force -ErrorAction Stop }
-        catch [Management.Automation.ItemNotFoundException] {
-            if ($Optional) { return }
-            throw
-        }
+        $item = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Installer payload path contains a symbolic link or reparse point: $parent"
         }
@@ -41,12 +37,9 @@ function Assert-PayloadRoot([string]$Root, [string]$Entry) {
 }
 
 function Get-PayloadExecutable([string]$Root, [string]$Entry) {
-    if ($Entry -cnotmatch '\A([A-Za-z0-9._/-]+)( optional)?\z') { throw "Invalid executable payload path: $Entry" }
-    $path = $Matches[1]
-    $item = Get-PlainPayloadPath $Root $path -Optional:($Matches.ContainsKey(2))
-    if ($null -eq $item) { return }
-    if ($item -isnot [IO.FileInfo]) { throw "Installer payload executable is not a regular file: $path" }
-    return $path
+    if ($Entry -cnotmatch '\A[A-Za-z0-9._/-]+\z') { throw "Invalid executable payload path: $Entry" }
+    if ((Get-PlainPayloadPath $Root $Entry) -isnot [IO.FileInfo]) { throw "Installer payload executable is not a regular file: $Entry" }
+    return $Entry
 }
 
 function New-ReleasePayload([string]$Root, [string]$Scratch) {
@@ -81,6 +74,7 @@ function New-Payload([string]$Root, [string]$Scratch) {
         throw 'This is a Git checkout, and Git is not installed: install Git for Windows, or use a release.'
     }
     $packer = (Join-Path $Root 'subspace-installer/pack-payload.sh') -replace '\\', '/'
+    # A Git shell alias starts Git for Windows' bundled POSIX sh without needing it on the user's PATH.
     & git -C $Root -c 'alias.subspace-pack=!sh' subspace-pack $packer ($Scratch -replace '\\', '/') ($Root -replace '\\', '/')
     if ($LASTEXITCODE -ne 0) { throw 'Could not package the installer.' }
 }

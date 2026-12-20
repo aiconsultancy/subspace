@@ -68,9 +68,12 @@ def seed_contract(root):
     """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run."""
     listing = payload_text(None, REPO / "subspace-installer")
     required = {f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(listing) if not optional}
-    executables = {line for line in listed_paths(EXECUTABLES) if not line.endswith(" optional")}
+    executables = set(listed_paths(EXECUTABLES))
     for name in required.union(listed_paths(LISTS / "required"), executables):
         path = root / name
+        if name.endswith("/"):
+            path.mkdir(parents=True, exist_ok=True)
+            path = path / "build-input.fixture"
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             path.write_text("# fixture\n")
@@ -131,13 +134,22 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
 command = ' '.join(sys.argv[sys.argv.index('subspace-target') + 1:])
 remote = shlex.split(command)
-if remote[:4] == ['sudo', '-n', 'bash', '-c']:
-    _, _, shell, dash_c, script, name, receiver, destination, encoded, mode = remote
+if remote[:3] == ['sudo', '-n', 'mktemp']:
+    vm = Path(os.environ['FIXTURE_VM'])
+    (vm / 'root').mkdir(exist_ok=True)
+    run = Path(subprocess.check_output(['mktemp', '-d', vm / 'root/subspace-setup-run.XXXXXXXX'], text=True).strip())
+    print('/' + str(run.relative_to(vm)))
+elif remote[:4] == ['sudo', '-n', 'rm', '-rf']:
+    for path in remote[4:]:
+        shutil.rmtree(os.environ['FIXTURE_VM'] + path)
+elif remote[:4] == ['sudo', '-n', 'bash', '-c']:
+    _, _, shell, dash_c, script, name, receiver, destination, encoded, mode, upload = remote
     assert (name, destination, mode) == ('bash', '/opt/subspace/bootstrap', 'install')
     assert not any(c in script for c in "\r\n\"'"), 'bootstrap must survive Windows argument quoting'
     assert re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', encoded), 'the source record must be one Base64 operand'
@@ -155,9 +167,9 @@ if remote[:4] == ['sudo', '-n', 'bash', '-c']:
         sys.exit(0)
     # Redirect the receiver's fixed system paths into the fake VM, then run its real loader.
     vm = os.environ['FIXTURE_VM']
-    code = patched(code, {path: vm.encode() + path for path in
-                          (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup')})
-    result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), vm + destination, encoded, mode],
+    code = patched(code, {path: vm.encode() + path for path in (b'/run/subspace-setup.lock',
+                          b'/usr/local/sbin/subspace-setup', b'/opt/subspace-fleet/lib/providers.sh')})
+    result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), vm + destination, encoded, mode, vm + upload],
                             input=archive, stdout=subprocess.PIPE,
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
     if match := re.fullmatch(rb'SUBSPACE-PAYLOAD-PUBLISHED-2:install:([0-9a-f]{32})\n', result.stdout):
@@ -203,12 +215,11 @@ else:
         fleetctl = self.vm / "fleetctl-fixture"
         fleetctl.write_text('#!/bin/sh\nprintf "stable fleetctl %s\\n" "$1"\n')
         fleetctl.chmod(0o755)
-        providers = self.vm / "providers-fixture"
-        providers.write_text('#!/bin/sh\n[ -z "${SUBSPACE_SETUP_LOCK_FD+x}" ] && printf "stable providers %s\\n" "$1"\n')
-        providers.chmod(0o755)
+        self.providers = self.vm / "opt/subspace-fleet/lib/providers.sh"
+        (vm / "providers.sh").write_text('#!/bin/sh\n[ -z "${SUBSPACE_SETUP_LOCK_FD+x}" ] && printf "stable providers %s\\n" "$1"\n')
         (vm / "setup-launcher.sh").write_text(patched(LAUNCHER, {
             "/run/subspace-setup.lock": str(self.lock), "/usr/local/sbin/subspace-lockdown": str(self.lockdown),
-            "/usr/local/bin/subspace-fleetctl": str(fleetctl), "/opt/subspace-fleet/lib/providers.sh": str(providers),
+            "/usr/local/bin/subspace-fleetctl": str(fleetctl), "/opt/subspace-fleet/lib/providers.sh": str(self.providers),
             "systemctl --no-pager": "true --no-pager", "/root/fleet/summary.env": str(self.vm / "fleet-summary.env"),
             "/root/irc/summary.env": str(self.vm / "irc-summary.env"),
             "(( EUID == 0 )) || die 'Run with sudo.'": ": # fixture launcher"}))
@@ -284,8 +295,10 @@ else:
     def receiver_argv(self, encoded, mode="install", dest=None):
         """The receiver run in the fake VM, its lock and public command there too."""
         code = patched(RECEIVER, {"/run/subspace-setup.lock": str(self.lock),
-                                  "/usr/local/sbin/subspace-setup": str(self.public)})
-        return ["bash", "-c", code, "bash", str(dest or self.installed), encoded, mode]
+                                  "/usr/local/sbin/subspace-setup": str(self.public),
+                                  "/opt/subspace-fleet/lib/providers.sh": str(self.providers)})
+        upload = dest.parent if mode == "dry-run" else Path(tempfile.mkdtemp(dir=self.work))
+        return ["bash", "-c", code, "bash", str(dest or self.installed), encoded, mode, str(upload)]
 
     def vm_mv(self, body):
         """Run body, which sees mv's arguments (-T -- SOURCE DEST), before each of the receiver's renames."""

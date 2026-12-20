@@ -1,4 +1,4 @@
-# Required executable paths under the payload roots. Add ` optional` only for an intentionally absent file.
+# Required executable paths under the payload roots.
 subspace-installer/dispatch.sh
 subspace-installer/install.sh
 subspace-installer/lib/dashboard.py

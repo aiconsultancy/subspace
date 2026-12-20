@@ -8,9 +8,8 @@ with `#` in column zero. There are no inline comments.
 
 - `roots` and `required` name literal, repository-relative paths; `excludes`
   names tar exclusion patterns. Whitespace is not stripped from these paths.
-- `executables` names repository-relative executable files, one per line.
-  All must be present and executable unless the line ends in ` optional`,
-  which permits absence but still requires an executable if present.
+  A slash at the end of a `required` path denotes a non-empty directory.
+- `executables` names required repository-relative executable files, one per line.
 - `payload.list` uses ASCII spaces between the source, installed path, mode
   and optional `optional` keyword. The source is relative to the installer
   directory. Use `- -` for a file the installer reads in place, or an

@@ -3429,9 +3429,9 @@ class ExternalDatabaseTests(unittest.TestCase):
         # Without a test harness for SSH, check the text: in a dry run the host installers send the database
         # URL and the CA files to a scratch directory they remove afterwards, and stop before reading anything back.
         root = Path(fleet_setup.HERE).parents[1]
-        cases = (("install.sh", "mktemp -d /root/subspace-setup-dry-run.XXXXXXXX", 'say "Running subspace-setup --dry-run',
-                  ['transient+=("$inputs")', "trap remove_transient EXIT"], 'name=$operator_dir/$option'),
-                 ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-dry-run.XXXXXXXX'", 'Say "Running subspace-setup --dry-run',
+        cases = (("install.sh", "mktemp -d /root/subspace-setup-run.XXXXXXXX", 'say "Running subspace-setup --dry-run',
+                  ['transient+=("$inputs")', "trap remove_transient EXIT"], 'name=$inputs/$option'),
+                 ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX'", 'Say "Running subspace-setup --dry-run',
                   ["$transient.Add($inputs)", "} finally {", "'rm', '-rf'"], "$operatorDir/$option"))
         for name, scratch, branch, cleanup, operator_copy in cases:
             text = (root / name).read_text()
@@ -3446,14 +3446,15 @@ class ExternalDatabaseTests(unittest.TestCase):
                 self.assertLess(text.index(branch), text.index("summary.env", text.index(branch)))
                 # The dry run's installer copy goes in the scratch directory too, never over
                 # /opt/subspace/bootstrap, which only the real run replaces.
-                self.assertRegex(text, r'(send_payload|Send-Payload) "\$inputs/bootstrap" \'?dry-run\'?')
+                self.assertRegex(text, r'(send_payload "\$inputs" dry-run|Send-Payload \$inputs \'dry-run\')')
                 self.assertIn("$inputs/bootstrap.setup", dry)
                 self.assertIn("--payload-id", dry)
                 # The scratch directory and the operator's password files are removed however the run ends, and
                 # the passwords reach the VM only after the installer.
                 for part in cleanup:
                     self.assertIn(part, text)
-                self.assertLess(text.index('"$inputs/bootstrap"'), text.index(operator_copy))
+                self.assertLess(text.index("publication =" if name.endswith(".ps1") else "publication=$(send_payload"),
+                                text.index(operator_copy))
         # That the dry-run copy gets its own launcher and leaves the installed command alone is run, not read:
         # payload_receiver_test.py's test_a_dry_run_gets_its_own_launcher_and_leaves_the_installed_command.
 

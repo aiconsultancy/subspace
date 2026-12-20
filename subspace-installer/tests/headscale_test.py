@@ -106,8 +106,10 @@ class HeadscaleTest(unittest.TestCase):
             (state / "irc.crt").write_text("stale irc cert\n")
             control_pem = "-----BEGIN CERTIFICATE-----\nCONTROL\n-----END CERTIFICATE-----\n"
             ca_pem = "-----BEGIN CERTIFICATE-----\nSHARED_ROOT\n-----END CERTIFICATE-----\n"
-            (root / "vm-control.crt").write_text(control_pem)
-            (root / "vm-ca.crt").write_text(ca_pem)
+            publication = "a" * 32
+            (root / "finish.json").write_text(json.dumps({
+                "address": "100.64.0.1", "controlCA": control_pem, "fleetCA": ca_pem,
+                "desktop-key": "tskey-auth-fixture\n", "owner-invite": "spair1." + "0" * 64 + "\n"}))
             text = INSTALL.read_text()
             start = text.index("finish_local_demo() {\n")
             end = text.index("\n}\n", start) + 3
@@ -115,30 +117,20 @@ class HeadscaleTest(unittest.TestCase):
             script.write_text(f"""#!/usr/bin/env bash
 set -euo pipefail
 state={state}
-payload_dir={INSTALL.parent}
+setup_cmd=/opt/subspace/bootstrap.setup
 desktop_dir() {{ printf '%s\\n' {profile}; }}
 write_fleet_universe() {{ :; }}
-vm() {{
-    case "$*" in
-        *" address "*) printf '100.64.0.1\\n' ;;
-    esac
-}}
 fetch_private() {{
     local dest=$1
     shift
-    case "$*" in
-        */etc/subspace-local-network/control.crt) cp {root / "vm-control.crt"} "$dest" ;;
-        */root/fleet/fleet.secrets/local-demo-ca.crt) cp {root / "vm-ca.crt"} "$dest" ;;
-        *desktop-key*) printf 'tskey-auth-fixture\\n' >"$dest" ;;
-        *owner-invite*) printf 'spair1.%064d\\n' 0 >"$dest" ;;
-        *) exit 1 ;;
-    esac
+    [[ $* == 'sudo -n /opt/subspace/bootstrap.setup --payload-id {publication} local-demo-finish 23456 yes yes' ]]
+    cp {root / "finish.json"} "$dest"
 }}
 local_demo_forward() {{ :; }}
 say() {{ :; }}
 note() {{ :; }}
 {text[start:end]}
-finish_local_demo
+finish_local_demo {publication}
 """)
             result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
