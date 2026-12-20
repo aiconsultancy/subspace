@@ -159,7 +159,7 @@ def payload_source():
     return origin
 
 
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, operators):
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, request_uids):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests, and the expected sessionModel identity, OpenCode profile and proxy key."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
@@ -181,5 +181,5 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_mode
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
-        "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
+        "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *request_uids}),
     }

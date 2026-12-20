@@ -11,7 +11,7 @@ overload policy would be more machinery than a local operator intake needs."""
 
 import argparse
 from contextlib import closing, contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, fields
 import json
 from pathlib import Path
 import socket
@@ -23,8 +23,7 @@ import time
 import uuid
 
 from engineer_journal import BUSY_MS, Journal, RequestReused
-from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, Request, canonical_request_id, valid_request_number,
-                            valid_text)
+from engineer_model import ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request, valid_text
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
@@ -39,6 +38,8 @@ ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
 RETRY = {"error": "Engineer request queue unavailable", "retry": True}  # Not the caller's to fix: retry the same.
+RECEIPT_FIELDS = {field.name for field in fields(Receipt)}
+JOB_STATES = {state.value for state in JobState}
 
 
 def peer_uid(conn):
@@ -77,6 +78,16 @@ def caller(uid):
     return f"{ORIGIN}:{uid}"
 
 
+def canonical_request_id(key):
+    if not isinstance(key, str):
+        raise ValueError("A request ID must be text")
+    return str(uuid.UUID(key))
+
+
+def valid_request_number(value):
+    return type(value) is int and 1 <= value < 2**63
+
+
 def decode(uid, request):
     """uid's status query (a request number) or submission (a Request) from its frame. Raises ValueError for
     anything else, which is the caller's to fix."""
@@ -87,50 +98,53 @@ def decode(uid, request):
     raise ValueError("Invalid operation")
 
 
-def answer(journal, uid, conn):
-    """The reply to an authorised caller's frame, and a broken journal's error, which the caller is still told to
-    retry before serve() starts again. Only what the caller can fix is answered as invalid; a busy journal is
-    answered RETRY."""
-    try:
-        query = decode(uid, receive(conn))
-    except (ValueError, RecursionError):
-        return {"error": "Invalid request or oversized body"}, None
+def answer(journal, uid, query):
+    """Answer a valid query, retrying on lock contention and raising other journal errors."""
     try:
         if isinstance(query, Request):
-            return {"id": journal.enqueue_request(query)}, None
+            return {"id": journal.enqueue_request(query)}
         # Every caller, root included, sees only their own requests.
         receipt = journal.request_result(caller(uid), query)
-        return ({"error": "Request not found"} if receipt is None else asdict(receipt)), None
+        return {"error": "Request not found"} if receipt is None else asdict(receipt)
     except RequestReused:
-        return {"error": "That request ID was already used for other text. Send it without --request-id."}, None
+        return {"error": "That request ID was already used for other text. Send it without --request-id."}
     except sqlite3.Error as error:
         # Never the request's text in the log.
         print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
-        busy = getattr(error, "sqlite_errorcode", None) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
-        return RETRY, None if busy else error
+        code = getattr(error, "sqlite_errorcode", None) or 0
+        if (code & 0xFF) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+            return RETRY
+        raise
 
 
 def handle(conn, journal, operators, credentials=peer_uid):
-    """Answer one caller, returning whether it was given a final reply. A timeout, disconnect, failed send or a
-    retryable reply is not one; a broken journal's error is raised after the caller is told to retry."""
+    """Reset the backoff only on a delivered, final answer to a query that reached the journal."""
     conn.settimeout(TIMEOUT)
+    touched = False
     try:
         uid = credentials(conn)
         if uid not in operators:
-            reply, broken = {"error": "Not authorised"}, None
+            reply = {"error": "Not authorised"}
         else:
             # Authorise before the client sends its body; no claimed identity is consulted.
             send(conn, {"ready": True})
-            reply, broken = answer(journal, uid, conn)
+            try:
+                query = decode(uid, receive(conn))
+            except (ValueError, RecursionError):
+                reply = {"error": "Invalid request or oversized body"}
+            else:
+                reply = answer(journal, uid, query)
+                touched = True
+        conn.settimeout(TIMEOUT)
+        send(conn, reply)
+        return touched and not reply.get("retry")
+    except sqlite3.Error:
+        with suppress(OSError):
+            conn.settimeout(TIMEOUT)
+            send(conn, RETRY)
+        raise
     except (OSError, struct.error):
         return False  # An unconfirmed result, which the client retries with the same request ID.
-    delivered = False
-    with suppress(OSError):
-        send(conn, reply)
-        delivered = True
-    if broken is not None:
-        raise broken
-    return delivered and not reply.get("retry")
 
 
 @contextmanager
@@ -157,7 +171,7 @@ def intake_state(path=SOCKET):
 def serve(database, operators, path=SOCKET, sleep=time.sleep):
     """Listen on path for the life of the service, answering one caller at a time. Any failure, a failed accept()
     included (out of descriptors, say), closes and removes the socket, so status shows retrying, is logged and is
-    retried with a backoff that resets only once a caller has been given a final reply."""
+    retried with a backoff that resets only on a final reply from the journal."""
     failures = 0
     while True:
         try:
@@ -182,15 +196,36 @@ def start(database, operators):
     return thread
 
 
+def protocol_reply(reply, request=None):
+    """Validate the hello or a verb's reply. Invalid protocol data never confirms admission."""
+    if (reply.keys() in ({"error"}, {"error", "retry"}) and isinstance(reply["error"], str)
+            and reply["error"].strip() and type(reply.get("retry", False)) is bool):
+        return reply
+    if request is None:
+        if reply.keys() == {"ready"} and reply["ready"] is True:
+            return reply
+    elif valid_request_number(reply.get("id")):
+        if request["op"] == "request" and reply.keys() == {"id"}:
+            return reply
+        if request["op"] == "status" and reply.keys() == RECEIPT_FIELDS:
+            if (reply["id"] == request["id"] and isinstance(reply["state"], str) and reply["state"] in JOB_STATES
+                    and type(reply["attempts"]) is int and reply["attempts"] >= 0
+                    and (reply["due"] is None or (type(reply["due"]) is int and reply["due"] >= 0))
+                    and all(reply[key] is None or isinstance(reply[key], str) for key in ("answer", "cause"))):
+                return reply
+    raise ValueError("Invalid Engineer reply")
+
+
 def exchange(request, path=SOCKET):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(TIMEOUT)
         conn.connect(str(path))
-        hello = receive(conn, ANSWER_TIMEOUT)
-        if hello.get("ready") is not True:
+        hello = protocol_reply(receive(conn, ANSWER_TIMEOUT))
+        if "error" in hello:
             return hello
+        conn.settimeout(TIMEOUT)
         send(conn, request)
-        return receive(conn, ANSWER_TIMEOUT)
+        return protocol_reply(receive(conn, ANSWER_TIMEOUT), request)
 
 
 def add_verbs(verbs):
@@ -198,7 +233,7 @@ def add_verbs(verbs):
     socket."""
     request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")
     request.add_argument("text", type=request_text)
-    request.add_argument("--request-id", type=uuid.UUID, help="the UUID printed when admission was not confirmed")
+    request.add_argument("--request-id", type=request_id, help="the UUID printed when admission was not confirmed")
     request.set_defaults(handler=submit)
     status = verbs.add_parser("request-status", help="show one of your requests")
     status.add_argument("number", type=request_number)
@@ -212,6 +247,13 @@ def request_text(value):
     return value
 
 
+def request_id(value):
+    try:
+        return canonical_request_id(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected a valid request UUID.") from None
+
+
 def request_number(value):
     if not (value.isascii() and value.isdecimal() and len(value) <= 19 and valid_request_number(int(value))):
         raise argparse.ArgumentTypeError("Expected a positive Engineer request number.")
@@ -221,16 +263,16 @@ def request_number(value):
 def submit(args):
     """Send args.text and print its request number. Whenever admission is not confirmed, as after a timeout, Ctrl-C
     or a retryable error, it names the request ID, args.request_id or a new UUID, that a retry must reuse."""
-    key = str(args.request_id or uuid.uuid4())
+    key = args.request_id or str(uuid.uuid4())
     try:
         result = exchange({"op": "request", "requestID": key, "text": args.text})
-    except (OSError, ValueError, KeyboardInterrupt):  # No connection, no reply in time, or an unreadable one.
-        result = RETRY
-    if valid_request_number(result.get("id")):
-        print(result["id"])
-        return
-    if "error" in result and not result.get("retry"):
-        sys.exit(result["error"])
+        if "id" in result:
+            print(result["id"], flush=True)
+            return
+        if not result.get("retry"):
+            sys.exit(result["error"])
+    except (OSError, ValueError, RecursionError, KeyboardInterrupt):
+        pass
     sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
 
 
@@ -238,7 +280,7 @@ def lookup(args):
     """Print the state and result of the caller's request args.number."""
     try:
         result = exchange({"op": "status", "id": args.number})
-    except (OSError, ValueError, KeyboardInterrupt):
+    except (OSError, ValueError, RecursionError, KeyboardInterrupt):
         result = RETRY
     if result.get("retry"):
         sys.exit("Engineer request status unavailable; try again.")

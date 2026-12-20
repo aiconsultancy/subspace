@@ -61,7 +61,7 @@ class EngineerConfig:
     units: tuple
     skipped_units: tuple
     pins: dict[str, str | None]
-    # Who may make local requests, as the installer decides: root among them.
+    # Root and accounts explicitly opted in through engineer.requestUsers.
     request_operator_uids: frozenset
 
     @property
@@ -455,7 +455,11 @@ def opened(path):
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
     config = load_config(args.config.resolve())
-    print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(config.journal_path),
+    try:
+        summary = jobs.summary_at(config.journal_path)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError) as error:
+        summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
+    print(json.dumps({**summary, "skippedUnits": list(config.skipped_units),
                       "localIntake": {"state": intake.intake_state(intake.SOCKET)}}))
 
 

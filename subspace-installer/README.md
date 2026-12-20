@@ -3128,13 +3128,16 @@ requests once IRC intake is available. It is empty by default. It cannot
 name an officer, the medical ship, the Engineer or the local IRC operator.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
-On the VM, the local intake lets root and `operatorUsers` submit requests
+On the VM, only root can submit local requests by default. To opt in another
+existing Linux user, list its account in `engineer.requestUsers` and apply the
+installer configuration. `operatorUsers` does not grant request access:
+these requests can direct a model that has root-equivalent sudo. Requests go
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
 A failed listener retries with backoff; `engineer.py status` shows `localIntake`
 (`stopped` once the service stops, `listening` while its socket is there, else
-`retrying`). As root or an `operatorUsers` account, without IRC,
+`retrying`). As root or an `engineer.requestUsers` account, without IRC,
 Stargate or the Subspace API:
 
 ```sh
@@ -3150,7 +3153,7 @@ their own requests. Do not include credentials in a request. Both verbs ignore
 a `--config` given before them: they read no configuration.
 
 The intake answers one caller at a time. It checks the caller's Linux user
-before reading anything, so only root and `operatorUsers` can hold it, each
+before reading anything, so only root and users in `engineer.requestUsers` can hold it, each
 for at most one read deadline and the journal's bounded wait; a caller that
 times out retries with the same request ID.
 
@@ -3603,7 +3606,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
-| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts` and `deploymentRepository`. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts`, `requestUsers` (local Linux accounts, empty by default) and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |

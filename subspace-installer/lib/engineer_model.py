@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 import re
-import uuid
 
 from fleet_validate import UNIT
 
@@ -144,18 +143,6 @@ class Request:
                 raise ValueError(f"Invalid Engineer request {field}")
         if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
             raise ValueError("Invalid Engineer request target")
-
-
-def canonical_request_id(key):
-    """The request ID key, a UUID's text in any form uuid reads, in canonical form. Raises ValueError."""
-    if not isinstance(key, str):
-        raise ValueError("A request ID must be text")
-    return str(uuid.UUID(key))
-
-
-def valid_request_number(value):
-    """Whether value is a request number: an int (not a bool) that SQLite's integer ID can hold."""
-    return type(value) is int and 1 <= value < 2**63
 
 
 @dataclass(frozen=True)

@@ -1371,9 +1371,16 @@ def integrations_config(cfg):
             "usage": {**usage, "providers": sorted(families or FAMILIES)}}
 
 
+def linux_users(value, label):
+    require(isinstance(value, list), f"{label} must be an array.")
+    users = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", "Linux operator username") for user in value]
+    require(all(not user.startswith("ss-") for user in users), "Fleet service users cannot be operators.")
+    return users
+
+
 def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
-    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts"
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers"
     value = fields(value, "engineer", allowed)
     if not boolean(value.get("enabled", False)):
         return None
@@ -1397,6 +1404,7 @@ def engineer_config(value, irc, agents, medical):
             "model": parse_model_ref(value["model"], "engineer model") if "model" in value
             else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
+            "requestUsers": linux_users(value.get("requestUsers", []), "engineer.requestUsers"),
             "deploymentRepository": None if repository is None else pattern(
                 repository, GIT_URL, "engineer deploymentRepository Git URL")}
 
@@ -2011,10 +2019,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         status.setdefault("fleet", dispatch_options.get("fleet", slug))
     require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
-    operators = cfg.get("operatorUsers", [])
-    require(isinstance(operators, list), "operatorUsers must be an array.")
-    operators = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", "Linux operator username") for user in operators]
-    require(all(not user.startswith("ss-") for user in operators), "Fleet service users cannot be operators.")
+    operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
     if check_files:
         slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
@@ -4100,10 +4105,18 @@ def slack_model_proxy_uids(agents, operators):
 
 def operator_uids(cfg):
     """The operatorUsers' UIDs, as the kernel names them."""
+    return user_uids(cfg["operators"], "operatorUsers")
+
+
+def engineer_request_uids(cfg):
+    return user_uids((cfg["engineer"] or {}).get("requestUsers", []), "engineer.requestUsers")
+
+
+def user_uids(users, label):
     try:
-        return {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
+        return {pwd.getpwnam(user).pw_uid for user in users}
     except KeyError:
-        raise Invalid("Every operatorUsers entry must name an existing Linux account.") from None
+        raise Invalid(f"Every {label} entry must name an existing Linux account.") from None
 
 
 def render_firewall(cfg, engines, admins, collector_uid=None):
@@ -4981,7 +4994,7 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, extra, others, operators):
+def engineer_units(cfg, extra, others, request_uids):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     if not (engineer := cfg["engineer"]):
         for name in engineer_install.FILES:
@@ -4997,7 +5010,7 @@ def engineer_units(cfg, extra, others, operators):
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]),
-        session_model=session_model(choice), operators=operators)
+        session_model=session_model(choice), request_uids=request_uids)
     save_settings(engineer_install.SETTINGS, settings, user)
     save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), user)
     for name, text in files.items():
@@ -5328,6 +5341,7 @@ def render(cfg, extra, prune=False, *, install=True):
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
     operators = operator_uids(cfg)  # Before anything is written: every operatorUsers entry must exist.
+    request_uids = engineer_request_uids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5623,7 +5637,7 @@ def render_fleet(cfg, extra, prune, *, install):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units, operators))
+    units.extend(engineer_units(cfg, extra, units, request_uids))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
@@ -5869,6 +5883,8 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
+        if verb in {"plan", "prepare"}:
+            engineer_request_uids(cfg)
         if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
             print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         if verb == "prepare" and cfg["engineer"]:

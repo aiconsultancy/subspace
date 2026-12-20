@@ -44,12 +44,25 @@ LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password
 
 
 class ConfigTests(unittest.TestCase):
+    def test_request_users_are_opted_in_separately_and_must_exist(self):
+        cfg = enabled(requestUsers=["maintainer"])
+        self.assertEqual(cfg["engineer"]["requestUsers"], ["maintainer"])
+        with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1700)) as account:
+            self.assertEqual(runtime.engineer_request_uids(cfg), {1700})
+            account.assert_called_once_with("maintainer")
+        with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError), \
+             self.assertRaisesRegex(Invalid, "Every engineer.requestUsers entry must name an existing Linux account"):
+            runtime.engineer_request_uids(cfg)
+        for users in ("maintainer", ["ss-service"], ["bad name"], [True]):
+            with self.subTest(users=users), self.assertRaises(Invalid):
+                enabled(requestUsers=users)
+
     def test_off_by_default_and_validated_when_on(self):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
         self.assertEqual(enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
             "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
-            "deploymentRepository": None, "requestAccounts": []})
+            "deploymentRepository": None, "requestAccounts": [], "requestUsers": []})
         self.assertEqual(enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                  channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -221,7 +234,7 @@ class SettingsTests(unittest.TestCase):
             (Path(folder) / "source.json").write_text(json.dumps(payload))
             settings = engineer_install.settings(
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
-                stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), operators=[1700],
+                stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), request_uids=[1700],
                 session_model=runtime.session_model(cfg["engineer"]["model"]))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
