@@ -1540,6 +1540,31 @@ def usage_guard_settings(cfg, home, collector_uid=None):
     }
 
 
+def review_peers(cfg, irc, agents, medical, engineer, enabled):
+    """External captain accounts on the same IRC network, for peer messages only."""
+    if "captainReviewPeers" not in cfg:
+        return None
+    value = fields(cfg["captainReviewPeers"], "captainReviewPeers", "channel accounts", ("channel", "accounts"))
+    require(enabled and irc["mode"] == "remote" and irc.get("permissionSource") != "subspace",
+            "captainReviewPeers requires captainPeerMessages and standalone permissions on shared remote IRC.")
+    room = channel(value["channel"], "review channel")
+    require(room not in irc["channels"] and room != irc["auditChannel"] and
+            all(not service or room != service.get("channel") for service in (medical, engineer)),
+            "Use a separate channel for cross-fleet reviews.")
+    accounts = irc_account_list(value["accounts"], "review captain")
+    require(accounts and len(accounts) + len(agents) <= 50, "List review captains within the 50 agent account limit.")
+    taken = claimed_irc_accounts(irc, agents, medical)
+    if engineer:
+        taken.add(engineer["account"].lower())
+    for person in agents:
+        taken.add(person["id"].lower())
+        taken.update(worker["id"].lower() for worker in person["crew"])
+    for account in accounts:
+        pattern(account, ERGO_ACCOUNT, "review captain")
+        require(account not in taken, "Review captains must be distinct from local accounts and IDs.")
+    return value
+
+
 def fleet_audit_channel(slug, irc, channels, installed):
     audit = standard_channels.audit(slug)
     available = audit not in channels and audit not in irc.get("compose", {}).get("channels", [])
@@ -1974,6 +1999,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "captainTools": captain_tools,
         "sharedBuildCapacity": build_capacity,
         "captainPeerMessages": peer_messages,
+        "captainReviewPeers": review_peers(cfg, irc, agents, medical, engineer, peer_messages),
         "memory": memory_options,
     }
 
@@ -2874,6 +2900,9 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     if cfg.get("captainPeerMessages") and person["crew"]:
         commands.extend({"action": "fleet_peer_message", "resource": peer["id"], "effect": "allow"}
                         for peer in cfg["members"] if peer["crew"] and peer["id"] != person["id"])
+        if review := cfg.get("captainReviewPeers"):
+            commands.extend({"action": "fleet_peer_message", "resource": account, "effect": "allow"}
+                            for account in review["accounts"])
     if has_repository_refresh(cfg, person):
         commands.extend({"action": f"repo_refresh_{tool}", "resource": "*", "effect": "allow"}
                         for tool in ("refresh_origin", "read_origin_file"))
@@ -3178,6 +3207,12 @@ def fleet_control(cfg, person, pin, rear_session, gateway_home, pins=None):
                         "channel": peer["channel"], "sessionID": pins[peer["id"]]}
                        for peer in cfg["members"][1:] if peer["id"] != person["id"] and peer["crew"]
                        and pins.get(peer["id"]))
+        # Stargate requires a session key on all targets. Peer messages use only the authenticated
+        # account and channel. Never import another gateway's OpenCode session into local dispatch.
+        if review := cfg.get("captainReviewPeers"):
+            targets.extend({"id": account, "account": account, "role": "captain",
+                            "channel": review["channel"], "sessionID": f"irc-peer-{account}"}
+                           for account in review["accounts"])
     if not targets:
         return None
     return {"socketPath": str(fleet_socket(person["id"])),
@@ -3709,6 +3744,9 @@ def irc_officer(cfg, source, person, registration):
     medical = cfg["medical"]
     if medical and medical["target"] and medical["target"]["id"] == person["id"]:
         peers = [medical["account"], *peers[:49]]
+    if role == "captain" and person["crew"] and (review := cfg.get("captainReviewPeers")):
+        peers.extend(review["accounts"])
+        channels.append(review["channel"])
     decision_sender = None
     if role == "captain" and (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
         decision_sender = cfg["members"][0]["account"]

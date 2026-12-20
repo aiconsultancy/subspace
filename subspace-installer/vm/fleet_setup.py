@@ -1558,6 +1558,10 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
         config["agentEgress"] = endpoints
     if answers.get("captainPeerMessages", previous.get("captainPeerMessages", False)):
         config["captainPeerMessages"] = True
+        if ("captainReviewPeers" in previous and config["irc"]["mode"] == "remote"
+                and same_remote_irc(answers, {}, previous)
+                and all(previous["irc"].get(k) == config["irc"].get(k) for k in ("tls", "caFile"))):
+            config["captainReviewPeers"] = previous["captainReviewPeers"]
     if policy := answers.get("captainTools", previous.get("captainTools")):
         config["captainTools"] = policy
     config["toolchains"], packages = toolchain_settings(read_json(INPUTS / TOOLCHAIN_RECORD), previous)

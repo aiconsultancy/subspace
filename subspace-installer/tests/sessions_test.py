@@ -1719,6 +1719,31 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         grants = [rule for rule in runtime.captain_permissions(cfg, stargate_features(cfg), captain) if rule["action"] == "fleet_peer_message"]
         self.assertEqual(grants, [{"action": "fleet_peer_message", "resource": peer["id"], "effect": "allow"}])
 
+    def test_remote_review_captains_use_peer_messages_on_a_shared_channel(self):
+        config, private = crew_fleet("ouzel")
+        review = {"channel": "#reviews", "accounts": ["remote-jay"]}
+        config.update(captainPeerMessages=True, captainReviewPeers=review)
+        cfg = runtime.validate(config, private)
+        rear, captain = cfg["members"]
+        pins = {captain["id"]: "ses_ouzel"}
+        control = runtime.fleet_control(cfg, captain, "ses_ouzel", None, Path("/gateway"), pins)
+        self.assertEqual(control["targets"], [{"id": "remote-jay", "account": "remote-jay", "role": "captain",
+                                               "channel": "#reviews", "sessionID": "irc-peer-remote-jay"}])
+        source = stargate_features(cfg)
+        self.assertIn({"action": "fleet_peer_message", "resource": "remote-jay", "effect": "allow"},
+                      runtime.captain_permissions(cfg, source, captain))
+        for person in (rear, captain):
+            irc = runtime.irc_officer(cfg, source, person, {"backend": {"directory": "/work"}})
+            self.assertEqual("#reviews" in irc["channels"], person == captain)
+            self.assertEqual("remote-jay" in irc["access"]["peerCaptains"], person == captain)
+            self.assertEqual("remote-jay" in irc["fleetPolicy"]["agentAccounts"], person == captain)
+        for override in ({"channel": captain["channel"]}, {"accounts": [rear["account"]]},
+                         {"accounts": ["remote-jay", "remote-jay"]}, {"accounts": []}):
+            with self.assertRaises(runtime.Invalid):
+                runtime.validate(dict(config, captainReviewPeers={**review, **override}), private)
+        with self.assertRaises(runtime.Invalid):
+            runtime.validate(dict(config, captainPeerMessages=False), private)
+
     def test_usage_guard_defaults_route_all_captains_and_all_crew_engines_read_one_file(self):
         config, private = crew_fleet("ouzel", "vireo")
         self.render(config, private)
