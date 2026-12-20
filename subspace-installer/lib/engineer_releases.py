@@ -1,12 +1,11 @@
 """Resolve immutable release candidates without importing or checking out their code."""
 
 from dataclasses import dataclass
-from datetime import date
-import json
 import re
 
 from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
+from stargate_pin import Hold, Pin, hold_applies, parse_hold, parse_pin
 
 RUNTIME = "subspace-installer/lib/runtime.py"
 HOLD = "subspace-installer/stargate-hold.json"
@@ -25,7 +24,7 @@ class Release:
 class RecommendedPair:
     subspace: Release
     stargate: Release
-    hold: dict | None
+    hold: Hold | None  # only while it applies
 
 
 def pattern_for(tag_pattern):
@@ -77,35 +76,22 @@ def read_file(objects, commit, path, limit):
     return text
 
 
+@dataclass(frozen=True)
+class Recommendation:
+    pin: Pin
+    hold: Hold | None
+
+
 def read_recommendation(objects, commit):
+    """The Stargate pin and hold a candidate installer recommends, read with the installer's own rules
+    (stargate_pin), never by running the candidate's code."""
     runtime = read_file(objects, commit, RUNTIME, MAX_BLOB)
     if runtime is None:
         raise FetchError("the candidate has no installer runtime.py")
-    values = []
-    for name, value in (("STARGATE_RELEASE", r'v' + VERSION), ("STARGATE_REF", r"[0-9a-f]{40}")):
-        assignments = re.findall(rf"^{name}[ \t]*=.*$", runtime, re.M)
-        if len(assignments) != 1 or not re.fullmatch(rf'{name} = "{value}"', assignments[0]):
-            raise FetchError(f"the candidate's {name} is not a single literal release pin")
-        values.append(assignments[0].split('"')[1])
-    return (*values, read_hold(read_file(objects, commit, HOLD, 8192)))
-
-
-def read_hold(text):
-    if text is None:
-        return None
-    pattern = pattern_for(STABLE["stargate"])
     try:
-        hold = json.loads(text)
-        if not isinstance(hold, dict) or set(hold) != {"pinned", "holding", "reason", "until"}:
-            raise ValueError
-        versions = [tuple(map(int, pattern.fullmatch(hold[key]).groups())) for key in ("pinned", "holding")]
-        if (versions[0] >= versions[1] or len(hold["reason"].strip()) < 10
-                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", hold["until"])):
-            raise ValueError
-        date.fromisoformat(hold["until"])
-    except (AttributeError, TypeError, ValueError):
-        raise FetchError("the candidate's stargate-hold.json is invalid") from None
-    return hold
+        return Recommendation(parse_pin(runtime), parse_hold(read_file(objects, commit, HOLD, 8192)))
+    except ValueError as error:
+        raise FetchError(f"the candidate's {error}") from None
 
 
 def recommended_pair(cache, subspace, stargate_repo, *, today):
@@ -114,13 +100,12 @@ def recommended_pair(cache, subspace, stargate_repo, *, today):
     For a private Stargate fork, stargate_repo is its upstream. This does not claim that a pair is compatible.
     An expired or superseded hold does not authorise substituting a newer commit for the candidate's pin.
     """
-    tag, commit, hold = cache.fetch_release(subspace.repo, subspace.tag, subspace.commit,
-                                            inspect=read_recommendation)
+    recommended = cache.fetch_release(subspace.repo, subspace.tag, subspace.commit, inspect=read_recommendation)
+    tag, commit = recommended.pin.release, recommended.pin.ref
     tags = cache.remote_tags(stargate_repo)
     if tags.get(tag) != commit:
         raise FetchError("the recommended Stargate tag does not name the installer's pinned commit")
     cache.fetch_release(stargate_repo, tag, commit)
     latest = ordered_tags(tags, pattern_for(STABLE["stargate"]))[0]
-    active_hold = (hold if hold and hold["pinned"] == tag and hold["holding"] == latest
-                   and today <= date.fromisoformat(hold["until"]) else None)
-    return RecommendedPair(subspace, Release(stargate_repo, tag, commit), active_hold)
+    hold = recommended.hold if hold_applies(recommended.hold, tag, latest, today) else None
+    return RecommendedPair(subspace, Release(stargate_repo, tag, commit), hold)

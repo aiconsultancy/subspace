@@ -87,7 +87,7 @@ class ReleaseTests(unittest.TestCase):
         release = Release(subspace.as_uri(), tag, sha)
         pair = recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
         self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
-        self.assertEqual(pair.hold, hold)
+        self.assertEqual(pair.hold.as_json(), hold)
         self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 21)).hold)
         git("tag", "v1.2.0", cwd=stargate)
         self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20)).hold)
