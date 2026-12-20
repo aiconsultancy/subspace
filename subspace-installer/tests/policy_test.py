@@ -1422,10 +1422,8 @@ class FleetPolicyTests(unittest.TestCase):
         # The installer script stops with the same words before it changes anything.
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy.mkdir()
-            script = copy / "install.sh"
-            script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
             copy_installer_payload(copy)
+            script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1448,10 +1446,8 @@ class FleetPolicyTests(unittest.TestCase):
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
-            copy.mkdir()
-            script = copy / "install.sh"
-            script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
             copy_installer_payload(copy)
+            script = copy / "install.sh"
             secrets = Path(directory) / "fleet.secrets.json"
             secrets.write_text(json.dumps(api_secrets()))
             secrets.chmod(0o600)
@@ -1848,13 +1844,9 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
     def test_ssh_payload_can_load_the_installer_and_render_the_tool_guide(self):
-        import dispatch
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name, _, _ in payload_entries(optional=False):  # What dispatch.py ships.
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes((dispatch.PACKAGE / name).read_bytes())
+            copy_installer_payload(root)
             # Import only the shipped runtime, with no modules from this checkout.
             subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, 'lib'); "
                             "import runtime, build_health, medical, engineer, engineer_install"], cwd=root, check=True)
@@ -4292,10 +4284,7 @@ class PayloadInstallTests(unittest.TestCase):
             here, app, state, scratch = (root / name for name in ("here", "app", "state", "scratch"))
             for directory in (app / "lib", state, scratch):
                 directory.mkdir(parents=True)
-            for name, _, _ in payload_entries(optional=False):
-                source = here / name
-                source.parent.mkdir(parents=True, exist_ok=True)
-                source.write_bytes((package / name).read_bytes())
+            copy_installer_payload(here)
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
                        f'{functions}rows=$(python3 "$here/lib/payload.py")\n'
