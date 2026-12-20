@@ -40,11 +40,12 @@ class Fleet(engineer.Fleet):
         irc = IrcSettings("irc.example.com", 6697, True, "example-engineer", "fixture-password", "#example-engineering")
         self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, irc,
                                               None, (GATEWAY,), (),
-                                              (("subspace", "a" * 40), ("fixture-component", None)))
+                                              {"subspace": "a" * 40, "fixture-component": None})
         self.action = Action.ESCALATE
         self.repairs = []
         self.active = False
         self.proxy_up = True
+        self.lock = LockState.FREE
 
     def scan(self):
         healthy = (self.path / "healthy").exists()
@@ -53,7 +54,7 @@ class Fleet(engineer.Fleet):
                           True, {GATEWAY: fault} if not healthy else {})
 
     def installer_lock(self):
-        return LockState.FREE
+        return self.lock
 
     def reapply_busy(self):
         return False
@@ -119,9 +120,17 @@ class JobsTest(unittest.TestCase):
             self.assertEqual(context["installedPins"], {"subspace": "a" * 40, "fixture-component": None})
             self.assertEqual(context["recentJournalMessageIds"], ["b" * 32] if context["target"] else [])
             self.calls.append((job, context.get("operatorRequest")))
-            return result
+            attempt_path(self.path, job).mkdir(parents=True)
+            write_receipt(attempt_path(self.path, job), result)
+            return ModelResult(ModelStatus.STOPPED)  # ignored: the next pass settles from the receipt
 
-        self.worker(launch).step()
+        self.settle(self.worker(launch))
+
+    def settle(self, worker):
+        """Launch, then settle on the next pass as the worker's loop would."""
+        worker.step()
+        if self.journal.running_jobs():
+            worker.step()
 
     def test_only_escalations_queue_and_the_job_is_atomic_with_its_run(self):
         self.fleet.action = Action.OBSERVE
@@ -149,7 +158,7 @@ class JobsTest(unittest.TestCase):
             (self.path / "healthy").touch()
             return VERIFIED
 
-        self.worker(launch).step()
+        self.settle(self.worker(launch))
         self.assertEqual(self.rows("SELECT state FROM model_jobs"), [("done",)])
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='model'"), [("restored",)])
         self.assertFalse(private.exists())
@@ -222,10 +231,11 @@ class JobsTest(unittest.TestCase):
         job_id = str(self.rows("SELECT id FROM model_jobs")[0][0])
         self.assertEqual(self.journal.status(jobs.STATUS),
                          {job_id: {"at": self.now, "deferred": "model proxy down or unknown"}})
-        self.db.commit()
+        notes = self.journal.status(jobs.STATUS)
+        self.journal.set_status(jobs.STATUS, {**notes, "999": {"at": 0, "deferred": "a closed job's reason"}})
         with patch("sys.stdout", new=io.StringIO()) as output:
             engineer.main(["status", "--config", str(self.write_settings())])
-        self.assertEqual(json.loads(output.getvalue())[jobs.STATUS][job_id]["deferred"], "model proxy down or unknown")
+        self.assertEqual(json.loads(output.getvalue())[jobs.STATUS], notes, "only open jobs' reasons")
         self.fleet.proxy_up = True
         self.now += PRELAUNCH_DELAY
         self.step()
@@ -236,16 +246,37 @@ class JobsTest(unittest.TestCase):
         worker = self.worker(lambda *_: VERIFIED)
         sleeps = []
         for error, survives in ((OSError("fixture"), True), (sqlite3.OperationalError("locked"), True),
-                                (ValueError("fixture"), True), (AssertionError("bug"), False)):
+                                (ValueError("fixture"), False), (AssertionError("bug"), False)):
             with self.subTest(error=type(error).__name__), patch.object(worker, "step", side_effect=error), \
                     patch("sys.stderr", new=io.StringIO()) as log:
                 def stop(seconds):
                     sleeps.append(seconds)
                     raise KeyboardInterrupt
-                with self.assertRaises(KeyboardInterrupt if survives else AssertionError):
+                with self.assertRaises(KeyboardInterrupt if survives else type(error)):
                     worker.loop(sleep=stop)
                 if survives:
                     self.assertIn(type(error).__name__, log.getvalue())
+
+    def test_an_install_during_an_attempt_delays_its_settlement_until_it_ends(self):
+        self.enqueue()
+        self.now += 60
+
+        def launch(settings, state, context, job, root):
+            attempt_path(self.path, job).mkdir(parents=True)
+            write_receipt(attempt_path(self.path, job), VERIFIED)
+            (self.path / "healthy").touch()
+            self.fleet.lock = LockState.HELD
+            return VERIFIED
+
+        worker = self.worker(launch)
+        worker.step()
+        worker.step()
+        self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("running", 1)])
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE action='model'"), [(0,)])
+        self.fleet.lock = LockState.FREE
+        worker.step()
+        self.assertEqual(self.rows("SELECT state FROM model_jobs"), [("done",)])
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='model'"), [("restored",)])
 
     def test_a_started_repair_holds_the_worker_without_a_scan(self):
         self.enqueue()
@@ -381,6 +412,7 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT state, answer FROM model_jobs"), [("done", VERIFIED.answer)])
         receipt, = self.rows("SELECT verification FROM runs")[0]
         self.assertTrue(json.loads(receipt)["sessionVerified"])
+
 
 class WorkerSettingsTest(unittest.TestCase):
     """The worker's own unit and settings, which the health service neither repairs nor reads."""

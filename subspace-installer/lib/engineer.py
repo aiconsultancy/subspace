@@ -59,19 +59,12 @@ class EngineerConfig:
     checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
-    pins: tuple  # (component, ref or None) pairs, hashable like the rest
+    pins: dict[str, str | None]
 
 
-# What Engineer.attempt returns for a repair it skipped because a model attempt may be live.
-SKIPPED = "skipped for a live model attempt"
+SKIPPED = object()  # Engineer.attempt's outcome for a repair skipped because a model attempt may be live.
 
 
-
-def json_field(line, key):
-    try:
-        return json.loads(line).get(key)
-    except (AttributeError, ValueError):
-        return None
 
 
 class Fleet:
@@ -93,14 +86,13 @@ class Fleet:
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
 
     def recent_error_ids(self, unit):
-        """Message IDs of unit's recent errors: identifiers only, never their text."""
+        """Message IDs of unit's recent errors: identifiers only. The output has no free text, only these and
+        journalctl's fixed cursor, timestamp and boot ID fields."""
         if not unit or not UNIT.fullmatch(unit):
             return []
         result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
                            "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
-        entries = (result.stdout or "").splitlines() if result.returncode == 0 else []
-        return [value for line in entries if isinstance(value := json_field(line, "MESSAGE_ID"), str)
-                and re.fullmatch(r"[a-f0-9]{32}", value)]
+        return re.findall(r'"MESSAGE_ID": ?"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -309,7 +301,8 @@ class Engineer:
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, outcome
 
-    def record_pass(self, scan, **extra):
+    def record_pass(self, scan, skipped=(), **extra):
+        extra |= {"skippedRepairs": list(skipped)} if skipped else {}
         self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
                                              "faults": list(scan.faults), **extra})
 
@@ -335,13 +328,14 @@ class Engineer:
         except (OSError, IrcError):
             self.journal.mark_report(None, "uncertain")
 
-    def defer(self, **extra):
+    def defer(self, skipped=()):
         """A pass an installer, maintenance or a reapply holds off. Held across passes past HELD_LIMIT, it is
         reported once; the time it was first seen held stays in status until it is free."""
         now = int(self.clock())
         since = self.journal.status("installerHeldSince") or now
         self.journal.set_status("installerHeldSince", since)
-        held = {"deferred": "installer lock held", "heldSince": since, **extra}
+        held = {"deferred": "installer lock held", "heldSince": since}
+        held |= {"skippedRepairs": list(skipped)} if skipped else {}
         if now - since >= HELD_LIMIT:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
@@ -371,12 +365,12 @@ class Engineer:
                 if outcome is SKIPPED:
                     skipped.append(key)
                 elif outcome is Outcome.DEFERRED:
-                    self.defer(**({"skippedRepairs": skipped} if skipped else {}))
+                    self.defer(skipped)
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
         jobs.retire(self.journal, scan)
-        self.record_pass(scan, **({"skippedRepairs": skipped} if skipped else {}))
+        self.record_pass(scan, skipped)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
@@ -411,7 +405,7 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
-                          tuple(unit for unit in supported if unit not in SELF), skipped, tuple(pins.items()))
+                          tuple(unit for unit in supported if unit not in SELF), skipped, pins)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -448,11 +442,7 @@ def main(argv=None):
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        summary = Journal.summary_at(database)
-        if database.exists():
-            with Journal.read_only(database) as journal:
-                summary[jobs.STATUS] = journal.status(jobs.STATUS)
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **summary}))
+        print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(database)}))
         return
     if args.verb == "model-worker":
         check_model_settings(settings)

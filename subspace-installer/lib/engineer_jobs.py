@@ -5,6 +5,7 @@ import sqlite3
 import sys
 import time
 
+from engineer_journal import Journal
 from engineer_launcher import RUNTIME_SECONDS, active_attempt, discard_attempt, model_run, recover_attempt
 from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus
 from engineer_report import report
@@ -17,20 +18,31 @@ POLL_INTERVAL = 3
 # past that only a running unit holds repairs back, so a dead worker's claim cannot block them for ever.
 ATTEMPT_CEILING = RUNTIME_SECONDS + 120
 # What one pass can meet and the next can recover from; anything else ends the worker for systemd to restart.
-OPERATIONAL = (OSError, sqlite3.OperationalError, *BAD_INPUT)
+OPERATIONAL = (OSError, sqlite3.OperationalError)
 STATUS = "modelWorker"  # The latest deferral reason of each open job, which status shows.
 
 
-def retire(journal, scan, keep=None):
-    """Close the open fault jobs scan shows need no attempt (engineer_settlement.retirement), except keep."""
+def summary_at(database):
+    """Journal.summary_at with the deferral reasons of the jobs still open, from one snapshot."""
+    if not database.exists():
+        return Journal.summary_at(database)
+    with Journal.read_only(database) as journal:
+        journal.db.execute("BEGIN")
+        open_ids = {str(job.id) for job in journal.open_jobs()}
+        notes = {key: note for key, note in (journal.status(STATUS) or {}).items() if key in open_ids}
+        return {**journal.summary(), STATUS: notes}
+
+
+def retire(journal, scan):
+    """Close the open fault jobs scan shows need no attempt (engineer_settlement.retirement)."""
     for job in journal.open_jobs():
-        if job.id != keep and (reason := retirement(job, scan)):
+        if reason := retirement(job, scan):
             journal.retire_job(job, reason)
 
 
 def attempt_live(journal, run, job):
     """Whether job's attempt may be running: within ATTEMPT_CEILING of its claim, or its unit not yet stopped."""
-    return journal.now() < (job.started or 0) + ATTEMPT_CEILING or active_attempt(run, job.id)
+    return journal.now() < job.started + ATTEMPT_CEILING or active_attempt(run, job.id)
 
 
 def conflicts(journal, fleet):
@@ -57,7 +69,7 @@ class ModelWorker:
                 "checks": {name: ok for name, ok in scan.checks().items() if not UNIT.fullmatch(name) or name == target},
                 "recentRuns": self.journal.recent(target),
                 "recentJournalMessageIds": self.fleet.recent_error_ids(target),
-                "installedPins": dict(self.config.pins)}
+                "installedPins": self.config.pins}
 
     def discard(self, job):
         if active_attempt(self.fleet.run, job.id):
@@ -76,29 +88,23 @@ class ModelWorker:
 
     def complete(self, job, result, scan):
         """Settle a finished attempt with scan, the pass after it, or None if the fleet could not be re-scanned."""
-        if active_attempt(self.fleet.run, job.id):
-            return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
         settlement = settlement_for(job, result, scan)
         verification = {"job": job.id, "sessionVerified": result.status is ModelStatus.VERIFIED,
                         "retryAfterSeconds": settlement.delay, "checks": scan.checks() if scan is not None else None}
         fault = Fault(job.target, settlement.observed, settlement.cause, Action.MODEL)
-        # A fault's outcome is reported to the channel; a request's goes only to whoever asked.
         line = None if job.kind is JobKind.REQUEST else (
             lambda run: report(run, fault, settlement.outcome, scan, self.config.irc.channel))
         if self.journal.settle_job(job, settlement, verification, report_for=line):
-            if scan is not None:
-                retire(self.journal, scan)
             self.discard(job)
 
     def reconcile(self, job):
-        """A running job a previous worker left: once its unit has stopped, settle what the attempt published, or
-        return the job uncharged if it never started. Only settling re-scans, so only it waits for installers."""
-        if active_attempt(self.fleet.run, job.id):
+        """Once the running job's unit has stopped and the fleet is quiet, settle it from the attempt's durable
+        receipt, or return it uncharged if the attempt never published."""
+        if self.journal.repair_in_progress() or active_attempt(self.fleet.run, job.id) or not self.fleet_free():
             return
-        result = recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)
-        if result is None:
+        if (result := recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)) is None:
             self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
-        elif self.fleet_free():
+        else:
             self.complete(job, result, self.scan())
 
     def step(self):
@@ -109,13 +115,9 @@ class ModelWorker:
         if job is None or self.journal.repair_in_progress() or not self.fleet_free():
             return
         scan = self.scan()
-        decision = admission(job, scan, stale_attempt=scan is not None and not self.discard(job))
-        if scan is not None:
-            retire(self.journal, scan, keep=job.id)
-        match decision:
+        match admission(job, scan, stale_attempt=scan is not None and not self.discard(job)):
             case Retired(reason=reason):
-                self.journal.retire_job(job, reason)
-                self.note(job, None)
+                self.journal.retire_job(job, reason)  # Its note goes with the next write (note).
             case Defer(delay=delay, reason=reason, scan_failed=scan_failed):
                 (self.journal.defer_after_scan_failure if scan_failed else self.journal.defer_job)(job, delay)
                 self.note(job, reason)
@@ -123,8 +125,8 @@ class ModelWorker:
                 context = self.context(job, scan)  # Before the claim: a claim is live from that moment.
                 if (claimed := self.journal.claim(job)) is not None:
                     self.note(job, None)
-                    result = self.invoke(self.settings, self.config.state_dir, context, claimed.id, self.fleet.root)
-                    self.complete(claimed, result, self.scan())
+                    # The next pass settles it from its receipt, once the fleet is quiet (reconcile).
+                    self.invoke(self.settings, self.config.state_dir, context, claimed.id, self.fleet.root)
 
     def loop(self, sleep=time.sleep):
         failures = 0

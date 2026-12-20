@@ -3142,7 +3142,7 @@ a rotated key reaches the Engineer.
 `/etc/subspace-fleet/engineer-opencode.json` holds the model, provider and repair agent, but no credentials.
 The launcher uses a systemd deadline, keeps recovery receipts and rejects managed or project configuration.
 A retired model job leaves its escalation backoff in place. The same target can escalate again only after a healthy pass expires that retry row.
-Failures that never reached the model (`UNAVAILABLE`, `SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold.
+Failures that never reached the model (`UNAVAILABLE`, `PROVIDER_UNAVAILABLE`, `SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold.
 Active attempts are recovered, not replayed. No attempt starts while the proxy is down, and no repair runs while one may be live.
 Status lists the repairs skipped for that, and why each queued job last waited.
 

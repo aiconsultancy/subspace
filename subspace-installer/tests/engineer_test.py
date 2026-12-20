@@ -417,7 +417,7 @@ class FleetIntegrationTest(unittest.TestCase):
             if pin in (None, "a" * 40):
                 config = engineer.load_config(config_path)
                 self.assertEqual(config.checkout, self.path / "bootstrap")
-                self.assertEqual(config.pins, (("subspace", pin), ("other", None)))
+                self.assertEqual(config.pins, {"subspace": pin, "other": None})
             else:
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
@@ -802,7 +802,7 @@ class EngineerTest(unittest.TestCase):
             with self.subTest(action=item.action, outcome=outcome, attempts=attempts, recovered=recovered):
                 self.assertEqual(engineer.backoff(item, outcome, attempts, recovered), delay)
 
-    def test_reportable_outcomes_have_next_steps(self):
+    def test_every_outcome_has_a_next_step(self):
         self.assertEqual(set(engineer_report.REPORT_NEXT_STEP), set(engineer.Outcome))
 
     def test_report_line_is_bounded_and_includes_cause(self):
