@@ -14,17 +14,33 @@ import re
 
 RELEASE_LINE = re.compile(r'^STARGATE_RELEASE = "(?P<value>[^"]*)"$', re.M)
 REF_LINE = re.compile(r'^STARGATE_REF = "(?P<value>[^"]*)"$', re.M)
-VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+VERSION = r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})"  # A release number: three parts of 1 to 9 ASCII digits.
 SHA = re.compile(r"[0-9a-f]{40}")
 HOLD_KEYS = {"pinned", "holding", "reason", "until"}
 # Why a hold does not apply (hold_lapse).
 NOT_THE_PIN, SUPERSEDED, LAPSED = "not the pin", "superseded", "lapsed"
 
 
-def version(tag):
-    """(major, minor, patch) of a vX.Y.Z tag, or None."""
-    match = VERSION.fullmatch(tag) if isinstance(tag, str) else None
+def release_pattern(tag_pattern):
+    """The release tags a pins.json pattern names: its one * is a release number, so no pre-release matches."""
+    if not isinstance(tag_pattern, str) or len(tag_pattern) > 160 or tag_pattern.count("*") != 1:
+        raise ValueError("a release tag pattern must contain exactly one version placeholder (*)")
+    prefix, suffix = tag_pattern.split("*")
+    return re.compile(re.escape(prefix) + VERSION + re.escape(suffix))
+
+
+STARGATE_TAG = release_pattern("v*")  # A Stargate release: vX.Y.Z.
+
+
+def version(tag, pattern=STARGATE_TAG):
+    """(major, minor, patch) of a tag pattern matches, by default a Stargate vX.Y.Z tag, or None."""
+    match = pattern.fullmatch(tag) if isinstance(tag, str) else None
     return tuple(int(part) for part in match.groups()) if match else None
+
+
+def ordered_tags(tags, pattern=STARGATE_TAG):
+    """The tags pattern matches, newest first."""
+    return sorted((tag for tag in tags if version(tag, pattern)), key=lambda tag: version(tag, pattern), reverse=True)
 
 
 @dataclass(frozen=True)
