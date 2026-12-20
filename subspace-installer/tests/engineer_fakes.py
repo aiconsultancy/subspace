@@ -38,7 +38,7 @@ class FleetVM:
         self.dashboard = True
         self.gateway_properties = None
         self.unit_properties = {}
-        self.reapply_refusal = None  # engineer_reapply.py's exit status when it refuses the tree.
+        self.reapply_refusal = None  # engineer_reapply_unit.py's exit status when it refuses the tree.
         self.proxy_up, self.api_up, self.officer_up = True, True, True
         self.repair_works = True
         self.reapplies = {}  # Loaded reapply units, as systemctl show gives their properties.
@@ -161,7 +161,7 @@ class FleetVM:
             assert args[4:8] == ("--service-type=oneshot", "--property=RemainAfterExit=yes",
                                  "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal")
             receipt = self.path / "reapply" / f"{unit}.json"
-            assert args[9:] == ("/usr/bin/python3", "-B", str(engineer_model.APP / "lib/engineer_reapply.py"),
+            assert args[9:] == ("/usr/bin/python3", "-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py"),
                                 str(self.tree()), self.config["fleetConfig"], str(receipt)), args
             # Queued without waiting: the unit finishes on its own and a later pass reads its result.
             assert kwargs["timeout"] == 30 and unit not in self.reapplies
@@ -169,7 +169,7 @@ class FleetVM:
             code = 75 if self.reapply_contended else self.reapply_refusal or int(not self.repair_works)
             if self.launch_queues:
                 self.reapplies[unit] = reapply_props(self.reapply_waits or code)
-                # As engineer_reapply.py records a run the installer started: before it starts, then its status.
+                # As engineer_reapply_unit.py records a run the installer started: before it starts, then its status.
                 if self.reapply_waits != "queued" and code not in (75, *engineer_model.ERRORS):
                     receipt.parent.mkdir(exist_ok=True)
                     receipt.write_text(json.dumps({"started": True, **({} if self.reapply_waits else {"exit": code})}))
@@ -262,17 +262,22 @@ class FakeFleet:
         self.leased, self.lease_refused, self.lease_unavailable, self.verified_leased = False, False, False, []
         self.lost = False  # Whether systemd silently drops each reapply launch.
         self.inventory = True  # Whether the unit inventory can be read.
-        self.receipts = {}  # engineer_reapply.py's receipts, by unit.
+        self.jobs = set()  # Timer jobs among the units, whose run state each scan reads.
+        self.skipped = set()  # Units listed but stopped on purpose (classify's SKIP): neither healthy nor faulty.
+        self.receipts = {}  # engineer_reapply_unit.py's receipts, by unit.
         self.crashes = set()  # Units that start, then crash moments later.
         self.after_reapply = None
 
     def scan(self):
         if not self.inventory:  # No unit is observed, and the scan says so.
-            faults = {key: item for key, item in self.faults.items() if key not in self.units}
+            faults = {key: item for key, item in self.faults.items()
+                      if engineer_model.unit_of(key) not in self.units}
             faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
-            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults, inventory=False)
-        units = {unit: unit not in self.faults for unit in self.units}
-        return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults))
+            return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults)
+        units = {unit: unit not in self.faults for unit in self.units if unit not in self.skipped}
+        jobs = frozenset(self.jobs & set(self.units))
+        return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults),
+                                   jobs, frozenset(self.units), frozenset(map(engineer_model.runs, jobs)))
 
     def apply(self, action, targets):
         self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))
@@ -302,12 +307,12 @@ class FakeFleet:
             self.repairs.append((Action.REAPPLY, None))
             if self.lost:
                 return
-            self.reapplies[unit], self.receipts[unit] = waiting(), {"started": 1}
+            self.reapplies[unit], self.receipts[unit] = reapplier.WAITING, {"started": 1}
             return
         repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
         if self.after_reapply:
             self.after_reapply()
-        self.reapplies[unit] = finished(repair)
+        self.reapplies[unit] = repair
         self.receipts[unit] = {"started": True, "exit": int(repair.status is not RepairStatus.APPLIED)}
 
     def show(self, unit, properties):
@@ -367,14 +372,6 @@ def unit_of(db, run_id):
     """The reapply unit of the journal's run."""
     started, = db.execute("SELECT started FROM runs WHERE id=?", (run_id,)).fetchone()
     return reapply_unit(run_id, started)
-
-
-def finished(repair):
-    return repair
-
-
-def waiting():
-    return reapplier.WAITING
 
 
 def fault(key=GATEWAY, action=Action.RESTART, observed="failed"):

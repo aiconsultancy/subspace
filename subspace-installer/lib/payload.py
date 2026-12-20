@@ -30,11 +30,18 @@ def parse(text):
     return entries
 
 
+def selected(base, source, optional):
+    """Whether an entry is part of the payload under base: a required one always, an optional one only where base
+    has a file there, so a directory at an optional path is left out. The installer (payload_entries) and the
+    Engineer's reapply staging (engineer_reapply_unit.py) both choose with this."""
+    return not optional or (base / source).is_file()
+
+
 def payload_entries(text=None, *, optional=True, base=PACKAGE):
     """(source, installed path, mode) rows to install: every required entry, and with optional, each optional one
-    present under base."""
+    present under base (selected)."""
     return [(source, path, mode) for source, path, mode, maybe in parse(payload_text(text, base))
-            if not maybe or optional and (base / source).is_file()]
+            if not maybe or optional and selected(base, source, maybe)]
 
 
 if __name__ == "__main__":

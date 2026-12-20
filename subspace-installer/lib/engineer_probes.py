@@ -8,7 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault)
+                            Fault, runs)
 from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 
@@ -57,11 +57,12 @@ def classify(name, props, now, job):
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
     if loaded and job:
-        # A timer's job is not a daemon: loaded and valid, it is healthy whether it waits for its timer, runs or has
-        # finished, and its failed runs never enter the repair ladder, as a restart would only run it once more and
-        # its timer runs it again. A stale definition is left to a reload for another unit or the next install; a
-        # missing or invalid one takes the definition ladder below, as any unit's does.
-        failed = Fault(name, state, "timer job failed; its timer runs it again", Action.WATCH)
+        # A timer's job is not a daemon: loaded and valid, its definition is healthy whether it waits for its timer,
+        # runs or has finished. Its failed runs are their own target (runs()), watched and never repaired, as a
+        # restart would only run it once more and its timer runs it again. A stale definition is left to a reload for
+        # another unit or the next install; a missing or invalid one takes the definition ladder below, as any
+        # unit's does.
+        failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
         return failed if state == "failed" else None
     if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot and loaded
                                 or loaded and props.get("UnitFileState") not in ENABLED):

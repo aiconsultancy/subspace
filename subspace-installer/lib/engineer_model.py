@@ -27,7 +27,7 @@ INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 # The exit status of install.sh --no-wait, flock -E and the reapply unit when another installer holds a lock.
 BUSY = 75
 BUSY_REASON = "installer busy"
-# The reapply unit's other refusals (engineer_reapply.py), by exit status, as reports name them.
+# The reapply unit's other refusals (engineer_reapply_unit.py), by exit status, as reports name them.
 UNPROTECTED, MISMATCH, UNRECORDED, UNSTAGED = 3, 4, 5, 6
 ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file",
           MISMATCH: "installer checkout does not match the installed payload",
@@ -49,6 +49,17 @@ REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
 # The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
+RUNS = " runs"  # A timer job's runs are their own target, apart from its definition (runs()).
+
+
+def runs(unit):
+    """The target of a timer job's runs: watched, never repaired, and never its definition's ladder."""
+    return unit + RUNS
+
+
+def unit_of(target):
+    """The unit a target names: itself, or the timer job whose runs it is."""
+    return target.removesuffix(RUNS)
 
 
 class Action(str, Enum):
@@ -59,7 +70,7 @@ class Action(str, Enum):
     REAPPLY = "reapply"
     ESCALATE = "escalate"
     OBSERVE = "observe"
-    WATCH = "watch"  # A failed timer job: its timer runs it again, so it never enters the ladder.
+    WATCH = "watch"  # Observe, never repair: a timer job's failing runs, which its timer runs again.
 
 
 # The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
@@ -135,15 +146,19 @@ class Repair:
 
 @dataclass(frozen=True)
 class ScanResult:
-    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults,
-    the timer jobs among the units, healthy while loaded and valid and never expected to stay active, and whether
-    the unit inventory could be read: without it, no unit was observed, rather than none being installed."""
+    """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults, the
+    timer jobs among the units, healthy while loaded and valid and never expected to stay active, the runs() targets
+    of those whose run state was read, the units the inventory lists (None if it could not be read: then no unit was
+    observed, rather than none being installed), and the dependent checks that apply to this fleet (required): one
+    that applies but was not made is not a pass."""
     units: dict
     endpoints: dict
     config_ok: bool | None
     faults: dict
     jobs: frozenset = frozenset()
-    inventory: bool = True
+    listed: frozenset | None = None
+    runs: frozenset = frozenset()
+    required: frozenset = frozenset()
 
     def checks(self):
         return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
@@ -153,16 +168,23 @@ class ScanResult:
         units = {**self.units, fault.key: False} if fault.key in self.units else self.units
         return replace(self, units=units, faults={**self.faults, fault.key: fault})
 
-    def definitions(self):
-        """This pass as a definition's ladder sees it: a timer job's failing runs (WATCH) are their own episode."""
-        return replace(self, faults={key: found for key, found in self.faults.items()
-                                     if found.action is not Action.WATCH})
-
     def covers(self, key):
-        """Whether this pass looked at key, so a key it did not see is reported as not checked."""
+        """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs
+        only if their state was read."""
         if key == CONFIG:
             return self.config_ok is not None
-        return key in self.units or key in self.endpoints or key in self.faults
+        return key in self.units or key in self.endpoints or key in self.faults or key in self.runs
+
+    def failing_dependents(self, key):
+        """The checks key depends on (DEPENDENT_CHECKS) that apply here and did not pass: failed, or not made."""
+        return [check for check in DEPENDENT_CHECKS.get(key, ())
+                if check in self.required and self.endpoints.get(check) is not True]
+
+    def restored(self, key):
+        """Whether this pass saw key, a unit, its runs or a check, healthy, with every check it depends on passed: the
+        one assessment a settlement, an escalation, a report and a ladder's expiry all make. A key it did not observe
+        is never restored."""
+        return key not in self.faults and self.covers(key) and not self.failing_dependents(key)
 
 
 # Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).

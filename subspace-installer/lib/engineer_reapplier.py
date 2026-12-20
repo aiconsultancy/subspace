@@ -25,6 +25,7 @@ Settle = namedtuple("Settle", "run repair")
 # without a normal exit of its helper, as when it was killed while cleaning up: its receipt may still say how
 # install.sh ended.
 WAITING, UNREADABLE, ENDED = "waiting", "unreadable", "ended"
+MISSING = "missing"  # A run with no receipt: nothing ran.
 
 
 def unit(run):
@@ -33,18 +34,18 @@ def unit(run):
 
 
 def receipt_path(state_dir, name):
-    """Where engineer_reapply.py keeps the receipt of the reapply unit name: root's directory beside the state."""
+    """Where engineer_reapply_unit.py keeps the receipt of the reapply unit name: root's directory beside the state."""
     return state_dir / "reapply" / f"{name}.json"
 
 
 def launch_argv(name, tree, fleet_config, state_dir):
     """systemd-run's command for the reapply unit name: a oneshot with no start deadline, so a slow installer is
     never stopped mid-write, which RemainAfterExit keeps loaded with its result, logging to the fleet's root-only
-    journal namespace, never a report. It runs engineer_reapply.py on tree with the installed inputs."""
+    journal namespace, never a report. It runs engineer_reapply_unit.py on tree with the installed inputs."""
     return ("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + name, "--service-type=oneshot",
             "--property=RemainAfterExit=yes", "--property=LogNamespace=subspace-fleet",
             "--property=StandardOutput=journal", "--property=StandardError=journal", "/usr/bin/python3", "-B",
-            APP / "lib/engineer_reapply.py", tree, fleet_config, receipt_path(state_dir, name))
+            APP / "lib/engineer_reapply_unit.py", tree, fleet_config, receipt_path(state_dir, name))
 
 
 def exited(code):
@@ -104,11 +105,12 @@ class Reapplier:
         return run
 
     def receipt(self, name):
-        """The Repair the completed receipt of unit name records, or None. Raises FileNotFoundError with none."""
+        """The Repair the completed receipt of unit name records; MISSING with none; None if it is incomplete or
+        cannot be read."""
         try:
             return completed(self.fleet.read(receipt_path(self.state_dir, name)))
         except FileNotFoundError:
-            raise
+            return MISSING
         except OSError:
             return None
 
@@ -129,11 +131,14 @@ class Reapplier:
             return Settle(run, state)
         if state in (WAITING, UNREADABLE) or state is None and self.journal.now() - run.started < LAUNCH_GRACE:
             return Hold(run)
-        try:
-            repair = self.receipt(name)
-        except FileNotFoundError:
-            repair = None if state is ENDED else LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN
-        return Settle(run, repair or (exited(None) if state is ENDED else INTERRUPTED))
+        found = self.receipt(name)
+        if isinstance(found, Repair):
+            return Settle(run, found)
+        if state is ENDED:
+            return Settle(run, exited(None))
+        if found is MISSING:
+            return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
+        return Settle(run, INTERRUPTED)
 
     def release(self, name):
         """Unload the finished reapply unit name, whose result was kept only until its run was settled."""

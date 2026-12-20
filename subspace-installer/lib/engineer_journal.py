@@ -4,8 +4,7 @@ record, including every attempt count, backoff and due time.
     journal = Journal(db, clock)                  create the schema, or refuse an unknown version
     journal.failed_actions(target)                actions whose last attempt left target unresolved
     journal.attempts(target, action)              tries of action on target in its current ladder
-    journal.blocked(target, action=None)          target's repairs are backing off (from action alone, if given);
-                                                  a watched timer job's row never blocks them
+    journal.blocked(target, action=None)          target's repairs are backing off (from action alone, if given)
     journal.begin(fault, units)                   record a started run and the units it is for; returns the Run
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
     journal.recover()                             the runs a crash left started, as Runs; unconfirmed sends become
@@ -118,9 +117,8 @@ class Journal:
         return row[0] if row else 0
 
     def blocked(self, target, action=None):
-        return self.db.execute("SELECT 1 FROM retry WHERE after>? AND target=? "
-                               "AND (? IS NULL AND action<>? OR action=?)",
-                               (self.now(), target, action, Action.WATCH.value, action)).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM retry WHERE after>? AND target=? AND (? IS NULL OR action=?)",
+                               (self.now(), target, action, action)).fetchone() is not None
 
     def begin(self, fault, units):
         with self.db:
@@ -171,9 +169,8 @@ class Journal:
                             ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
                             after=max(retry.after, excluded.after), outcome=excluded.outcome""",
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
-        for target, kept in settlement.clears:  # A watched timer job's runs are their own episode.
-            self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
-                            (target, kept.value, Action.WATCH.value))
+        for target, kept in settlement.clears:
+            self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, kept.value))
         for key, value in (status or {}).items():
             self.put_status(key, value)
 

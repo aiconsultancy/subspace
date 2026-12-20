@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply.py TREE CONFIG
+"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply_unit.py TREE CONFIG
 RECEIPT.
 
 It takes subspace-setup's lock, then the installer's own, giving up at the first one held. With both held, it copies
@@ -27,7 +27,7 @@ import tempfile
 
 from engineer_model import (BUSY, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH, REAPPLY, SETUP_LOCK, UNPROTECTED,
                             UNRECORDED, UNSTAGED)
-from payload import parse, payload_entries  # The installed copy, beside this file: never the tree's.
+from payload import parse, payload_entries, selected  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
@@ -89,8 +89,8 @@ def stage(installer, private):
     staged = private / "subspace-installer"
     listed = read_checked(installer / LIST)
     for source, _, _, optional in parse(listed.decode()):
-        if optional and not os.path.lexists(installer / source):
-            continue  # A required file that is missing fails to copy (OSError).
+        if not selected(installer, source, optional):
+            continue  # As the installer chooses; a required file that is missing fails to copy (OSError).
         target = Path(os.path.normpath(staged / source))
         if not target.is_relative_to(private):
             raise ValueError("A payload source leaves the checkout")
@@ -171,7 +171,7 @@ def reapply(tree, install, config, receipt):
         try:
             shutil.rmtree(private)
         except OSError as error:
-            print(f"engineer_reapply: could not remove the staging copy: {error}", file=sys.stderr)
+            print(f"engineer_reapply_unit: could not remove the staging copy: {error}", file=sys.stderr)
 
 
 def run_staged(tree, private, install, config, receipt):

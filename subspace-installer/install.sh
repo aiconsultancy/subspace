@@ -123,7 +123,7 @@ if "$dry_run"; then
 fi
 
 # Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
-# exit 75 when another fleet installer holds it. The Chief Engineer's reapply (lib/engineer_reapply.py) checks this
+# exit 75 when another fleet installer holds it. The Chief Engineer's reapply (lib/engineer_reapply_unit.py) checks this
 # tree with the lock held and hands it over on descriptor 9, so a descriptor 9 already on the lock is kept rather than
 # dropped and taken again.
 acquire_install_lock() {

@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager, redirect_stderr
 import fcntl
-import hashlib
 import io
 import json
 import os
@@ -23,15 +22,31 @@ import engineer_journal as keys  # noqa: E402
 import engineer_model as model  # noqa: E402
 import engineer_probes  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
-import engineer_reapply as reapply  # noqa: E402
+import engineer_reapply_unit as reapply  # noqa: E402
 import irc_client  # noqa: E402
-from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, finished, reapply_props,  # noqa: E402
-                            reapply_unit, unit_of, waiting)
+from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props,  # noqa: E402
+                            reapply_unit, unit_of)
 from irc_client import IrcSettings  # noqa: E402
 
 Action, Outcome = engineer.Action, engineer.Outcome
 INSTALLER = Path(__file__).resolve().parents[1]
 OTHER = "example-other.service"
+
+
+def installer_manifest(installer, app):
+    """The manifest install.sh's own install_payload_manifest writes into app for installer's payload, its rows chosen
+    by the installed parser, as install.sh's payload.py prints them."""
+    import payload
+    rows = "\n".join(" ".join(row) for row in payload.payload_entries(base=installer))  # As $(...) keeps it.
+    function = subprocess.run(["sed", "-n", "/^install_payload_manifest() {/,/^}/p", str(INSTALLER / "install.sh")],
+                              capture_output=True, text=True, check=True).stdout
+    (app / "lib").mkdir(parents=True, exist_ok=True)
+    scratch = app / "scratch"
+    scratch.mkdir(exist_ok=True)
+    subprocess.run(["bash", "-euc", function + 'replace_file() { cp -- "$1" "$2"; }\ninstall_payload_manifest "$1"',
+                    "manifest", rows], env={**os.environ, "here": str(installer), "scratch": str(scratch),
+                                            "app": str(app)}, check=True)
+    return app / "lib/installer-payload.sha256"
 
 
 def kind(name, props, timer_job=False):
@@ -144,7 +159,7 @@ class FleetWideTest(Fixture):
         self.db.commit()
         self.passes(1000)
         unit = unit_of(self.db, 1)
-        self.assertEqual(self.fleet.reapplies, {unit: waiting()})
+        self.assertEqual(self.fleet.reapplies, {unit: reapplier.WAITING})
         self.inbox.up = True
         self.passes(1060)
         self.assertEqual(self.inbox.messages, ["Engineer #99: a report queued while IRC was down"])
@@ -154,7 +169,7 @@ class FleetWideTest(Fixture):
         self.assertIsNone(self.job.journal.status("installerHeldSince"), "not another installer's lock")
         self.assertEqual(self.job.journal.status("lastPass")["reapplyRun"], 1)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("started",)])
-        self.fleet.reapplies[unit] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.fleet.reapplies[unit] = engineer.Repair(engineer.RepairStatus.APPLIED)
         self.passes(1000 + 41 * 60)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("unresolved",)])
         self.assertEqual(self.fleet.reapplies, {}, "unloaded once settled")
@@ -191,14 +206,14 @@ class FleetWideTest(Fixture):
         self.fleet.works[Action.REAPPLY] = False
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         # After the reapply the gateway is masked, only observed now; the timer job, outside any ladder, has failed.
-        timer_job = engineer.Fault(job, "failed", "timer job failed; its timer runs it again", Action.WATCH)
+        timer_job = engineer.Fault(model.runs(job), "failed", "timer job failed; its timer runs it again", Action.WATCH)
         self.fleet.after_reapply = lambda: self.fleet.faults.update(
-            {GATEWAY: fault(observed="unit unavailable", action=Action.OBSERVE), job: timer_job})
+            {GATEWAY: fault(observed="unit unavailable", action=Action.OBSERVE), timer_job.key: timer_job})
         self.db.execute("INSERT INTO retry VALUES (?, 'reapply', 1, 0, 'unresolved')", (job,))
         self.db.commit()
         self.passes(1000, 1000)
         self.assertEqual(sorted((item.key, item.action) for item in self.novel),
-                         [(job, Action.WATCH), (GATEWAY, Action.ESCALATE)])
+                         [(model.runs(job), Action.WATCH), (GATEWAY, Action.ESCALATE)])
 
     def test_a_unit_seen_unsteady_after_the_reapply_escalates_in_the_same_pass(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -253,13 +268,14 @@ class FleetWideTest(Fixture):
         self.assertIs(kind(job, {**props, "NeedDaemonReload": "yes"}).action, Action.WATCH)
         self.assertIsNone(kind(job, {**props, "ActiveState": "active", "NeedDaemonReload": "yes"}))
         self.assertEqual(kind(job, {**props, "TriggeredBy": ""}).action, Action.RESTART)
+        self.assertEqual(item.key, model.runs(job), "its runs are their own target")
         self.fleet.units.append(job)
-        self.fleet.faults[job] = item
+        self.fleet.jobs.add(job)
+        self.fleet.faults[item.key] = item
         self.passes(1000, 1060, 1200, 5000)
         self.assertEqual((self.fleet.repairs, self.novel), ([], [item]))
         self.assertEqual(len(self.inbox.messages), 1)
         self.assertEqual(self.rows("SELECT action FROM runs"), [("watch",)])
-
 
     def test_a_unit_backing_off_at_the_fleet_action_joins_the_run_another_unit_triggers(self):
         # The gateway's restart failed and is backing off: it is at a reapply, but cannot trigger one itself.
@@ -294,9 +310,9 @@ class FleetWideTest(Fixture):
                 self.db.commit()
                 run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1", "fixture", Action.REAPPLY), [GATEWAY])
                 if shown:
-                    self.fleet.reapplies[unit_of(self.db, run.id)] = waiting()
+                    self.fleet.reapplies[unit_of(self.db, run.id)] = reapplier.WAITING
                     self.passes(self.now)
-                    self.fleet.reapplies.clear()  # Lost before engineer_reapply.py wrote its receipt.
+                    self.fleet.reapplies.clear()  # Lost before engineer_reapply_unit.py wrote its receipt.
                 self.passes(run.started + reapplier.LAUNCH_GRACE)
                 verification, = self.db.execute("SELECT verification FROM runs WHERE id=?", (run.id,)).fetchone()
                 self.assertEqual(json.loads(verification)["repairError"], reason)
@@ -337,23 +353,59 @@ class FleetWideTest(Fixture):
         self.passes(9000)
         self.assertEqual(self.rows("SELECT target, action FROM retry"), [], "seen restored, every ladder ends")
 
-    def test_a_timer_jobs_failing_runs_neither_keep_nor_block_its_definitions_ladder(self):
-        job = "example-medical.service"
+    def test_a_timer_jobs_runs_are_their_own_target_apart_from_its_definitions_ladder(self):
+        job, job_runs = "example-medical.service", model.runs("example-medical.service")
         self.fleet.units.append(job)
+        self.fleet.jobs.add(job)
         self.fleet.faults[job] = fault(job, Action.REAPPLY, "not loaded")
         self.fleet.works[Action.REAPPLY] = False
         self.passes(1000, 1000)
         self.assertEqual([(item.key, item.action) for item in self.novel], [(job, Action.ESCALATE)])
         self.fleet.works[Action.REAPPLY] = True
-        self.fleet.faults[job] = fault(job, Action.WATCH)  # Restored by the operator; its runs still fail.
+        del self.fleet.faults[job]  # Restored by the operator; its runs still fail.
+        self.fleet.faults[job_runs] = fault(job_runs, Action.WATCH)
         self.passes(1200, 5000)
         self.assertEqual([item.action for item in self.novel], [Action.ESCALATE, Action.WATCH], "its runs reported")
-        self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (job,)), [("watch",)])
+        self.assertEqual(self.rows("SELECT target, action FROM retry ORDER BY target"), [(job_runs, "watch")],
+                         "its definition's ladder ended, seen restored; its runs keep their own row")
+        # A run state that could not be read is not a passing one: the runs' row stays.
+        del self.fleet.faults[job_runs]
+        self.fleet.jobs.discard(job)
+        self.passes(9000)
+        self.assertEqual(self.rows("SELECT target FROM retry"), [(job_runs,)])
+        self.fleet.jobs.add(job)  # Read, and not failing: it ends.
+        self.passes(9100)
+        self.assertEqual(self.rows("SELECT target FROM retry"), [])
         self.fleet.faults[job] = fault(job, Action.REAPPLY, "not loaded")  # Broken again: a fresh ladder.
-        self.passes(9000, 9000)
+        self.passes(9200, 9200)
         self.assertEqual(self.rows("SELECT action, outcome FROM runs WHERE id>3 ORDER BY id"),
                          [("reapply", "restored")])
         self.assertEqual(len(self.fleet.repairs), 2)
+
+    def test_a_unit_listed_but_stopped_on_purpose_keeps_its_ladder_until_it_is_no_longer_listed(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.works[Action.REAPPLY] = False
+        self.passes(1000, 1000)
+        rows = self.rows("SELECT action FROM retry WHERE target=? ORDER BY action", (GATEWAY,))
+        self.assertEqual(rows, [("escalate",), ("reapply",)])
+        del self.fleet.faults[GATEWAY]
+        self.fleet.skipped.add(GATEWAY)  # The operator stopped and disabled it: listed, but not observed.
+        self.passes(9000)
+        self.assertEqual(self.rows("SELECT action FROM retry WHERE target=? ORDER BY action", (GATEWAY,)), rows)
+        self.fleet.units.remove(GATEWAY)  # Uninstalled: the inventory no longer lists it.
+        self.passes(9100)
+        self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (GATEWAY,)), [])
+
+    def test_a_pass_that_launches_a_reapply_first_ends_the_rows_it_saw_restored(self):
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 900, 'restored')", (OTHER,))  # A: recovered.
+        self.db.commit()
+        self.fleet.hung = True  # B's reapply is still running when the pass ends.
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.passes(1000)
+        self.assertEqual(self.rows("SELECT target FROM retry WHERE target=?", (OTHER,)), [])
+        last = self.job.journal.status(keys.LAST_PASS)
+        self.assertEqual((last["deferred"], last["checks"][OTHER]), ("installer reapply running", True),
+                         "the pass keeps the scan it acted on")
 
     def test_a_completed_receipt_beats_a_helper_killed_in_cleanup(self):
         for receipt, expected in (({"started": True, "exit": 0}, (True, None)),
@@ -434,7 +486,7 @@ class PassWiringTest(Fixture):
         self.passes(1000, 1000 + 31 * 60)
         self.assertIn("held for 31 min", self.inbox.messages[-1])
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
-        self.fleet.reapplies[unit_of(self.db, run.id)] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.fleet.reapplies[unit_of(self.db, run.id)] = engineer.Repair(engineer.RepairStatus.APPLIED)
         self.fleet.busy, self.fleet.faults[OTHER] = False, fault(OTHER)
         self.fleet.units.append(OTHER)
         self.fleet.status = engineer.RepairStatus.BUSY  # Installer B, after the settlement's lease found it free.
@@ -485,7 +537,7 @@ class PassWiringTest(Fixture):
         self.db.execute("INSERT INTO status VALUES (?, '500')", (keys.HELD_SINCE,))
         self.db.commit()
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
-        self.fleet.reapplies[unit_of(self.db, run.id)] = waiting()
+        self.fleet.reapplies[unit_of(self.db, run.id)] = reapplier.WAITING
         self.passes(1000)
         self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
         self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], "installer reapply running")
@@ -496,7 +548,7 @@ class PassWiringTest(Fixture):
         job = "example-medical.service"
         self.fleet.units.append(job)
         self.fleet.faults.update({engineer.IRC_CHECK: engineer.Fault(engineer.IRC_CHECK, "unreachable", "fixture"),
-                                  job: engineer.Fault(job, "failed", "fixture", Action.WATCH)})
+                                  model.runs(job): engineer.Fault(model.runs(job), "failed", "fixture", Action.WATCH)})
         self.fleet.faults[OTHER] = fault(OTHER, Action.OBSERVE, "unit unavailable")
         self.passes(1000)
         self.assertEqual(self.fleet_backoff(), [("reapply", 3, 999)], "a unit is still faulty")
@@ -506,13 +558,13 @@ class PassWiringTest(Fixture):
 
     def test_the_sweep_unloads_finished_units_but_never_the_pending_runs(self):
         earlier = reapply_unit(1, 500)  # The same run ID from an earlier journal, with another start.
-        self.fleet.reapplies = {earlier: finished(engineer.Repair(engineer.RepairStatus.APPLIED)),
-                                reapply_unit(9, 900): waiting()}
+        self.fleet.reapplies = {earlier: engineer.Repair(engineer.RepairStatus.APPLIED),
+                                reapply_unit(9, 900): reapplier.WAITING}
         self.passes(1000)
         self.assertEqual(list(self.fleet.reapplies), [reapply_unit(9, 900)])
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
-        self.fleet.reapplies[unit_of(self.db, run.id)] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
-        self.fleet.reapplies[earlier] = finished(engineer.Repair(engineer.RepairStatus.APPLIED))
+        self.fleet.reapplies[unit_of(self.db, run.id)] = engineer.Repair(engineer.RepairStatus.APPLIED)
+        self.fleet.reapplies[earlier] = engineer.Repair(engineer.RepairStatus.APPLIED)
         self.job.reapplies.sweep()
         self.assertEqual(sorted(self.fleet.reapplies), sorted([reapply_unit(9, 900), unit_of(self.db, run.id)]))
 
@@ -551,6 +603,26 @@ class ReapplyLaunchTest(unittest.TestCase):
 
     def rows(self, query, params=()):
         return self.db.execute(query, params).fetchall()
+
+    def test_a_dependent_check_that_applies_but_was_not_made_is_not_a_pass(self):
+        self.vm.gateway_properties, self.vm.gateway_setting_broken = None, False
+        self.vm.gateway_up = self.vm.dashboard = True
+        self.assertTrue(self.job.fleet.scan().restored(GATEWAY))
+        self.vm.api_up = False  # The officer request goes through the API, so it is not made.
+        scan = self.job.fleet.scan()
+        self.assertNotIn(model.OFFICER_CHECK, scan.endpoints)
+        self.assertEqual(scan.failing_dependents(GATEWAY), [model.OFFICER_CHECK])
+        self.assertFalse(scan.restored(GATEWAY))
+        self.assertEqual(engineer.escalation(GATEWAY, scan).observed, "officer request not checked")
+        self.vm.settings.pop("api")  # Without an API the check does not apply.
+        self.assertTrue(self.job.fleet.scan().restored(GATEWAY))
+
+    def test_a_unit_stopped_and_disabled_on_purpose_is_listed_but_not_observed(self):
+        self.vm.gateway_properties = "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n"
+        scan = self.job.fleet.scan()
+        self.assertIn(GATEWAY, scan.listed)
+        self.assertFalse(scan.covers(GATEWAY) or scan.restored(GATEWAY))
+        self.assertFalse(self.job.ended(GATEWAY, scan), "a ladder kept, not ended by the stop")
 
     def test_a_launch_that_times_out_is_settled_from_its_unit(self):
         self.vm.launch_rc = 125  # command()'s timeout: systemd had already queued the job.
@@ -609,8 +681,9 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.gateway_setting_broken = False
         self.vm.unit_properties[timer] = "LoadState=not-found\nActiveState=inactive\nUnitFileState=disabled\n"
         self.vm.unit_properties[job] = "LoadState=loaded\nActiveState=failed\nType=oneshot\nTriggeredBy=\n"
-        item = self.job.fleet.scan().faults[job]
-        self.assertIs(item.action, Action.WATCH)
+        scan = self.job.fleet.scan()
+        self.assertIs(scan.faults[model.runs(job)].action, Action.WATCH)
+        self.assertTrue(scan.restored(job), "its definition is loaded and valid; only its runs fail")
 
     def test_no_installer_can_take_the_lock_while_a_finished_reapply_is_verified(self):
         self.job.check()
@@ -699,7 +772,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.job.check()
         self.assertEqual([(action, outcome, json.loads(verification).get("units")) for action, outcome, verification
                           in self.rows("SELECT action, outcome, verification FROM runs ORDER BY id")],
-                         [("reapply", "restored", {job: "restored"}), ("watch", "observed", {job: "unresolved"})])
+                         [("reapply", "restored", {job: "restored"}),
+                          ("watch", "observed", {model.runs(job): "unresolved"})])
 
     def test_a_reboot_after_the_installer_ran_settles_the_run_as_interrupted_and_charges_it(self):
         self.vm.reapply_waits = "running"
@@ -811,7 +885,7 @@ class RejectedReportTest(Fixture):
 
 
 class ReapplyUnitTest(unittest.TestCase):
-    """engineer_reapply.py in a temporary tree, with its locks and the installed manifest there too."""
+    """engineer_reapply_unit.py in a temporary tree, with its locks and the installed manifest there too."""
 
     def setUp(self):
         temp = TemporaryDirectory()
@@ -827,9 +901,7 @@ class ReapplyUnitTest(unittest.TestCase):
             "install.sh - -\nlib/payload.list - -\nlib/payload.py lib/payload.py 0644\n"
             "lib/extra.js lib/extra.js 0644 optional\n")
         (self.installer / "install.sh").write_text("#!/bin/sh\n")
-        manifest = self.path / "installer-payload.sha256"
-        manifest.write_text("".join(f"{hashlib.sha256((self.installer / name).read_bytes()).hexdigest()}  {name}\n"
-                                    for name in ("install.sh", "lib/payload.list", "lib/payload.py")))
+        manifest = installer_manifest(self.installer, self.path / "app")
         self.receipt = self.path / "state/reapply" / f"{model.REAPPLY}-1-1000.service.json"
         self.receipt.parent.parent.mkdir()
         for name, value in (("MANIFEST", manifest), ("SETUP_LOCK", str(self.path / "setup.lock")),
@@ -884,6 +956,18 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertTrue(reapply.matches(self.installer))
         reapply.MANIFEST.write_text(reapply.MANIFEST.read_text().splitlines(keepends=True)[0])
         self.assertFalse(reapply.matches(self.installer), "the whole manifest is compared")
+
+    def test_an_optional_path_is_chosen_alike_by_the_installer_and_the_staging(self):
+        (self.installer / "lib/extra.js").mkdir()  # A directory where an optional file may be: no payload file.
+        installer_manifest(self.installer, self.path / "app")
+        self.assertTrue(reapply.matches(self.installer))
+        staged = reapply.stage(self.installer, self.path / "private")
+        self.assertFalse((staged / "lib/extra.js").exists())
+        (self.installer / "lib/extra.js").rmdir()
+        (self.installer / "lib/extra.js").write_text("optional\n")
+        installer_manifest(self.installer, self.path / "app")  # Now an installed file, which the copy must match.
+        self.assertIn("lib/extra.js", reapply.MANIFEST.read_text())
+        self.assertTrue(reapply.matches(reapply.stage(self.installer, self.path / "again")))
 
     def main(self):
         return reapply.main(str(self.tree), "/etc/example/fleet.json", str(self.receipt))
@@ -949,12 +1033,10 @@ class ReapplyUnitTest(unittest.TestCase):
             f'eval "$(sed -n \'/^acquire_install_lock() {{/,/^}}/p\' {INSTALLER / "install.sh"})"\n'
             f"wait_for_install_lock=false\nacquire_install_lock {reapply.INSTALL_LOCK}\n"
             'flock -n 9 && [[ $1 == upgrade ]] && echo handed > "$4"\n')  # Not executable: bash runs it.
-        reapply.MANIFEST.write_text("".join(
-            f"{hashlib.sha256((self.installer / name).read_bytes()).hexdigest()}  {name}\n"
-            for name in ("install.sh", "lib/payload.list", "lib/payload.py")))
+        installer_manifest(self.installer, self.path / "app")
         marker = self.path / "child-saw"
         child = (f"import sys; sys.path.insert(0, {str(INSTALLER / 'lib')!r}); from pathlib import Path; "
-                 f"import engineer_reapply as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
+                 f"import engineer_reapply_unit as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
                  f"r.SETUP_LOCK, r.INSTALL_LOCK = {reapply.SETUP_LOCK!r}, {reapply.INSTALL_LOCK!r}; "
                  f"r.STAGING = Path({str(reapply.STAGING)!r}); r.ROOT = {os.getuid()}; "
                  f"sys.exit(r.main({str(self.tree)!r}, {str(marker)!r}, {str(self.receipt)!r}))")

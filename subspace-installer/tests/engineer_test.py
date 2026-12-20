@@ -21,7 +21,7 @@ import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, reapply_unit,  # noqa: E402
-                            unit_of, waiting)
+                            unit_of)
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 
@@ -204,8 +204,8 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_repairs_report_their_status_from_the_command_results(self):
         unit = reapply_unit(7, 1000)
-        Repair, WAITING = engineer.Repair, reapplier.WAITING
-        incomplete = reapplier.ENDED  # Settled from a completed receipt, else as INCOMPLETE (poll).
+        Repair, WAITING, ENDED = engineer.Repair, reapplier.WAITING, reapplier.ENDED
+        # ENDED is settled from a completed receipt, else as INCOMPLETE (poll).
         # Result decides: an exit status is read only for a normal exit with an exit-code result.
         killed = "LoadState=loaded\nActiveState=failed\nResult=signal\nExecMainCode=1\nExecMainStatus=75\n"
         disagree = "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainCode=2\nExecMainStatus=4\n"
@@ -213,8 +213,8 @@ class FleetIntegrationTest(unittest.TestCase):
 
         for props, expected in ((None, None), ("queued", WAITING), ("running", WAITING),
                                 (0, Repair(RepairStatus.APPLIED)), (75, Repair(RepairStatus.BUSY, "installer busy")),
-                                (4, Repair(RepairStatus.FAILED, engineer_model.ERRORS[4])), (killed, incomplete),
-                                (disagree, incomplete), (named, incomplete)):
+                                (4, Repair(RepairStatus.FAILED, engineer_model.ERRORS[4])), (killed, ENDED),
+                                (disagree, ENDED), (named, ENDED)):
             with self.subTest(props=props):
                 self.vm.reapplies = {} if props is None else {
                     unit: props if isinstance(props, str) and "=" in props else reapply_props(props)}
@@ -428,7 +428,7 @@ class EngineerTest(unittest.TestCase):
         self.fleet.busy = False
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, TIMER, "fixture cause", Action.REAPPLY), [TIMER])
         for _ in range(3):
-            self.fleet.reapplies[unit_of(self.db, run.id)] = waiting()
+            self.fleet.reapplies[unit_of(self.db, run.id)] = reapplier.WAITING
             self.job.check()
         self.assertEqual(self.fleet.repairs, [])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
