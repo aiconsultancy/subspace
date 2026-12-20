@@ -57,6 +57,8 @@ def snapshot(base=PACKAGE, releases=None):
     entries = parse(listing.decode())
     rows = present_entries(entries, True, base)
     present = {source for source, _, _ in rows}
+    if "lib/payload.list" not in present:
+        raise ValueError("The installer payload list must list itself.")
 
     def digest(source):
         if source == "lib/payload.list":
