@@ -743,7 +743,7 @@ uninstall() {
 }
 
 if [[ $action == uninstall ]]; then
-    uninstall
+    if "$dry_run"; then dry_plan; else uninstall; fi  # A dry run neither locks nor changes anything.
     exit
 fi
 

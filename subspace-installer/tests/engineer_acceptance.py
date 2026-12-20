@@ -310,13 +310,14 @@ class Harness:
             self.checkpoint = journal.last_run_id()
 
     def deployment_pins(self, settings):
+        """Read the Engineer cache's published pins. The configured URL is in settings, not recorded as cache
+        provenance; source_evidence verifies the pins against the installed components, not their transport."""
         url, path = settings.get("deploymentRepositoryUrl"), settings.get("deploymentRepository")
         if not (url and path):
             return None
-        origin = self.as_engineer("/usr/bin/git", "-C", path, "remote", "get-url", "origin", capture=True, timeout=30)
-        if origin.returncode or (origin.stdout or "").strip() != url:
-            return None
-        result = self.as_engineer("/usr/bin/git", "-C", path, "show", "HEAD:pins.json", capture=True, timeout=30)
+        # HEAD is published last; refs/engineer/pin is intermediate and can change on an unsuccessful refresh.
+        result = self.as_engineer("/usr/bin/git", "--no-replace-objects", "--git-dir", path, "show", "HEAD:pins.json",
+                                  capture=True, timeout=30)
         if result.returncode:
             return None
         try:
