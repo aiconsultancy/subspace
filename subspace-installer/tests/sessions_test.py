@@ -2157,7 +2157,7 @@ class ServiceAccountTests(unittest.TestCase):
         # Both accounts' passwd records name the users group; their named groups are the fleet's.
         records = {"ss-ouzel": SimpleNamespace(pw_name="ss-ouzel", pw_uid=2101, pw_gid=100),
                    runtime.GATEWAY: SimpleNamespace(pw_name=runtime.GATEWAY, pw_uid=2100, pw_gid=100)}
-        named, root_record = {"ss-ouzel": 2201, runtime.GATEWAY: 2200}, SimpleNamespace(pw_uid=0, pw_gid=0)
+        named, root = {"ss-ouzel": 2201, runtime.GATEWAY: 2200}, SimpleNamespace(pw_uid=0, pw_gid=0)
         chowned, real_directory = {}, runtime.directory
 
         def directory(path, mode, owner="root", group=None):
@@ -2166,8 +2166,8 @@ class ServiceAccountTests(unittest.TestCase):
             else:
                 real_directory(path, mode, owner, group)
 
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root:
-            state = Path(root)
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
             (state / "identity").mkdir()
             homes = {user: state / user for user in records}
             for user, record in records.items():
@@ -2178,10 +2178,10 @@ class ServiceAccountTests(unittest.TestCase):
                   patch.object(runtime, "write"), patch.object(runtime, "mark_install_pending"),
                   patch.object(runtime, "directory", side_effect=directory),
                   patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()),
-                  patch.object(runtime.people.pwd, "getpwnam", side_effect={**records, "root": root_record}.__getitem__),
+                  patch.object(runtime.people.pwd, "getpwnam", side_effect={**records, "root": root}.__getitem__),
                   patch.object(runtime.grp, "getgrnam", side_effect=lambda name: SimpleNamespace(gr_gid=named[name])),
-                  patch.object(runtime.os, "chown", side_effect=lambda path, uid, gid, **_: chowned.update({path: (uid, gid)})),
-                  patch.object(runtime.os, "fchown", side_effect=lambda _, uid, gid: chowned.update({"token": (uid, gid)}))):
+                  patch.object(runtime.os, "chown", side_effect=lambda path, *ids, **_: chowned.update({path: ids})),
+                  patch.object(runtime.os, "fchown", side_effect=lambda _, *ids: chowned.update({"token": ids}))):
                 active = {user: runtime.account(user, homes[user]) for user in records}
                 owners = runtime.people.Owners(active, {"officers": {"ouzel": "ss-ouzel"}, "gateway": runtime.GATEWAY})
                 runtime.agent_socket_directories({"members": [{"id": "ouzel"}]}, owners)
