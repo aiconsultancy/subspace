@@ -17,6 +17,7 @@ import sys
 import tempfile
 from threading import Thread
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
@@ -830,6 +831,31 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime.sessions.SessionRecord, "load", return_value=None):
             runtime.main(["commission", "--stage", str(stage), "false", "existing"])
 
+    def test_final_gateway_account_and_port_are_rechecked_before_the_firewall(self):
+        cfg = runtime.validate(*crew_fleet("ouzel"))
+        cfg["loopbackGateway"] = {"user": "fixture-gateway", "port": 443, "officers": [],
+                                  "services": ["dashboard"], "enginePorts": {}, "httpsEgress": []}
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
+        cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        read_text = Path.read_text
+        initial = SimpleNamespace(pw_uid=1700, pw_shell="/usr/sbin/nologin")
+        for shell, limit, message in (("/bin/sh", "1024", "non-login shell"),
+                                      ("/usr/sbin/nologin", "0", "port must require a bind capability")):
+            with self.subTest(message=message):
+                limits = iter(("1024\n", limit + "\n"))
+
+                def read(path, *args, **kwargs):
+                    return next(limits) if path == cutoff else read_text(path, *args, **kwargs)
+
+                final = SimpleNamespace(pw_uid=1701, pw_shell=shell)
+                with patch.object(runtime.engineer_grant, "PATH", self.etc / "grant.json"), \
+                        patch.object(runtime.people, "gateway_account", side_effect=[initial, final]), \
+                        patch.object(Path, "read_text", read), patch.object(runtime.web, "check_listeners") as listeners, \
+                        self.assertRaisesRegex(runtime.Invalid, message):
+                    runtime.render(cfg, extra)
+                listeners.assert_called_once()
+                runtime.render_firewall.assert_not_called()
+
     def test_a_render_with_the_engineer_checks_sudo_first_and_grants_it_only_after_its_units(self):
         config, secrets = crew_fleet("ouzel")
         config["engineer"] = {"enabled": True, "account": "example-engineer"}
@@ -884,7 +910,7 @@ class InstalledFleet(unittest.TestCase):
         self.render(config, secrets)
         self.assertTrue(grant_path.exists(), "render itself leaves grant transitions to the installer")
         with runtime.engineer_admission.exclusive_lock(grant_path):
-            runtime.engineer_admission.replace({}, grant_path, raise_guard=False)
+            runtime.engineer_admission.write_grant({}, grant_path)
         self.assertFalse(grant_path.exists())
         self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
         self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())

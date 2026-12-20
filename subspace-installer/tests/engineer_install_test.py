@@ -341,9 +341,9 @@ class SettingsTests(unittest.TestCase):
                 patch.object(runtime, "provision_accounts") as provision, \
                 patch.object(runtime, "render_engineer_preflight"), \
                 patch.object(runtime, "check_crew_ids"), \
-                patch.object(people, "resolve", side_effect=Invalid("fixture operators")):
+                patch.object(people, "with_operators", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
-                runtime.render_fleet(enabled(), {}, False, install=True)
+                runtime.render(enabled(), {})
         write.assert_not_called()
         provision.assert_not_called()
 
@@ -377,6 +377,7 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
                 operators = people.resolve(people.inputs(cfg), state=path, strict=True, accounts=people.Accounts())
+                operators = people.with_operators(operators, cfg["operators"])
                 runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
                 before = (path / "firewall.nft").read_text().splitlines()
                 runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)

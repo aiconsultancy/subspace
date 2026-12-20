@@ -146,8 +146,6 @@ def replies(operation):
 
 def authorised_name(path, uid):
     """Read both the effective grant and the peer's current passwd identity, never cached across body reads."""
-    if uid != 0 and engineer_grant.guarded(path):
-        return None
     try:
         name = (engineer_grant.effective(path) or {}).get(uid)
     except ValueError:

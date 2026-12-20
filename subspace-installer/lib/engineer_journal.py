@@ -277,7 +277,8 @@ class Journal:
 
     @contextmanager
     def request_write_slot(self):
-        """Wait for the SQLite writer before final authorisation; a refused request rolls back the empty write."""
+        """Wait for SQLite's writer before final authorisation. enqueue_request commits under the admission lock;
+        this rolls back any transaction left open by a refusal or exception."""
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield

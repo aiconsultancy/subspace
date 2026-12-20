@@ -5291,11 +5291,24 @@ def render_engineer_preflight():
     engineer_install.check_sudo()
 
 
+def preflight_hosts(cfg):
+    host_inputs = people.inputs(cfg)
+    with engineer_admission.pinned(engineer_grant.PATH) as admission:
+        if cfg["engineer"]:
+            render_engineer_preflight()
+        hosts = admission.hosts(host_inputs, state=STATE, strict=True)
+    check_network_hosts(cfg, people.with_operators(hosts, host_inputs.operators))
+
+
 def render(cfg, extra, prune=False, *, install=True):
     """Converge the system from cfg. The Engineer's sudo goes first, before anything can fail: revoked without the
     Engineer, and revoked by name if its account is not this fleet's."""
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
+    if install:
+        preflight_hosts(cfg)
+    elif cfg["engineer"]:
+        render_engineer_preflight()
     hosts = render_fleet(cfg, extra, prune, install=install)
     if cfg["engineer"]:
         engineer_install.grant_sudo(write)
@@ -5304,15 +5317,6 @@ def render(cfg, extra, prune=False, *, install=True):
 
 def render_fleet(cfg, extra, prune, *, install: bool):
     """Install the firewall with resolved people, or render for maintenance without resolving them."""
-    if install:
-        with engineer_admission.pinned(engineer_grant.PATH) as admission:
-            if cfg["engineer"]:
-                render_engineer_preflight()
-            hosts = people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=admission.accounts)
-            admission.check_retained(hosts)
-        check_network_hosts(cfg, hosts)
-    elif cfg["engineer"]:
-        render_engineer_preflight()
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5840,21 +5844,27 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-def check_network_hosts(cfg, hosts):
-    """Network preflight only: validate dashboard operators, dedicated proxies and the bind-capable gateway."""
+def check_host_separation(cfg, hosts):
+    """Check disjoint host roles and the resolved gateway's ability to own a privileged listener."""
     people.check_separation(hosts)
     if gateway := cfg["loopbackGateway"]:
         web.check_gateway_host(gateway, hosts.gateway)
+
+
+def check_network_hosts(cfg, hosts):
+    """Network preflight includes listeners; final render checks only the resolved roles and gateway."""
+    check_host_separation(cfg, hosts)
     web.check_listeners(cfg["sites"])
 
 
 def rendered_hosts(cfg):
     """All render-time service UIDs are now known, but their roles have not been activated."""
     # Read the complete registry and passwd again, not from before the last registration.
+    host_inputs = people.inputs(cfg)
     with engineer_admission.pinned(engineer_grant.PATH) as admission:
-        hosts = people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=admission.accounts)
-        admission.check_retained(hosts)
-    people.check_separation(hosts)
+        hosts = admission.hosts(host_inputs, state=STATE, strict=True)
+    hosts = people.with_operators(hosts, host_inputs.operators)
+    check_host_separation(cfg, hosts)
     return hosts
 
 
@@ -5928,7 +5938,9 @@ def check_inputs(cfg, saved_config, *, installed_only):
 def prepare_flags(verb, tail):
     """Read the trailing plan/prepare options without passing them to the positional inputs."""
     flags = set()
-    allowed = {"--reapply", "no-systemd"} if verb == "plan" else {"--reapply"}
+    if verb == "plan":
+        require("--reapply" not in tail, "--reapply is only for a real upgrade.")
+    allowed = {"no-systemd"} if verb == "plan" else {"--reapply"}
     while tail and tail[-1] in allowed:
         flag = tail.pop()
         require(flag not in flags, f"Duplicate {flag} option.")
@@ -5949,10 +5961,9 @@ def main(args):
         inputs = engineer_admission.admission_input(cfg["engineer"], host_inputs)
         with engineer_admission.pinned(engineer_grant.PATH, lock=preparing) as admission:
             prepare_engineer(cfg, real=preparing)
-            hosts = people.resolve(host_inputs, state=STATE, strict=preparing, accounts=admission.accounts)
-            admission.check_retained(hosts)
+            hosts = admission.hosts(host_inputs, state=STATE, strict=preparing)
             admission.requests(inputs.users, hosts, reapply=reapply)
-        check_network_hosts(cfg, hosts)
+        check_network_hosts(cfg, people.with_operators(hosts, host_inputs.operators))
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"

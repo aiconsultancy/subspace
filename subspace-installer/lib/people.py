@@ -1,6 +1,6 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 import pwd
 from pwd import struct_passwd
@@ -66,6 +66,11 @@ class HostPeople:
     gateway: struct_passwd | None
     registered: set[int]
 
+    @property
+    def service_uids(self):
+        gateway = () if self.gateway is None else (self.gateway.pw_uid,)
+        return {*self.registered, *self.proxies, *self.overlays.values(), *gateway}
+
 
 def inputs(cfg):
     gateway = cfg.get("loopbackGateway")
@@ -73,12 +78,17 @@ def inputs(cfg):
                       gateway["user"] if gateway else None)
 
 
-def resolve(inputs, *, state, strict, accounts):
-    """The common host identities for network policy and request eligibility."""
-    return HostPeople({linux_uid(user, "operatorUsers", accounts) for user in inputs.operators},
-                      slack_model_proxy_uids(inputs.proxies, accounts), overlay_uids(inputs.overlays, accounts),
-                      gateway_account(inputs.gateway, accounts) if inputs.gateway else None,
+def resolve(host_inputs, *, state, strict, accounts):
+    """Resolve service identities, independently of dashboard access."""
+    return HostPeople(set(), slack_model_proxy_uids(host_inputs.proxies, accounts),
+                      overlay_uids(host_inputs.overlays, accounts),
+                      gateway_account(host_inputs.gateway, accounts) if host_inputs.gateway else None,
                       fleet_service_uids(state, strict=strict))
+
+
+def with_operators(hosts, users):
+    accounts = Accounts()
+    return replace(hosts, operators={linux_uid(user, "operatorUsers", accounts) for user in users})
 
 
 def overlay_users(sites):

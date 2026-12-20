@@ -253,6 +253,7 @@ class SiteTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
                 hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
+                hosts = people.with_operators(hosts, cfg["operators"])
                 runtime.render_firewall(cfg, {"example": 4096}, hosts)
                 # Without anything to serve, the web server has no rule of its own.
                 runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, hosts)
@@ -470,6 +471,7 @@ class AgentEgressTests(unittest.TestCase):
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
                 hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
+                hosts = people.with_operators(hosts, cfg["operators"])
                 runtime.render_firewall(cfg, {}, hosts)
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
@@ -630,6 +632,7 @@ class FleetPolicyTests(unittest.TestCase):
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
                 hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
+                hosts = people.with_operators(hosts, cfg["operators"])
                 runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts)
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
@@ -3017,10 +3020,9 @@ class OfficerSlackTests(unittest.TestCase):
             rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
-            hosts = people.resolve(people.inputs({**cfg, "operators": ["fixture-participant"]}), state=runtime.STATE,
-                                   strict=False, accounts=people.Accounts())
+            hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=False, accounts=people.Accounts())
             with self.assertRaisesRegex(Invalid, "cannot be operators"):
-                runtime.check_network_hosts(cfg, hosts)
+                runtime.check_network_hosts(cfg, people.with_operators(hosts, ["fixture-participant"]))
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]

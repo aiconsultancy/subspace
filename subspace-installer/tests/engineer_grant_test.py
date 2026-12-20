@@ -117,7 +117,9 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
                     self.assertIn(b"cannot name fleet service users", result.stderr)
 
     def hosts(self, cfg):
-        return people.resolve(people.inputs(cfg), state=self.root, strict=True, accounts=people.Accounts())
+        host_inputs = people.inputs(cfg)
+        hosts = people.resolve(host_inputs, state=self.root, strict=True, accounts=people.Accounts())
+        return people.with_operators(hosts, host_inputs.operators)
 
     def publish(self, *args):
         return admission.main(["publish", str(self.root), *args], state=self.root)
@@ -182,7 +184,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
                   patch.object(people, "resolve", return_value=people.HostPeople(set(), set(), {}, None, set())) as resolve,
                   patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning sentinel")),
                   self.assertRaisesRegex(Invalid, "provisioning sentinel")):
-                runtime.render_fleet(cfg, {}, False, install=install)
+                runtime.render(cfg, {}, install=install)
             self.assertEqual(resolve.call_count, int(install))
             self.assertEqual(pinned.call_count, int(install))
 
@@ -236,7 +238,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             self.assertEqual(admission.configured_requests(["maintainer"], reapply=True, **args), {0: "root"})
             fresh = admission.configured_requests(["maintainer"], reapply=False, **args)
             with admission.exclusive_lock(self.path):
-                admission.replace(fresh, self.path, raise_guard=True)
+                admission.replace(fresh, self.path)
             self.assertTrue(grant.guarded(self.path))
             admission.finish(self.path)
         self.assertFalse(grant.guarded(self.path))
@@ -296,7 +298,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
               patch.object(runtime, "render_engineer_preflight"),
               patch.object(runtime, "provision_accounts") as provision, patch.object(runtime, "write") as write,
               self.assertRaisesRegex(Invalid, "cannot be operators")):
-            runtime.render_fleet(cfg, {}, False, install=True)
+            runtime.render(cfg, {})
         provision.assert_not_called()
         write.assert_not_called()
 
@@ -313,8 +315,24 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         self.path.write_text(GRANT_TEXT)
         with patch.object(people.pwd, "getpwuid", side_effect=OSError("passwd unavailable")):
             with self.assertRaisesRegex(OSError, "passwd unavailable"), admission.pinned(self.path) as pinned:
-                pinned.check_retained(people.HostPeople(set(), set(), {}, None, set()))
+                pinned.hosts(people.HostInputs((), (), (), None), state=self.root, strict=True)
         self.assertEqual(grant.effective(self.path), {0: "root"})
+
+    def test_bad_dashboard_operator_does_not_guard_a_verified_requester(self):
+        cfg = {**enabled(requestUsers=["maintainer"]), "operators": ["departed"]}
+        self.path.write_text(GRANT_TEXT)
+        with passwd({"maintainer": 1700}), patch.object(runtime, "render_engineer_preflight"):
+            for check in (runtime.preflight_hosts, runtime.rendered_hosts):
+                with self.subTest(check=check.__name__), self.assertRaisesRegex(Invalid, "operatorUsers.*Linux account"):
+                    check(cfg)
+                self.assertFalse(grant.guarded(self.path))
+                self.assertEqual(grant.effective(self.path), {0: "root", 1700: "maintainer"})
+
+    def test_only_prepare_can_take_the_reapply_option(self):
+        with self.assertRaisesRegex(Invalid, "only for a real upgrade"):
+            runtime.prepare_flags("plan", ["--reapply", "no-systemd"])
+        self.assertEqual(runtime.prepare_flags("plan", ["no-systemd"]), (False, False))
+        self.assertEqual(runtime.prepare_flags("prepare", ["--reapply"]), (True, True))
 
     def test_reader_cannot_admit_from_a_provisional_inode_after_another_install(self):
         self.path.write_text(GRANT_TEXT)
@@ -342,7 +360,7 @@ class LifecycleTests(unittest.TestCase):
                                  ("commission", False), ("grant", False), ("none", False), ("none", True),
                                  ("sync", False), ("cleanup", False), ("off", False), ("guard", False),
                                  ("retained-render", False), ("retained-final", False), ("scratch-cleanup", False),
-                                 ("unreadable-prepare", False), ("unreadable-registered", False),
+                                 ("unreadable-prepare", False), ("unreadable-registered", False), ("stale-operator", False),
                                  ("stale-retained", True), ("stale-retained", False), ("snapshot", False), ("missing-explicit", False),
                                  ("missing-default", False), ("engineer-registration-prepare", False),
                                  ("engineer-registration-render", False)):
@@ -404,7 +422,7 @@ from fixture import passwd
 accounts = {{"kept": 1700, "removed": 1703}}
 if failure.startswith("engineer-registration-"):
     accounts[runtime.engineer_model.ENGINEER_USER] = 1705
-if command == "prepare":
+if command == "prepare" and failure != "stale-operator":
     accounts["viewer"] = 1704
 if "--reapply" not in args:
     accounts["added"] = 1702
@@ -444,7 +462,7 @@ with (patch.multiple(runtime, ETC=etc, STATE=root, APP=root, SESSIONS=root / "se
                 if failure == "engineer-registration-render":
                     runtime.render(runtime.checked_config(etc), {{}})
                 else:
-                    hosts = runtime.rendered_hosts({{"operators": [], "members": [], "sites": []}})
+                    hosts = runtime.rendered_hosts({{"operators": [], "members": [], "sites": [], "loopbackGateway": None}})
                     admission.record_rendered_hosts(Path(args[0]), hosts)
             else:
                 runtime.main([command, *args])
@@ -525,6 +543,8 @@ finalise_install "${{options[@]}}"
                     self.assertIn(b"Fleet service and model proxy UIDs cannot be", result.stderr)
                 if failure == "sync":
                     self.assertIn(b"non-root admissions remain closed", result.stderr)
+                if failure == "stale-operator":
+                    self.assertIn(b"operatorUsers entry must name an existing Linux account", result.stderr)
                 expected = {0: "root", 1700: "kept"}
                 guarded = {"sync", "cleanup", "grant", "retained-render", "retained-final", "scratch-cleanup",
                            "unreadable-prepare", "unreadable-registered", "engineer-registration-prepare",

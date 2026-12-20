@@ -13,6 +13,7 @@ import re
 import stat
 import time
 
+from engineer_model import ENGINEER_USER
 from fleet_validate import LINUX_USER
 
 FILENAME = "engineer-requests.json"
@@ -20,7 +21,7 @@ PATH = Path("/etc/subspace-fleet") / FILENAME
 LIMIT = 64 * 1024  # bytes
 OWNER = 0
 LOCK_MODE = 0o640
-LOCK_GROUP = "ss-fleet-engineer"
+LOCK_GROUP = ENGINEER_USER
 SHARED_WAIT = 0.25  # Seconds; bound the time a waiting listener holds SQLite's writer slot.
 EXCLUSIVE_WAIT = 15.0
 

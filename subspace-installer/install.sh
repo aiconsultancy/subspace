@@ -163,22 +163,27 @@ acquire_install_lock() {
 revoke_request_grant() {
     (
         [[ -e $etc || -L $etc ]] || return 0
+        local failure='' guard=$request_grant.publishing
         # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
         if [[ -f $request_grant.lock && ! -L $request_grant.lock ]]; then
             # Same exclusive wait as engineer_grant.EXCLUSIVE_WAIT.
             if ! { exec 8<"$request_grant.lock" && flock -x -w 15 8; }; then
-                # The listener checks the guard even if the old grant is still present. Create it without waiting
-                # on the listener's lock and keep it when teardown cannot finish.
-                local guard=$request_grant.publishing
-                if [[ ! -e $guard && ! -L $guard ]]; then
-                    (set -o noclobber; : > "$guard") || return 1
-                fi
-                sync -- "$etc" || return 1
-                printf 'subspace-fleet: Could not lock the old grant; non-root Engineer admissions are guarded.\n' >&2
+                failure='Could not lock the old grant'
+            fi
+        fi
+        if [[ -z $failure ]]; then
+            if rm -f -- "$request_grant" "$@" && sync -- "$etc"; then return 0; fi
+            failure='Could not remove the old grant durably'
+        fi
+        # A listener checks this marker even if the old grant is still present. Creating it needs no lock.
+        if [[ -e $guard || -L $guard ]] || (set -o noclobber; : > "$guard"); then
+            if sync -- "$etc"; then
+                printf 'subspace-fleet: %s; non-root Engineer admissions are guarded.\n' "$failure" >&2
                 return 1
             fi
         fi
-        rm -f -- "$request_grant" "$@" && sync -- "$etc"
+        printf 'subspace-fleet: %s and could not durably raise the admission guard.\n' "$failure" >&2
+        return 1
     )
 }
 prepare_request_grant() {

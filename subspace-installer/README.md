@@ -3160,9 +3160,10 @@ installer publishes the grant and clears the pending markers,
 `engineer-requests.json.publishing` keeps admission root-only. If that
 publication fails, the guard stays. If writing the guard during publication
 fails, the installer deletes the grant rather than publishing it unguarded.
-If revocation cannot obtain the listener lock, it raises the guard without
-removing the old grant. A successful operator install can admit non-root
-requesters again. `--no-systemd` leaves only the narrowed grant.
+If revocation cannot obtain the listener lock or cannot remove the grant
+durably, it raises the guard even if the old grant remains. A successful
+operator install can admit non-root requesters again. `--no-systemd` leaves
+only the narrowed grant.
 `engineer.py status` reports `publicationGuard`: `true` means non-root requests
 are paused until a managed install successfully publishes the grant and durably
 clears the pending markers.

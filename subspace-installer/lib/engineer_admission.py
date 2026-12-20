@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as update
 import json
 import os
 from pathlib import Path
@@ -30,13 +30,11 @@ def policy(section):
 @dataclass(frozen=True)
 class AdmissionInput:
     users: tuple[str, ...] | None
-    proxies: tuple[str, ...]
-    overlays: tuple[str, ...]
-    gateway: str | None
+    hosts: people.HostInputs
 
     def to_json(self):
-        return {"users": None if self.users is None else list(self.users), "proxies": list(self.proxies),
-                "overlays": list(self.overlays), "gateway": self.gateway}
+        return {"users": None if self.users is None else list(self.users), "proxies": list(self.hosts.proxies),
+                "overlays": list(self.hosts.overlays), "gateway": self.hosts.gateway}
 
     @classmethod
     def from_json(cls, data):
@@ -46,13 +44,14 @@ class AdmissionInput:
         if gateway is not None:
             checked_name(gateway, LINUX_USER, "loopbackGateway.user")
         require(isinstance(data["overlays"], list), "Invalid staged site overlay accounts.")
+        proxies = tuple(linux_users(data["proxies"], "model proxy accounts"))
+        overlays = tuple(checked_name(name, LINUX_USER, "site overlay account") for name in data["overlays"])
         return cls(None if users is None else tuple(linux_users(users, "engineer.requestUsers")),
-                   tuple(linux_users(data["proxies"], "model proxy accounts")),
-                   tuple(checked_name(name, LINUX_USER, "site overlay account") for name in data["overlays"]), gateway)
+                   people.HostInputs((), proxies, overlays, gateway))
 
 
-def admission_input(engineer, hosts):
-    return AdmissionInput(tuple(engineer["requestUsers"]) if engineer else None, hosts.proxies, hosts.overlays, hosts.gateway)
+def admission_input(engineer, host_inputs):
+    return AdmissionInput(tuple(engineer["requestUsers"]) if engineer else None, update(host_inputs, operators=()))
 
 
 def root_name(accounts):
@@ -90,13 +89,12 @@ def configured_requests(users, *, reapply, current, accounts):
 
 
 def check_eligible(requests, hosts):
-    require(not (requests.keys() & (hosts.registered | hosts.proxies)),
-            "Fleet service and model proxy UIDs cannot be Engineer request users.")
-    for user, uid in hosts.overlays.items():
-        require(uid not in requests, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
-    if hosts.gateway is not None:
-        require(hosts.gateway.pw_uid not in requests,
-                "The loopbackGateway account cannot be an Engineer request user.")
+    if excluded := requests.keys() & hosts.service_uids:
+        require(not excluded & (hosts.registered | hosts.proxies),
+                "Fleet service and model proxy UIDs cannot be Engineer request users.")
+        for user, uid in hosts.overlays.items():
+            require(uid not in excluded, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
+        raise Invalid("The loopbackGateway account cannot be an Engineer request user.")
     try:
         grant.encode(requests)
     except ValueError:
@@ -127,10 +125,9 @@ def exclusive_lock(path):
 def retained_file(path):
     """The current candidates for retention. At real checkpoints the exclusive lock pins this read."""
     try:
-        current = grant.read_file(path) or {}
+        return grant.effective(path) or {}
     except ValueError:
         return {}  # Invalid contents are not an admission the listener could use.
-    return {uid: name for uid, name in current.items() if uid == 0} if grant.guarded(path) else current
 
 
 def write_grant(requests, path):
@@ -159,21 +156,23 @@ def guard_or_delete(path):
     return True
 
 
-def replace(requests, path, *, raise_guard):
-    """Apply one change under the exclusive lock; leave any guard until installer finalisation."""
+def unchanged(requests, path):
     try:
-        if grant.read_file(path) == (requests or None):
-            return
+        return grant.read_file(path) == (requests or None)
     except ValueError:
-        pass
-    if raise_guard and not guard_or_delete(path):
+        return False
+
+
+def replace(requests, path):
+    """Publish a changed grant under the exclusive lock and keep it guarded until finalisation."""
+    if unchanged(requests, path):
+        return
+    if not guard_or_delete(path):
         raise Invalid("Could not raise the Engineer request publication guard; the grant was deleted.")
     try:
         write_grant(requests, path)
     except OSError:
-        if raise_guard:
-            raise Invalid("Could not finish publishing the Engineer request grant; non-root admissions remain closed.") from None
-        raise
+        raise Invalid("Could not finish publishing the Engineer request grant; non-root admissions remain closed.") from None
 
 
 class Admission:
@@ -181,11 +180,16 @@ class Admission:
 
     def __init__(self, path, current, *, locked):
         self.path, self.current, self.locked = path, current, locked
-        self.accounts = people.Accounts()
+        self._accounts = people.Accounts()
 
-    def check_retained(self, hosts):
+    def hosts(self, host_inputs, *, state, strict):
+        hosts = people.resolve(host_inputs, state=state, strict=strict, accounts=self._accounts)
+        self._check_retained(hosts)
+        return hosts
+
+    def _check_retained(self, hosts):
         retained = {uid: name for uid, name in self.current.items() if uid != 0}
-        verified = {uid: name for uid, name in retained.items() if self.accounts.matches(uid, name)}
+        verified = {uid: name for uid, name in retained.items() if self._accounts.matches(uid, name)}
         if verified != retained:
             # A stale identity is closed now, but a fresh install may name its replacement at publication.
             if self.locked:
@@ -195,7 +199,7 @@ class Admission:
             check_eligible(verified, hosts)
 
     def requests(self, users, hosts, *, reapply):
-        requests = configured_requests(users, reapply=reapply, current=self.current, accounts=self.accounts)
+        requests = configured_requests(users, reapply=reapply, current=self.current, accounts=self._accounts)
         if requests:
             check_eligible(requests, hosts)
         return requests
@@ -251,7 +255,9 @@ def narrow_config(config, path):
     if os.path.lexists(path):
         with exclusive_lock(path):
             names = users if reason is None else frozenset()
-            replace(narrow(names, retained_file(path)), path, raise_guard=False)
+            requests = narrow(names, retained_file(path))
+            if not unchanged(requests, path):
+                write_grant(requests, path)
     if reason is None:
         return 0
     print(f"subspace-fleet: Invalid Engineer request policy: {reason}", file=sys.stderr)
@@ -260,10 +266,7 @@ def narrow_config(config, path):
 
 
 def record_rendered_hosts(stage, hosts):
-    excluded = hosts.registered | hosts.proxies | set(hosts.overlays.values())
-    if hosts.gateway is not None:
-        excluded.add(hosts.gateway.pw_uid)
-    durable_file.write_durable(stage / RENDERED_UIDS, json.dumps(sorted(excluded)) + "\n", 0o600)
+    durable_file.write_durable(stage / RENDERED_UIDS, json.dumps(sorted(hosts.service_uids)) + "\n", 0o600)
 
 
 def publish_stage(stage, *, reapply, state, path):
@@ -279,12 +282,10 @@ def publish_stage(stage, *, reapply, state, path):
             activated = read_private_json(stage / RENDERED_UIDS)
             require(isinstance(activated, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in activated),
                     "Invalid staged Engineer exclusions from render.")
-            hosts = people.resolve(people.HostInputs((), data.proxies, data.overlays, data.gateway),
-                                   state=state, strict=True, accounts=admission.accounts)
-            admission.check_retained(hosts)
+            hosts = admission.hosts(data.hosts, state=state, strict=True)
             requests = admission.requests(data.users, hosts, reapply=reapply)
             require(not requests.keys() & set(activated), "A UID used by this install's rendered roles cannot request Engineer work.")
-        replace(requests, path, raise_guard=True)
+        replace(requests, path)
 
 
 def finish(path):

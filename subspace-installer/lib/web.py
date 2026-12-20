@@ -230,7 +230,7 @@ def check_gateway_host(gateway, user):
     require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
             "loopbackGateway port must require a bind capability on this host.")
     require(user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
-            "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
+            "The loopbackGateway account needs a non-login shell.")
 
 
 def config(value, ports, reserved, officer_hosts=(), protected={}):

@@ -250,7 +250,8 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            hosts = people.resolve(people.inputs(cfg), state=self.path, strict=True, accounts=people.Accounts())
+            services = people.resolve(people.inputs(cfg), state=self.path, strict=True, accounts=people.Accounts())
+            hosts = people.with_operators(services, cfg["operators"])
             self.assertEqual(hosts.operators, {OPERATOR})
             requests = engineer_admission.fresh(engineer_admission.policy({"enabled": True}), people.Accounts())
             self.assertEqual(requests, {0: "root"})
@@ -293,7 +294,7 @@ class RequestsTest(Fixture):
                 self.assertTrue(waiting.wait(2), "the request is waiting for SQLite's write lock")
                 # The caller would still be authorised under the new grant, but not while it is provisional.
                 with engineer_admission.exclusive_lock(self.grant_file):
-                    engineer_admission.replace({**GRANT, 1705: "example-added"}, self.grant_file, raise_guard=True)
+                    engineer_admission.replace({**GRANT, 1705: "example-added"}, self.grant_file)
                 self.assertTrue(intake.describe()["publicationGuard"])
             finally:
                 writer.rollback()
@@ -334,6 +335,28 @@ class RequestsTest(Fixture):
             conn, sent = self.handle(submission())
             self.assertEqual(sent, [{"reply": "not-authorised"}])
             conn.recv.assert_not_called()
+        self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
+
+    def test_a_revoke_delete_or_sync_failure_guards_later_connections(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        revoke = script[script.index("revoke_request_grant() {"):script.index("prepare_request_grant() {")]
+        for failure, inject in (
+                ("deletion", 'rm() { ! command flock -nx "$request_grant.lock" true || exit 9; return 13; }'),
+                ("sync", 'sync() { if [[ ! -e $request_grant.publishing ]]; then return 13; fi; command sync "$@"; }')):
+            with self.subTest(failure=failure):
+                guard = engineer_grant.guard_path(self.grant_file)
+                guard.unlink(missing_ok=True)
+                self.granted(self.grant_file.name, GRANT)
+                shell = 'etc=$1 request_grant=$2\n' + inject + "\n" + revoke + "\nrevoke_request_grant"
+                result = subprocess.run(["bash", "-euc", shell, "fixture", self.path, self.grant_file],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Could not remove the old grant durably; non-root Engineer admissions are guarded", result.stderr)
+                self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT if failure == "deletion" else None)
+                self.assertTrue(guard.exists())
+                conn, sent = self.handle(submission())
+                self.assertEqual(sent, [{"reply": "not-authorised"}])
+                conn.recv.assert_not_called()
         self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
 
     def test_missing_or_drifted_lock_reports_unavailable_with_diagnostics(self):
