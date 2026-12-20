@@ -6,9 +6,9 @@ import sys
 import time
 
 from engineer_launcher import active_attempt, discard_attempt, model_run, recover_attempt
-from engineer_model import BAD_INPUT, Action, Fault, JobKind, JobState, LockState, Outcome, ScanResult
+from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus, Outcome, ScanResult
 from engineer_report import report
-from engineer_settlement import scan_retry_after, settle
+from engineer_settlement import retirement, scan_retry_after, settle
 from fleet_validate import UNIT
 
 
@@ -21,6 +21,13 @@ def overlaps(job, fault):
     """Only a unit-scoped job can be safely concurrent with repairs to other units."""
     return (not job.target or not UNIT.fullmatch(job.target) or job.target == fault.key
             or fault.action in {Action.REAPPLY, Action.RELOAD})
+
+
+def retire(journal, scan):
+    """Close the open fault jobs scan shows need no attempt (engineer_settlement.retirement)."""
+    for job in journal.open_jobs():
+        if reason := retirement(job, scan):
+            journal.retire_job(job, reason)
 
 
 def conflicts(journal, fleet, fault):
@@ -59,16 +66,16 @@ class ModelWorker:
             return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
         settlement = settle(job, result, scan)
         checks = scan or ScanResult({}, {}, None, {})
-        verification = {"job": job.id, "sessionVerified": settlement.verified, "retryAfterSeconds": settlement.delay,
-                        "checks": checks.checks()}
+        verification = {"job": job.id, "sessionVerified": result.status is ModelStatus.VERIFIED,
+                        "retryAfterSeconds": settlement.delay, "checks": checks.checks()}
         after = "responding" if settlement.outcome in {Outcome.RESTORED, Outcome.CLEARED} else "not verified healthy"
         # A fault's outcome is reported to the channel; a request's goes only to whoever asked.
         line = None if job.kind is JobKind.REQUEST else partial(
-            report, fault=Fault(job.target, "model repair", settlement.message, Action.MODEL),
+            report, fault=Fault(job.target, settlement.observed, settlement.cause, Action.MODEL),
             outcome=settlement.outcome, after=after, scan=checks, channel=self.config.irc.channel)
-        if self.journal.settle_job(job, settlement, verification, line):
+        if self.journal.settle_job(job, settlement, verification, report_for=line):
             if scan is not None:
-                self.journal.retire_jobs(scan)
+                retire(self.journal, scan)
             self.discard(job)
 
     def reconcile(self, job):
@@ -81,19 +88,20 @@ class ModelWorker:
             self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
 
     def step(self):
-        job = self.journal.due_job()
+        running = self.journal.running_jobs()
+        job = running[0] if running else self.journal.due_job()
         if job is None or self.fleet.installer_lock() is not LockState.FREE or self.fleet.reapply_busy():
             return
-        if job.state is JobState.RUNNING:
+        if running:
             self.reconcile(job)
             return
         scan = self.scan()
         if scan is None:
-            self.journal.defer_job(job, scan_retry_after(job), scan_failed=True)
+            self.journal.defer_after_scan_failure(job, scan_retry_after(job))
             return
         if job.kind is JobKind.FAULT and job.target not in scan.faults:
             if not scan.covers(job.target):
-                self.journal.retire_jobs(scan)
+                retire(self.journal, scan)
             self.journal.defer_job(job, PRELAUNCH_DELAY)
             return
         if not self.discard(job):

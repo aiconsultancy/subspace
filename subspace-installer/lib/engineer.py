@@ -376,7 +376,7 @@ class Engineer:
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
-        self.journal.retire_jobs(scan)
+        jobs.retire(self.journal, scan)
         self.record_pass(scan, **extra)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()

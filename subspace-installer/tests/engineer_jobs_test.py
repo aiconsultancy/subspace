@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import Action, Fault, GATEWAY, LockState, ModelStatus, ScanResult  # noqa: E402
+from engineer_model import Action, Fault, GATEWAY, LockState, ModelStatus, Request, ScanResult  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 
@@ -136,15 +136,15 @@ class JobsTest(unittest.TestCase):
         self.assertFalse(private.exists())
 
     def test_request_survives_restart_and_keeps_its_answer_off_public_irc(self):
-        first = self.journal.enqueue_request("fixture", "request-1", "Why is this captain offline?", GATEWAY)
+        request = Request("fixture", "request-1", "Why is this captain offline?", GATEWAY)
+        first = self.journal.enqueue_request(request)
         self.db.close()
         self.open_db()
-        self.assertEqual(self.journal.enqueue_request("fixture", "request-1", "Why is this captain offline?", GATEWAY),
-                         first)
+        self.assertEqual(self.journal.enqueue_request(request), first)
         with self.assertRaises(ValueError):
-            self.journal.enqueue_request("fixture", "request-1", "Different request")
+            self.journal.enqueue_request(Request("fixture", "request-1", "Different request"))
         self.step()
-        self.assertEqual(self.journal.request_result("fixture", first)["result"], VERIFIED.answer)
+        self.assertEqual(self.journal.request_result("fixture", first)["answer"], VERIFIED.answer)
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("answered",)])
         self.assertNotIn(VERIFIED.answer, str(self.journal.summary()))
@@ -226,8 +226,11 @@ class JobsTest(unittest.TestCase):
         (self.path / "healthy").touch()
         self.engineer.check()
         self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("done", 0)])
+        # Retirement leaves the escalation's retry row to expire, which clears it once the target has stayed
+        # healthy past its backoff; only then can a new episode escalate again.
+        self.now += 120
+        self.engineer.check()
         (self.path / "healthy").unlink()
-        self.now += 60
         self.enqueue()
         self.assertEqual(self.rows("SELECT state FROM model_jobs ORDER BY id"), [("done",), ("queued",)])
 
@@ -267,15 +270,16 @@ class JobsTest(unittest.TestCase):
         self.now += 60
         with patch.object(self.fleet, "scan", return_value=ScanResult({}, {}, True, {})):
             self.step()
-        self.assertEqual(self.rows("SELECT state, attempts, result FROM model_jobs"), [("done", 0, "target no longer watched")])
+        self.assertEqual(self.rows("SELECT state, attempts, cause FROM model_jobs"),
+                         [("done", 0, "target no longer watched")])
         self.assertEqual(self.calls, [])
 
     def test_bad_postcheck_keeps_verified_request_answer(self):
-        self.journal.enqueue_request("fixture", "request-1", "Check this fixture")
+        self.journal.enqueue_request(Request("fixture", "request-1", "Check this fixture"))
         scan = self.fleet.scan()
         with patch.object(self.fleet, "scan", side_effect=[scan, ValueError("private fixture")]):
             self.step()
-        self.assertEqual(self.rows("SELECT state, result FROM model_jobs"), [("done", VERIFIED.answer)])
+        self.assertEqual(self.rows("SELECT state, answer FROM model_jobs"), [("done", VERIFIED.answer)])
         receipt, = self.rows("SELECT verification FROM runs")[0]
         self.assertTrue(json.loads(receipt)["sessionVerified"])
 

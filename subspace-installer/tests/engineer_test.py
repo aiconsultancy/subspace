@@ -25,7 +25,6 @@ from irc_client import IrcSettings  # noqa: E402
 
 
 MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
-                  "model": "example-proxy/example-model#medium",
                   "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
@@ -1021,7 +1020,7 @@ class LoadConfigTest(unittest.TestCase):
 
     def test_only_the_model_worker_requires_the_model_group(self):
         fields = {"opencodeConfig": "opencodeConfig must be an absolute path", "proxyKey": "proxyKey must be set",
-                  "sessionModel": "sessionModel must be an object", "model": "model must match sessionModel"}
+                  "sessionModel": "sessionModel must be an object"}
         with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"):
             path = Path(folder) / "engineer.json"
             valid = {**self.config(), **MODEL_SETTINGS, "stateDir": str(Path(folder) / "engineer")}
@@ -1034,9 +1033,6 @@ class LoadConfigTest(unittest.TestCase):
                     run.assert_called_once()
                     with self.assertRaisesRegex(Invalid, message):
                         engineer.main(["model-worker", "--config", str(path)])
-            path.write_text(json.dumps({**valid, "model": "example-proxy/different#medium"}))
-            with self.assertRaisesRegex(Invalid, "model must match sessionModel"):
-                engineer.check_model_settings(path)
 
 
 if __name__ == "__main__":
