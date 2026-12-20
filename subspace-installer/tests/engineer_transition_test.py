@@ -207,6 +207,79 @@ class TransitionTests(Fixture):
         self.assertTrue(expired)
         self.assertEqual(set(judged.stability_failures), {GATEWAY}, "OTHER's transition is not this run's")
 
+    def test_an_inactive_unit_with_a_queued_start_job_is_starting_never_stopped_or_failed(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken, vm.dashboard = False, False, False  # Its dashboard would fail.
+        fleet = self.real_fleet(vm)
+        waiting = "LoadState=loaded\nActiveState=inactive\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\nJob=77\n"
+        start = (0, f"77 {GATEWAY} start waiting\n")  # Waiting on a dependency's start job.
+        for file_state in ("enabled", "disabled"):
+            for listed, transition in ((start, model.Transition.STARTING), ((1, ""), model.Transition.QUEUED),
+                                       ((0, f"78 {GATEWAY} start waiting\n"), model.Transition.QUEUED),
+                                       ((0, f"77 {GATEWAY} stop waiting\n"), model.Transition.STOPPING)):
+                with self.subTest(file_state=file_state, listed=listed):
+                    vm.gateway_properties, vm.job_list = waiting + f"UnitFileState={file_state}\n", listed
+                    vm.commands.clear()
+                    scan = fleet.scan()
+                    self.assertEqual(scan.transitioning, {GATEWAY: transition})
+                    self.assertEqual((scan.stopped, scan.faults), (frozenset(), {}), "neither stopped nor failed")
+                    self.assertIsNone(scan.health(GATEWAY))
+                    self.assertFalse(any("http://stargate/api/fleet" in args for args in vm.commands), "never probed")
+                    self.assertEqual(scan.unavailable[model.GATEWAY_CHECK], f"{GATEWAY} {transition.value}")
+                    self.assertIn((model.SYSTEMCTL, "list-jobs", "--no-legend", "--full", "--", GATEWAY), vm.commands)
+        # A job whose direction is unknown is never a deadline failure: past the deadline, its unit is unverified.
+        vm.job_list = (1, "")
+        scan = fleet.scan()
+        judged, expired = model.verification_scan(replace(scan, sampled_at=self.now),
+                                                  self.now - model.VERIFICATION_LIMIT, [GATEWAY])
+        self.assertTrue(expired)
+        self.assertEqual(judged.stability_failures, {})
+        self.assertIs(model.participant(judged, GATEWAY, expired=expired), model.Outcome.UNVERIFIED)
+        vm.gateway_properties = waiting.replace("Job=77", "Job=0") + "UnitFileState=disabled\n"
+        vm.commands.clear()
+        self.assertEqual(fleet.scan().stopped, {GATEWAY}, "without a job, a disabled inactive unit is stopped")
+        self.assertFalse(any("list-jobs" in args for args in vm.commands), "and no job is asked about")
+
+    def test_status_takes_pending_from_the_journal_not_a_carried_scan(self):
+        self.pending_restart()
+        self.fleet.unread.clear()
+        self.fleet.missing_samples.add(GATEWAY)  # Healthy, but its recheck's stability sample is missing.
+        self.fleet.faults[OTHER] = fault(OTHER)
+        self.passes(1100)
+        self.assertIn((Action.RESTART, OTHER), self.fleet.repairs, "the pass went on to a carried scan")
+        self.assertEqual(list(self.job.pending()), [GATEWAY], "the journal row is still pending")
+        status = self.job.journal.status(keys.LAST_PASS)
+        self.assertEqual(list(status["verificationPending"]), [GATEWAY])
+        self.assertIsNone(status["checks"][GATEWAY], "not healthy while the journal awaits it")
+        self.assertIs(status["checks"][OTHER], True)
+        self.assertNotIn(OTHER, status.get("verificationPending", {}))
+
+    def test_a_oneshot_still_activating_past_its_timeout_fails_in_the_journal_and_in_status(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        self.real_fleet(vm)
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n{OTHER}\n"
+        self.job.fleet.clock = lambda: 13  # The sample after the settle interval, 12 seconds after the restart.
+        oneshot = "LoadState=loaded\nType=oneshot\nUnitFileState=enabled\nNRestarts=0\nTimeoutStartUSec=5s\n"
+        vm.unit_properties[OTHER] = oneshot + "ActiveState=failed\nStateChangeTimestampMonotonic=500000\n"
+        run = vm.run
+
+        def restart_leaves_it_activating(*args, **kwargs):
+            if "restart" in args and OTHER in args:
+                vm.unit_properties[OTHER] = oneshot + "ActiveState=activating\nStateChangeTimestampMonotonic=1000000\n"
+            return run(*args, **kwargs)
+
+        vm.run = self.job.fleet.run = restart_leaves_it_activating
+        self.passes(1000)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE target=?", (OTHER,))
+        self.assertEqual((outcome, json.loads(verification)["unitReasons"]),
+                         ("unresolved", {OTHER: model.STARTUP_OVERDUE}))
+        self.assertEqual(self.job.pending(), {})
+        status = self.job.journal.status(keys.LAST_PASS)
+        self.assertIn(OTHER, status["faults"], "the verdict's deadline failure is the pass's too")
+        self.assertIs(status["checks"][OTHER], False)
+        self.assertNotIn("verificationPending", status)
+
     def test_an_escalation_carries_the_evidence_that_resolved_its_participant(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         self.fleet.after_reapply = lambda: self.fleet.unread.add(GATEWAY)

@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -102,7 +103,7 @@ class ReapplyUnitTest(unittest.TestCase):
             staged.append(Path(argv[1]).parent)
             return 0
         with patch.object(reapply, "run_install", side_effect=install), redirect_stderr(stderr), \
-                patch.object(reapply.shutil, "rmtree", side_effect=OSError("busy")):
+                patch.object(reapply, "remove_tree", side_effect=OSError("busy")):
             self.assertEqual(self.main(), 0)
         self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
         self.assertIn("could not remove the staging copy", stderr.getvalue())
@@ -127,6 +128,14 @@ class ReapplyUnitTest(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, "") if args[1] == "list-units" else (
                 subprocess.CompletedProcess(args, 1, output))
 
+        with patch.object(reapply.subprocess, "run", side_effect=systemctl):
+            # An entry that is not a run's directory refuses the sweep before anything is removed.
+            self.assertEqual(reapply.main(["--sweep"]), model.UNPROTECTED)
+        self.assertEqual(len(list(reapply.STAGING.iterdir())), len(names) + 1, "nothing removed")
+        (reapply.STAGING / "unrelated.service").rmdir()
+        with patch.object(reapply.subprocess, "run", side_effect=systemctl):
+            self.assertEqual(reapply.main(["--sweep"]), model.UNPROTECTED, "nor a link named for a run")
+        (reapply.STAGING / linked).unlink()
         with patch.object(reapply.subprocess, "run", side_effect=systemctl) as command:
             for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
                 with open(lock, "a") as holder:
@@ -137,9 +146,53 @@ class ReapplyUnitTest(unittest.TestCase):
         args, kwargs = command.call_args
         self.assertEqual(set(args[0][args[0].index("--") + 1:]), set(names[:-1]))
         self.assertLess(kwargs["timeout"], 8)
-        self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, {*names[1:], "unrelated.service"})
+        self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, set(names[1:-1]))
         self.assertTrue((reapply.STAGING / unreadable).is_dir())
-        self.assertTrue((reapply.STAGING / linked).is_symlink())
+
+    def test_the_reapply_and_the_sweep_share_one_staging_opener_that_refuses_an_untrusted_root(self):
+        name = self.receipt.stem
+        elsewhere = self.path / "elsewhere"
+        elsewhere.mkdir()
+        elsewhere.chmod(0o755)  # Whatever the umask: a mode the reapply would change to 0700 if it got that far.
+        (elsewhere / name).mkdir()
+        listed = subprocess.CompletedProcess([], 0, "")
+
+        @contextmanager
+        def held():
+            yield (None, None)  # Both locks, as the real ones refuse a lock file this test's owner would not own.
+
+        def reapply_once():
+            with patch.object(reapply, "run_install", side_effect=AssertionError("nothing may run")):
+                return reapply.reapply(self.tree, None, "/etc/example/fleet.json", self.receipt, name)
+
+        for case in ("a link", "not root's", "an unexpected entry"):
+            with self.subTest(case):
+                owner = os.getuid()
+                if case == "a link":
+                    reapply.STAGING.symlink_to(elsewhere, target_is_directory=True)
+                else:
+                    reapply.STAGING.mkdir()
+                    reapply.STAGING.chmod(0o755)
+                    if case == "not root's":
+                        owner += 1
+                    else:
+                        (reapply.STAGING / "unrelated").mkdir()
+                with patch.object(reapply, "ROOT", owner), patch.object(reapply, "installer_locks", held):
+                    self.assertEqual(reapply_once(), model.UNSTAGED)
+                    with patch.object(reapply.subprocess, "run", return_value=listed):
+                        self.assertEqual(reapply.main(["--sweep"]), model.UNPROTECTED)
+                # Refused before anything changed: no mode, entry or receipt, here or through the link.
+                self.assertEqual(stat.S_IMODE(elsewhere.stat().st_mode), 0o755)
+                self.assertEqual([path.name for path in elsewhere.iterdir()], [name])
+                if not reapply.STAGING.is_symlink():
+                    self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o755)
+                    self.assertEqual(sorted(path.name for path in reapply.STAGING.iterdir()),
+                                     ["unrelated"] if case == "an unexpected entry" else [])
+                self.assertIsNone(self.receipt_record())
+                if reapply.STAGING.is_symlink():
+                    reapply.STAGING.unlink()
+                else:
+                    shutil.rmtree(reapply.STAGING)
 
     def test_a_reply_that_omits_a_requested_unit_removes_nothing(self):
         reapply.STAGING.mkdir()
@@ -175,14 +228,12 @@ class ReapplyUnitTest(unittest.TestCase):
         name = self.receipt.stem
         loaded = f"Id={name}\nTransient=yes\nLoadState=loaded\nActiveState=failed\nJob=0\n"
         gone = f"Id={name}\nLoadState=not-found\nActiveState=inactive\nJob=0\n"
-        for stop_code, final, expected_code, commands in (
-                (0, gone, 0, ["list-units", "show", "stop", "reset-failed", "show"]),
-                (1, gone, 0, ["list-units", "show", "stop", "show"]),
-                (1, loaded, model.SWEEP_INCOMPLETE, ["list-units", "show", "stop", "show"])):
+        # reset-failed runs whatever stop said: absence is checked next either way.
+        commands = ["list-units", "show", "stop", "reset-failed", "show"]
+        for stop_code, final, expected_code in ((0, gone, 0), (1, gone, 0), (1, loaded, model.SWEEP_INCOMPLETE)):
             replies = iter([subprocess.CompletedProcess([], 0, f"{name} loaded failed failed\n"),
                             subprocess.CompletedProcess([], 0, loaded), subprocess.CompletedProcess([], stop_code, ""),
-                            *([subprocess.CompletedProcess([], 1, "")] if stop_code == 0 else []),
-                            subprocess.CompletedProcess([], 0, final)])
+                            subprocess.CompletedProcess([], 1, ""), subprocess.CompletedProcess([], 0, final)])
             with self.subTest(stop=stop_code, expected=expected_code), \
                     patch.object(reapply.subprocess, "run", side_effect=replies) as run:
                 self.assertFalse(reapply.STAGING.exists())

@@ -220,9 +220,11 @@ STOPPED_ON_PURPOSE = "stopped on purpose"
 
 class Transition(str, Enum):
     """A unit's transition in progress, as systemd shows it: the one vocabulary of starting and stopping. Only
-    messages tell the two apart."""
+    messages and the verification deadline (OVERDUE) tell them apart. QUEUED is a job systemd queued for an inactive
+    unit whose direction could not be read: the unit is unverified, never failed or stopped on purpose."""
     STARTING = "starting"
     STOPPING = "stopping"
+    QUEUED = "waiting on a queued job"
 
 
 @dataclass(frozen=True)
@@ -259,7 +261,9 @@ class ScanResult:
     # Each unit's own systemd assessment, the one per-unit record: transitioning, unread, stopped and overdue derive
     # from it.
     assessments: dict = field(default_factory=dict)
-    verification_pending: dict[str, str] = field(default_factory=dict)  # For status and reports, never planning.
+    # {unit: why} still awaiting verification: a verify scan's evidence for its own run (after_repair), or the
+    # journal's pending participants in the status view (Engineer.status_view). Never planning, which reads the journal.
+    verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
     # Journal time when the systemd sample was taken (Fleet.scan, on the journal's clock), against which the
@@ -365,16 +369,14 @@ class ScanResult:
         return replace(self.with_stability_failures(faults), repair_units=frozenset(units),
                        verified_units=frozenset(verified or ()), verification_pending=pending)
 
-    def carrying(self, previous):
-        """This scan with previous's stability failures carried forward through the pass, the one carry-forward: an
-        earlier failure stays, for the pass's status and expiry, unless this scan positively verified its restoration."""
-        kept = {unit: fault for unit, fault in previous.stability_failures.items()
-                if not (unit in self.verified_units and self.restored(unit))}
-        pending = {unit: reason for unit, reason in previous.verification_pending.items()
-                   if self.terminal_reason(unit) is None and unit not in self.repair_units
-                   and self.fault_of(unit, include_unread=False) is None}
-        return replace(self.with_stability_failures({**kept, **self.stability_failures}),
-                       verification_pending={**pending, **self.verification_pending})
+    def carrying(self, previous=None):
+        """This scan as the pass goes on with it, with previous's stability failures carried forward, the one
+        carry-forward: an earlier failure stays, for the pass's status and expiry, unless this scan positively verified
+        its restoration. Its pending evidence is its own run's and stays behind: the journal is the one source of
+        pending status (Engineer.status_view)."""
+        kept = {} if previous is None else {unit: fault for unit, fault in previous.stability_failures.items()
+                                            if not (unit in self.verified_units and self.restored(unit))}
+        return replace(self.with_stability_failures({**kept, **self.stability_failures}), verification_pending={})
 
     def fault_of(self, key, *, include_unread):
         """One fault assessment: terminal, pending and starting units do not fail without positive evidence."""
@@ -429,6 +431,7 @@ STARTUP_OVERDUE = "still starting past the verification deadline"
 STOP_OVERDUE = "still stopping past the verification deadline"
 OVERDUE = {Transition.STARTING: STARTUP_OVERDUE, Transition.STOPPING: STOP_OVERDUE}
 NOT_VERIFIED = "not verified before the deadline"
+REPAIR_NOT_RUN = "repair not run"
 
 
 def number(value):
@@ -500,37 +503,26 @@ def cooldown_row(run, attempts, now):
     return Climb(run.fault.key, run.fault.action, attempts, now + 60, Outcome.DEFERRED)
 
 
-def observed_settlement(run, after, verification, report, now, *, attempts=None, outcome=Outcome.OBSERVED):
-    """An observation (or an unconfirmed launch), with no participants waiting for verification."""
+def observed_settlement(run, after, verification, report, *, climbs=(), outcome=Outcome.OBSERVED):
+    """An observation (or an unconfirmed launch), with no participants waiting for verification, and the ladder rows
+    the caller gives it (climbs): its target's (ladder_rows), a launch's cooldown (cooldown_row) or none."""
     results = dict.fromkeys(run.units, outcome)
     record = {**verification, "after": after, "units": {unit: result.value for unit, result in results.items()}}
-    climbs = ()
-    if attempts is not None:
-        if outcome is Outcome.DEFERRED:
-            climbs = [cooldown_row(run, attempts, now)]
-        else:
-            climbs, _ = ladder_rows(run, outcome, results, {run.fault.key: attempts}, now)
-    return Settlement(outcome, record, report, climbs, results=results)
+    return Settlement(outcome, record, report, tuple(climbs), results=results)
 
 
-def aggregate(results, pending, fleet_wide, *, evidence=Evidence.FULL):
-    """(outcome, after) of a run's participants: results ({unit: Outcome}), the ones still pending ({unit: why}), for
-    a fleet-wide run or not. DEFERRED for an installer lock, REMOVED once every participant is, OBSERVED for
-    observations, UNRESOLVED if any failed, PENDING while any awaits verification, UNVERIFIED if any ran out of
-    time without evidence, else RESTORED. after counts
-    restored units and those awaiting verification for a fleet-wide run; otherwise its own target describes it.
-    The same rule is used for settlement (Engineer.verdict) and every later recheck (Engineer.recheck)."""
+def aggregate(results, *, evidence=Evidence.FULL):
+    """The outcome of a run's participants, results ({unit: Outcome}): DEFERRED for an installer lock, REMOVED once
+    every participant is, OBSERVED for observations, UNRESOLVED if any failed, PENDING while any awaits verification,
+    UNVERIFIED if any ran out of time without evidence, else RESTORED. The same rule is used for settlement
+    (Engineer.verdict) and every later recheck (Engineer.recheck); seen_after says what was seen after."""
     present = [result for result in results.values() if result is not Outcome.REMOVED]
-    outcome = (Outcome.DEFERRED if evidence is Evidence.DEFERRED or Outcome.DEFERRED in present else
-               Outcome.REMOVED if results and not present else
-               Outcome.OBSERVED if Outcome.OBSERVED in present else
-               Outcome.UNRESOLVED if Outcome.UNRESOLVED in present else
-               Outcome.PENDING if Outcome.PENDING in present else
-               Outcome.UNVERIFIED if Outcome.UNVERIFIED in present else Outcome.RESTORED)
-    after = None
-    if fleet_wide:
-        after = f"{restored_count(results)} restored" + (f"; {len(pending)} awaiting verification" if pending else "")
-    return outcome, after
+    return (Outcome.DEFERRED if evidence is Evidence.DEFERRED or Outcome.DEFERRED in present else
+            Outcome.REMOVED if results and not present else
+            Outcome.OBSERVED if Outcome.OBSERVED in present else
+            Outcome.UNRESOLVED if Outcome.UNRESOLVED in present else
+            Outcome.PENDING if Outcome.PENDING in present else
+            Outcome.UNVERIFIED if Outcome.UNVERIFIED in present else Outcome.RESTORED)
 
 
 def sample_stability(baseline, final, units):
@@ -553,13 +545,17 @@ def sample_stability(baseline, final, units):
     return stable, failures
 
 
-def seen_after(run, outcome, counted, pending, reasons):
-    """The run summary from its recorded participant results and reasons, not a later observation."""
+def seen_after(run, outcome, results, pending, reasons, *, repair_ran=True):
+    """What was seen after run, from its recorded participant results, reasons and those still pending, never a later
+    observation: the one owner of that text, at settlement and every recheck. A repair that did not run says so; a
+    fleet-wide run counts its restored units and those awaiting verification; any other's own target describes it."""
+    if not repair_ran:
+        return REPAIR_NOT_RUN
     if outcome is Outcome.REMOVED:
         return (STOPPED_ON_PURPOSE if all(reasons.get(unit) == STOPPED_ON_PURPOSE for unit in run.units)
                 else "removed")
     if run.fleet_wide:
-        return counted
+        return f"{restored_count(results)} restored" + (f"; {len(pending)} awaiting verification" if pending else "")
     return pending.get(run.fault.key) or reasons.get(run.fault.key, "not checked")
 
 
@@ -584,7 +580,7 @@ def participant_reason(scan, unit, result):
     if result is Outcome.REMOVED:
         return scan.terminal_reason(unit)
     if result is Outcome.DEFERRED:
-        return "repair not run"
+        return REPAIR_NOT_RUN
     if result is Outcome.UNRESOLVED:
         return failure_reason(unit, scan)
     if result is Outcome.UNVERIFIED:
@@ -602,17 +598,19 @@ def verification_scan(scan, since, participants):
     expired = scan.sampled_at is not None and scan.sampled_at - since >= VERIFICATION_LIMIT
     failures = dict(scan.stability_failures)
     for unit in participants:
-        direction = scan.transitioning.get(unit)
-        if (direction is not None and scan.fault_of(unit, include_unread=False) is None
+        direction = scan.transitioning.get(unit)  # A queued job of unknown direction has no deadline failure.
+        if (direction in OVERDUE and scan.fault_of(unit, include_unread=False) is None
                 and (unit in scan.overdue or expired)):
             failures[unit] = Fault(unit, OVERDUE[direction], "verification deadline elapsed")
     return scan.with_stability_failures(failures), expired
 
 
-def verification_record(run, scan, pending, results=None, reasons=None, *, evidence=Evidence.FULL, expired=False):
+def verification_record(run, scan, pending, results=None, reasons=None, *, evidence=Evidence.FULL, expired=False,
+                        repair_ran=True):
     """(outcome, results, reasons, after, pending) of run once scan has decided what it can of pending ({unit: why}),
     from earlier results and reasons ({unit: Outcome}, {unit: why}): the one verification-record builder. A verdict
-    is a recheck that starts with every participant pending. Only FULL evidence can restore or expire a participant."""
+    is a recheck that starts with every participant pending. Only FULL evidence can restore or expire a participant.
+    repair_ran says whether run's repair ran (seen_after)."""
     results, reasons, pending = dict(results or {}), dict(reasons or {}), dict(pending)
     for unit in list(pending):
         result = participant(scan, unit, evidence=evidence, expired=expired)
@@ -621,8 +619,9 @@ def verification_record(run, scan, pending, results=None, reasons=None, *, evide
             continue
         results[unit], reasons[unit] = result, participant_reason(scan, unit, result)
         del pending[unit]
-    outcome, counted = aggregate(results, pending, run.fleet_wide, evidence=evidence)
-    return outcome, results, reasons, seen_after(run, outcome, counted, pending, reasons), pending
+    outcome = aggregate(results, evidence=evidence)
+    after = seen_after(run, outcome, results, pending, reasons, repair_ran=repair_ran)
+    return outcome, results, reasons, after, pending
 
 
 

@@ -55,6 +55,8 @@ LAST_PASS, HELD_SINCE, REJECTED = "lastPass", "installerHeldSince", "ircRejected
 UNCONFIRMED_COUNT, REAPPLY_SHOWN = "reapplyUnconfirmed", "reapplyShown"
 HELD_ALERTED, REAPPLY_ALERTED = "installerHeldAlerted", "reapplyAlerted"
 
+# A run whose verification still awaits a participant (Journal.awaiting), and the partial index on it.
+AWAITING = "json_type(verification, '$.verificationPending')='object'"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY, target TEXT NOT NULL, started INTEGER NOT NULL,
@@ -69,7 +71,8 @@ CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state
                                     refusals INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
                                     first_refused INTEGER);
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
-"""
+CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
+""".format(awaiting=AWAITING)
 VERSION = 2
 RUN_COLUMNS = "id, started, units, target, observed, cause, action"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
@@ -217,10 +220,10 @@ class Journal:
 
     def awaiting(self):
         """The settled runs whose verification still awaits a participant, oldest first, as (Run, verification), even
-        when another participant already failed."""
+        when another participant already failed: read through the partial index on the same predicate (awaiting_runs),
+        as every pass asks."""
         return [(self.run_of(row[:7]), json.loads(row[7])) for row in self.db.execute(
-            f"SELECT {RUN_COLUMNS}, verification FROM runs "
-            "WHERE json_type(verification, '$.verificationPending')='object' ORDER BY id")]
+            f"SELECT {RUN_COLUMNS}, verification FROM runs WHERE {AWAITING} ORDER BY id")]
 
     def ladder(self, target, action):
         row = self.db.execute("SELECT attempts, after, outcome, run FROM retry WHERE target=? AND action=?",

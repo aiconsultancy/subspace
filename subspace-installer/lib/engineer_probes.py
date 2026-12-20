@@ -25,6 +25,11 @@ STOPPING_STATES = {"deactivating"}
 SKIP = UnitAssessment(skipped=True)
 STARTING = UnitAssessment(transition=Transition.STARTING)
 STOPPING = UnitAssessment(transition=Transition.STOPPING)
+QUEUED = UnitAssessment(transition=Transition.QUEUED)
+# The direction of a job systemd queued for an inactive unit, by its type as systemctl list-jobs gives it. Any other
+# type, or none read, leaves the direction unknown (QUEUED).
+JOB_DIRECTIONS = {"start": STARTING, "verify-active": STARTING, "verify-started": STARTING, "restart": STARTING,
+                  "reload-or-start": STARTING, "stop": STOPPING}
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -74,6 +79,12 @@ def completed_run(props):
     return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
+def queued_job(props):
+    """The ID of the job systemd has queued for the unit, or None: systemctl show's Job, empty or 0 for none."""
+    job = props.get("Job") or "0"
+    return None if job == "0" else job
+
+
 def stopped_on_purpose(props):
     loaded = props.get("LoadState") == "loaded"
     file_state = props.get("UnitFileState")
@@ -81,18 +92,19 @@ def stopped_on_purpose(props):
             and (file_state in DISABLED or loaded and (props.get("Type") == "oneshot" or file_state not in ENABLED)))
 
 
-def classify(name, props, now, job) -> UnitAssessment:
+def classify(name, props, now, job, job_type=None) -> UnitAssessment:
     """What a unit's systemd properties mean. now is the monotonic clock in
     seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
-    job says it is a timer's job (is_timer_job). A fault seen while the unit is still starting keeps that
+    job says it is a timer's job (is_timer_job); job_type is the type of its queued job (queued_job), as systemctl
+    list-jobs gave it, or None if not read. A fault seen while the unit is still starting keeps that
     transition beside it, so its endpoint is not probed while the systemd diagnosis stands."""
-    assessment = diagnose(name, props, now, job)
+    assessment = diagnose(name, props, now, job, job_type)
     if props.get("LoadState") == "loaded" and props.get("ActiveState") in STARTING_STATES and assessment.fault:
         return replace(assessment, transition=Transition.STARTING, overdue=start_expired(props, now))
     return assessment
 
 
-def diagnose(name, props, now, job) -> UnitAssessment:
+def diagnose(name, props, now, job, job_type=None) -> UnitAssessment:
     """classify's assessment, before a fault seen mid-start is given its transition."""
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
@@ -107,6 +119,11 @@ def diagnose(name, props, now, job) -> UnitAssessment:
         # unit's does.
         failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
         return UnitAssessment(fault=failed if state == "failed" else None)
+    if loaded and state in {"inactive", "failed"} and queued_job(props):
+        # A queued job is a transition, not a stop: a start waiting on a dependency is starting, whether or not the
+        # unit is enabled. systemd's start deadline runs only once the job does, so nothing is overdue yet; a job whose
+        # direction is unknown leaves the unit unverified (QUEUED), never failed or stopped on purpose.
+        return JOB_DIRECTIONS.get(job_type, QUEUED)
     if stopped_on_purpose(props):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
@@ -148,7 +165,7 @@ HTTP_CODE = re.compile(r"[0-9]{3}")
 # runuser or sudo that never started it; a shell that cannot exec it then exits 126 or 127.
 PROBE_STARTED = "subspace-engineer-probe-started"
 EXEC_FAILED = {126, 127}
-NOT_STARTED, WRAPPER_FAILED = "the probe could not be started", "the probe's wrapper could not run its request"
+PROBE_NOT_STARTED, WRAPPER_FAILED = "the probe could not be started", "the probe's wrapper could not run its request"
 
 
 def officer_applies(installed):
@@ -183,10 +200,10 @@ def json_object(text):
         raise ValueError
 
     def finite_float(value):
-        number = float(value)
-        if not math.isfinite(number):
+        parsed = float(value)
+        if not math.isfinite(parsed):
             raise ValueError
-        return number
+        return parsed
 
     try:
         return health_input(json.loads(text, parse_constant=reject_constant, parse_float=finite_float))
@@ -334,7 +351,7 @@ def http_answer(result):
     """(ok, why) of a curl probe's CommandResult: a request that ran passed only with status 200 (ok False for any
     other, or none reached); one that never ran is unavailable (ok None), with why."""
     if not result.started:
-        return None, NOT_STARTED
+        return None, PROBE_NOT_STARTED
     code = result.stdout.strip() if isinstance(result.stdout, str) else ""
     if not HTTP_CODE.fullmatch(code):
         return None, WRAPPER_FAILED
@@ -345,7 +362,7 @@ def officer_answer(result):
     """(ok, why) of the officer probe's CommandResult: unavailable unless its wrapper emitted PROBE_STARTED and could exec
     subspace-request; otherwise subspace-request's own exit says whether the request passed."""
     if not result.started:
-        return None, NOT_STARTED
+        return None, PROBE_NOT_STARTED
     first = (result.stdout or "").split("\n", 1)[0] if isinstance(result.stdout, str) else ""
     if first != PROBE_STARTED or result.returncode in EXEC_FAILED:
         return None, WRAPPER_FAILED

@@ -69,6 +69,7 @@ class FleetVM:
         self.lease_silent = self.lease_stuck = self.lease_unsignalled = False
         self.officer_wrapper, self.curl_wrapper_fails = None, False
         self.gateway_status = None
+        self.job_list = (0, "")  # systemctl list-jobs's exit status and output.
 
     @property
     def leased(self):
@@ -181,6 +182,9 @@ class FleetVM:
                 if self.reload_repairs:
                     self.gateway_up, self.gateway_setting_broken = True, False
                     self.gateway_properties = None
+            elif args[1] == "list-jobs":
+                assert args[2:5] == ("--no-legend", "--full", "--"), args
+                rc, output = self.job_list
             elif args[1] == "list-units":
                 assert args[-1] == engineer_model.REAPPLY + "-*.service"
                 rc = self.list_units_rc
@@ -188,8 +192,10 @@ class FleetVM:
             elif args[1] in ("stop", "reset-failed") and args[-1].startswith(engineer_model.REAPPLY):
                 self.assert_root(root)
                 rc = self.unload_rc if args[1] == "stop" else 0
-                if rc == 0 or self.unloads_on_error:
-                    for name in names:
+                for name in names:
+                    # A stop unloads a finished transient unit; reset-failed only one systemd shows failed.
+                    failed = "ActiveState=failed" in self.reapplies.get(name, "")
+                    if (rc == 0 or self.unloads_on_error) if args[1] == "stop" else failed:
                         self.reapplies.pop(name, None)
             elif args[1] in ("restart", "start", "reset-failed"):
                 self.assert_root(root)

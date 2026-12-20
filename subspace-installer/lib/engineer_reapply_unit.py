@@ -23,14 +23,13 @@ and nothing was done, with a refusal in ERRORS (engineer_model.py), or with inst
 that would read as one of those is 1."""
 
 from array import array
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import socket
 import stat
 import subprocess
@@ -278,17 +277,67 @@ def main(argv):
         return reapply(paths.checkout or BOOTSTRAP_CHECKOUT, install, paths.config, receipt_path(paths.state, name), name)
 
 
-def remove_staging(name):
-    """Remove STAGING/name, a root-owned directory never followed as a link, if it is there. Raises OSError, or
-    Untrusted for anything else at that path."""
-    path = STAGING / name
+@contextmanager
+def staging_root(*, create):
+    """The one opener of STAGING, for the reapply (create, which makes it if missing) and the sweep: a descriptor on
+    it, opened without following a link, admitted only if root owns it and no one else can write to it, and only if
+    every entry is a root-owned run directory named for a reapply unit, all checked before anything changes; then
+    root's alone (0700). None if it is missing and not to be made. Children are made and removed relative to the
+    descriptor (remove_staging). Raises Untrusted or OSError."""
+    if create:
+        with suppress(FileExistsError):
+            os.mkdir(STAGING, 0o700)
     try:
-        info = path.lstat()
+        descriptor = os.open(STAGING, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW)
+    except FileNotFoundError:
+        if create:
+            raise
+        yield None
+        return
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):  # a link, or not a directory
+            raise Untrusted(STAGING) from None
+        raise
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != ROOT or info.st_mode & 0o022:
+            raise Untrusted(STAGING)
+        for name in os.listdir(descriptor):
+            entry = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            if not REAPPLY_UNIT.fullmatch(name) or not stat.S_ISDIR(entry.st_mode) or entry.st_uid != ROOT:
+                raise Untrusted(STAGING / name)
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(descriptor, 0o700)
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def remove_staging(root, name):
+    """Remove root's entry name (root a staging_root descriptor) and everything in it, if it is there, never
+    following a link. Raises OSError, or Untrusted for anything at that name but a root-owned directory."""
+    try:
+        info = os.stat(name, dir_fd=root, follow_symlinks=False)
     except FileNotFoundError:
         return
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT:
-        raise Untrusted(path)
-    shutil.rmtree(path)
+        raise Untrusted(STAGING / name)
+    remove_tree(root, name)
+
+
+def remove_tree(parent, name):
+    """Remove parent's entry name (parent a directory descriptor), a directory's contents first, never following a
+    link: each directory is opened relative to its parent's descriptor."""
+    if not stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+        os.unlink(name, dir_fd=parent)
+        return
+    directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW, dir_fd=parent)
+    try:
+        for entry in os.listdir(directory):
+            remove_tree(directory, entry)
+    finally:
+        os.close(directory)
+    os.rmdir(name, dir_fd=parent)
 
 
 def unit_properties(run, names):
@@ -330,9 +379,8 @@ def sweep_units(run, keep):
         return None
     unloading = {name for name, props in before.items() if finished(props)}
     if unloading:
-        stopped = run("stop", "--", *sorted(unloading))
-        if stopped is not None and stopped.returncode == 0:
-            run("reset-failed", "--", *sorted(unloading))
+        run("stop", "--", *sorted(unloading))
+        run("reset-failed", "--", *sorted(unloading))  # Whatever stop said: absence is checked next.
         after = unit_properties(run, unloading)
         if after is None or not all(absent(props) for props in after.values()):
             return False
@@ -343,21 +391,17 @@ def sweep_units(run, keep):
 
 def sweep_staging(run, keep):
     """With both locks held, remove staging only for proven-absent units. Complete when no orphan staging remains."""
-    try:
-        info = STAGING.lstat()
-    except FileNotFoundError:
-        return True
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT or info.st_mode & 0o022:
-        raise Untrusted(STAGING)
-    names = {path.name for path in STAGING.iterdir()
-             if path.name != keep and REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir()}
-    blocks = unit_properties(run, names)
-    if blocks is None:
-        return False
-    removable = {name for name, props in blocks.items() if absent(props)}
-    for name in sorted(removable):
-        remove_staging(name)
-    return removable == names
+    with staging_root(create=False) as root:
+        if root is None:
+            return True
+        names = {name for name in os.listdir(root) if name != keep}
+        blocks = unit_properties(run, names)
+        if blocks is None:
+            return False
+        removable = {name for name, props in blocks.items() if absent(props)}
+        for name in sorted(removable):
+            remove_staging(root, name)
+        return removable == names
 
 
 def sweep(keep=None):
@@ -392,21 +436,22 @@ def reapply(tree, install, config, receipt, name):
     """With both locks held: stage tree's payload in STAGING/name, check the copy, record the run and run it. The
     directory is removed last, after the exit is recorded; a failure to remove it is logged, not the run's, and the
     Engineer sweeps it once the unit is absent."""
-    private = STAGING / name
     try:
-        STAGING.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(STAGING, 0o700)
-        remove_staging(name)
-        private.mkdir(mode=0o700)
+        with staging_root(create=True) as root:
+            try:
+                remove_staging(root, name)
+                os.mkdir(name, 0o700, dir_fd=root)
+            except (OSError, Untrusted):
+                return UNSTAGED
+            try:
+                return run_staged(tree, STAGING / name, install, config, receipt)
+            finally:
+                try:
+                    remove_staging(root, name)
+                except (OSError, Untrusted) as error:
+                    print(f"engineer_reapply_unit: could not remove the staging copy: {error!r}", file=sys.stderr)
     except (OSError, Untrusted):
         return UNSTAGED
-    try:
-        return run_staged(tree, private, install, config, receipt)
-    finally:
-        try:
-            shutil.rmtree(private)
-        except OSError as error:
-            print(f"engineer_reapply_unit: could not remove the staging copy: {error}", file=sys.stderr)
 
 
 def run_staged(tree, private, install, config, receipt):

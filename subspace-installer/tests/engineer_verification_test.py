@@ -311,8 +311,9 @@ class VerificationTests(Fixture):
         with self.db:
             self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 1000, 'restored', 1)", (GATEWAY,))
             self.db.execute("INSERT INTO retry VALUES (?, 'reload', 1, 1000, 'restored', 1)", (model.FLEET,))
-        scan = replace(self.fleet.scan(), verification_pending={GATEWAY: "leftover presentation evidence"})
-        self.assertIn(GATEWAY, scan.verification_pending)
+        evidence = replace(self.fleet.scan(), verification_pending={GATEWAY: "a verify scan's own evidence"})
+        scan = evidence.carrying()  # The pass goes on without it: only the journal says what is pending.
+        self.assertEqual(scan.verification_pending, {})
         self.job.expire(scan)
         self.assertEqual(self.rows("SELECT target FROM retry"), [])
 
@@ -329,7 +330,13 @@ class VerificationTests(Fixture):
                 ({GATEWAY: model.Outcome.DEFERRED, OTHER: removed}, {}, True, (model.Outcome.DEFERRED, "0/1 restored")),
                 ({GATEWAY: model.Outcome.OBSERVED}, {}, False, (model.Outcome.OBSERVED, None))):
             with self.subTest(results=results):
-                self.assertEqual(model.aggregate(results, waiting, fleet_wide), expected)
+                outcome, after = expected
+                self.assertEqual(model.aggregate(results), outcome)
+                run = model.Run(1, 1000, fault(model.FLEET if fleet_wide else GATEWAY, Action.REAPPLY), list(results))
+                if fleet_wide:  # seen_after owns what was seen after, a fleet-wide run's count included.
+                    self.assertEqual(model.seen_after(run, outcome, results, waiting, {}), after)
+                self.assertEqual(model.seen_after(run, outcome, results, waiting, {}, repair_ran=False),
+                                 model.REPAIR_NOT_RUN)
 
     def test_removed_run_summary_uses_the_two_recorded_terminal_reasons(self):
         report = model.Fault(model.FLEET, "2 units", "fixture", Action.REAPPLY)
@@ -604,7 +611,8 @@ class VerificationTests(Fixture):
         self.passes(1002)
         self.assertEqual(self.pending_verification(), [(run.id, GATEWAY, Action.RESTART)])
         status = self.job.journal.status(keys.LAST_PASS)
-        self.assertEqual(status["verificationPending"][GATEWAY], "still stopping after the repair")
+        # Status shows the journal's pending participant, as the journal recorded it: its one source.
+        self.assertEqual(status["verificationPending"][GATEWAY], "still starting after the repair")
         self.assertIsNone(status["checks"][GATEWAY])
         self.assertIsNone(status["checks"][model.GATEWAY_CHECK], "no dashboard diagnosis during an intentional stop")
         self.assertEqual(status["unavailable"][model.GATEWAY_CHECK], f"{GATEWAY} stopping")

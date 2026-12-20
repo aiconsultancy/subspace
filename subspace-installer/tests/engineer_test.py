@@ -755,6 +755,9 @@ class EngineerTest(unittest.TestCase):
     def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
         engineer_journal.prepare(self.db)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (2,))
+        plan = self.db.execute(f"EXPLAIN QUERY PLAN SELECT {engineer_journal.RUN_COLUMNS}, verification FROM runs "
+                               f"WHERE {engineer_journal.AWAITING} ORDER BY id")
+        self.assertRegex(" ".join(row[-1] for row in plan), r"USING (COVERING )?INDEX awaiting_runs", "awaiting()")
         self.db.execute("PRAGMA user_version=1")
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)
