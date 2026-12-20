@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 from engineer_credentials import EngineerCredentials  # noqa: E402
+from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS
+from fleet_proxy import PROXY_KEY_ENV
 import engineer_install  # noqa: E402
 from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
 from policy_test import example_config, extra_snapshot, officer_secrets  # noqa: E402
@@ -396,6 +398,8 @@ class SettingsTests(unittest.TestCase):
     def test_units_run_unsandboxed_and_independent_with_a_daily_check(self):
         home = Path("/var/lib/subspace-fleet/engineer")
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
+        self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+                                      "subspace-fleet-engineer-daily.timer"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -426,8 +430,7 @@ class SettingsTests(unittest.TestCase):
             settings = engineer_install.settings(
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP, bootstrap=Path(folder),
                 stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
-                model=runtime.harness_model(cfg["engineer"]["model"]), operators=[1700],
-                proxy_key_env=runtime.PROXY_KEY_ENV)
+                session_model=runtime.session_model(cfg["engineer"]["model"]), operators=[1700])
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
             # The record is descriptive: what is not valid is unknown, with one warning, and the install goes on.
@@ -446,8 +449,8 @@ class SettingsTests(unittest.TestCase):
             "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
                          (str(home / "deployment.git"), url))
-        self.assertEqual((settings["checkIntervalSeconds"], settings["model"], settings["units"]),
-                         (300, "claude-proxy/claude-opus-5-5#xhigh", ["subspace-fleet-gateway.service"]))
+        self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),
+                         (300, ["subspace-fleet-gateway.service"]))
         self.assertEqual(settings["requestOperatorUids"], [0, 1700])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
@@ -468,6 +471,14 @@ class SettingsTests(unittest.TestCase):
         lib = Path(__file__).resolve().parents[1] / "lib"
         subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import engineer_install; "
                         "sys.exit('engineer' in sys.modules)"], cwd=lib, check=True)
+
+    def test_payload_shell_scrubs_the_proxy_key(self):
+        lib = Path(__file__).resolve().parents[1] / "lib"
+        manifest = (lib / "payload.list").read_text().splitlines()
+        self.assertIn("lib/engineer-shell lib/engineer-shell 0755", manifest)
+        self.assertIn(f"unset {PROXY_KEY_ENV}", (lib / "engineer-shell").read_text().splitlines())
+        subprocess.run(["/bin/sh", lib / "engineer-shell", "-c", f'test -z "${{{PROXY_KEY_ENV}+set}}"'],
+                       env={PROXY_KEY_ENV: "fixture-proxy-key"}, check=True)
 
     def test_settings_carry_the_proxy_key_beside_the_model_profile_and_each_install_rewrites_it(self):
         cfg = enabled(requestAccounts=["operator"])
@@ -494,17 +505,22 @@ class SettingsTests(unittest.TestCase):
                 runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [], {1700})
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
+                choice = cfg["engineer"]["model"]
+                self.assertEqual({name: profile[name] for name in ("model", "providers")},
+                                 runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
+                self.assertEqual(settings["sessionModel"], runtime.session_model(choice))
+                self.assertEqual(profile["agents"][MODEL_AGENT]["steps"], MODEL_STEPS)
+                self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
+                self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
                 self.assertEqual(settings["requestOperatorUids"], [0, 1700])
-                self.assertEqual((settings["opencodeConfig"], settings["proxyKey"], settings["proxyKeyEnv"]),
-                                 (str(etc / "engineer-opencode.json"), key, "CLIPROXYAPI_API_KEY"))
-                # The profile reads the key from the variable engineer.json names, and never holds it.
+                self.assertEqual((settings["opencodeConfig"], settings["proxyKey"]),
+                                 (str(etc / "engineer-opencode.json"), key))
+                self.assertNotIn("proxyKeyEnv", settings)
+                # The profile reads the key from the environment and never holds it.
                 self.assertEqual({provider["settings"]["apiKey"] for provider in profile["providers"].values()},
-                                 {"{env:CLIPROXYAPI_API_KEY}"})
+                                 {f"{{env:{PROXY_KEY_ENV}}}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
-                choice = cfg["engineer"]["model"]
-                self.assertEqual(profile, runtime.opencode_models(cfg, choice, {"claude": [choice["model"]]}))
-                self.assertEqual(settings["model"], profile["model"])
                 self.assertEqual(written, {"engineer.json": (0o640, 990),
                                            "engineer-opencode.json": (0o640, 990),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
@@ -531,7 +547,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
-        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, engineer_install.USER: 790}
+        uids = {runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703, runtime.GATEWAY: 704, ENGINEER_USER: 790}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             (path / "identity").mkdir()
