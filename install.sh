@@ -272,13 +272,26 @@ ssh_opts() {
     fi
 }
 
-run_only_file() {
-    # The local file for one of the run-only options, by the option's name without --...-file.
-    case $1 in
-        irc-operator-password) printf '%s' "$irc_operator_password_file" ;;
-        irc-operator-account-password) printf '%s' "$irc_operator_account_password_file" ;;
-        api-enrolment-token) printf '%s' "$api_enrolment_token_file" ;;
+file_mode() {
+    # file_mode FILE: its permission bits, in octal.
+    if [ "$os" = Darwin ]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi
+}
+
+upload_input() {
+    # upload_input OPTION FILE: spool FILE, readable and private to you (a CA certificate need not be), over SSH's
+    # standard input to this run's upload as $inputs/OPTION, and pass setup --OPTION with that copy. Setup imports
+    # only the options in UPLOAD_OPTIONS (subspace-installer/vm/host_upload.py).
+    local option=$1 file=$2
+    [ -f "$file" ] && [ -r "$file" ] || die "Cannot read --$option $file."
+    case $option in
+        irc-ca|database-ca-file) ;;
+        *) case $(file_mode "$file") in
+               [0-7]00) ;;
+               *) die "--$option $file must be private to you: chmod 600 it." ;;
+           esac ;;
     esac
+    vm sudo -n sh -c "'umask 077; cat > $inputs/$option'" < "$file" || die "Could not copy --$option to the VM."
+    passthrough+=("--$option" "$inputs/$option")
 }
 
 remove_setup_scratch() {
@@ -539,9 +552,10 @@ remote_connect() {
 
 # Payload --------------------------------------------------------------------
 
-send_payload() {
-    # send_payload UPLOAD SETUP_ARGS...: spool the payload, its source record and its receiver to UPLOAD without a
-    # lock, then run that receiver in one foreground TTY command, which publishes and runs setup (receive-payload.sh).
+run_setup_upload() {
+    # run_setup_upload UPLOAD SETUP_ARGS...: spool the payload, its source record and its receiver to UPLOAD without
+    # a lock, then run that receiver in one foreground TTY command, which publishes and runs setup
+    # (receive-payload.sh).
     local upload=$1
     shift
     say "Copying the installer to the VM."
@@ -1038,100 +1052,44 @@ do_install() {
             passthrough+=(--irc-auth password)
         fi
         if [ "$self_signed" = 1 ]; then
-            vm sudo -n sh -c "'umask 077; cat > $inputs/irc-ca'" < "$home/targets/$irc_target/ca.pem" ||
-                die "Could not copy the IRC certificate to the VM."
-            passthrough+=(--irc-ca "$inputs/irc-ca")
+            upload_input irc-ca "$home/targets/$irc_target/ca.pem"
         else
             passthrough+=(--irc-ca '')
         fi
     fi
 
-    if [ -n "$database_url_file" ]; then
-        # The URL holds the database's password: it travels over SSH on stdin, never in a command line.
-        [ -f "$database_url_file" ] && [ -r "$database_url_file" ] || die "Cannot read --database-url-file $database_url_file."
-        local perms
-        if [ "$os" = Darwin ]; then perms=$(stat -f %Lp "$database_url_file"); else perms=$(stat -c %a "$database_url_file"); fi
-        case $perms in [0-7]00) ;; *) die "--database-url-file $database_url_file must be private to you: chmod 600 it." ;; esac
-        [ -z "$api_target" ] || die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
-        vm sudo -n sh -c "'umask 077; cat > $inputs/database-url'" < "$database_url_file" ||
-            die "Could not copy the database URL to the VM."
-        passthrough+=(--database-url-file "$inputs/database-url")
-    fi
-    if [ -n "${preview_cloudflare_credentials_file:-}" ]; then
-        local preview_perms
-        [ -f "$preview_cloudflare_credentials_file" ] && [ -r "$preview_cloudflare_credentials_file" ] ||
-            die "Cannot read --preview-cloudflare-credentials-file."
-        if [ "$os" = Darwin ]; then
-            preview_perms=$(stat -f %Lp "$preview_cloudflare_credentials_file")
-        else
-            preview_perms=$(stat -c %a "$preview_cloudflare_credentials_file")
-        fi
-        case $preview_perms in [0-7]00) ;; *) die "Set the Cloudflare publisher credentials file to mode 0600." ;; esac
-        vm sudo -n sh -c "'umask 077; cat > $inputs/preview-cloudflare-credentials'" < "$preview_cloudflare_credentials_file" ||
-            die "Could not copy the Cloudflare publisher credentials to the VM."
-        passthrough+=(--preview-cloudflare-credentials-file "$inputs/preview-cloudflare-credentials")
-    fi
-    local view_option view_file view_name view_perms
-    for view_option in database reader; do
-        if [ "$view_option" = database ]; then
-            view_file=$agentsview_database_url_file
-        else
-            view_file=$agentsview_reader_url_file
-        fi
-        [ -n "$view_file" ] || continue
-        view_name=agentsview-$view_option-url
-        [ -f "$view_file" ] && [ -r "$view_file" ] || die "Cannot read --$view_name-file $view_file."
-        if [ "$os" = Darwin ]; then
-            view_perms=$(stat -f %Lp "$view_file")
-        else
-            view_perms=$(stat -c %a "$view_file")
-        fi
-        case $view_perms in [0-7]00) ;; *) die "Set the AgentsView URL file to mode 0600." ;; esac
-        vm sudo -n sh -c "'umask 077; cat > $inputs/$view_name'" < "$view_file" ||
-            die "Could not copy the AgentsView $view_option URL to the VM."
-        passthrough+=("--$view_name-file" "$inputs/$view_name")
-    done
-    if [ -n "$database_ca_file" ]; then
-        [ -f "$database_ca_file" ] || die "Cannot read --database-ca-file $database_ca_file."
-        vm sudo -n sh -c "'umask 077; cat > $inputs/database-ca.pem'" < "$database_ca_file" ||
-            die "Could not copy the database CA certificate to the VM."
-        passthrough+=(--database-ca-file "$inputs/database-ca.pem")
-    fi
+    # Each file travels over SSH on standard input, never in a command line: the database URL holds its password.
+    [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
+        die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
+    [ -z "$database_url_file" ] || upload_input database-url-file "$database_url_file"
+    [ -z "${preview_cloudflare_credentials_file:-}" ] ||
+        upload_input preview-cloudflare-credentials-file "$preview_cloudflare_credentials_file"
+    [ -z "$agentsview_database_url_file" ] || upload_input agentsview-database-url-file "$agentsview_database_url_file"
+    [ -z "$agentsview_reader_url_file" ] || upload_input agentsview-reader-url-file "$agentsview_reader_url_file"
+    [ -z "$database_ca_file" ] || upload_input database-ca-file "$database_ca_file"
     # Run-only credentials stay in this upload (setup keeps only what it needs).
-    local option file name operator_perms
-    for option in irc-operator-password irc-operator-account-password api-enrolment-token; do
-        file=$(run_only_file "$option")
-        [ -n "$file" ] || continue
-        [ -f "$file" ] && [ -r "$file" ] || die "Cannot read --$option-file $file."
-        if [ "$os" = Darwin ]; then operator_perms=$(stat -f %Lp "$file"); else operator_perms=$(stat -c %a "$file"); fi
-        case $operator_perms in [0-7]00) ;; *) die "--$option-file $file must be private to you: chmod 600 it." ;; esac
-        name=$inputs/$option
-        vm sudo -n sh -c "'umask 077; cat > $name'" < "$file" ||
-            die "Could not copy the --$option-file to the VM."
-        passthrough+=("--$option-file" "$name")
-    done
+    [ -z "$irc_operator_password_file" ] || upload_input irc-operator-password-file "$irc_operator_password_file"
+    [ -z "$irc_operator_account_password_file" ] ||
+        upload_input irc-operator-account-password-file "$irc_operator_account_password_file"
+    [ -z "$api_enrolment_token_file" ] || upload_input api-enrolment-token-file "$api_enrolment_token_file"
 
     local -a setup_args=(setup)
     interactive || setup_args+=(--non-interactive)
     setup_args+=(${passthrough[@]+"${passthrough[@]}"})
     if "$dry_run"; then
         say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-        send_payload "$inputs" "${setup_args[@]}" || die "The dry run failed; read subspace-setup's output above."
+        run_setup_upload "$inputs" "${setup_args[@]}" || die "The dry run failed; read subspace-setup's output above."
         remove_setup_scratch
         say "Dry run complete. Run the same command without --dry-run to install."
         return
     fi
     if "$local_demo"; then
-        local demo_options
-        local -a demo_args
-        demo_options=$(prepare_local_demo) || exit 1
-        read -ra demo_args <<< "$demo_options"
-        setup_args+=("${demo_args[@]}")
+        prepare_local_demo
         say "Running subspace-setup on the VM, with loopback Headscale and the paired demo workspace."
     else
         say "Running subspace-setup on the VM. This takes a while the first time."
     fi
-    send_payload "$inputs" "${setup_args[@]}" || die "subspace-setup failed on the VM; read its output above."
+    run_setup_upload "$inputs" "${setup_args[@]}" || die "subspace-setup failed on the VM; read its output above."
     receive_setup_results
     # This run's own summary from here on; the target's saved one follows it.
     read_summary "$setup_results/summary.env"
@@ -1197,7 +1155,7 @@ do_irc_server() {
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    send_payload "$inputs" "${args[@]}" || exit 1
+    run_setup_upload "$inputs" "${args[@]}" || die "subspace-setup irc-server failed on the VM; read its output above."
     receive_setup_results
     read_summary "$setup_results/summary.env"
     publish_summary
@@ -1259,13 +1217,13 @@ local_demo_forward() {
 }
 
 prepare_local_demo() {
-    # Print setup's options for the local demo's network: its saved port, and the desktop key and owner invite
-    # this desktop profile still needs.
+    # Add setup's options for the local demo's network to setup_args: its saved port, and the desktop key and owner
+    # invite this desktop profile still needs.
     local dir
     dir=$(desktop_dir)
     install -d -m 0700 "$dir"
     if [ ! -f "$state/local-demo-port" ]; then
-        python3 - "$state/local-demo-port" <<'PY'
+        python3 - "$state/local-demo-port" <<'PY' || die 'Could not choose a port for the local demo.'
 import socket
 import sys
 
@@ -1279,14 +1237,13 @@ while True:
             break
 PY
     fi
-    printf '%s' "--demo-network-port $(cat "$state/local-demo-port")"
+    setup_args+=(--demo-network-port "$(cat "$state/local-demo-port")")
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then
-        printf ' %s' --demo-desktop-key
+        setup_args+=(--demo-desktop-key)
     fi
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/owner-invite" ]; then
-        printf ' %s' --demo-owner-invite
+        setup_args+=(--demo-owner-invite)
     fi
-    printf '\n'
 }
 
 finish_local_demo() {

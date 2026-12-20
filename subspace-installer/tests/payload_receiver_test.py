@@ -356,16 +356,20 @@ fi''')
         self.assert_no_staging()
 
     @receiver_tools
-    def test_a_listed_executable_must_have_its_execute_bit(self):
+    def test_only_what_the_vm_runs_by_path_is_gated_on_its_execute_bit(self):
+        """host-payload/executables normalises a Windows host's archive modes; the VM neither needs nor reads it."""
         smoke = self.root / "subspace-installer/tests/smoke.sh"
-        self.archive(publish=True)
-        before = self.installed_files()
         smoke.chmod(0o644)
-        self.assertIn("The payload's smoke.sh is not executable.", self.archive(publish=True, fails=True))
-        self.assertEqual(self.installed_files(), before)
-        smoke.chmod(0o755)
+        (self.root / "subspace-installer/host-payload/executables").unlink()
         self.archive(publish=True)
-        self.assertTrue(os.access(self.installed / "subspace-installer/tests/smoke.sh", os.X_OK))
+        self.assertFalse(os.access(self.installed / "subspace-installer/tests/smoke.sh", os.X_OK))
+        run_by_path = re.search(r"\nrun_by_path=\(([^)]*)\)", RECEIVER).group(1).split()
+        executables = (REPO / "subspace-installer/host-payload/executables").read_text().splitlines()
+        self.assertEqual({f"subspace-installer/{path}" for path in run_by_path} - set(executables), set())
+
+    def test_the_receiver_and_launcher_take_the_setup_lock_alike(self):
+        body = re.compile(r"^take_setup_lock\(\) \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
+        self.assertEqual(body.search(RECEIVER).group(), body.search(LAUNCHER).group())
 
     @receiver_tools
     def test_the_local_demo_helper_is_required_before_publication(self):
@@ -635,7 +639,7 @@ import fleet_setup as setup
 setup.SETUP_LOCK = Path({str(self.lock)!r})
 setup.SECRET_OWNER = os.getuid()
 setup.os.geteuid = lambda: 0
-def configure(args, staging, *, locations, results):
+def configure(args, staging, host, results):
     assert setup.setup_inputs.INHERITED_LOCK == 8
     staged = Path(args.database_url_file)
     assert staged.is_relative_to(staging.scratch)
@@ -646,7 +650,7 @@ def configure(args, staging, *, locations, results):
         time.sleep(.025)
     assert (Path(__file__).parents[1] / "fixture.txt").read_text() == "payload\\n"
     staging.publish()
-    assert Path(locations[str(staged)]).read_text() == staged.read_text()
+    assert Path(host.locations[str(staged)]).read_text() == staged.read_text()
     setup.INPUTS = staging.live
     setup.write_json(staging.live / "answers.json", {{"irc": "local", "admin": "example-admin"}})
     setup.write_json(staging.live / "generated-secrets.json", {{"irc-example-admin": staged.read_text().strip()}})

@@ -54,15 +54,9 @@ case ${1:-setup} in
         ;;
 esac
 
-# Keep in sync with take_setup_lock in receive-payload.sh, whose lock this adopts.
+# The same as receive-payload.sh's, whose lock a host's run adopts instead (payload_test checks they match).
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
-    if [[ -v SUBSPACE_SETUP_LOCK_FD ]]; then
-        [[ $SUBSPACE_SETUP_LOCK_FD == 8 && -f /proc/self/fd/8 && ! -L $lock && -O $lock && $lock -ef /proc/self/fd/8 ]] ||
-            die 'Invalid inherited setup lock.'
-        flock -n 8 || die 'Could not adopt the inherited setup lock.'
-        return
-    fi
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
     exec 8<>"$lock" || die "Could not open $lock."
     [[ $(readlink /proc/self/fd/8) == "$lock" ]] || die "$lock changed while it was opened."
@@ -73,7 +67,14 @@ take_setup_lock() {
         flock 8
     fi
 }
-take_setup_lock
+if [[ -v SUBSPACE_SETUP_LOCK_FD ]]; then
+    lock=/run/subspace-setup.lock
+    [[ $SUBSPACE_SETUP_LOCK_FD == 8 && -f /proc/self/fd/8 && ! -L $lock && -O $lock && $lock -ef /proc/self/fd/8 ]] ||
+        die 'Invalid inherited setup lock.'
+    flock -n 8 || die 'Could not adopt the inherited setup lock.'
+else
+    take_setup_lock
+fi
 launcher=$(realpath -- "${BASH_SOURCE[0]}")
 tree=${launcher%.setup}
 if [[ ! -e $tree && ! -L $tree ]]; then

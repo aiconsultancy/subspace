@@ -1,6 +1,7 @@
 # Bootstrap files not required by the fleet installer's own payload list.
 subspace-installer/vm/receive-payload.sh
 subspace-installer/vm/setup_inputs.py
+subspace-installer/vm/host_upload.py
 subspace-installer/vm/private_network.py
 agent-skills/opencode/subspace-tracker/SKILL.md
 subspace-api/

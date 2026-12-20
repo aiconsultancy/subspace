@@ -22,8 +22,8 @@ for file in payload.tgz source.json; do
     [[ -f $upload/$file && ! -L $upload/$file && -O $upload/$file ]] || die "Invalid uploaded $file."
 done
 
-# A receiver is the first owner of the setup lock, after the upload is complete. Keep in sync with take_setup_lock in
-# setup-launcher.sh, which adopts this lock.
+# A receiver is the first owner of the setup lock, after the upload is complete. setup-launcher.sh, which adopts this
+# lock, has the same take_setup_lock for a run of its own (payload_test checks they match).
 take_setup_lock() {
     local lock=/run/subspace-setup.lock
     [[ ! -L $lock ]] || die "$lock is a symbolic link; remove it, then try again."
@@ -127,15 +127,19 @@ listed_paths() {
         LC_ALL=C awk -f "$stage/subspace-installer/host-payload/lines.awk"
 }
 
+# What the VM runs by path from this tree, so needs its execute bit: the launcher's entry, setup's helpers and the
+# fleet installer. (host-payload/executables only normalises a Windows host's archive modes; the fleet installer
+# installs each payload.list row with its own mode.)
+run_by_path=(install.sh vm/setup.sh vm/setup-launcher.sh vm/lockdown.sh vm/audit.sh vm/docker.sh
+    vm/local-demo-network.sh vm/providers.sh)
+
 check_payload() {
-    local root=subspace-installer lists=subspace-installer/host-payload rows required executables path
+    local root=subspace-installer lists=subspace-installer/host-payload rows required path
     require_file "$lists/lines.awk"
     require_file "$root/lib/payload.list"
     require_file "$lists/required"
-    require_file "$lists/executables"
     rows=$(manifest_required "$stage/$root/lib/payload.list") || die 'Malformed installer payload list.'
     required=$(listed_paths "$stage/$lists/required") || die 'Could not read required payload paths.'
-    executables=$(listed_paths "$stage/$lists/executables") || die 'Could not read executable payload paths.'
     while IFS= read -r path; do
         [[ -n $path ]] || continue
         require_file "$path"
@@ -143,12 +147,10 @@ check_payload() {
     while IFS= read -r path; do
         case $path in */) require_directory "${path%/}" ;; '') ;; *) require_file "$path" ;; esac
     done <<< "$required"
-    while IFS= read -r path; do
-        [[ -n $path ]] || continue
-        [[ $path =~ ^[A-Za-z0-9._/-]+$ ]] || die "Invalid executable payload path: $path."
-        require_file "$path"
-        [[ -x $stage/$path ]] || die "The payload's ${path##*/} is not executable."
-    done <<< "$executables"
+    for path in "${run_by_path[@]}"; do
+        require_file "$root/$path"
+        [[ -x $stage/$root/$path ]] || die "The payload's ${path##*/} is not executable."
+    done
 }
 
 tar --warning=no-unknown-keyword --no-same-owner -xzf "$upload/payload.tgz" -C "$stage" || die 'could not unpack the payload.'

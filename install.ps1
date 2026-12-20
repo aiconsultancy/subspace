@@ -477,7 +477,20 @@ function Remove-VmSetupScratch([string]$Upload) {
     }
 }
 
-function Send-Payload([string]$Upload, [string[]]$SetupArgs) {
+function Send-UploadInput([string]$Upload, [string]$Option, [string]$File) {
+    # Spool a readable file over SSH's standard input to this run's upload as $Upload/$Option, and pass setup
+    # --$Option with that copy. Setup imports only the options in UPLOAD_OPTIONS (subspace-installer/vm/host_upload.py).
+    try { [IO.File]::OpenRead((Resolve-Path -LiteralPath $File -ErrorAction Stop).Path).Dispose() }
+    catch { Die "Cannot read --$Option $File." }
+    $spool = "umask 077 && cat > $Upload/$Option"
+    $path = (Resolve-Path -LiteralPath $File).Path
+    if ((Send-VmInput $path @('sudo', '-n', 'sh', '-c', (Quote-Posix $spool))) -ne 0) {
+        Die "Could not copy --$Option to the VM."
+    }
+    $Passthrough.AddRange([string[]]@("--$Option", "$Upload/$Option"))
+}
+
+function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs) {
     # Spool the payload, its source record and its receiver to the upload without a lock, then run that receiver in
     # one foreground TTY command, which publishes and runs setup (receive-payload.sh).
     Say 'Copying the installer to the VM.'
@@ -858,87 +871,70 @@ function Invoke-Install {
                 $Passthrough.AddRange([string[]]@('--irc-auth', 'password'))
             }
             if ($irc.SUBSPACE_IRC_SELF_SIGNED -eq '1') {
-                $caScript = "umask 077 && cat > $inputs/irc-ca"
-                if ((Send-VmInput (Join-Path $ircState 'ca.pem') @('sudo', '-n', 'sh', '-c', (Quote-Posix $caScript))) -ne 0) { Die 'Could not copy the IRC certificate to the VM.' }
-                $Passthrough.AddRange([string[]]@('--irc-ca', "$inputs/irc-ca"))
+                Send-UploadInput $inputs 'irc-ca' (Join-Path $ircState 'ca.pem')
             } else {
                 $Passthrough.Add('--irc-ca=')
             }
         }
 
-        if ($DatabaseUrlFile) {
-            # The URL holds the database's password: it travels over SSH on standard input, never in a command line.
-            if (-not (Test-Path -LiteralPath $DatabaseUrlFile -PathType Leaf)) { Die "Cannot read --database-url-file $DatabaseUrlFile." }
-            if ($ApiTarget) { Die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out." }
-            $urlScript = "umask 077 && cat > $inputs/database-url"
-            if ((Send-VmInput (Resolve-Path -LiteralPath $DatabaseUrlFile).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die 'Could not copy the database URL to the VM.' }
-            $Passthrough.AddRange([string[]]@('--database-url-file', "$inputs/database-url"))
+        # Each file travels over SSH on standard input, never in a command line: the database URL holds its password.
+        if ($DatabaseUrlFile -and $ApiTarget) {
+            Die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
         }
+        if ($DatabaseUrlFile) { Send-UploadInput $inputs 'database-url-file' $DatabaseUrlFile }
         if ($null -ne $AgentsViewDatabaseUrlFile -and $AgentsViewDatabaseUrlFile -eq '') {
             $Passthrough.Add('--agentsview-database-url-file=')
         }
-        foreach ($pair in @(@('agentsview-database-url', $AgentsViewDatabaseUrlFile), @('agentsview-reader-url', $AgentsViewReaderUrlFile))) {
-            $name, $file = $pair
-            if (-not $file) { continue }
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Die "Cannot read --$name-file $file." }
-            $stagedUrlPath = "$inputs/$name"
-            $urlScript = "umask 077 && cat > $stagedUrlPath"
-            if ((Send-VmInput (Resolve-Path -LiteralPath $file).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $urlScript))) -ne 0) { Die "Could not copy the $name file to the VM." }
-            $Passthrough.AddRange([string[]]@("--$name-file", $stagedUrlPath))
+        if ($AgentsViewDatabaseUrlFile) {
+            Send-UploadInput $inputs 'agentsview-database-url-file' $AgentsViewDatabaseUrlFile
         }
-        if ($DatabaseCaFile) {
-            if (-not (Test-Path -LiteralPath $DatabaseCaFile -PathType Leaf)) { Die "Cannot read --database-ca-file $DatabaseCaFile." }
-            $caScript = "umask 077 && cat > $inputs/database-ca.pem"
-            if ((Send-VmInput (Resolve-Path -LiteralPath $DatabaseCaFile).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $caScript))) -ne 0) { Die 'Could not copy the database CA certificate to the VM.' }
-            $Passthrough.AddRange([string[]]@('--database-ca-file', "$inputs/database-ca.pem"))
-        }
+        if ($AgentsViewReaderUrlFile) { Send-UploadInput $inputs 'agentsview-reader-url-file' $AgentsViewReaderUrlFile }
+        if ($DatabaseCaFile) { Send-UploadInput $inputs 'database-ca-file' $DatabaseCaFile }
         # Run-only credentials go to this upload and are not kept with the fleet's inputs.
-        $operatorFiles = @(@('irc-operator-password', $IrcOperatorPasswordFile), @('irc-operator-account-password', $IrcOperatorAccountPasswordFile), @('api-enrolment-token', $ApiEnrolmentTokenFile))
-        foreach ($pair in $operatorFiles) {
-            $option, $file = $pair
-            if ($file -and -not (Test-Path -LiteralPath $file -PathType Leaf)) { Die "Cannot read --$option-file $file." }
-            if (-not $file) { continue }
-            $operatorScript = "umask 077 && cat > $inputs/$option"
-            if ((Send-VmInput (Resolve-Path -LiteralPath $file).Path @('sudo', '-n', 'sh', '-c', (Quote-Posix $operatorScript))) -ne 0) { Die "Could not copy the --$option-file to the VM." }
-            $Passthrough.AddRange([string[]]@("--$option-file", "$inputs/$option"))
+        if ($IrcOperatorPasswordFile) { Send-UploadInput $inputs 'irc-operator-password-file' $IrcOperatorPasswordFile }
+        if ($IrcOperatorAccountPasswordFile) {
+            Send-UploadInput $inputs 'irc-operator-account-password-file' $IrcOperatorAccountPasswordFile
         }
+        if ($ApiEnrolmentTokenFile) { Send-UploadInput $inputs 'api-enrolment-token-file' $ApiEnrolmentTokenFile }
 
         $setupArgs = @('setup')
         if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
         $setupArgs += $Passthrough
         if ($dryRun) {
             Say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-            Send-Payload $inputs $setupArgs
+            Invoke-SetupUpload $inputs $setupArgs
             Say 'Dry run complete. Run the same command without --dry-run to install.'
             return
         }
         Say 'Running subspace-setup on the VM. This takes a while the first time.'
-        Send-Payload $inputs $setupArgs
+        Invoke-SetupUpload $inputs $setupArgs
         $encoded = Receive-SetupResults $inputs
     } finally { Remove-VmSetupScratch $inputs }
     $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"
     try {
         Expand-SetupResults $encoded $results
-        Complete-Install $results $hosted
+        Complete-Install -Results $results -Hosted $hosted -IrcName $IrcTarget -ApiName $ApiTarget
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $results -ErrorAction SilentlyContinue
     }
 }
 
-function Complete-Install([string]$Results, [bool]$hosted) {
-    # Finish from this run's own results and summary; the target's saved summary follows it.
+function Complete-Install {
+    # Finish from this run's own results and summary; the target's saved summary follows it. IrcName and ApiName name
+    # the shared IRC server and Subspace API targets, if any; Hosted, a Subspace API on another host (--api-url).
+    param([string]$Results, [bool]$Hosted, [string]$IrcName, [string]$ApiName)
     $s = Read-Env (Join-Path $Results 'summary.env')
     Publish-Summary $Results
     Confirm-Lockdown $Results
     $apiFile = Join-Path $State 'api-target'
     if ($s.SUBSPACE_IRC_MODE -eq 'local') {
         Write-Private (Join-Path $State 'irc.password') (Read-SetupResult $Results 'irc.password')
-    } elseif ($IrcTarget) {
+    } elseif ($IrcName) {
         # The bundle holds every agent's IRC password: it stays in this run's private results.
         $bundle = Join-Path $Results 'irc-bundle.json'
         if (-not (Test-Path -LiteralPath $bundle -PathType Leaf)) { Die 'The setup result is missing irc-bundle.json.' }
-        Say "Adding the fleet's accounts and channels to the shared IRC server '$IrcTarget'."
-        Invoke-OnTarget $IrcTarget {
+        Say "Adding the fleet's accounts and channels to the shared IRC server '$IrcName'."
+        Invoke-OnTarget $IrcName {
             if ((Send-VmInput $bundle @('sudo', '-n', 'subspace-setup', 'irc-server', 'add', '-')) -ne 0) {
                 Die 'Could not add the fleet to the shared IRC server.'
             }
@@ -950,25 +946,25 @@ function Complete-Install([string]$Results, [bool]$hosted) {
                 else { Remove-Item -Force $hqFile -ErrorAction SilentlyContinue }
             }
         }
-        Write-Private (Join-Path $State 'irc-target') "$IrcTarget`n"
+        Write-Private (Join-Path $State 'irc-target') "$IrcName`n"
     }
     if ($s.SUBSPACE_STARGATE_API -eq '1') {
         Write-Private (Join-Path $State 'stargate-api.token') (Read-SetupResult $Results 'stargate-api.token')
     }
-    if ($ApiTarget) {
+    if ($ApiName) {
         # Register this fleet with the shared API; the registration holds no secrets.
         $registration = Join-Path $Results 'fleet-registration.json'
         if (-not (Test-Path -LiteralPath $registration -PathType Leaf)) { Die 'The setup result is missing fleet-registration.json.' }
-        Say "Registering the fleet with the Subspace API on '$ApiTarget'."
-        Invoke-OnTarget $ApiTarget {
+        Say "Registering the fleet with the Subspace API on '$ApiName'."
+        Invoke-OnTarget $ApiName {
             if ((Send-VmInput $registration @('sudo', '-n', 'subspace-setup', 'register-fleet', '-')) -ne 0) {
-                Die "Could not register the fleet with the Subspace API on '$ApiTarget'."
+                Die "Could not register the fleet with the Subspace API on '$ApiName'."
             }
         }
-        Write-Private $apiFile "$ApiTarget`n"
+        Write-Private $apiFile "$ApiName`n"
     }
-    if ($hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }
-    Write-DesktopConfig $IrcTarget (Join-Path $Results 'summary.env')
+    if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }
+    Write-DesktopConfig $IrcName (Join-Path $Results 'summary.env')
     Say "Done. Fleet '$($s.SUBSPACE_FLEET_NAME)' is running on a private VM."
     Note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"
     Note "   Claude: .\install.ps1 providers login claude --target $Target"
@@ -987,7 +983,7 @@ function Invoke-IrcServer {
     $inputs = ''
     try {
         $inputs = New-VmSetupScratch
-        Send-Payload $inputs $setupArgs
+        Invoke-SetupUpload $inputs $setupArgs
         $encoded = Receive-SetupResults $inputs
     } finally { Remove-VmSetupScratch $inputs }
     $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"

@@ -4,9 +4,17 @@ Each module installs them from setUpModule; unittest removes them when the modul
 'unittest discover' no stand-in outlives its module."""
 
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+def privacy_audit(_warning):
+    """The privacy audit as the run a test patches sees it (audit.sh); PrivacyAuditTests checks the real one."""
+    fleet_setup = sys.modules["fleet_setup"]
+    code = fleet_setup.run(fleet_setup.HERE / "audit.sh", check=False)
+    return {"audit.txt": "PASS fixture audit\n", "audit.exit": f"{code if isinstance(code, int) else 0}\n"}
+
 
 STUBS = {
     # Setup's outbound check; OutboundTests checks the real one.
@@ -20,6 +28,7 @@ STUBS = {
     "check_officer_tool_source": lambda *_args: None,
     # A pinned commit's files: none has a Fleet API unless a test says so.
     "stargate_files": lambda repo, ref: frozenset(),
+    "privacy_audit": privacy_audit,
 }
 
 

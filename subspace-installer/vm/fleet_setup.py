@@ -59,6 +59,7 @@ INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
 import fleet_records  # noqa: E402
+import host_upload  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
 import mockups  # noqa: E402
@@ -159,21 +160,7 @@ TOOLCHAIN_RECORD = "toolchains.json"
 # token): once a run has published, setup reads and writes them only through GUARD.
 FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR = "fleet.json", "fleet.secrets.json", "fleet.secrets"
 INSTALLER_INPUTS = (FLEET_CONFIG, FLEET_SECRETS, SECRETS_DIR)
-HOST_INPUTS = "host-inputs"
-# The options a host may give a file from its upload (import_upload): None for a run-only input, which setup reads
-# on this run and never saves; otherwise the saved answer, as a path of keys, that names the persistent copy.
-UPLOAD_OPTIONS = {
-    "irc_operator_password_file": None,
-    "irc_operator_account_password_file": None,
-    "api_enrolment_token_file": None,
-    "irc_ca": ("ircCa",),
-    "database_url_file": ("databaseUrlFile",),
-    "database_ca_file": ("databaseCaFile",),
-    "agentsview_database_url_file": ("agentsviewDatabaseUrlFile",),
-    "agentsview_reader_url_file": ("agentsviewReaderUrlFile",),
-    "preview_cloudflare_credentials_file": ("mockupPreviews", "cloudflareCredentialsFile"),
-}
-INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth", HOST_INPUTS)
+INSTALL_INPUTS = (*INSTALLER_INPUTS, TOOLCHAIN_RECORD, "irc-tls", "api-irc-auth", host_upload.HOST_INPUTS)
 # Where detection reads the repositories: the rear admiral's reference checkouts, which hold every repository,
 # private ones included, as the mirror service refreshes them. Officers' homes hold their per-user tools.
 REFERENCES = Path("/var/lib/subspace-fleet/references")
@@ -252,20 +239,21 @@ def write_private(path, text, mode=0o600):
     guarded(path, wrote=True)
 
 
+def json_text(data):
+    return json.dumps(data, indent=2, sort_keys=False) + "\n"
+
+
 def write_json(path, data):
-    write_private(path, json.dumps(data, indent=2, sort_keys=False) + "\n")
+    write_private(path, json_text(data))
 
 
-def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True, output=None):
+def run(*args, check=True, capture=False, env=None, input_text=None, timeout=None, keep_stdin=True):
     """keep_stdin=False gives the command no standard input (unless input_text is its input), so it cannot read
-    on from setup's own: a script piped to 'subspace-setup token' over SSH, say. output: a file for both of the
-    command's output streams."""
+    on from setup's own: a script piped to 'subspace-setup token' over SSH, say."""
     stdin = subprocess.DEVNULL if input_text is None and not keep_stdin else None
-    streams = {"stdout": output, "stderr": subprocess.STDOUT} if output else {
-        "stdout": subprocess.PIPE if capture else None}
     try:
         result = subprocess.run([str(arg) for arg in args], check=False, text=True, env=env, input=input_text,
-                                stdin=stdin, timeout=timeout, **streams)
+                                stdin=stdin, stdout=subprocess.PIPE if capture else None, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SetupError(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} did not finish within "
                          f"{timeout} seconds.") from None
@@ -4224,104 +4212,15 @@ def setup_lock():
     return setup_inputs.lock(SETUP_LOCK, lambda: say("waiting for another subspace-setup run on this VM to finish"))
 
 
-def import_upload(args, live, upload):
-    """Import only this invocation's uploaded files, after the launcher and setup lock have admitted it."""
-    require(setup_inputs.INHERITED_LOCK is not None, "Uploaded inputs require the inherited setup lock.")
-    try:
-        info = upload.lstat()
-        require(upload.is_absolute() and upload.resolve() == upload and stat.S_ISDIR(info.st_mode)
-                and info.st_uid == SECRET_OWNER and stat.S_IMODE(info.st_mode) == 0o700,
-                "Invalid setup upload directory.")
-    except OSError:
-        raise SetupError("Cannot open the setup upload directory.") from None
-
-    locations = {}
-    host_inputs, run_only = staged_uploads()
-    persistent_dir = None
-    for key, value in vars(args).items():
-        if not isinstance(value, str) or not value or (source := Path(value)).parent != upload:
-            continue  # An explicit VM-local path that was not uploaded on this run.
-        require(key in UPLOAD_OPTIONS, f"--{key.replace('_', '-')} does not take a file from the host upload.")
-        if UPLOAD_OPTIONS[key] is None:
-            target = run_only / key
-        else:
-            if persistent_dir is None:
-                host_inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
-                persistent_dir = Path(tempfile.mkdtemp(prefix="run-", dir=host_inputs))
-            target = persistent_dir / key
-        try:
-            require(source.lstat().st_uid == SECRET_OWNER, f"The uploaded input {source.name} is not owned by root.")
-            data = runtime.private_file(source)
-        except (OSError, ValueError):
-            raise SetupError(f"Cannot read private uploaded input {source.name}.") from None
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        runtime.write_private(target, data)
-        setattr(args, key, str(target))
-        if UPLOAD_OPTIONS[key] is not None:
-            locations[str(target)] = str(live / target.relative_to(INPUTS))
-    for value in vars(args).values():
-        for item in value if isinstance(value, (tuple, list)) else (value,):
-            if isinstance(item, (str, Path)) and Path(item).is_absolute():
-                path = Path(item)
-                require(not (path.is_relative_to(upload) or path.resolve().is_relative_to(upload)),
-                        "An option still names a path in the host upload that could not be imported.")
-    return locations
-
-
-def answer_strings(value):
-    """Every string in saved answers, at any depth."""
-    if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, list):
-        for item in value:
-            yield from answer_strings(item)
-    elif isinstance(value, str):
-        yield value
-
-
-def staged_uploads():
-    """Where import_upload stages this run's uploaded files, with INPUTS still the run's copy."""
-    return INPUTS / HOST_INPUTS, INPUTS.parent / "run-only"
-
-
-def relocated_uploads(answers, locations, staged):
-    """Translate the staged copies in saved answers (UPLOAD_OPTIONS) to where publication puts them. No answer may
-    still name a staged copy (staged_uploads)."""
-    result = json.loads(json.dumps(answers))
-    for path in filter(None, UPLOAD_OPTIONS.values()):
-        *parents, key = path
-        holder = result
-        for parent in parents:
-            holder = holder.get(parent) if isinstance(holder, dict) else None
-        if isinstance(holder, dict) and holder.get(key) in locations:
-            holder[key] = locations[holder[key]]
-    require(not any(Path(value).is_relative_to(folder) for value in answer_strings(result) for folder in staged),
-            "A saved answer still names a file in this run's scratch copy of the inputs.")
-    return result
-
-
-def prune_host_inputs(answers, live):
-    """Remove each earlier run's host-inputs/run-* from this run's copy once no saved answer names it, so that
-    publishing the copy removes it from the live inputs too."""
-    root = live / HOST_INPUTS
-    named = {Path(value).relative_to(root).parts[0] for value in answer_strings(answers)
-             if Path(value).is_relative_to(root) and Path(value) != root}
-    for folder in (INPUTS / HOST_INPUTS).glob("run-*"):
-        if folder.name not in named:
-            shutil.rmtree(folder)
-
-
 def privacy_audit(warning):
     """Run the privacy audit once: show its report, and return it as the host's result files."""
-    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as output:
-        code = run(HERE / "audit.sh", check=False, output=output) or 0
-        output.seek(0)
-        report = output.read()
-    sys.stdout.write(report)
+    audit = subprocess.run([str(HERE / "audit.sh")], check=False, text=True, errors="replace",
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    sys.stdout.write(audit.stdout)
     sys.stdout.flush()
-    if code:
+    if audit.returncode:
         say(warning)
-    return {"audit.txt": report, "audit.exit": f"{code}\n"}
+    return {"audit.txt": audit.stdout, "audit.exit": f"{audit.returncode}\n"}
 
 
 def demo_network_result(args):
@@ -4347,8 +4246,6 @@ def host_results(args, values, answers, results):
     files = {"summary.env": "".join(f"{key}={value}\n" for key, value in values.items()), **results}
     if answers["irc"] == "local":
         files["irc.password"] = irc_secret("irc-admin") + "\n"
-    elif (bundle := INPUTS / "irc-bundle.json").is_file():
-        files["irc-bundle.json"] = bundle.read_text()
     if values["SUBSPACE_STARGATE_API"] == "1":
         files["stargate-api.token"] = run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True) + "\n"
     if args.shared_api_target:
@@ -4362,21 +4259,20 @@ def staged_configure(args):
     global INPUTS, GUARD
     live = INPUTS
     upload = Path(value) if (value := os.environ.get("SUBSPACE_SETUP_UPLOAD")) else None
-    require((args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite))
-            and (not args.demo_network_port or (args.local_demo and upload and not args.dry_run)),
-            "Local demo networking requires a host demo install.")
-    if upload is not None:
-        require(not live.resolve().is_relative_to(upload.resolve()), "The fleet inputs cannot be inside the upload.")
+    require(args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite),
+            "--demo-desktop-key and --demo-owner-invite need --demo-network-port.")
+    require(not args.demo_network_port or (args.local_demo and upload and not args.dry_run),
+            "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            if upload is None:
-                return configure(args, None if args.dry_run else staging)
-            locations, results = import_upload(args, live, upload), {}
-            outcome = configure(args, None if args.dry_run else staging, locations=locations, results=results)
-            if not args.dry_run:
-                setup_inputs.write_results(upload, host_results(args, *outcome, results))
+            host = host_upload.HostUpload(upload, live, INPUTS, SECRET_OWNER)
+            host.import_(args)
+            results = {}
+            outcome = configure(args, None if args.dry_run else staging, host, results)
+            if upload is not None and not args.dry_run:
+                host.write(host_results(args, *outcome, results))
         finally:
             INPUTS, GUARD = live, None
 
@@ -4446,11 +4342,11 @@ def setup(args):
     return staged_configure(args)
 
 
-def configure(args, staging, *, locations=None, results=None):
-    """Set the fleet up and return (summary values, answers). results, for a host's run, gets the files the host
-    needs from steps it cannot repeat: the local demo's network and the privacy audit."""
+def configure(args, staging, host, results):
+    """Set the fleet up and return (summary values, none for a dry run; answers). host is the run's HostUpload;
+    results gets the files a host needs from steps it cannot repeat: the local demo's network, a shared IRC
+    server's bundle and the privacy audit."""
     global INPUTS, GUARD
-    staged = staged_uploads()
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
     saved = read_json(INPUTS / "answers.json", {})
@@ -4510,8 +4406,7 @@ def configure(args, staging, *, locations=None, results=None):
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
     stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
-    locations = locations or {}
-    saved_uploads = relocated_uploads(answers, locations, staged)
+    saved_uploads = host.relocate(answers)
     if ingress:
         save_answers(saved_uploads)
     else:
@@ -4556,14 +4451,14 @@ def configure(args, staging, *, locations=None, results=None):
         operator = irc_operator(args)
         certificates = officer_certificates(members, generate=not args.dry_run)
         if answers.get("managedSharedIrc") and not args.dry_run:
-            irc_bundle(answers, members, secret_store, certificates)
+            results["irc-bundle.json"] = json_text(irc_bundle(answers, members, secret_store, certificates))
         elif args.dry_run:
             for line in certificate_lines(answers, certificates):
                 say(line)
         if operator and args.dry_run:
             check_certificates(answers, members, certificates, operator, register=False)
     elif not local_irc:
-        irc_bundle(answers, members, secret_store)
+        results["irc-bundle.json"] = json_text(irc_bundle(answers, members, secret_store))
     if external_database(answers):
         for line in external_plan(answers, args.migrate):
             say(line)
@@ -4595,7 +4490,7 @@ def configure(args, staging, *, locations=None, results=None):
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
         say("dry run complete; nothing on this VM changed")
-        return
+        return {}, answers
 
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
@@ -4610,12 +4505,11 @@ def configure(args, staging, *, locations=None, results=None):
         run(HERE / "lockdown.sh", "revoke-metadata", revocations, *metadata)
     # Write Key Vault before publishing: if either fails, the next run reads the values back from it.
     secret_store.flush()
-    prune_host_inputs(saved_uploads, staging.live)
     # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
     staging.publish()
     INPUTS = staging.live
-    answers = relocated_uploads(answers, locations, staged)
+    answers = host.relocate(answers)
     GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
     config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
     if certificates:
@@ -4713,6 +4607,8 @@ def configure(args, staging, *, locations=None, results=None):
         GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
         GUARD = None
         installer(config_path)
+        # The install is active: no service still loads an uploaded copy the answers no longer name.
+        host.prune(answers)
         # What was installed, which every later step goes by.
         installed = read_json(config_path, {}) or {}
         if not answers["api"]:
@@ -4759,9 +4655,8 @@ def configure(args, staging, *, locations=None, results=None):
             retirement = error
             say(f"WARNING: {error}")
     values = summary(answers, members, stargate_api, installed, lockdown_id)
-    audit = privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.")
-    if results is not None:
-        results.update(audit)
+    results.update(privacy_audit(
+        "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet."))
     run("sync")  # Persist tokens, inputs and lockdown before the host reads them.
     channels = values["SUBSPACE_CHANNELS"].split()
     print()

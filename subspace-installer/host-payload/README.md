@@ -9,7 +9,9 @@ with `#` in column zero. There are no inline comments.
 - `roots` and `required` name literal, repository-relative paths; `excludes`
   names tar exclusion patterns. Whitespace is not stripped from these paths.
   A slash at the end of a `required` path denotes a non-empty directory.
-- `executables` names required repository-relative executable files, one per line.
+- `executables` names the repository-relative files a Windows host's archive
+  marks executable, one per line. The VM receiver does not read it: it checks
+  the execute bit only on the scripts the VM runs by path.
 - `payload.list` uses ASCII spaces between the source, installed path, mode
   and optional `optional` keyword. The source is relative to the installer
   directory. Use `- -` for a file the installer reads in place, or an
