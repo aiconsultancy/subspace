@@ -1,7 +1,7 @@
 """Write the local Engineer admission grant under the installer lock; the listener never imports this module."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, fields
 from enum import Enum, auto
 import os
@@ -54,15 +54,18 @@ def narrow(users, current):
 
 
 class Publication(Enum):
-    Skip = auto()
-    Retain = auto()
-    Fresh = auto()
+    Skip = auto()  # Nothing on disk to narrow or reopen.
+    Clear = auto()  # Nothing to retain: delete any grant; finish() lifts any guard.
+    Retain = auto()  # Reapply keeps the verified part of a grant on disk.
+    Fresh = auto()  # An operator install resolves its policy afresh.
 
 
 def publication_plan(users, reapply, *, present, guarded):
-    if users is None or reapply:
-        return Publication.Retain if present or guarded else Publication.Skip
-    return Publication.Fresh
+    if users is not None and not reapply:
+        return Publication.Fresh
+    if users is not None and present:
+        return Publication.Retain
+    return Publication.Clear if present or guarded else Publication.Skip
 
 
 def retained_requests(users, current, accounts):
@@ -139,8 +142,9 @@ def raise_publication_guard(path):
 def close(path, *, held):
     """Close non-root admission, using deletion only under the exclusive lock if the guard fails.
 
-    Without a lock, skip a grant that cannot admit; with a lock, the caller may be about to publish one.
-    Return whether a durable guard (rather than deletion) is available for publication.
+    Without a lock, skip a grant that cannot admit, and drain the handlers a raised guard leaves running; with a
+    lock, the caller may be about to publish one. Return whether a durable guard (rather than deletion) is available
+    for publication.
     """
     if not held:
         try:
@@ -153,13 +157,21 @@ def close(path, *, held):
     try:
         raise_publication_guard(path)
     except OSError:
-        if held:
+        with nullcontext() if held else exclusive_lock(path):
             write_grant({}, path)
-        else:
-            with exclusive_lock(path):
-                write_grant({}, path)
         return False
+    if not held:
+        drain_or_warn(path)
     return True
+
+
+def drain_or_warn(path):
+    """The shell's bounded drain after a durable guard: an unconfirmed drain is reported, never raised."""
+    try:
+        drain(path)
+    except (OSError, KeyError):
+        print("subspace-fleet: Non-root Engineer admissions are guarded; the handler drain could not be confirmed.",
+              file=sys.stderr)
 
 
 def unchanged(requests, path):
@@ -222,7 +234,7 @@ class Admission:
         match plan:
             case Publication.Skip:
                 return
-            case Publication.Retain if not narrow(users, self.current):
+            case Publication.Clear:
                 requests = {}
             case Publication.Retain | Publication.Fresh:
                 hosts = self.verify_snapshot(stage, state)
@@ -270,7 +282,10 @@ def preserve_error(path, *, held):
     except OSError:
         pass  # An unreadable marker is not evidence that the earlier closure succeeded.
     else:
-        return  # Do not replace a guard already in place after a failed publication.
+        # Do not replace a guard already in place after a failed publication, but drain what it left running.
+        if not held:
+            drain_or_warn(path)
+        return
     try:
         close(path, held=held)
     except Exception as error:
@@ -321,22 +336,38 @@ def read_rendered_hosts(stage):
     return people.ServiceIdentities(**data)
 
 
+def check_rendered(stage, hosts, path, *, accounts):
+    """Before activation, close admission if the retained grant overlaps the services render stages, and record
+    them for publication. New requesters are resolved only at publication."""
+    with pinned(path, accounts=accounts) as admission:
+        admission.close_stale(hosts.identities)
+    record_rendered_hosts(stage, hosts)
+
+
 def publish_stage(stage, *, reapply, state, path):
     with close_on_failure(path):
         fleet = read_staged_json(stage / "fleet.json", owner=grant.OWNER)
         require(isinstance(fleet, dict), "The staged fleet must be an object.")
         users = policy(fleet.get("engineer", {}))
         plan = publication_plan(users, reapply, present=grant_present(path), guarded=grant.guarded(path))
-    with pinned(path, create=plan is not Publication.Skip) as admission:
+    # A grant to clear is locked because it is present; Clear with nothing on disk needs no lock or Engineer group.
+    with pinned(path, create=plan in {Publication.Retain, Publication.Fresh}) as admission:
         admission.publication(users, plan, stage, state=state)
 
 
 def finish(path):
     """Reopen admission after the installer durably cleared its pending markers and cleaned up."""
-    if grant.guarded(path):
-        with exclusive_lock(path):
-            # A crash that brings the marker back only denies requests.
-            grant.guard_path(path).unlink(missing_ok=True)
+    if not grant.guarded(path):
+        return
+    try:
+        grant.lock_path(path).lstat()
+    except FileNotFoundError:
+        # Without a lock no listener can admit, so a host without the Engineer needs neither lock nor group.
+        grant.guard_path(path).unlink(missing_ok=True)
+        return
+    with exclusive_lock(path):
+        # A crash that brings the marker back only denies requests.
+        grant.guard_path(path).unlink(missing_ok=True)
 
 
 def drain(path):

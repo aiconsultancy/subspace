@@ -5676,7 +5676,7 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
         units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=owners))
         units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
         if request_stage is not None:
-            engineer_admission.record_rendered_hosts(request_stage, hosts)
+            engineer_admission.check_rendered(request_stage, hosts, engineer_grant.PATH, accounts=accounts)
     else:
         # Checkout changes keep the installed listeners and network policy.
         if web_unit in previous_units:

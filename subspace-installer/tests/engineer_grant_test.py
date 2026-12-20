@@ -1,7 +1,8 @@
 """Local Engineer admission and the install boundary that narrows or publishes it."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 import errno
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ import runtime
 from runtime import Invalid
 
 GRANT_TEXT = '{\n  "0": "root",\n  "1700": "maintainer"\n}\n'
+ENGINEER_GID = grant.engineer_gid  # The real lookup, before GrantTests substitutes this process's group.
 LIB = Path(runtime.__file__).parent
 
 
@@ -138,8 +140,10 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         for users, reapply, present, guarded, expected in (
             (None, False, False, False, plans.Skip),
             (enabled_users, True, False, False, plans.Skip),
-            (None, False, True, False, plans.Retain),
-            (enabled_users, True, False, True, plans.Retain),
+            (None, False, True, False, plans.Clear),
+            (None, True, False, True, plans.Clear),
+            (enabled_users, True, False, True, plans.Clear),
+            (enabled_users, True, True, True, plans.Retain),
             (enabled_users, False, False, False, plans.Fresh),
         ):
             self.assertIs(admission.publication_plan(users, reapply, present=present, guarded=guarded), expected)
@@ -148,6 +152,73 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
             self.publish("--reapply")
         pinned.assert_called_once_with(self.path, create=False)
         self.assertFalse(grant.lock_path(self.path).exists())
+
+    def test_a_host_without_the_engineer_clears_the_guard_a_failed_install_raised(self):
+        try:
+            ENGINEER_GID()
+            self.skipTest("this host has the Engineer's group")
+        except KeyError:
+            pass
+        guard = grant.guard_path(self.path)
+        revoke = (f"etc={self.root} request_grant={self.path} here={LIB.parent}\n"
+                  "python3() { return 0; }\n"  # The drain finds no lock: nothing can admit.
+                  + shell_lifecycle("revoke_request_grant") + "\nrevoke_request_grant\n")
+        for policy, args in ((None, ()), ([], ("--reapply",))):
+            with self.subTest(policy=policy), patch.object(grant, "engineer_gid", ENGINEER_GID):
+                subprocess.run(["bash", "-euc", revoke], check=True, capture_output=True, timeout=5)
+                self.assertTrue(guard.exists(), "the failed install's guard")
+                self.stage_policy(policy)
+                self.publish(*args)
+                admission.finish(self.path)
+                self.assertFalse(guard.exists())
+                self.assertFalse(grant.lock_path(self.path).exists())
+                self.assertFalse(self.path.exists())
+
+    def test_render_closes_a_retained_grant_that_a_changed_service_binding_overlaps(self):
+        cfg = enabled(requestUsers=["maintainer"])
+        self.path.write_text(GRANT_TEXT)
+
+        def hosts(uid):
+            return people.resolve(people.inputs(cfg, {"ss-fleet-web": uid}), state=self.root, strict=True,
+                                  accounts=people.Accounts())
+
+        with passwd({"maintainer": 1700, "ss-fleet-web": 1800}):
+            with admission.pinned(self.path) as prepared:
+                retained = prepared.check(frozenset({"maintainer"}), hosts(1800).identities, reapply=True)
+            self.assertEqual(retained, {0: "root", 1700: "maintainer"})
+        # Between prepare and render the web server's account comes to share the retained requester's UID.
+        with passwd({"maintainer": 1700, "ss-fleet-web": 1700}), \
+                self.assertRaisesRegex(Invalid, "service and model proxy UIDs cannot be"):
+            admission.check_rendered(self.root, hosts(1700), self.path, accounts=people.Accounts())
+        self.assertEqual(grant.effective(self.path), {0: "root"}, "closed before activation")
+        self.assertFalse(self.rendered.exists(), "nothing staged for publication to admit from")
+
+    def test_python_closure_drains_handlers_and_reports_an_unconfirmed_drain(self):
+        guard = grant.guard_path(self.path)
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.path.write_text(GRANT_TEXT)
+                with admission.exclusive_lock(self.path):
+                    pass  # The listener's stable lock.
+                guard.unlink(missing_ok=True)
+                if existing:
+                    guard.touch()
+                drained = []
+                with (patch.object(admission, "drain", side_effect=drained.append),
+                      self.assertRaisesRegex(people.IdentityError, "fixture identity failure")):
+                    with admission.close_on_failure(self.path):
+                        raise people.IdentityError("fixture identity failure")
+                self.assertEqual(drained, [self.path])
+                # A listener still holding the shared lock: the guard stays and the drain is reported, not raised.
+                with (grant.lock_file(self.path) as fd, patch.object(grant, "EXCLUSIVE_WAIT", 0.05),
+                      redirect_stderr(StringIO()) as stderr,
+                      self.assertRaisesRegex(people.IdentityError, "fixture identity failure")):
+                    grant.wait_for_lock(fd, self.path, exclusive=False)
+                    with admission.close_on_failure(self.path):
+                        raise people.IdentityError("fixture identity failure")
+                self.assertIn("handler drain could not be confirmed", stderr.getvalue())
+                self.assertTrue(guard.exists())
+                self.assertEqual(grant.effective(self.path), {0: "root"})
 
     def test_publishing_checks_registered_and_overlay_service_uids(self):
         cfg = enabled(requestUsers=["maintainer"])
