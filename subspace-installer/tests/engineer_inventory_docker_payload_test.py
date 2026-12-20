@@ -16,10 +16,88 @@ import engineer_inventory as inv  # noqa: E402
 import engineer_observe as observe  # noqa: E402
 import engineer_model as model  # noqa: E402
 from engineer_model import GATEWAY  # noqa: E402
-from engineer_inventory_fixture import Runner, SourceInventoryTestCase, inventory, url  # noqa: E402
+from engineer_inventory_fixture import Runner, SourceInventoryTestCase, git, inventory, url  # noqa: E402
 
 
 class DockerPayloadEvidenceTests(SourceInventoryTestCase):
+    def payload_irc_config(self, remote, parent, revision, checkout=None):
+        self.deployed(remote, parent)
+        local = self.fx.local_irc(revision, payloadDerived=True)
+        local["compose"].pop("repo")
+        return self.fx.config({
+            "subspace": {"checkout": str(checkout) if checkout else None, "repo": url(remote), "ref": parent},
+            "irc": {"derivedFrom": "subspace", "ref": revision, "containers": ["irc"]},
+        }, fleet=self.fx.fleet({"irc": local}))
+
+    def test_historical_irc_payload_revision_vector(self):
+        self.assertEqual(inv.fleet_sections.irc_payload_commit("36b9616eabd1b2519545ea1018c73f1bfa07ce9a"),
+                         "55a49cf56f3e7fcb5c223bafc582f31bdb92dc14")
+
+    def test_payload_irc_matches_offline(self):
+        remote, parent = self.fx.subspace_oss, self.fx.u1
+        tree = git("rev-parse", f"{parent}:subspace-irc", cwd=remote)
+        revision = inv.fleet_sections.irc_payload_commit(tree)
+        config = self.payload_irc_config(remote, parent, revision, checkout=remote)
+        runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
+        report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+        self.assertEqual((report["status"], report["sourceModel"]), ("match", "payload-derived"), report["evidence"])
+        self.assertIn(f"irc: derived from subspace {parent}", report["evidence"])
+        self.assertIsNone(report["desiredPin"]["repo"])
+        self.assertFalse(runner.fetches())
+
+    def test_payload_irc_requires_all_three_values(self):
+        fx = self.fx
+        # Make the original synthetic IRC commit independently with Git, then change the source subtree.
+        tree = git("rev-parse", f"{fx.u1}:subspace-irc", cwd=fx.subspace_oss)
+        root = git("mktree", cwd=fx.subspace_oss, input=f"040000 tree {tree}\tsubspace-irc\n")
+        identity = "Subspace setup <setup@example.com> 946684800 +0000"
+        revision = git("hash-object", "-t", "commit", "--stdin", cwd=fx.subspace_oss,
+                       input=f"tree {root}\nauthor {identity}\ncommitter {identity}\n\nsubspace-irc from setup payload\n")
+        changed = fx.commit(fx.subspace_oss, "subspace-irc/compose.yaml", "services: {new: {}}\n")
+        for parent, declared, label, expected in ((changed, revision, revision, "unknown"),
+                                                  (fx.u1, revision, "a" * 40, "drift"),
+                                                  (fx.u1, "a" * 40, revision, "drift")):
+            with self.subTest(parent=parent, declared=declared, label=label):
+                config = self.payload_irc_config(fx.subspace_oss, parent, declared, checkout=fx.subspace_oss)
+                runner = Runner(containers={"irc": f"running|irc-image|{label}"})
+                with patch.object(inv, "read_subtree", wraps=inv.read_subtree) as proof:
+                    report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                self.assertEqual((report["status"], report["sourceModel"]), (expected, "unknown"), report["evidence"])
+                self.assertIsNone(report["incorporatedUpstream"])
+                self.assertFalse(runner.fetches())
+                # Known drift: no proof work, and no unknown finding beside it.
+                self.assertEqual(proof.called, expected != "drift")
+                self.assertEqual(bool(report["findings"]["unknown"]), expected != "drift")
+
+    def test_payload_irc_rejects_noncanonical_entries_even_with_matching_labels(self):
+        fx = self.fx
+        # A .gitignore is an ordinary file under the projection contract; these names are not.
+        for name in ("nested/.env", "nested/__pycache__/cached", "nested/.gitattributes", "nested/.gitmodules"):
+            with self.subTest(name=name):
+                remote = fx.remote("case-" + name.replace("/", "-") + ".git")
+                fx.commit(remote, "subspace-irc/compose.yaml", "services: {}\n")
+                parent = fx.commit(remote, "subspace-irc/" + name, "fixture\n")
+                revision = inv.fleet_sections.irc_payload_commit(git("rev-parse", f"{parent}:subspace-irc", cwd=remote))
+                config = self.payload_irc_config(remote, parent, revision, checkout=remote)
+                runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
+                report = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                self.assertEqual((report["status"], report["sourceModel"]), ("unknown", "unknown"))
+                self.assertFalse(runner.fetches())
+
+    def test_payload_irc_uses_the_verified_fork_tree_without_fetching_the_irc_pin(self):
+        fx = self.fx
+        tree = git("rev-parse", f"{fx.private}:subspace-irc", cwd=fx.fork)
+        revision = inv.fleet_sections.irc_payload_commit(tree)
+        config = self.payload_irc_config(fx.fork, fx.private, revision)
+        runner = Runner(containers={"irc": f"running|irc-image|{revision}"})
+        reports = inventory(config, runner)["components"]
+        report = reports["irc"]
+        self.assertEqual((report["status"], report["organisationRepository"], report["incorporatedUpstream"]),
+                         ("match", url(fx.fork), fx.u1), report["evidence"])
+        self.assertEqual(report["incorporatedUpstream"], reports["subspace"]["incorporatedUpstream"])
+        self.assertTrue(runner.fetches())
+        self.assertFalse(any(revision in arg for call in runner.fetches() for arg in call))
+
     @staticmethod
     @contextlib.contextmanager
     def restored(directory):

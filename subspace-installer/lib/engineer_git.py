@@ -264,6 +264,71 @@ def locate(directory, trusted):
     return (None, None, why) if why else (gitdir, tree, None)
 
 
+def object_id(kind, data):
+    """The SHA-1 object ID of these bytes in Git's object format."""
+    return hashlib.sha1(f"{kind} {len(data)}\0".encode("ascii") + data).hexdigest()
+
+
+def verified_object(run_git, kind, oid):
+    if not COMMIT_SHA.fullmatch(oid):
+        return None
+    size = run_git("cat-file", "-s", oid)
+    length = size.stdout.strip() if size.ok else ""
+    if not re.fullmatch(r"[0-9]{1,7}", length) or int(length) > MAX_BLOB:
+        return None
+    data = run_git("cat-file", kind, oid, binary=True)
+    return data.stdout if data.ok and len(data.stdout) == int(length) and object_id(kind, data.stdout) == oid else None
+
+
+def verified_tree(run_git, oid):
+    raw = verified_object(run_git, "tree", oid)
+    if raw is None:
+        return None
+    entries = {}
+    position = 0
+    while position < len(raw):
+        end = raw.find(b"\0", position)
+        if end < 0 or end + 21 > len(raw):
+            return None
+        mode, _, name = raw[position:end].partition(b" ")
+        if not name or b"/" in name or name in entries or name in {b".", b".."}:
+            return None
+        position = end + 21
+        entries[name] = (mode, raw[end + 1:position].hex())
+    return entries
+
+
+def subtree_id(run_git, commit, path, *, check=None):
+    """Read a subtree's object ID only through the hashed commit and root tree; optionally verify its projection."""
+    raw = verified_object(run_git, "commit", commit)
+    root = re.fullmatch(rb"tree ([0-9a-f]{40})", raw.split(b"\n", 1)[0]) if raw else None
+    tree = verified_tree(run_git, root[1].decode("ascii")) if root else None
+    mode, oid = (tree or {}).get(path.encode("ascii"), (None, None))
+    if mode == b"40000" and (check is None or check(run_git, oid)):
+        return oid
+    return None
+
+
+def read_subtree(directory, trusted, runner, commit, path, *, check=None):
+    """Read an exact commit's tree from trusted local objects, without loading the checkout's Git config."""
+    gitdir, _, why = locate(directory, trusted)
+    if why:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="engineer-git-") as temporary:
+            scratch = Path(temporary) / "git"
+            if not git(runner, scratch, "init", "--quiet", "--bare", "--template=").ok:
+                return None
+
+            def objects(*args, binary=False):
+                return git(runner, scratch, *args, config=ISOLATED, binary=binary,
+                           env={"GIT_OBJECT_DIRECTORY": str(gitdir / "objects"), "GIT_NO_REPLACE_OBJECTS": "1"})
+
+            return subtree_id(objects, commit, path, check=check)
+    except OSError:
+        return None
+
+
 # One entry of a commit's listing: its mode, object ID, size and path. size is None both for a gitlink, which has
 # none (ls-tree -l prints -), and for a blob whose size Git could not read (it prints BAD): blob() refuses both.
 Entry = namedtuple("Entry", "mode oid size path")

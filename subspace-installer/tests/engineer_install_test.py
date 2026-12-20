@@ -474,6 +474,14 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings["components"]["irc"], {
             "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO,
             "ref": "1" * 40, "containers": ["subspace-fleet-irc-irc-1"]})
+        cfg["irc"]["compose"]["payloadDerived"] = True
+        with tempfile.TemporaryDirectory() as folder:
+            derived = engineer_install.settings(
+                cfg, home=home, irc=irc, units=[], etc=runtime.ETC, app=runtime.APP, bootstrap=Path(folder),
+                stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
+                session_model=runtime.session_model(cfg["engineer"]["model"]))["components"]["irc"]
+        self.assertEqual(derived, {key: value for key, value in settings["components"]["irc"].items() if key != "repo"}
+                         | {"derivedFrom": "subspace"})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
                          (str(home / "deployment.git"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),

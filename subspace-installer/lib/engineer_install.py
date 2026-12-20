@@ -374,7 +374,8 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
     }
     if cfg["irc"]["mode"] == "local":
         compose = cfg["irc"]["compose"]
-        components["irc"] = {"checkout": str(app / "src" / f"irc-{compose['ref']}"), "repo": compose["repo"],
+        origin = {"derivedFrom": "subspace"} if compose.get("payloadDerived") else {"repo": compose["repo"]}
+        components["irc"] = {"checkout": str(app / "src" / f"irc-{compose['ref']}"), **origin,
                              "ref": compose["ref"], "containers": [IRC_CONTAINER]}
     repository = engineer["deploymentRepository"]
     return {
