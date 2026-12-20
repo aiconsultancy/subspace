@@ -6,7 +6,6 @@ none of them depends on another for them. Standard library only.
 
 from dataclasses import dataclass, replace
 from enum import Enum
-import re
 
 
 GATEWAY = "subspace-fleet-gateway.service"
@@ -17,8 +16,6 @@ DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 SUDO = ("/usr/bin/sudo", "-n")
 RUNUSER = "/usr/sbin/runuser"
-# The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
-IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # Its daily timer is watched; the Engineer's own services are not repaired by it.
 SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.

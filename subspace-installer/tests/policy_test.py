@@ -4296,6 +4296,25 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_seed_confirmation_follows_successful_local_activation_and_never_runs_with_no_systemd(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        start = re.search(r"(?ms)^start_services\(\) \{\n.*?^\}\n", script).group(0)
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            (scratch / "units").touch()
+            (scratch / "engineer-sudo").touch()
+            program = r'''
+app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; source=("" "" local)
+disable_units() { :; }
+systemctl() { printf '%s\n' "$1"; }
+python3() { case ${*: -1} in preview-publisher) echo fixture.service ;; *) printf '%s\n' "${*: -1}" ;; esac; }
+''' + start + '\nstart_services\n'
+            skipped = subprocess.run(["bash", "-euc", program, "seed", scratch, "true"], capture_output=True, text=True, check=True)
+            self.assertIn("Activation skipped (--no-systemd)", skipped.stdout)
+            self.assertNotIn("confirm-engineer-seed", skipped.stdout)
+            started = subprocess.run(["bash", "-euc", program, "seed", scratch, "false"], capture_output=True, text=True, check=True)
+            self.assertEqual(started.stdout.splitlines()[-2:], ["start", "confirm-engineer-seed"])
+
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4487,11 +4506,11 @@ install_releases
         dry = script.index("\n        payload_snapshot\n")
         real = script.index("\npayload_snapshot\n")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
-        self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
+        self.assertLess(dry, script.index('python3 -B "$runtime" "${plan[@]}"'))
         # Both runs check the destination in one place, right after the snapshot.
         check = 'python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
-        self.assertEqual(script.count(check), 2)
-        self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check}", dry))
+        self.assertEqual(script.count(check), 1)
+        self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check.replace('python3 ', 'python3 -B ')}", dry))
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
         for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
@@ -4511,6 +4530,24 @@ install_releases
             with self.assertRaisesRegex(ValueError, "lib/web.py missing"):
                 payload_entries(base=copy)
 
+    def test_dry_run_never_writes_bytecode_into_the_payload_even_on_refusal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "subspace-installer"
+            copy_installer_payload(copy)
+            (copy / "lib/runtime.py").write_text("import os, payload\nraise SystemExit(int(os.environ['FIXTURE_EXIT']))\n")
+            fleet = Path(directory) / "fleet.json"
+            fleet.write_text("{}")
+
+            def snapshot():
+                return {path.relative_to(copy): path.read_bytes() for path in copy.rglob("*") if path.is_file()}
+
+            before = snapshot()
+            for status in (0, 65):
+                with self.subTest(status=status):
+                    result = subprocess.run(["bash", str(copy / "install.sh"), "--config", str(fleet), "--dry-run"],
+                                            env={**os.environ, "FIXTURE_EXIT": str(status)}, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(snapshot(), before)
     def test_dry_run_on_a_host_without_python_names_the_missing_prerequisite(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         with tempfile.TemporaryDirectory() as folder:
@@ -4584,7 +4621,7 @@ install_releases
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
-        self.assertIn('"$here/lib/payload.py" --snapshot "$scratch"', (package / "install.sh").read_text())
+        self.assertIn('python3 -B "$here/lib/payload.py" --snapshot "$scratch"', (package / "install.sh").read_text())
         text = ("# A comment\n\n    # an indented comment\nlib/payload.list - -\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:

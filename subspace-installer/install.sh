@@ -119,7 +119,7 @@ runtime=$here/lib/runtime.py
 new_scratch() { scratch=$(mktemp -d); manifest=$scratch/installer-payload.sha256; }
 payload_snapshot() {
     cp -- "$here/lib/releases.tsv" "$scratch/releases.tsv"
-    python3 "$here/lib/payload.py" --snapshot "$scratch"
+    python3 -B "$here/lib/payload.py" --snapshot "$scratch"
 }
 
 if "$dry_run"; then
@@ -129,13 +129,13 @@ if "$dry_run"; then
     else
         new_scratch
         payload_snapshot
-        python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
+        python3 -B "$here/lib/payload.py" --check-destination "$scratch" "$app"
         plan=(plan --payload-manifest "$manifest")
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
-        python3 "$runtime" "${plan[@]}"
+        python3 -B "$runtime" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
             printf 'Would skip systemd and container startup.\n'
@@ -515,6 +515,9 @@ start_services() {
         ! systemctl "$activation" "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
+    fi
+    if [[ -e $scratch/engineer-sudo && ${source[2]} == local ]]; then
+        python3 -B "$app/lib/runtime.py" confirm-engineer-seed || return
     fi
     rm -f -- "$etc/retired-units"
 }

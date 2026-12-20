@@ -1,5 +1,4 @@
-"""Parse the fleet installer's payload list without loading the installer. Standard library only. Run as a program,
-it prints selected rows for dispatch, or snapshots the rows and the manifest for install."""
+"""Read the fleet installer's payload list, snapshot its manifest and check the installed files."""
 
 import hashlib
 import os

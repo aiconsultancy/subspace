@@ -22,12 +22,8 @@ def installed_exactly(path, content, mode, uid, gid):
             and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode())
 
 
-def account_matches(state, user, home, current):
-    """Whether the Linux account matches its fleet registration. Unreadable records raise OSError."""
-    try:
-        uid = (state / "identity" / user).read_text().strip()
-    except FileNotFoundError:
-        return False
+def registration_matches(uid, home, current):
+    """Compare a recorded UID and expected home to a system account."""
     return uid == str(current.pw_uid) and current.pw_dir == str(home)
 
 

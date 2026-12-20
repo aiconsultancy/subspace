@@ -42,11 +42,11 @@ def lock(path, waiting):
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as error:
-        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
+        raise Refused(f"Could not take lock {path} ({error.strerror}): run as root (sudo).") \
             from None
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
-            raise Refused(f"subspace-setup's lock {path} belongs to another account: remove it, then run setup again.")
+            raise Refused(f"The lock {path} belongs to another account: remove it, then run setup again.")
         os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)

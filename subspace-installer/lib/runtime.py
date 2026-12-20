@@ -31,12 +31,12 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
-from engineer_model import IRC_ACCOUNT
 import engineer_source
 import installer_io
 import fleet_records
 import fleet_checkout
 import irc_accounts
+import irc_client
 from github_policy import github_repository, officer_github_repositories
 import memory
 import mockups
@@ -49,7 +49,7 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (COMMIT_SHA, GIT_URL, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
+from fleet_validate import (COMMIT_SHA, GIT_URL, IRC_ACCOUNT, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
                             fleet_slug, host, irc_account_name, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
@@ -2307,7 +2307,7 @@ def service_secrets(root, service, paths, *, optional):
     return files
 
 
-def extra_snapshot(cfg, directory, previous, prune):
+def extra_snapshot(cfg, directory, previous, prune, *, login_works=None, planning=False, cache_deferred=False):
     files = extra_sources(cfg, directory, partial=not prune) if directory else {}
     tokens = {} if prune else previous.get("tokens", {}).copy()
     # Slack tokens by officer. An upgrade keeps tokens it is not given, as for other credentials; pruning keeps
@@ -2379,9 +2379,23 @@ def extra_snapshot(cfg, directory, previous, prune):
         pattern(medical[SENTRY_TOKEN[-1]], r"[a-zA-Z0-9._~+/=-]{1,512}", "Sentry bearer token")
         irc_password(medical[MEDICAL_IRC_PASSWORD[-1]], cfg["irc"], "medical IRC password")
     path = engineer_install.IRC_PASSWORD
-    engineer = engineer_install.credentials(cfg, files.get(path), previous.get("engineer", {}), prune)
-    if cfg["engineer"]:
-        irc_password(engineer_install.cached_password(cfg, engineer), cfg["irc"], "engineer IRC password")
+    supplied = files.get(path)
+    if supplied is not None:
+        irc_password(secret_text(supplied, "/".join(path)), cfg["irc"], "engineer IRC password")
+    engineer = {}
+    if cfg["engineer"] and cache_deferred:
+        print("The real run checks the Chief Engineer's protected credential cache, which this plan cannot read.")
+    else:
+        try:
+            engineer = engineer_install.credentials(cfg, supplied, previous.get("engineer", {}), prune,
+                                                    login_works=login_works)
+        except engineer_install.Deferred as deferred:
+            if not planning:
+                raise
+            print(deferred)
+        else:
+            if cfg["engineer"]:
+                irc_password(engineer_install.cached_password(cfg, engineer), cfg["irc"], "engineer IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():
@@ -2415,6 +2429,14 @@ def gateway_account(person=None):
     return GATEWAY, STATE / "gateway"
 
 
+def account_matches(user, home, current):
+    try:
+        uid = (STATE / "identity" / user).read_text().strip()
+    except FileNotFoundError:
+        return False
+    return installer_io.registration_matches(uid, home, current)
+
+
 def account(user, home, mode=0o700, group=None):
     registry = STATE / "identity"
     directory(registry, 0o700)
@@ -2424,7 +2446,7 @@ def account(user, home, mode=0o700, group=None):
         run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", user)
         current = pwd.getpwnam(user)
         write(registry / user, f"{current.pw_uid}\n")
-    require(installer_io.account_matches(STATE, user, home, current),
+    require(account_matches(user, home, current),
             installer_io.ACCOUNT_COLLISION.format(user=user))
     directory(home, mode, user, group)
     return home
@@ -4914,6 +4936,111 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
+def local_ergo_account_absent(account):
+    """Prove absence in the Compose volume, even if an interrupted startup left Ergo offline."""
+    project = "subspace-fleet-irc"
+    volume = project + "_irc-data"
+    docker = ("/usr/bin/docker", "--host", "unix:///var/run/docker.sock")
+    listed = installer_io.run(*docker, "volume", "ls", "--filter", f"name={volume}", "--format", "{{.Name}}",
+                              capture=True)
+    if listed.returncode:
+        return False
+    if volume not in listed.stdout.splitlines():
+        return True
+    observed = installer_io.run(*docker, "volume", "inspect", volume, capture=True)
+    if observed.returncode:
+        return False
+    try:
+        record, = json.loads(observed.stdout)
+        labels = record.get("Labels") or {}
+        if (record["Name"], record["Driver"], labels.get("com.docker.compose.project"),
+                labels.get("com.docker.compose.volume")) != (volume, "local", project, "irc-data") or record.get("Options"):
+            return False
+        mount = Path(absolute(record["Mountpoint"], "Ergo volume mountpoint"))
+        try:
+            return not irc_accounts.ergo_account_present(mount / "ircd.db", account)
+        except FileNotFoundError:
+            return mount.is_dir()
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def local_seed_probe(installed, room):
+    """Build the real-run probe from validated installed settings, never the incoming endpoint."""
+    def probe(account, password):
+        if (password is not None and installed and installed["irc"]["mode"] == "local"
+                and not installer_io.run("/usr/bin/systemctl", "is-active", "--quiet",
+                                         f"{PREFIX}irc.service").returncode):
+            settings = irc_client.IrcSettings.from_mapping(service_irc(installed, account, room, password))
+            try:
+                with irc_client.server_socket(settings) as sock:
+                    client = irc_client.IRC(sock)
+                    with client.stream:
+                        client.authenticate(account, password, "Chief Engineer password check",
+                                            nick="ss-check-" + secrets.token_hex(4))
+                return engineer_install.LocalSeed.MATCH
+            except (OSError, irc_client.IrcError):
+                pass
+        return (engineer_install.LocalSeed.ABSENT if local_ergo_account_absent(account)
+                else engineer_install.LocalSeed.UNVERIFIED)
+    return probe
+
+
+def confirm_engineer_seed(cfg, cache):
+    if cfg["engineer"] and cfg["irc"]["mode"] == "local":
+        extra = read_json(cache, private=True)
+        if engineer_install.confirm_seed(extra["engineer"], local_seed_probe(cfg, cfg["engineer"]["channel"])):
+            write(cache, json_text(extra), pending=False, durable=True)
+
+
+def seed_attempt(account):
+    return STATE / "engineer-irc-attempts" / checked_name(account, IRC_ACCOUNT, "engineer.account")
+
+
+def read_seed_attempt(account, *, planning):
+    try:
+        digest = installer_io.read_protected_record(seed_attempt(account), uid=0)
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        if planning and os.geteuid() != 0:
+            print("The real run checks the Chief Engineer's protected IRC activation record.")
+            return None
+        raise
+    require(re.fullmatch(r"[0-9a-f]{64}", digest), "The Chief Engineer's IRC seed attempt is invalid.")
+    return digest
+
+
+def record_engineer_seed_attempt(config_dir):
+    """Journal the actual seed before Compose starts, including a manual start of a --no-systemd install."""
+    config = read_json(ETC / "fleet.json", private=True)
+    if not (engineer := config.get("engineer", {})).get("enabled") or config["irc"]["mode"] != "local":
+        return
+    account = engineer["account"]
+    for seed in read_json(config_dir / "accounts.json"):
+        if seed["name"] == account and "password" in seed:
+            path = seed_attempt(account)
+            directory(path.parent, 0o700)
+            write(path, engineer_install.password_hash(seed["password"]), pending=False, durable=True)
+            return
+    raise Invalid("The Chief Engineer's local IRC seed is missing from the rendered accounts.")
+
+
+def credential_cache(path, *, planning):
+    """Return the cache and whether a non-root plan had to leave a protected read to the real run."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return {}, False
+    except PermissionError:
+        if planning and os.geteuid() != 0:
+            return {}, True
+        raise
+    if planning and os.geteuid() != 0 and not os.access(path, os.R_OK):
+        return {}, True
+    return read_json(path, private=True), False
+
+
 def engineer_units(cfg, extra, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     path = ETC / "engineer.json"
@@ -5791,6 +5918,7 @@ def compose(args):
         "-f", str(directory / "override.json"),
     ]
     if args == ["up"]:
+        record_engineer_seed_attempt(directory)
         args = ["up", "--detach", "--wait", "--wait-timeout", "240", "--build"]
     env = {key: value for key, value in os.environ.items() if not key.startswith(("IRC_", "COMPOSE_"))}
     os.execvpe("docker", [*opts, *args], env)
@@ -5798,6 +5926,11 @@ def compose(args):
 
 def main(args):
     verb, *tail = args
+    if verb == "confirm-engineer-seed":
+        config = read_json(ETC / "fleet.json", private=True)
+        cfg = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False, installed=config)
+        confirm_engineer_seed(cfg, ETC / "extra-secrets.json")
+        return
     manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
     if verb in {"plan", "prepare"}:
         parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", add_help=False, allow_abbrev=False)
@@ -5874,7 +6007,7 @@ def main(args):
             render(cfg, read_json(cache, private=True), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
-        previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
+        previous, cache_deferred = credential_cache(cache, planning=verb == "plan")
         if saved_config and directory is None:
             print("subspace-fleet: no secrets directory supplied. Keeping installed credentials.", file=sys.stderr)
         saved_people = []
@@ -5886,7 +6019,22 @@ def main(args):
                 name: tokens.pop(name) for name in ("slack-app-token", "slack-bot-token") if name in tokens
             }}
         keys = app_keys(cfg["members"], directory, saved_people)
-        extra = extra_snapshot(cfg, directory, previous, prune)
+        seed_probe = None
+        if cfg["engineer"] and cfg["irc"]["mode"] == "local" and not cache_deferred:
+            account = cfg["engineer"]["account"]
+            if digest := read_seed_attempt(account, planning=verb == "plan"):
+                engineer_install.offer_seed(previous.setdefault("engineer", {}), account, digest)
+
+        if verb == "prepare" and cfg["engineer"] and cfg["irc"]["mode"] == "local":
+            def login_works(account, password):
+                live = None
+                if saved_config and saved_config["irc"]["mode"] == "local":
+                    live = validate(saved_config, read_json(ETC / "secrets.json", private=True), check_files=False,
+                                    installed=saved_config)
+                return local_seed_probe(live, cfg["engineer"]["channel"])(account, password)
+            seed_probe = login_works
+        extra = extra_snapshot(cfg, directory, previous, prune, login_works=seed_probe,
+                               planning=verb == "plan", cache_deferred=cache_deferred)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)

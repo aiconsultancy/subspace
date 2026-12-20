@@ -4707,8 +4707,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     raise fleet_setup.SetupError("later preflight failure")
 
                 with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
-             patch.object(runtime.engineer_install, "IDENTITY_ROOT", self.root), \
-             patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
+                     patch.object(runtime.engineer_install, "IDENTITY_ROOT", self.root), \
                      patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
                      patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()):
                     error, order = self.hosted_rerun(preflight=preflight, pwnam=pwnam)
@@ -5396,7 +5395,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     seen[worker["id"]] = f"captain {person['id']}'s {worker['name']}"
         # That release had no check of the switch before the rename changed anything.
         with patch.object(runtime, "check_crew_names", side_effect=check_crew_names_by_id), \
-                patch.object(fleet_setup, "check_switch", return_value=(False, [])), \
+                patch.object(fleet_setup, "check_switch", return_value={"engineer": None, "members": []}), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "Crew member Osprey of captain cygnus has the same "
                                        "name as captain draco's Kestrel, ignoring case"):
             fleet_setup.rename_officers([*self.rename, "--crew-names", self.CREW_NAMES])
@@ -5440,11 +5439,11 @@ class HostedApiSetupTests(unittest.TestCase):
                 fleet_setup.rename_officers(self.rename)
             proof.assert_not_called()
             check.side_effect = None
-            check.return_value = (True, [])
+            check.return_value = {"engineer": {"account": "example-engineer"}, "members": []}
             with self.assertRaisesRegex(fleet_setup.SetupError, "policy refused"):
                 fleet_setup.rename_officers(self.rename)
             self.assertEqual(check.call_count, 2)
-            proof.assert_called_once_with(True)
+            proof.assert_called_once_with(check.return_value)
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
         self.assertEqual(api.writes, writes)
 
