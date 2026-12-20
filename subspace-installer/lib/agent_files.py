@@ -107,11 +107,12 @@ def collect_cloud(root, agent_ids):
 
 
 def write_private(destination, contents):
-    """Install a private file atomically, preserving a correct existing file."""
+    """Install a private file (0600) atomically, preserving a correct existing file, whatever its size: the
+    installer's records hold every credential the fleet keeps."""
     try:
         info = destination.lstat()
-        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                and stat.S_IMODE(info.st_mode) == 0o600 and private_file(destination) == contents):
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+                and info.st_size == len(contents) and destination.read_bytes() == contents):
             return
     except FileNotFoundError:
         pass

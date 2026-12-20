@@ -30,8 +30,7 @@ import setup_stubs  # noqa: E402
 def setUpModule():
     # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
     # setup_test covers; the privacy audit runs through each test's command stub.
-    setup_stubs.install(fleet_setup, "stargate_files", "check_usage_guard_source", "check_officer_tool_source",
-                        "privacy_audit")
+    setup_stubs.install(fleet_setup, "latest_stargate", "privacy_audit")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
@@ -39,7 +38,7 @@ V6 = "fleet.example.com,example0,fd00:20::4,fd00:21::/64"
 SSO = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "workos", "AGENT_PORT": ""}
 
 
-class SetupTests(unittest.TestCase):
+class SetupTests(setup_stubs.OfflineStargateTest):
     def test_network_is_opt_in_and_kept_until_replaced_or_disabled(self):
         args = fleet_setup.parse_args(["--non-interactive", "--name", "Example Fleet",
                                        "--rear-admiral", "Atlas", "--captains", "Ouzel", "--access", "cloudflare"])
@@ -74,8 +73,9 @@ class SetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as inputs, patch.object(fleet_setup, "INPUTS", Path(inputs)), \
                 patch.object(fleet_setup, "metadata_users", return_value=[]), \
                 patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError):
-            args = fleet_setup.isolation_args(answers, {}, fleet_setup.api_access(answers, False),
-                                              IngressPlan(Network.parse(CHOICE), 3000, "", ""))
+            mode = fleet_setup.api_mode(answers)
+            args = fleet_setup.isolation_args(answers, [], (False, mode is not None and mode.listener),
+                                             IngressPlan(Network.parse(CHOICE), 3000, "", ""), api_site=False)
         self.assertIn("3000:subspace-ingress", args)
         self.assertNotIn("443", args)
         self.assertNotIn("6697", args)
@@ -198,14 +198,16 @@ class SetupTests(unittest.TestCase):
                     order.append("summary")
                     return {"SUBSPACE_CHANNELS": "#starbase #command #ouzel", "SUBSPACE_FLEET_NAME": "Example Fleet",
                             "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": "6667"}
+                stack.enter_context(setup_stubs.effective_uid(fleet_setup, 0))
+                stack.enter_context(setup_stubs.host_commands(fleet_setup, side_effect=run))
+                stack.enter_context(setup_stubs.patch_installer(fleet_setup, side_effect=setup_stubs.write_empty_plan))
                 for target, attribute, value in (
-                        (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
+                        (fleet_setup.pwd, "getpwnam", {}),
                         (fleet_setup, "say", {"side_effect": said.append}), (fleet_setup, "print", {"create": True}),
-                        (fleet_setup, "installer", {}),
-                        (fleet_setup.runtime, "provision_accounts", {}),
-                        (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
+                        (fleet_setup.runtime, "provision_selected_accounts", {}),
+                        (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
-                        (fleet_setup, "installed_stargate_source", {}),
+                        (fleet_setup, "installed_features", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):
                     stack.enter_context(patch.object(target, attribute, **value))
                 argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral",
@@ -214,9 +216,10 @@ class SetupTests(unittest.TestCase):
                         "--no-api", "--irc-auth", "password"]
                 args = fleet_setup.parse_args(argv)
                 if warning is None:
-                    with self.assertRaises(Exception) as stopped:
+                    # After the apply: post-activation (exit 76), which nothing undoes, caused by the failure.
+                    with self.assertRaises(fleet_setup.PostActivationError) as stopped:
                         fleet_setup.setup(args)
-                    self.assertIs(stopped.exception, entries)
+                    self.assertIs(stopped.exception.__cause__, entries)
                 else:
                     fleet_setup.setup(args)
                 if warning == "":
@@ -1446,7 +1449,7 @@ engineer.main(sys.argv[1:], state=state)
                     if content is not None:
                         guard.write_text(content)
                     result = subprocess.run(["bash", "-euc", 'die() { echo "$*" >&2; exit 1; }; here=$1; '
-                                             'installer_lib=$1/lib; action=install\n'
+                                             'installer_lib=$1/lib; action=install; dry_run=false\n'
                                              + program + '\necho later >&2; exit 1', "guard-fixture", root],
                                             capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode, 1)
@@ -1462,19 +1465,20 @@ engineer.main(sys.argv[1:], state=state)
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         validate = re.search(r"^validate_unit_names\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        prepare = script.index('python3 "${installer_lib:?}/runtime.py" prepare ')
+        prepare = script.index('    ensure_base_packages\n', script.index('\ninstall_fleet() {'))
         later = script.index('install -d -m 0755 "$app"', prepare)
-        fragment = script[prepare:script.index("\n", later)]
+        fragment = 'apply_fixture() {\n' + script[prepare:script.index("\n", later)] + '\n}\napply_fixture'
         with tempfile.TemporaryDirectory() as folder:
             rule = Path(folder) / "ss-fleet-engineer"
             rule.write_text("fixture rule\n")
             program = "\n".join((f"engineer_rule={rule}", revoke, validate,
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
-                                 'python3() { [[ $2 == prepare ]]; }',
+                                 'ensure_base_packages() { :; }; prepare_inputs() { :; }',
+                                 'python3() { [[ $2 == publish-stargate || $2 == credential-families ]]; }',
                                  'load_engineer_units() { [[ ! -e $engineer_rule ]]; engineer_unit_names=(subspace-fleet-engineer.service); }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'installer_lib=fixture config=fixture secrets=fixture app_secrets=',
-                                 'prune_secrets=false',
+                                 'prune_secrets=false no_systemd=true prepared_install= runtime=fixture',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))
             result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
             self.assertEqual(result.returncode, 71, result.stderr)

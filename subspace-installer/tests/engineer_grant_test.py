@@ -62,6 +62,8 @@ class GrantTests(unittest.TestCase):
         contexts.enter_context(patch.multiple(runtime, ETC=self.root, STATE=self.root))
         contexts.enter_context(patch.multiple(grant, PATH=self.path, OWNER=os.getuid(), engineer_gid=os.getgid))
         contexts.enter_context(patch.object(people, "REGISTRY_OWNER", os.getuid()))
+        contexts.enter_context(patch.object(runtime, "stargate_features"))
+        contexts.enter_context(patch.object(runtime, "require_stargate_capabilities"))
 
     def stage_policy(self, users):
         write_json(self.inputs, {"engineer": {"enabled": users is not None, "requestUsers": users}})
@@ -335,8 +337,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
     def test_render_resolves_only_firewall_people_and_maintenance_resolves_none(self):
         cfg = enabled(requestUsers=["departed"])
         for install in (False, True):
-            with (patch.object(runtime, "check_crew_ids"),
-                  patch.object(runtime.engineer_install, "verified_identity_or_revoke"), patch.object(runtime.engineer_install, "check_sudo"),
+            with (patch.object(runtime.engineer_install, "verified_identity_or_revoke"), patch.object(runtime.engineer_install, "check_sudo"),
                   patch.object(admission, "pinned", wraps=admission.pinned) as pinned,
                   patch.object(admission, "fresh", side_effect=AssertionError("resolved a requester")),
                   patch.object(people, "resolve", return_value=people.HostPeople(
@@ -551,11 +552,24 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         with (patch.object(runtime, "validate", return_value={"irc": {"mode": "remote"}}),
               patch.object(runtime, "engineer_preflight") as preflight,
               patch.object(runtime, "resolve_hosts")):
-            for verb, extra in (("prepare", [str(self.root)]), ("plan", [])):
+            for verb in ("prepare", "plan"):
                 with self.subTest(verb=verb), self.assertRaisesRegex(Invalid, "staged fleet.json exceeds 1048576 bytes"):
-                    runtime.main([verb, str(config), str(secrets), *extra, "", "false"])
+                    runtime.main([verb, "--stage", str(self.root), str(config), str(secrets), "false"])
         preflight.assert_not_called()
         self.assertFalse(self.inputs.exists())
+
+    def test_external_prepare_leaves_admission_untouched_on_identity_failure(self):
+        self.path.write_text(GRANT_TEXT)
+        stage = str(self.root)
+        args = ["prepare", "--stage", stage, "fleet.json", "secrets.json", "false"]
+        with patch.object(runtime, "checked_install", side_effect=people.IdentityError("fixture identity")):
+            with self.assertRaisesRegex(people.IdentityError, "fixture identity"):
+                runtime.main([*args, "--read-only"])
+            self.assertFalse(grant.guarded(self.path))
+            self.assertFalse(grant.lock_path(self.path).exists())
+            with self.assertRaisesRegex(people.IdentityError, "fixture identity"):
+                runtime.main(args)
+            self.assertTrue(grant.guarded(self.path))
 
     def test_deleted_grant_is_replaced_not_unreadable(self):
         self.path.write_text(GRANT_TEXT)
@@ -643,7 +657,7 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
         cfg = enabled()
         cfg["operators"] = ["fixture-shared"]
         cfg["members"][0]["slack"] = {"participants": {"modelProxyUser": "fixture-shared"}}
-        with (passwd({"fixture-shared": 1700}), patch.object(runtime, "check_crew_ids"),
+        with (passwd({"fixture-shared": 1700}),
               patch.object(runtime.engineer_install, "verified_identity_or_revoke"), patch.object(runtime.engineer_install, "check_sudo"),
               patch.object(runtime, "provision_accounts") as provision, patch.object(runtime, "write") as write,
               self.assertRaisesRegex(Invalid, "cannot be operators")):
@@ -804,7 +818,7 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
         lifecycle = shell_lifecycle("clean_scratch", "request_files_present", "revoke_request_grant",
                                     "prepare_request_grant", "finalise_install", "staged_input_limit", "snapshot_config")
         stage_config = shell_lifecycle("snapshot_inputs") + """
-dry_run=false
+dry_run=false action=install
 snapshot_inputs
 prepare_request_grant || exit
 """
@@ -915,7 +929,10 @@ preflight = nullcontext() if failure == "engineer-registration-prepare" else pat
 with (patch.multiple(runtime, ETC=etc, STATE=root, APP=root, SESSIONS=root / "sessions"),
       patch.multiple(grant, PATH=etc / grant.FILENAME, OWNER=os.getuid()),
       passwd(accounts), preflight, patch.object(runtime.engineer_install, "revoke_sudo")):
-    with patch.object(durable_file, "sync_directory", fail_sync if failure == "sync" else real_sync), \
+    with patch.object(runtime, "stargate_features"), patch.object(runtime, "require_stargate_capabilities"), \
+            patch.object(runtime.stargate_source_tools, "stage_pin"), \
+            patch.object(runtime.stargate_source_tools, "acquire_bun"), patch.object(runtime, "prepare_stargate_install"), \
+            patch.object(durable_file, "sync_directory", fail_sync if failure == "sync" else real_sync), \
             patch.object(durable_file, "write_durable", fail_guard if failure in {{"off", "guard"}} else real_write):
         try:
             if command in ("publish", "finish"):
@@ -981,7 +998,8 @@ options=()
 if {str(reapply).lower()}; then options+=(--reapply); fi
 if [[ $failure == unreadable-prepare ]]; then mkfifo "$state/identity/fixture-service"; fi
 if [[ $failure == engineer-registration-prepare ]]; then mkdir "$state/identity/ss-fleet-engineer"; fi
-python3 "$here/lib/runtime.py" prepare "$config" "$etc/secrets.json" "$scratch" "$state/supplied" false "${{options[@]}}"
+python3 "$here/lib/runtime.py" prepare --stage "$scratch" --secrets-dir "$state/supplied" \
+    "$config" "$etc/secrets.json" false "${{options[@]}}"
 install -m 0600 "$scratch/fleet.json" "$etc/fleet.json"
 install -m 0600 "$scratch/secrets.json" "$etc/secrets.json"
 [[ $failure != check ]] || exit 7
@@ -996,7 +1014,7 @@ cp "$state/edited.json" "$etc/fleet.json"
 printf 'not JSON' > "$etc/secrets.json"
 if [[ $failure == grant ]]; then printf '%s\\n' 1702 > "$state/identity/fixture-service"; fi
 if [[ $failure == retained-final ]]; then echo 1700 > "$state/identity/fixture-service"; fi
-finalise_install "${{options[@]}}"
+finalise_install "$scratch" "${{options[@]}}"
 '''
                 result = subprocess.run(["bash", "-euc", shell, "fixture", LIB, root, failure],
                                         env={**os.environ, "PYTHON": sys.executable}, capture_output=True, timeout=15)

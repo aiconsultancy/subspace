@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from engineer_model import (MODEL_WORKER, APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault, Transition, UnitAssessment, number, runs)
 from fleet_sections import UNITS
-from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
+from fleet_validate import PROBE_TIMEOUT, PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit, queued_job
 
@@ -302,7 +302,7 @@ class Probes:
         return None
 
     def http(self, url, *, unix=None, header=None, privileged=False, officer_id=None):
-        args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",
+        args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", str(PROBE_TIMEOUT),
                 "--output", "/dev/null", "--write-out", "%{http_code}"]
         if unix:
             args += ["--unix-socket", str(unix)]

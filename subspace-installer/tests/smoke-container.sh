@@ -63,17 +63,19 @@ python3 /installer/tests/fixture.py officer_file_tools "$work"
 # Every Stargate source marker the installer probes is in the pinned release. A probe that finds nothing
 # leaves a setting out, which for the morning briefing turns it on, so a pin bump must not pass unnoticed.
 pinned=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
-python3 -B - "$app/lib" "${pinned##*/stargate-}" <<'PY'
+test -x "$app/bin/bun"
+cmp "$app/bin/bun" "$(jq -r .bun "$etc/gateway.json")"
+python3 -B - "$app/lib" "$pinned" <<'PY'
+from pathlib import Path
 import sys
 
 sys.path.insert(0, sys.argv[1])
 import runtime
 
-cfg = {"stargate": {"ref": sys.argv[2]}}
-for probe in ("stargate_has_subspace_agents", "stargate_has_officer_model", "stargate_has_pull_request_repositories",
-              "stargate_has_assignment_requests", "stargate_has_morning_summary"):
-    if not getattr(runtime, probe)(cfg):
-        sys.exit(f"{probe} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
+features = runtime.stargate_features(Path(sys.argv[2]))
+for feature in ("subspace_agents", "officer_model", "pull_request_repositories", "assignment_requests", "morning_summary"):
+    if not features.has(feature):
+        sys.exit(f"{feature} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
 PY
 python3 -B /installer/tests/policy_test.py
 python3 -B /installer/tests/agentsview_test.py
@@ -133,20 +135,31 @@ kill "$holder"
 wait "$holder" 2>/dev/null || true
 grep -Fq "Site sessions: python3 already listens on $site_address:443" "$work/taken.log"
 python3 -B /installer/tests/medical_test.py
-(
-    cd -- /
-    find etc/subspace-fleet opt/subspace-fleet/bin etc/systemd/system -type f -print0 | sort -z | xargs -0 sha256sum
-) > "$work/before"
 crew_checkout=$state/agents/ouzel/worktrees/claude-1/sample
 runuser -u ss-ouzel -- touch "$crew_checkout/worker-draft"
 
-# Upgrades restore an older install's modified watcher without disturbing dependencies.
+# Repair publishes a clean generation; the previous gateway's checkout stays intact.
 stargate=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
 watcher="$stargate/src/backends/quota/quota-watch.ts"
 [[ -f "$watcher" ]] || watcher="$stargate/src/quota-watch.ts"
 printf '\n// Old installer quota extension\n' >> "$watcher"
+sha256sum "$watcher" > "$work/old-watcher"
+printf 'stale base Bun\n' > "$app/bin/bun"
+"$installer" upgrade --no-systemd > "$work/repair"
+repaired=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
+[[ $repaired != "$stargate" && -f $repaired/src/main.ts ]]
+cmp "$app/bin/bun" "$(jq -r .bun "$etc/gateway.json")"
+git -C "$repaired" diff --exit-code HEAD
+sha256sum --check "$work/old-watcher"
+(
+    cd -- /
+    find etc/subspace-fleet opt/subspace-fleet/bin etc/systemd/system -type f -print0 | sort -z | xargs -0 sha256sum
+) > "$work/before"
 "$installer" upgrade --no-systemd > "$work/repeat"
-git -C "$stargate" diff --exit-code HEAD
+[[ $(jq -r .entrypoint "$etc/gateway.json") == "$repaired/src/main.ts" ]]
+[[ -d $stargate ]]  # Render alone never prunes.
+git -C "$repaired" diff --exit-code HEAD
+sha256sum --check "$work/old-watcher"
 if grep -Eq '(^Installed|bun install|apt-get)' "$work/repeat"; then
     cat "$work/repeat" >&2
     exit 1

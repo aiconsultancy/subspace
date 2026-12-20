@@ -42,6 +42,8 @@ UNIT_NAME_LIMIT = UNIT_STEM_LIMIT + len(".service")
 UNIT = re.compile(rf"[a-zA-Z0-9][a-zA-Z0-9_.@-]{{0,{UNIT_STEM_LIMIT - 1}}}\.(?:service|timer)")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
 PROXY_PORT = 8317
+# Seconds one HTTP probe of a fleet endpoint may take: the Engineer's and the installer's gateway readiness alike.
+PROBE_TIMEOUT = 5
 # A Git source as the installer accepts it: an HTTPS Git URL, and a full commit SHA.
 HTTPS_GIT_URL = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")

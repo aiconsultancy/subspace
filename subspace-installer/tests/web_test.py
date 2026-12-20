@@ -539,7 +539,7 @@ class ActivationTests(unittest.TestCase):
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         names = ("reload_unit_files", "reload_pending_units", "activate_units", "prepare_fleet_cutover",
-                 "contains", "start_services", "start_engineer", "retire_unit_files", "stop_loaded",
+                 "contains", "start_services", "prepare_services", "submit_services", "start_engineer", "retire_unit_files", "stop_loaded",
                  "loaded_units", "unit_enablement_links", "validate_unit_names")
         functions = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0) for name in names)
         with tempfile.TemporaryDirectory() as work:
@@ -762,8 +762,14 @@ echo activated
 
     def test_collector_disable_failure_after_cutover_still_restarts_the_fleet(self):
         result = self.activate(pending=True, direct=True, share=0, collector_disable_fails=True)
-        self.assertNotEqual(result.returncode, 0)
+        # The fleet activates; the failure is reported once the gateways are active (install_fleet, exit 76), never
+        # through the cleanup a failure before the commit point runs.
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "activated")
         self.assertIn("Could not retire the usage collector after cutover", result.stderr)
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        activated = script.index("        activated=true\n")
+        self.assertGreater(script.index('if "$collector_retirement_failed"; then die', activated), activated)
         self.assertLess(result.stdout.index("python3 activate-proxy"), result.stdout.index(
             "systemctl disable --no-reload -- subspace-fleet-usage-collect.service"))
         self.assertLess(result.stdout.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service"),

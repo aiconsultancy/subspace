@@ -30,13 +30,13 @@ need=()
 command -v python3 >/dev/null || need+=(python3)
 command -v git >/dev/null || need+=(git)
 command -v openssl >/dev/null || need+=(openssl)
-command -v curl >/dev/null || need+=(curl ca-certificates)
+command -v curl >/dev/null || need+=(curl)
+[[ -r /etc/ssl/certs/ca-certificates.crt ]] || need+=(ca-certificates)
 command -v nft >/dev/null || need+=(nftables)
 dry_run=false
 for arg in "$@"; do [[ $arg == --dry-run ]] && dry_run=true; done
 if (( ${#need[@]} )); then
-    # Setup cannot run, not even a dry run, without these; the one thing a dry run may change on the VM.
-    "$dry_run" && printf 'subspace-setup: the dry run first installs %s, which setup needs to run.\n' "${need[*]}"
+    "$dry_run" && die "Install ${need[*]} before running setup's dry run."
     helper apt-get update -qq
     DEBIAN_FRONTEND=noninteractive helper apt-get install -y --no-install-recommends "${need[@]}"
 fi

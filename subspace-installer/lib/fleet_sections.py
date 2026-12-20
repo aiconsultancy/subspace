@@ -350,6 +350,11 @@ SourceCheckout = namedtuple("SourceCheckout", "name sha directory")
 
 def parse_source_checkout(app, path):
     """The SourceCheckout at a full commit SHA that path is or lies in; None for none."""
+    generation = re.fullmatch(
+        rf"({re.escape(str(sources_root(app)))}/(stargate)-({COMMIT_SHA.pattern})-[0-9a-f]{{64}}-[a-zA-Z0-9_]+)(?:/.*)?",
+        str(path).rstrip("/"))
+    if generation:
+        return SourceCheckout(generation[2], generation[3], generation[1])
     found = re.fullmatch(rf"({re.escape(str(sources_root(app)))}/([^/]+)-({COMMIT_SHA.pattern}))(?:/.*)?",
                          str(path).rstrip("/"))
     return SourceCheckout(found.group(2), found.group(3), found.group(1)) if found else None
@@ -472,7 +477,10 @@ def measure_launch(checkout, invocation, app, runner=git_run, owners=None, scrat
     require(found and found.name == "stargate" and found.directory == checkout and INVOCATION.fullmatch(invocation),
             "Record a gateway unit's launch of the installer's Stargate checkout, with systemd's INVOCATION_ID.")
     require(os.path.realpath(checkout) == checkout, "The gateway checkout must use its canonical installer path.")
-    bun, why = engineer_trust.walk(Path(app) / GATEWAY_BUN, owners)
+    # A prepared generation launches its own sealed Bun; earlier checkouts use the installed shared binary.
+    executable_path = (Path(checkout) / ".git/subspace-bun" if Path(checkout).name != f"stargate-{found.sha}"
+                       else Path(app) / GATEWAY_BUN)
+    bun, why = engineer_trust.walk(executable_path, owners)
     require(bun is not None, f"The installer's Bun cannot be certified: {why or 'it is missing'}.")
     try:
         executable = identity(os.fstat(bun))

@@ -6,6 +6,12 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 scratch=
 impeccable_stage=
 installer_lock_busy=false
+activated=false
+# The gateways' InvocationIDs recorded before render (runtime.py record-invocations), and whether a restart has been
+# submitted to systemd since (submit_services).
+invocations=
+services_submitted=false
+cleanup_incomplete=false
 clean_scratch() {
     if [[ -n $scratch ]]; then
         rm -rf -- "$scratch" || return
@@ -16,13 +22,39 @@ clean_scratch() {
         impeccable_stage=
     fi
 }
+
 finish_install() {
     local code=$?
-    clean_scratch || code=1
-    # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
-    if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
+    trap '' INT TERM HUP  # A second signal must not replace the cleanup's outcome.
+    local -a every=()
+    # Reserve 75 for our lock and 76/77 for our activation and cleanup outcomes, not a child's status.
+    case $code in
+        75) if ! "$installer_lock_busy"; then code=1; fi ;;
+        76|77) code=1 ;;
+    esac
+    # Before the commit point, a failure after render may have started the candidate's settings: runtime.py
+    # stop-gateways stops, and confirms stopped, each gateway whose invocation changed since the record (each one
+    # once a restart was submitted), leaving the unchanged live ones running.
+    if (( code != 0 )) && [[ -n $invocations ]] && ! "$activated"; then
+        if "$services_submitted"; then every=(--all); fi
+        python3 "$app/lib/runtime.py" stop-gateways "$invocations" "${every[@]}" || cleanup_incomplete=true
+        # A later restart can still load settings left on disk, even after a confirmed stop.
+        # Guided setup must keep metadata revocations until a successful retry.
+        if [[ ${action:-} == apply-prepared ]]; then cleanup_incomplete=true; fi
+    fi
+    [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
+    [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
+    # 77, for candidates that could still run (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its metadata
+    # revocations; and 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
+    if "$cleanup_incomplete"; then code=77; fi
+    if (( code != 0 )) && "$activated"; then
+        printf 'subspace-fleet: the new Stargate gateway is active, but a later step failed; %s\n' \
+            'run the installer again.' >&2
+        code=76
+    fi
     exit "$code"
 }
+trap 'exit 130' INT TERM HUP
 trap finish_install EXIT
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -52,18 +84,37 @@ dry_run=false
 no_systemd=false
 verify_toolchains=false
 wait_for_install_lock=true
+stargate_path=
+plan_result=
+stargate_output=
+prepared_install=
+late_values=
+audit_identity=
+defer_demo_overlay_user=false
+irc_checkout=
+installed_baseline=
 bootstrap_preview=
 
 usage() {
     cat <<'USAGE'
 Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
-                  [--verify-toolchains] [--no-wait] [--bootstrap-preview DIR]
+                  [--verify-toolchains] [--no-wait] [--stargate-checkout DIR]
+                  [--bootstrap-preview DIR]
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
-Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
+Exit 75 is reserved for --no-wait when another fleet installer holds the lock. Exit 76: the new
+Stargate gateway is active but a later step failed; run the installer again to finish. Exit 77:
+a step failed before activation and candidate gateways may run on the next restart or still be running.
+--stargate-checkout reuses guided setup's checkout for a dry run.
+Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT --config FILE --secrets FILE
+[--secrets-dir DIR] [--audit-identity installed] [--irc-checkout DIR] [--defer-demo-overlay-user]
+[--installed-baseline FILE]; apply-prepared DIR [LATE]. --audit-identity installed checks a remote
+Fleet Audit channel as the installed rear admiral (dry run or prepare). --irc-checkout is setup's
+local IRC checkout, which apply publishes; --defer-demo-overlay-user leaves the local demo's overlay
+account to setup; --installed-baseline is setup's record of the installed inputs it read.
 --bootstrap-preview checks the incoming bootstrap during a guided dry run only.
 With systemd as PID 1, --no-systemd (install, upgrade or uninstall) is refused
 while the Chief Engineer is installed or the config enables it; run without it,
@@ -73,63 +124,6 @@ USAGE
 }
 
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
-
-while (( $# )); do
-    case $1 in
-        install|upgrade|uninstall|prepare-engineer-sudo) action=$1; shift ;;
-        --config) config=${2:?missing config file}; shift 2 ;;
-        --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
-        --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
-        --prune-secrets) prune_secrets=true; shift ;;
-        --dry-run) dry_run=true; shift ;;
-        --no-systemd) no_systemd=true; shift ;;
-        --verify-toolchains) verify_toolchains=true; shift ;;
-        --reapply) reapply=true; shift ;;
-        --no-wait) wait_for_install_lock=false; shift ;;
-        --bootstrap-preview) bootstrap_preview=${2:?missing bootstrap directory}; shift 2 ;;
-        --help|-h) usage; exit ;;
-        *) die "Unknown argument $1" ;;
-    esac
-done
-
-if [[ -n $bootstrap_preview ]]; then
-    [[ $dry_run == true && $action != uninstall ]] || die '--bootstrap-preview needs an install or upgrade dry run.'
-    bootstrap_preview=$(realpath -- "$bootstrap_preview")
-fi
-
-[[ $reapply == false || ( $action == upgrade && $dry_run == false ) ]] || die '--reapply needs a real upgrade.'
-if [[ $action == prepare-engineer-sudo ]]; then
-    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && $dry_run == false &&
-       $no_systemd == false && $verify_toolchains == false ]] || die 'prepare-engineer-sudo accepts no fleet or dry-run options.'
-elif [[ $action == uninstall ]]; then
-    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
-fi
-if ! "$dry_run"; then
-    (( EUID == 0 )) || die 'Run the installer as root.'
-fi
-
-# Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
-# exit 75 when another fleet installer holds it. The Engineer and guided setup use the same path.
-acquire_install_lock() {
-    local code
-    if [[ ! /proc/self/fd/9 -ef $1 ]]; then
-        exec 9>"$1"
-    fi
-    if "$wait_for_install_lock"; then
-        flock 9
-    elif flock -n -E 75 9; then
-        :
-    else
-        code=$?
-        if (( code == 75 )); then
-            installer_lock_busy=true
-            printf 'subspace-fleet: installer lock held\n' >&2
-        fi
-        exit "$code"
-    fi
-}
-# A mutating run takes the lock before it reads anything installed; a dry run takes none.
-if ! "$dry_run"; then acquire_install_lock /run/lock/subspace-fleet.lock; fi
 
 staged_input_limit() {
     # Shared with lib/agent_files.py, which validates it with the same pattern; read under the installer lock, so
@@ -157,6 +151,11 @@ snapshot_config() {
     ' -- "$1" "$staged_input_bytes" > "$2"  # agent_files.MAX_BYTES, also enforced by the staged readers.
 }
 
+request_files_present() {
+    # Unlike Bash's file tests, lstat distinguishes absence from denied access. perl-base is Essential.
+    perl -MErrno=ENOENT -e 'exit(lstat($ARGV[0]) ? 0 : $! == ENOENT ? 1 : 2)' -- "$1"
+}
+
 revoke_request_grant() {
     # Succeeds once the guard is durable; an unconfirmed drain of existing handlers is reported, not failed.
     if ! mkdir -p -- "$etc" ||
@@ -170,10 +169,7 @@ revoke_request_grant() {
         printf 'subspace-fleet: %s\n' >&2 \
             'Non-root Engineer admissions are guarded; the handler drain could not be confirmed.'
 }
-request_files_present() {
-    # Unlike Bash's file tests, lstat distinguishes absence from denied access. perl-base is Essential.
-    perl -MErrno=ENOENT -e 'exit(lstat($ARGV[0]) ? 0 : $! == ENOENT ? 1 : 2)' -- "$1"
-}
+
 prepare_request_grant() {
     local code
     local -r invalid_policy=65  # Narrowed successfully, but bad policy stops the installation.
@@ -197,9 +193,112 @@ prepare_request_grant() {
     return "$code"
 }
 
+prepare_stargate_entry() {
+    (( $# >= 3 )) && [[ $2 != -* && $3 != -* ]] ||
+        die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
+    action=$1
+    stargate_path=$(realpath -- "$2")
+    stargate_output=$(realpath -m -- "$3")
+    shift 3
+    # Its own allowlist: explicit inputs and the audit identity, nothing else.
+    while (( $# )); do
+        case $1 in
+            --config) config=${2:?missing config file}; shift 2 ;;
+            --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
+            --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
+            --defer-demo-overlay-user) defer_demo_overlay_user=true; shift ;;
+            --irc-checkout) irc_checkout=$(realpath -- "${2:?missing IRC checkout}"); shift 2 ;;
+            --installed-baseline) installed_baseline=$(realpath -- "${2:?missing installed baseline}"); shift 2 ;;
+            --audit-identity)
+                [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
+                audit_identity=$2; shift 2 ;;
+            *) die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
+        esac
+    done
+    [[ -f $config && -f $secrets ]] || die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
+    # Guided setup's record of the installed inputs it read: a prepare without it could adopt a change it never saw.
+    [[ -n $installed_baseline && -f $installed_baseline ]] ||
+        die 'prepare-stargate needs --installed-baseline, the record of the installed inputs setup read.'
+    [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
+}
+
+apply_prepared_entry() {
+    (( $# == 2 || $# == 3 )) || die 'apply-prepared needs DIR and, optionally, LATE.'
+    action=$1
+    prepared_install=$(realpath -- "$2")
+    if (( $# == 3 )); then late_values=$(realpath -- "$3"); fi
+    config=$prepared_install/fleet.json
+    secrets=$prepared_install/secrets.json
+    [[ -f $config && -f $secrets && ( -z $late_values || -f $late_values ) ]] || die 'apply-prepared needs DIR and, optionally, LATE.'
+}
+
+case ${1:-} in
+    prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
+    apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
+    *)
+        while (( $# )); do
+            case $1 in
+                install|upgrade|uninstall|prepare-engineer-sudo) action=$1; shift ;;
+                --config) config=${2:?missing config file}; shift 2 ;;
+                --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
+                --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
+                --prune-secrets) prune_secrets=true; shift ;;
+                --dry-run) dry_run=true; shift ;;
+                --no-systemd) no_systemd=true; shift ;;
+                --verify-toolchains) verify_toolchains=true; shift ;;
+                --no-wait) wait_for_install_lock=false; shift ;;
+                --reapply) reapply=true; shift ;;
+                --stargate-checkout)
+                    [[ -z $stargate_path ]] || die 'Specify only one Stargate checkout.'
+                    stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
+                --bootstrap-preview) bootstrap_preview=$(realpath -- "${2:?missing bootstrap directory}"); shift 2 ;;
+                --plan-result)
+                    [[ -z $plan_result ]] || die 'Specify only one plan result.'
+                    plan_result=$(realpath -m -- "${2:?missing plan result}"); shift 2 ;;
+                --audit-identity)
+                    [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
+                    audit_identity=$2; shift 2 ;;
+                --help|-h) usage; exit ;;
+                *) die "Unknown argument $1" ;;
+            esac
+        done
+        [[ -z $stargate_path || $dry_run == true ]] || die 'A staged checkout needs a dry run.'
+        [[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
+        [[ -z $audit_identity || $dry_run == true ]] ||
+            die 'An audit identity is for a dry run or prepare-stargate.'
+        if [[ $action == prepare-engineer-sudo ]]; then
+            [[ -z $config$secrets$app_secrets$stargate_path$plan_result$audit_identity$bootstrap_preview &&
+                $prune_secrets == false && $dry_run == false && $no_systemd == false && $verify_toolchains == false ]] ||
+                die 'prepare-engineer-sudo accepts no fleet or dry-run options.'
+        elif [[ $action == uninstall ]]; then
+            [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false &&
+                -z $stargate_path$plan_result$audit_identity ]] ||
+                die 'Uninstall uses the installed fleet.'
+        fi
+    ;;
+esac
+stargate_options=()
+if [[ -n $stargate_path ]]; then stargate_options+=(--stargate-checkout "$stargate_path"); fi
+if [[ -n $plan_result ]]; then stargate_options+=(--plan-result "$plan_result"); fi
+if [[ -n $audit_identity ]]; then stargate_options+=(--audit-identity "$audit_identity"); fi
+# Officers' commands, such as git, run as their own users from this directory, and fail where they cannot reach it:
+# below a private home or /root, or in a cloud agent's work folder. Run from /, with paths made absolute against
+# the physical directory, so a symlink on the way that changes afterwards cannot move them.
+caller=$(pwd -P)
+[[ -z $config || $config == /* ]] || config=$caller/$config
+[[ -z $secrets || $secrets == /* ]] || secrets=$caller/$secrets
+[[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
+[[ -z $bootstrap_preview || ( $dry_run == true && $action != uninstall ) ]] ||
+    die '--bootstrap-preview needs an install or upgrade dry run.'
+[[ $reapply == false || ( $action == upgrade && $dry_run == false ) ]] || die '--reapply needs a real upgrade.'
+if ! "$dry_run"; then
+    (( EUID == 0 )) || die 'Run the installer as root.'
+fi
+cd /
+
+# Installed defaults are resolved only after a mutating run holds the installer lock.
 resolve_inputs() {
-    local caller
-    case $action in uninstall|prepare-engineer-sudo) return 0 ;; esac
+    case $action in install|upgrade) ;; *) return 0 ;; esac
     config=${config:-$etc/fleet.json}
     if [[ ! -f $config ]]; then
         if ! "$dry_run"; then revoke_request_grant || die 'Could not guard local requests.'; fi
@@ -220,14 +319,7 @@ resolve_inputs() {
     fi
     [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
     [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
-    # Keep paths absolute when we leave the caller's possibly inaccessible working directory for /.
-    caller=$(pwd -P)
-    [[ $config == /* ]] || config=$caller/$config
-    [[ $secrets == /* ]] || secrets=$caller/$secrets
-    [[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$caller/$app_secrets
 }
-resolve_inputs
-cd /
 
 # Plan, the systemd-mode check and prepare use the same candidate, even if the caller edits the input meanwhile:
 # for a mutating run, snapshotted under the installer lock, from one descriptor of a regular file (installer_io.py).
@@ -240,10 +332,10 @@ snapshot_inputs() {
         if "$dry_run"; then
             python3 "$here/lib/installer_io.py" snapshot-input "$config" "$scratch/input-fleet.json"
         elif ! staged_input_bytes=$(staged_input_limit); then
-            revoke_request_grant || die 'Could not guard local requests.'
+            if [[ $action != prepare-stargate ]]; then revoke_request_grant || die 'Could not guard local requests.'; fi
             die 'The installer payload is incomplete; reinstall it.'
         elif ! snapshot_config "$config" "$scratch/input-fleet.json"; then
-            revoke_request_grant || die 'Could not guard local requests.'
+            if [[ $action != prepare-stargate ]]; then revoke_request_grant || die 'Could not guard local requests.'; fi
             die 'Could not snapshot the fleet configuration.'
         fi
         config=$scratch/input-fleet.json
@@ -258,6 +350,53 @@ case "${ID:-}:${VERSION_ID:-}" in
 esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
+
+dry_plan() {
+    command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
+    if [[ $action == uninstall ]]; then
+        printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
+    else
+        plan=(plan --payload-manifest "$manifest" "${stargate_options[@]}" --stage "$scratch" "$config" "$secrets" "$prune_secrets")
+        if [[ -n $app_secrets ]]; then plan+=(--secrets-dir "$app_secrets"); fi
+        if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
+        # The plan says what this run would do: with --no-systemd, leave swap as it is.
+        if "$no_systemd"; then plan+=(--no-systemd); fi
+        python3 "$runtime" "${plan[@]}"
+        printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
+        if "$no_systemd"; then
+            printf 'Would skip systemd and container startup.\n'
+        fi
+    fi
+}
+
+# Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
+# exit 75 when another fleet installer holds it.
+acquire_install_lock() {
+    local code
+    if [[ ${action:-} == apply-prepared && -n ${SUBSPACE_INSTALL_LOCK_FD:-} ]]; then
+        [[ $SUBSPACE_INSTALL_LOCK_FD =~ ^[0-9]+$ && /proc/self/fd/$SUBSPACE_INSTALL_LOCK_FD -ef $1 ]] ||
+            die 'The inherited installer lock is not the fleet installer lock.'
+        exec 9>&"$SUBSPACE_INSTALL_LOCK_FD"
+        flock -n 9 || die 'Another process holds the fleet installer lock, not the setup run that passed it on.'
+        return
+    fi
+    # The Chief Engineer's reapply already holds this file description on descriptor 9.
+    if [[ ! /proc/self/fd/9 -ef $1 ]]; then
+        exec 9>"$1"
+    fi
+    if "$wait_for_install_lock"; then
+        flock 9
+    elif flock -n -E 75 9; then
+        :
+    else
+        code=$?
+        if (( code == 75 )); then
+            installer_lock_busy=true
+            printf 'subspace-fleet: installer lock held\n' >&2
+        fi
+        exit "$code"
+    fi
+}
 # apt and dpkg run from /, never from the caller's working directory.
 apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }
 package_installed() { [[ $(cd / && dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
@@ -286,13 +425,15 @@ check_systemd_host
 bootstrap_python() {
     if "$dry_run"; then
         command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
-    elif [[ $action == install || $action == upgrade ]] && ! command -v python3 >/dev/null; then
+    elif [[ $action == prepare-stargate ]]; then
+        command -v python3 >/dev/null || die 'Install python3 before preparing Stargate.'
+    elif [[ $action != uninstall && $action != prepare-engineer-sudo ]] && ! command -v python3 >/dev/null; then
         ensure_packages python3
     fi
 }
 finalise_install() {
     local admission_error=0
-    python3 -B "$app/lib/engineer_admission.py" publish "$scratch" "$@" || admission_error=$?
+    python3 -B "$app/lib/engineer_admission.py" publish "$@" || admission_error=$?
     # Fleet activation is complete independently of admission. A changed grant remains guarded through this sync.
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending" && sync -- "$state" || return
     (( admission_error == 0 )) || return "$admission_error"
@@ -300,12 +441,16 @@ finalise_install() {
     python3 -B "$app/lib/engineer_admission.py" finish
 }
 
+if ! "$dry_run" && [[ $action != prepare-stargate ]]; then
+    acquire_install_lock /run/lock/subspace-fleet.lock
+fi
+resolve_inputs
 if "$dry_run"; then bootstrap_python; fi
 snapshot_inputs
-if ! "$dry_run" && [[ $action == install || $action == upgrade ]]; then
+if ! "$dry_run" && [[ $action == install || $action == upgrade || $action == apply-prepared ]]; then
     prepare_request_grant || exit
-    bootstrap_python
 fi
+bootstrap_python
 
 # With systemd running, --no-systemd stages files that a running Chief Engineer would act on: refused, before anything
 # else changes, while the Engineer is installed or the candidate enables it. Otherwise it works as it always has.
@@ -325,25 +470,6 @@ payload_snapshot() {
     python3 "$here/lib/payload.py" --snapshot "$scratch" "$app"
     installer_lib=$staged/lib
 }
-
-if "$dry_run"; then
-    if [[ $action == uninstall ]]; then
-        printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
-    else
-        payload_snapshot
-        plan=(plan --payload-manifest "$manifest")
-        if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
-        plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
-        # The plan says what this run would do: with --no-systemd, leave swap as it is.
-        if "$no_systemd"; then plan+=(--no-systemd); fi
-        python3 "${installer_lib:?}/runtime.py" "${plan[@]}"
-        printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
-        if "$no_systemd"; then
-            printf 'Would skip systemd and container startup.\n'
-        fi
-    fi
-    exit
-fi
 
 replace_file() {
     local temporary
@@ -412,7 +538,8 @@ revoke_engineer_sudo() {
     fi
 }
 
-if [[ $action != uninstall && ( -e $engineer_rule || -L $engineer_rule ) ]]; then
+if ! "$dry_run" && [[ $action != uninstall && $action != prepare-stargate &&
+        ( -e $engineer_rule || -L $engineer_rule ) ]]; then
     if ! python3 "$here/lib/engineer_install.py" guard; then
         revoke_engineer_sudo
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
@@ -487,6 +614,10 @@ activate_units() {
     fi
     reload_pending_units || return
     "$before_start" || return
+    if [[ $before_start == prepare_fleet_cutover ]]; then
+        service_units=("${enableable[@]}")
+        return
+    fi
     (( ${#enableable[@]} )) || return 0
     if [[ -e $state/pending ]]; then verb=restart; fi
     systemctl "$verb" -- "${enableable[@]}"
@@ -687,29 +818,43 @@ SOURCE
     ensure_packages docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 }
 
+fetch_release_archive() {
+    local version repo asset checksum url
+    read -r _ _ version repo asset checksum _ <<< "$1"
+    url="https://github.com/$repo/releases/download/v$version/$asset"
+    curl -fsSL --retry 3 "$url" -o "$scratch/$asset" || return
+    (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status) || return
+    printf '%s\n' "$scratch/$asset"
+}
+
+extract_release() {
+    local archive=$1 member=$2 destination=$3 asset=$4
+    case $asset in
+        *.tar.gz) tar -xOzf "$archive" "$member" > "$destination" ;;
+        *) [[ $member == - ]] || die 'Unknown release asset format.'; cp -- "$archive" "$destination" ;;
+    esac
+}
+
 install_releases() {
-    local tool target_arch version repo asset checksum member tag record previous
-    while read -r tool target_arch version repo asset checksum member; do
+    local inputs=$1 row tool target_arch version _repo asset checksum member record previous archive
+    while IFS= read -r row; do
+        read -r tool target_arch version _repo asset checksum member <<< "$row"
         [[ $target_arch == "$arch" ]] || continue
-        [[ $tool != agentsview || ! -e $scratch/skip-agentsview ]] || continue
-        [[ $tool != caddy || ! -e $scratch/skip-caddy ]] || continue
+        [[ $tool != agentsview || ! -e $inputs/skip-agentsview ]] || continue
+        [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
         record="$app/bin/.$tool"
-        if [[ -x $app/bin/$tool && -f $record ]] &&
-            read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
+        if [[ $tool == bun ]]; then
+            # Bun's one rule: the staged binary, prepare's verified copy of the release, wins over whatever is
+            # installed, its record included; install_file checks its contents and mode.
+            install_file "$inputs/bun" "$app/bin/bun" 0755
+            printf '%s\n' "$checksum" > "$record"
             continue
         fi
-        tag=v$version
-        [[ $tool != bun ]] || tag=bun-$tag
-        curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset"
-        (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status)
-        case $asset in
-            *.zip) unzip -p "$scratch/$asset" "$member" > "$scratch/$tool" ;;
-            *.tar.gz) tar -xOzf "$scratch/$asset" "$member" > "$scratch/$tool" ;;
-            *)
-                [[ $member == - ]] || die 'Unknown release asset format.'
-                cp -- "$scratch/$asset" "$scratch/$tool"
-                ;;
-        esac
+        if [[ -x $app/bin/$tool && -f $record ]] && read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
+            continue
+        fi
+        archive=$(fetch_release_archive "$row")
+        extract_release "$archive" "$member" "$scratch/$tool" "$asset"
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
@@ -717,7 +862,8 @@ install_releases() {
 }
 
 install_impeccable() {
-    [[ ! -e $scratch/skip-impeccable ]] || return 0
+    local inputs=$1
+    [[ ! -e $inputs/skip-impeccable ]] || return 0
     local skill=4.11.1 engine=0.1.31 architecture checksum release destination
     case $arch in
         amd64) architecture=x64; checksum=01c642862b0e505277bb8810b1a74aacc42b2b38eb24bc69bc0bcf324089be77 ;;
@@ -750,11 +896,6 @@ checkout_source() {
     local name=$1 repo=$2 revision=$3 destination=$app/src/$1-$3 staging=$app/src/.$1-$3
     if [[ -d $destination ]]; then
         [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
-        # Restore the immutable installer-owned source on upgrades from patched releases.
-        if [[ $name == stargate ]] && ! git -C "$destination" diff --quiet HEAD --; then
-            (umask 022; git -C "$destination" restore --source=HEAD --staged --worktree -- .)
-            touch "$state/pending"
-        fi
         return
     fi
     rm -rf -- "$staging"
@@ -772,11 +913,38 @@ checkout_source() {
     if [[ -n $tag ]]; then
         git -C "$staging" fetch -q --depth=1 --no-tags "$repo" "refs/tags/$tag:refs/tags/$tag" || true
     fi
-    chmod -R a+rX "$staging"
+    chmod -R a+rX,go-w "$staging"
     mv -T -- "$staging" "$destination"
     touch "$state/pending"
 }
 
+publish_staged_source() {
+    # A checkout prepare kept in its private stage (guided setup's local IRC), published under the installer lock.
+    # Never move a live checkout out of the way. A divergent checkout needs operator reconciliation.
+    local name=$1 checkout=$2 revision=$3 destination=$app/src/$1-$3 staging=$app/src/.$1-$3
+    [[ $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] || die "The prepared $name checkout changed."
+    if [[ -d $destination && $(git -C "$destination" rev-parse HEAD 2>/dev/null) == "$revision" ]] &&
+        diff -rq --no-dereference --exclude=.git -- "$checkout" "$destination" > /dev/null; then
+        return
+    fi
+    if [[ -e $destination || -L $destination || -e $staging.old || -L $staging.old ]]; then
+        die "Refusing to replace the divergent $name checkout at $destination. Reconcile it before retrying."
+    fi
+    mkdir -p -- "$app/src"
+    rm -rf -- "$staging"
+    cp -a -- "$checkout" "$staging"
+    chmod -R a+rX,go-w "$staging"
+    mv -T -- "$staging" "$destination"
+    touch "$state/pending"
+}
+
+# The units prepare_services readied and submit_services starts, and the preview publisher to restart on failure.
+service_units=()
+service_publisher=
+after_cutover=()
+# Whether the retired usage collector could not be retired after the cutover (prepare_fleet_cutover): reported once
+# the gateways are ready, never through pre-activation cleanup.
+collector_retirement_failed=false
 start_engineer() {
     if "$no_systemd"; then return; fi
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
@@ -813,12 +981,20 @@ prepare_fleet_cutover() {
 }
 
 start_services() {
-    local unit listing collector_retirement_failed=false
-    local -a units=() retired=() removing=() after_cutover=() collector_units=()
     if "$no_systemd"; then
         printf 'Service definitions installed. Activation skipped (--no-systemd).\n'
         return
     fi
+    prepare_services || return
+    submit_services
+}
+
+# Everything before the start: retire, reload, enable and the staged proxy's activation. A failure here starts no
+# candidate, so the live gateways keep running (finish_install stops nothing).
+prepare_services() {
+    local unit listing
+    local -a units=() retired=() removing=() collector_units=()
+    after_cutover=() collector_retirement_failed=false
     if [[ -f $etc/retired-units ]]; then
         mapfile -t retired < "$etc/retired-units"
         validate_unit_names "${retired[@]}"
@@ -838,181 +1014,255 @@ start_services() {
         if contains "$unit" "${collector_units[@]}"; then after_cutover+=("$unit"); else removing+=("$unit"); fi
     done
     if (( ${#removing[@]} )); then
-        retire_unit_files --defer-reload "${removing[@]}"
+        retire_unit_files --defer-reload "${removing[@]}" || return
     fi
     local publisher
-    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
+    publisher=$(python3 "$app/lib/runtime.py" preview-publisher) || return
     # The old preview publisher stops while earlier previews become the web server's group's, then starts again with
     # the units below, or here if activating them fails. A failure to share only warns: the next install tries again.
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
+    service_publisher=$publisher
     if ! activate_units prepare_fleet_cutover "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
     fi
-    if "$collector_retirement_failed"; then return 1; fi
-    # The retired list stays until this has worked, so the next install retries the removal.
-    rm -f -- "$etc/retired-units"
 }
 
-# Refuse an incomplete payload before prepare or any fleet write.
+# The start (or restart) of the units prepare_services readied: from its submission to systemd on, a failure before
+# the commit point stops the candidate gateways (finish_install).
+submit_services() {
+    local activation=start
+    if [[ -e $state/pending ]]; then activation=restart; fi
+    if (( ${#service_units[@]} )); then
+        # A plain start leaves already-running units alone. Only a restart targets every invocation.
+        if [[ $activation == restart ]]; then services_submitted=true; fi
+        if ! systemctl "$activation" -- "${service_units[@]}"; then
+            systemctl start "$service_publisher" || true
+            return 1
+        fi
+    fi
+    # The retired list stays until this has worked, so the next install retries the removal.
+    "$collector_retirement_failed" || rm -f -- "$etc/retired-units"
+}
+
+ensure_base_packages() {
+    # What install_fleet, which prepares and applies in one run, needs for sources and certificate checks; Bun
+    # runtime.py fetches and extracts itself.
+    ensure_packages python3 git ca-certificates curl openssl
+}
+
+prepare_inputs() {
+    local stage=$1
+    local -a options=()
+    if "$reapply"; then options+=(--reapply); fi
+    if [[ $action == prepare-stargate ]]; then options+=(--read-only); fi
+    if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
+    if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
+    if [[ -n $irc_checkout ]]; then options+=(--irc-checkout "$irc_checkout"); fi
+    if [[ -n $installed_baseline ]]; then options+=(--installed-baseline "$installed_baseline"); fi
+    python3 "$runtime" prepare --payload-manifest "$manifest" "${stargate_options[@]}" "${options[@]}" --stage "$stage" \
+        "$config" "$secrets" "$prune_secrets"
+}
+
+prepare_stargate() {
+    mkdir -m 0700 -- "$stargate_output"
+    prepare_inputs "$stargate_output"
+}
+
+# The credential files render installs for units' LoadCredential (irc-files, render-files): staged ones are installed
+# before render; those no longer staged are removed only after the units are replaced or retired.
+remove_unstaged_credentials() {
+    local family file
+    for family in "${credential_families[@]}"; do
+        for file in "$etc/$family/"*; do
+            if [[ -f $file && ! -f $1/$family/${file##*/} ]]; then rm -f -- "$file"; fi
+        done
+    done
+}
+
+install_fleet() {
+    local inputs file member key commissioned credential_dirs
+    local -a publish_options=() source system_packages screenshot_packages summary credential_families
+    ensure_base_packages
+    if [[ -n $prepared_install ]]; then
+        inputs=$prepared_install
+        if [[ -n $late_values ]]; then publish_options=(--late "$late_values"); fi
+    else
+        prepare_inputs "$scratch"
+        inputs=$scratch
+    fi
+    if [[ -e $inputs/engineer-enabled ]]; then
+        prepare_engineer_sudo "${installer_lib:?}"
+        touch "$scratch/engineer-enabled"
+    else
+        revoke_engineer_sudo
+    fi
+    load_engineer_units "${installer_lib:?}"
+    validate_unit_names "${engineer_unit_names[@]}"
+    if ! "$no_systemd"; then
+        python3 "$runtime" record-invocations "$scratch/gateway-invocations.json"
+    fi
+    python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
+    credential_dirs=$(python3 "$runtime" credential-families)
+    mapfile -t credential_families <<< "$credential_dirs"
+    install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
+    mapfile -t source < "$inputs/sources"
+    install_releases "$inputs"
+    install -d -m 0711 "$etc"
+    ensure_packages openssh-client tmux zip unzip xz-utils build-essential jq ripgrep rsync nftables python3-venv
+    # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
+    mapfile -t system_packages < "$inputs/system-packages"
+    if (( ${#system_packages[@]} )); then
+        ensure_listed_packages required "${system_packages[@]}"
+    fi
+    # The base screenshot tools' packages (lib/screenshots/package.json): a virtual display with keyboard maps, fonts
+    # and the browser's libraries. Unless fleet.json turns screenshots off; one apt cannot install is reported.
+    mapfile -t screenshot_packages < "$inputs/screenshot-packages"
+    if (( ${#screenshot_packages[@]} )); then
+        ensure_listed_packages optional "${screenshot_packages[@]}"
+    fi
+    if [[ ${source[0]} == local ]]; then
+        install_docker
+    fi
+    if [[ -d $inputs/github-apps ]]; then
+        ensure_packages gh
+        install -d -m 0700 "$etc/github-apps"
+        for key in "$inputs/github-apps/"*/github-app.pem; do
+            member=${key%/github-app.pem}
+            member=${member##*/}
+            install -d -m 0700 "$etc/github-apps/$member"
+            install_file "$key" "$etc/github-apps/$member/github-app.pem" 0600
+        done
+    fi
+    local family
+    for family in "${credential_families[@]}"; do
+        install -d -m 0700 "$etc/$family"
+        if [[ -d $inputs/$family ]]; then
+            for file in "$inputs/$family/"*; do
+                install_file "$file" "$etc/$family/${file##*/}" 0600
+            done
+        fi
+    done
+    # Copy and use the validated snapshots so startup never reads a changed input file.
+    install_file "$inputs/secrets.json" "$etc/secrets.json" 0600
+    install_file "$inputs/extra-secrets.json" "$etc/extra-secrets.json" 0600
+    install_file "$inputs/installed-fleet.json" "$etc/fleet.json" 0600
+    # The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
+    install -d -m 0700 "$etc/sites"
+    for file in "$etc/sites/"*; do
+        if [[ -f $file && ! -f $inputs/sites/${file##*/} ]]; then
+            rm -f -- "$file"
+            touch "$state/pending"
+        fi
+    done
+    if [[ -d $inputs/sites ]]; then
+        for file in "$inputs/sites/"*; do
+            install_file "$file" "$etc/sites/${file##*/}" 0600
+        done
+    fi
+    install_impeccable "$inputs"
+    if [[ ${source[0]} == local && -d $inputs/irc ]]; then
+        publish_staged_source irc "$inputs/irc" "${source[2]}"
+    elif [[ ${source[0]} == local ]]; then
+        checkout_source irc "${source[1]}" "${source[2]}"
+    fi
+    if [[ ${source[0]} == local ]]; then
+        [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
+    fi
+    install_payload_files
+    install_payload_manifest
+    if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
+        ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
+    fi
+    if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
+        ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
+    fi
+    if ! "$no_systemd"; then
+        # The evidence a pre-commit failure's cleanup judges by (finish_install), before render writes the gateways'
+        # settings, which an automatic restart would then run.
+        invocations=$scratch/gateway-invocations.json
+    fi
+    # The published $app/lib is the sole helper tree after this boundary.
+    python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "$prune_secrets"
+    start_engineer
+    python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
+    python3 "$app/lib/runtime.py" check
+    if ! "$no_systemd"; then
+        # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
+        python3 "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
+    fi
+    if [[ ${source[0]} == local ]]; then
+        "$app/lib/runtime.py" irc config --quiet
+    fi
+    if ! "$no_systemd"; then
+        # Update pinned captain sessions' permissions before the gateway restarts with the new policy.
+        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "$prune_secrets" existing
+    fi
+    start_services
+    if "$no_systemd"; then
+        printf 'Captains with crew pin their root session once their OpenCode engine runs (runtime.py commission).\n'
+    else
+        # A gateway serves a captain with crew only once its pin is rendered; it serves the rest meanwhile.
+        commissioned=true
+        python3 "$app/lib/runtime.py" commission --prepared-stage "$inputs" "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+        if [[ -e $scratch/restart-after-commission ]]; then
+            unit_files_reloaded=false
+            python3 "$app/lib/runtime.py" check
+            start_services
+        fi
+        # The cleanup's own outcome (finish_install) says what became of the gateways that started.
+        "$commissioned" || die 'Commissioning did not complete (see above). Fix the cause and run the installer again.'
+        python3 "$app/lib/runtime.py" activate-stargate "$inputs"
+        activated=true
+        # Post-activation, retried by the next run if it fails (exit 76): the previous generations go.
+        python3 "$app/lib/runtime.py" prune-stargate "$inputs"
+        # Credentials no longer staged go once the units that loaded them are replaced or retired (start_services).
+        remove_unstaged_credentials "$inputs"
+        # After the commit point: the fleet runs, and the next install retries the retirement (exit 76).
+        if "$collector_retirement_failed"; then die 'Could not retire the usage collector; run the installer again.'; fi
+    fi
+    if ! "$no_systemd" && [[ -e $scratch/engineer-enabled ]]; then
+        # The Chief Engineer's source survey (engineer_model.SURVEY), best effort once the fleet has cut over: never
+        # part of the install, which goes on if it cannot start.
+        systemctl --no-block start subspace-fleet-engineer-survey.service || printf '%s\n' \
+            'subspace-fleet: warning: the Chief Engineer survey did not start; its daily check starts it again.' >&2
+    fi
+    if "$prune_secrets"; then
+        python3 "$app/lib/runtime.py" prune-app-keys
+    fi
+    if ! "$no_systemd"; then
+        "$app/lib/fleetctl.py" register
+    fi
+    # With certificates, the fingerprints an IRC operator binds to the officers' accounts. No key material.
+    python3 "$app/lib/runtime.py" irc-fingerprints
+    # A crew member takes one screenshot of a local page; a failure is reported, never fatal.
+    python3 "$app/lib/runtime.py" check-screenshots || printf 'subspace-fleet: the screenshot check could not run.\n' >&2
+    if "$verify_toolchains"; then
+        # Reports each repository's result; a failed check never fails the install.
+        python3 "$app/lib/runtime.py" verify-toolchains || printf 'subspace-fleet: the toolchain check could not run.\n' >&2
+    fi
+    python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
+    # The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
+    summary=(memory-summary)
+    if "$no_systemd"; then summary+=(no-systemd); fi
+    python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
+    if ! "$no_systemd"; then
+        local -a grant_options=()
+        if "$reapply"; then grant_options+=(--reapply); fi
+        finalise_install "$inputs" "${grant_options[@]}"
+    fi
+    # Admission has committed; a closed output pipe must not turn a successful install into a failure.
+    printf 'Fleet installation complete.\n' || true
+}
+
+# All installer helpers run from the checked payload until it has been published.
 payload_snapshot
-if ! command -v git >/dev/null; then
-    ensure_packages git
-fi
-# prepare checks the sites' certificates with openssl.
-if ! command -v openssl >/dev/null; then
-    ensure_packages openssl
-fi
-grant_options=()
-if "$reapply"; then grant_options+=(--reapply); fi
-python3 "${installer_lib:?}/runtime.py" prepare "${grant_options[@]}" --payload-manifest "$manifest" "$config" "$secrets" "$scratch" \
-    "$app_secrets" "$prune_secrets"
-if [[ -e $scratch/engineer-enabled ]]; then
-    prepare_engineer_sudo "${installer_lib:?}"
+runtime=${installer_lib:?}/runtime.py
+if "$dry_run"; then
+    dry_plan
+elif [[ $action == prepare-stargate ]]; then
+    prepare_stargate
 else
-    revoke_engineer_sudo
+    install_fleet
 fi
-load_engineer_units "${installer_lib:?}"
-validate_unit_names "${engineer_unit_names[@]}"
-install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-install -d -m 0711 "$etc"
-# Copy and use the validated snapshots so startup never reads a changed input file.
-install_file "$scratch/fleet.json" "$etc/fleet.json" 0600
-install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
-install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
-mapfile -t source < "$scratch/sources"
-ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
-# fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
-mapfile -t system_packages < "$scratch/system-packages"
-if (( ${#system_packages[@]} )); then
-    ensure_listed_packages required "${system_packages[@]}"
-fi
-# The base screenshot tools' packages (lib/screenshots/package.json): a virtual display with keyboard maps, fonts
-# and the browser's libraries. Unless fleet.json turns screenshots off; one apt cannot install is reported.
-mapfile -t screenshot_packages < "$scratch/screenshot-packages"
-if (( ${#screenshot_packages[@]} )); then
-    ensure_listed_packages optional "${screenshot_packages[@]}"
-fi
-if [[ ${source[2]} == local ]]; then
-    install_docker
-fi
-if [[ -d $scratch/github-apps ]]; then
-    ensure_packages gh openssl
-    install -d -m 0700 "$etc/github-apps"
-    for key in "$scratch/github-apps/"*/github-app.pem; do
-        member=${key%/github-app.pem}
-        member=${member##*/}
-        openssl rsa -in "$key" -passin pass: -noout -check >/dev/null 2>&1 ||
-            die "Invalid RSA private key for $member."
-        install -d -m 0700 "$etc/github-apps/$member"
-        install_file "$key" "$etc/github-apps/$member/github-app.pem" 0600
-    done
-fi
-# Officers' IRC certificate bundles supplied in the secrets directory. The render gives each to the gateway
-# user that serves its officer, and generates any that are missing with openssl (runtime.py irc_certificates).
-ensure_packages openssl
-install -d -m 0711 "$etc/irc-certs"
-if [[ -d $scratch/irc-certs ]]; then
-    for bundle in "$scratch/irc-certs/"*.pem; do
-        install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
-    done
-fi
-# The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
-install -d -m 0700 "$etc/sites"
-for file in "$etc/sites/"*; do
-    if [[ -f $file && ! -f $scratch/sites/${file##*/} ]]; then
-        rm -f -- "$file"
-        touch "$state/pending"
-    fi
-done
-if [[ -d $scratch/sites ]]; then
-    for file in "$scratch/sites/"*; do
-        install_file "$file" "$etc/sites/${file##*/}" 0600
-    done
-fi
-install_releases
-install_impeccable
-checkout_source stargate "${source[0]}" "${source[1]}"
-stargate=$app/src/stargate-${source[1]}
-if [[ ! -f $stargate/.subspace-deps ]]; then
-    install -d -m 0700 "$scratch/bun-cache"
-    BUN_INSTALL_CACHE_DIR="$scratch/bun-cache" "$app/bin/bun" install --cwd "$stargate" --frozen-lockfile --production --ignore-scripts
-    chmod -R a+rX "$stargate/node_modules"
-    touch "$stargate/.subspace-deps" "$state/pending"
-fi
-if [[ ${source[2]} == local ]]; then
-    checkout_source irc "${source[3]}" "${source[4]}"
-    [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
-fi
-install_payload_files
-install_payload_manifest
-if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
-    ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
-fi
-if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
-    ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
-fi
-# installer_lib ends here. From render on, every helper runs from $app/lib: the published, verified, root-owned copy
-# that units and runuser'd officers run too, never the staged tree in this run's scratch directory.
-python3 "$app/lib/runtime.py" render --stage "$scratch" "$prune_secrets"
-start_engineer
-python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
-python3 "$app/lib/runtime.py" check
-if ! "$no_systemd"; then
-    # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
-    python3 "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
-fi
-if [[ ${source[2]} == local ]]; then
-    python3 "$app/lib/runtime.py" irc config --quiet
-fi
-if ! "$no_systemd"; then
-    # Update pinned captain sessions' permissions on their running engines before the gateway
-    # restarts with the new policy. Best effort: the full commission below reports any failure.
-    python3 "$app/lib/runtime.py" commission --stage "$scratch" "$prune_secrets" existing
-fi
-start_services
-if "$no_systemd"; then
-    printf 'Captains with crew pin their root session once their OpenCode engine runs (runtime.py commission).\n'
-else
-    # Crew need their captain's root session, created on the running engine. The gateway serves a
-    # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.
-    commissioned=true
-    python3 "$app/lib/runtime.py" commission --stage "$scratch" "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
-    if [[ -e $scratch/restart-after-commission ]]; then
-        unit_files_reloaded=false  # The commission re-rendered the units.
-        python3 "$app/lib/runtime.py" check
-        start_services
-    fi
-    "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
-fi
-if ! "$no_systemd" && [[ -e $scratch/engineer-enabled ]]; then
-    # The Chief Engineer's source survey (engineer_model.SURVEY), best effort once the fleet has cut over: never part
-    # of the install, which goes on if it cannot start.
-    systemctl --no-block start subspace-fleet-engineer-survey.service || printf '%s\n' \
-        'subspace-fleet: warning: the Chief Engineer survey did not start; its daily check starts it again.' >&2
-fi
-if "$prune_secrets"; then
-    python3 "$app/lib/runtime.py" prune-app-keys
-fi
-if ! "$no_systemd"; then
-    python3 "$app/lib/fleetctl.py" register
-fi
-# With certificates, the fingerprints an IRC operator binds to the officers' accounts. No key material.
-python3 "$app/lib/runtime.py" irc-fingerprints
-# A crew member takes one screenshot of a local page; a failure is reported, never fatal.
-python3 "$app/lib/runtime.py" check-screenshots || printf 'subspace-fleet: the screenshot check could not run.\n' >&2
-if "$verify_toolchains"; then
-    # Reports each repository's result; a failed check never fails the install.
-    python3 "$app/lib/runtime.py" verify-toolchains || printf 'subspace-fleet: the toolchain check could not run.\n' >&2
-fi
-python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
-# The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
-summary=(memory-summary)
-if "$no_systemd"; then summary+=(--no-systemd); fi
-python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
-if ! "$no_systemd"; then
-    finalise_install "${grant_options[@]}"
-fi
-# Admission has committed; a closed output pipe must not turn a successful install into a failure.
-printf 'Fleet installation complete.\n' || true

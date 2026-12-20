@@ -115,6 +115,15 @@ files. Run without `--no-systemd`, or turn the Engineer off with a normal run
 first. With the Engineer neither installed nor enabled, `--no-systemd` works as
 it always has.
 
+Dry runs install no packages. Install any prerequisites they report before
+retrying. Real runs install the required packages, including Git and the system
+CA bundle. Guided setup also prepares Stargate and installs its dependencies in a
+private candidate before changing the fleet's inputs, ingress or API.
+The check copies the IRC files it reads (`irc.caFile` and the local server's
+certificate, key and API hook token) into the run's private stage. Only an
+apply installs them into `/etc/subspace-fleet/irc-files/`, which the installed `fleet.json` names. With
+`stargate.api` set, the selected Stargate must have its Fleet API.
+
 ### `subspace-setup` commands
 
 The launcher takes the setup lock before opening bootstrap. These commands do
@@ -4203,6 +4212,17 @@ for the installer on the VM; do not put credentials in the URL. To refresh
 the public pin, pass `--stargate-ref latest`. This works only with the public
 repository: setup does not guess which release a fork should run, or fall
 back to the public repository when a private fetch fails.
+For an existing repository-only fork configuration, add `stargate.ref` with
+the full commit SHA before running `install.sh`, or rerun guided setup with
+`--stargate-ref <full commit SHA>` to pin the existing repository. The
+installer verifies a changed repository even when the commit is already cached.
+It publishes each repository and commit in its own checkout. A same-commit
+switch leaves the previous checkout, release tag and source receipt untouched.
+Guided setup stages its verified source, has `install.sh prepare-stargate`
+check and build it into a private stage, and later applies that stage with
+only the local API's new values; the dry run uses `--stargate-checkout DIR`.
+Direct installs without `stargate.ref` keep following the installer's default
+pin on upgrades; the checkout's source receipt records what was installed.
 
 The installer pins Stargate by commit: `STARGATE_REF` in
 [lib/runtime.py](lib/runtime.py), with the release whose tag names that

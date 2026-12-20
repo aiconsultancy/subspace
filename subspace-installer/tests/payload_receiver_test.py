@@ -723,7 +723,10 @@ def configure(args, staging, host, uploads):
     values = {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}
     host.confirmation(None)
     host.finish(values)
-setup.configure = configure
+setup.prepare_configuration = (lambda args, staging, _scratch, _checked, _installer, _post_apply, host, uploads:
+                               configure(args, staging, host, uploads))
+setup.guard_engineer_grant = lambda: None
+setup.Scratch.capture_installed = lambda _self: None
 setup.main(sys.argv[1:])
 ''')
         archive_a = self.archive()

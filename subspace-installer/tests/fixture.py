@@ -65,6 +65,12 @@ SENTRY_TOKEN = "fixture-sentry-read-token"
 MEDICAL_ACCOUNT = "example-medical"
 
 
+def run_plan(args):
+    import tempfile
+    import runtime
+
+    with tempfile.TemporaryDirectory() as stage:
+        return runtime.main(["plan", "--stage", stage, *args])
 def example_config():
     # Most of these tests name the officers' accounts as a fleet installed before plain names did; PlainNamesTests
     # covers plain names, the example's own.
@@ -848,6 +854,34 @@ def check_cloud():
             assert subprocess.run(["runuser", "-u", f"ss-{other}", "--", "test", "-r", str(file)]).returncode != 0
 
 
+def prepared_stage(config_path, secrets_path):
+    """A real prepared stage of config_path and secrets_path: install.sh prepare-stargate, from a clean checkout of the
+    installed Stargate generation, then published, as an install applies one, so render gets its generation."""
+    import runtime
+    import stargate_source
+
+    baseline = WORK / "local-installed-baseline.json"
+    runtime.write_private(baseline, json.dumps(runtime.installed_inputs()).encode())
+    generation = runtime.applied_stargate()
+    source = stargate_source.read_checkout(generation)
+    checkout, stage = WORK / "local-checkout", WORK / "local-stage"
+    for path in (checkout, stage):
+        subprocess.run(["rm", "-rf", "--", str(path)], check=True)
+    git = ["git", "-C", str(checkout)]
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run([*git, "fetch", "-q", "--no-tags", "--depth", "1", generation.as_uri(), source.ref], check=True)
+    subprocess.run([*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", source.ref], check=True)
+    if source.release:
+        tag = f"refs/tags/{source.release}"
+        subprocess.run([*git, "fetch", "-q", "--no-tags", "--depth", "1", generation.as_uri(), f"{tag}:{tag}"],
+                       check=True)
+    (checkout / stargate_source.RECEIPT).write_text(f"{source.repo}\n{source.ref}\n{source.release}\n")
+    subprocess.run(["/installer/install.sh", "prepare-stargate", str(checkout), str(stage), "--config",
+                    str(config_path), "--secrets", str(secrets_path), "--installed-baseline", str(baseline)], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "publish-stargate", str(stage)], check=True)
+    return stage
+
+
 def local():
     config = json.loads((WORK / "fleet.json").read_text())
     config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
@@ -860,6 +894,14 @@ def local():
     source = json.loads((WORK / "fleet.secrets.json").read_text())
     source["ircPasswords"]["example-lark"] = "fixture-irc-password"
     source["ircOperatorPassword"] = "fixture-operator-password"
+    config_path = WORK / "local-fixture.json"
+    config_path.write_text(json.dumps(config))
+    path = WORK / "local-fixture-secrets.json"
+    path.write_text(json.dumps(source))
+    path.chmod(0o600)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--prepared-stage",
+                    str(prepared_stage(config_path, path)), "false"], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
     with tempfile.TemporaryDirectory(dir=WORK) as directory:
         stage = Path(directory)
@@ -889,9 +931,8 @@ def local_routing():
     assert registrations[2]["channels"] == ["#example-fleet-lark", COMMAND, "#example-fleet-ouzel"]
     assert registrations[1]["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-ouzel", "replies": "all"}]
     assert "example-lark" in registrations[1]["access"]["peerCaptains"]
-    subprocess.run(
-        ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("routing.mjs"))], check=True,
-    )
+    gateway = json.loads(Path("/etc/subspace-fleet/gateway.json").read_text())
+    subprocess.run([gateway["bun"], str(Path(__file__).with_name("routing.mjs"))], check=True)
     print("Local mode generated and mounted the standard Starbase, command and ship channel seeds and an initiative channel.")
 
 
@@ -956,9 +997,8 @@ def check_addons():
         else:
             raise AssertionError("Proxy exposed its management endpoint unauthenticated")
     retry(quota_api, "authenticated CLIProxyAPI quota management")
-    subprocess.run(
-        ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("quota.mjs")), str(WORK)], check=True,
-    )
+    gateway = json.loads((etc / "gateway.json").read_text())
+    subprocess.run([gateway["bun"], str(Path(__file__).with_name("quota.mjs")), str(WORK)], check=True)
     print("Claude SDK service isolation, rear-admiral-only Slack/Teams with its document host, and authenticated quota management passed.")
 
 

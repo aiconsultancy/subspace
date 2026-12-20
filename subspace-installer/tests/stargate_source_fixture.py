@@ -1,0 +1,242 @@
+"""The Stargate source fixtures: an offline install.sh copy, offline staging from local Git, the fixture
+generations and their features, and the case the source, prepared-install and setup cutover tests share."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import runtime  # noqa: E402
+import setup_stubs  # noqa: E402
+import stargate_source as source_tools  # noqa: E402
+
+REPO = "https://git.example.com/team/stargate.git"
+FORK = "https://git.example.com/other/stargate.git"
+BUN_BINARY = b"fixture Bun binary\n"
+BUN_DIGEST = hashlib.sha256(BUN_BINARY).hexdigest()
+BUN_ASSET = source_tools.release_row("bun").checksum  # What publication checks a prepared Bun against.
+# The real staging, which setup_stubs replaces while setup's tests run.
+REAL_STAGE = source_tools.stage_stargate
+# Guided setup (vm/fleet_setup.py), loaded by load_setup(): only the tests that drive it import it.
+setup = None
+
+
+def load_setup():
+    """vm/fleet_setup.py, imported once, for the tests that drive guided setup."""
+    global setup
+    if setup is None:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
+        import fleet_setup
+        setup = fleet_setup
+    return setup
+
+
+def install_stubs():
+    """The stubs every test of the shared case runs with: no outbound check, a fixed latest release."""
+    setup_stubs.install(load_setup(), "check_outbound", "latest_stargate")
+
+
+def stage_stargate(repo, ref, directory, release=None):
+    """Stage repo at ref into directory offline, as the installer does, looking a pinned commit's release up."""
+    hint = runtime.stargate_fetch_hint(repo)
+    if release is None:
+        release = source_tools.lookup_release(runtime.APP, repo, ref, hint)
+    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint)
+
+
+def installer_copy(root, etc):
+    copied = root / "installer"
+    shutil.copytree(Path(__file__).resolve().parents[1], copied, ignore=shutil.ignore_patterns("__pycache__"))
+    entry = copied / "lib/runtime.py"
+    entry.rename(entry.with_name("runtime_impl.py"))
+    listing = copied / "lib/payload.list"
+    with listing.open("a") as stream:
+        stream.write("lib/runtime_impl.py lib/runtime_impl.py 0644\n")
+    entry.write_text(f'''import sys
+from pathlib import Path
+import runtime_impl as runtime
+runtime.ETC = Path({str(etc)!r})
+runtime.STATE = Path({str(root / "state")!r})
+runtime.SESSIONS = runtime.ETC / "sessions"
+runtime.unreadable_repositories = lambda cfg: []
+runtime.proxy_accounts = lambda: []
+def unexpected_fetch(*args):
+    raise AssertionError("installer tried to fetch instead of using the handoff")
+runtime.stargate_source_tools.stage_stargate = unexpected_fetch
+runtime.main(sys.argv[1:])
+''')
+    return copied
+
+
+def stargate_generation(ref, repo):
+    import runtime
+
+    base = runtime.stargate_source_tools.checkout_path(runtime.APP, repo, ref)
+    return base.with_name(base.name + "-fixture")
+
+
+def stargate_path(cfg=None):
+    import runtime
+
+    pin = (cfg or {}).get("stargate", {})
+    return stargate_generation(pin.get("ref", runtime.STARGATE_REF), pin.get("repo", runtime.STARGATE_REPO))
+
+
+def stargate_features(cfg=None):
+    import setup_stubs
+
+    return setup_stubs.tree_features(stargate_path(cfg))
+
+
+def feature(name, value):
+    import runtime
+
+    has = runtime.StargateFeatures.has
+    return patch.object(runtime.StargateFeatures, "has", lambda features, key: value if key == name else has(features, key))
+
+
+def require_feature(cfg, source, *names):
+    import runtime
+    import setup_stubs
+
+    if isinstance(source, runtime.StargateFeatures):
+        features = source
+    else:
+        features = setup_stubs.fixture_features(source)
+    for enabled, feature, message, remedy in runtime.stargate_requirements(cfg):
+        if enabled and feature in names:
+            runtime.require(features.has(feature), f"{message} {remedy}")
+
+
+class SourcePreflightCase(unittest.TestCase):
+    """A disposable local Stargate repository, its remotes, and guided setup on private inputs."""
+
+    @classmethod
+    def setUpClass(cls):
+        load_setup()
+
+    def setUp(self):
+        scratch = self.enterContext(TemporaryDirectory())
+        self.root = Path(scratch)
+        (self.root / "bun").write_bytes(BUN_BINARY)
+        (self.root / "bun").chmod(0o755)
+        self.inputs = self.root / "inputs"
+        self.etc = self.root / "etc"
+        self.repo = self.root / "source"
+        self.repo.mkdir()
+        self.inputs.mkdir()
+        self.etc.mkdir()
+        self.git = source_tools.git
+        self.git(self.repo, "init", "--quiet")
+        self.git(self.repo, "config", "user.name", "Fixture")
+        self.git(self.repo, "config", "user.email", "fixture@example.com")
+        (self.repo / "fixture").write_text("Fixture source\n")
+        (self.repo / "src").mkdir()
+        (self.repo / "src/main.ts").write_text("export {};\n")
+        (self.repo / "bun.lock").write_text("fixture lock\n")
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Fixture source")
+        self.commit = self.git(self.repo, "rev-parse", "HEAD")
+        self.git(self.repo, "tag", "-a", "fixture", "-m", "Fixture tag")
+        self.tag = self.git(self.repo, "rev-parse", "fixture")
+        self.enterContext(patch.object(runtime, "APP", self.root / "app"))
+        self.enterContext(patch.object(runtime, "ETC", self.etc))
+        self.enterContext(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
+        self.enterContext(patch.object(setup, "FLEET_ETC", self.etc))
+        self.enterContext(patch.object(setup, "INPUTS", self.inputs))
+        self.enterContext(patch.object(setup, "SETUP_LOCK", self.root / "setup.lock"))
+        self.enterContext(patch.object(setup, "check_outbound"))
+        self.enterContext(patch.object(source_tools, "stage_stargate", REAL_STAGE))
+        self.enterContext(patch.object(setup, "say"))
+        self.enterContext(patch.object(setup.pwd, "getpwnam"))
+        self.enterContext(setup_stubs.effective_uid(setup, 0))
+        self.install = self.enterContext(setup_stubs.patch_installer(setup))
+        self.pending = self.root / "pending"
+        (runtime.APP / "src").mkdir(parents=True)
+        self.save = self.enterContext(patch.object(setup, "save_answers"))
+        self.remotes = {REPO: self.repo, FORK: self.root / "missing"}
+        self.fetches = []
+
+        def git(directory, *args, **kwargs):
+            if args[0] in {"fetch", "ls-remote"}:
+                origin = args[-2]
+                if args[0] == "fetch":
+                    self.fetches.append(origin)
+                if origin in self.remotes:
+                    args = (*args[:-2], self.remotes[origin].as_uri(), args[-1])
+            return self.git(directory, *args, **kwargs)
+
+        self.enterContext(patch.object(source_tools, "git", side_effect=git))
+        self.argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--inputs",
+                     str(self.inputs), "--rear-admiral", "Atlas", "--captains", "Ouzel", "--crew-claude", "0",
+                     "--crew-codex", "0", "--no-api", "--stargate-api", "off"]
+
+    def snapshot(self):
+        return {path: path.read_bytes() for root in (self.inputs, self.etc) for path in root.rglob("*") if path.is_file()}
+
+    def dependencies(self, bun, checkout, cache):
+        for name in ("one", "two"):
+            path = checkout / "node_modules" / name
+            path.mkdir(parents=True)
+            (path / "package.json").write_text("{}\n")
+            (path / "index.js").write_text("export {};\n")
+
+    def build(self, source, binary=BUN_BINARY):
+        with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
+             patch.object(source_tools, "check_bundle"):
+            bun = self.root / "fixture-build-bun"
+            bun.write_bytes(binary)
+            bun.chmod(0o755)
+            return source_tools.build_candidate(bun, source, self.root / "bun-cache", hashlib.sha256(binary).hexdigest(), BUN_ASSET)
+
+    def acquire_bun(self, row, cache, stage):
+        """acquire_bun as the installer's: the fixture Bun, its release checksum BUN_ASSET."""
+        self.assertEqual((row.tool, cache), ("bun", runtime.STATE / "release-cache"))
+        shutil.copyfile(self.root / "bun", stage / "bun")
+        (stage / "bun").chmod(0o755)
+        return BUN_ASSET
+
+    def prepare_runtime(self, args):
+        with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
+             patch.object(source_tools, "check_bundle"), patch.object(source_tools, "acquire_bun", self.acquire_bun):
+            runtime.main(["prepare", *args])
+
+    def publish(self, source):
+        source_tools.publish(runtime.APP, self.pending, source)
+        return source_tools.selected_checkout(runtime.APP, source.repo, source.ref)
+
+    def stage_handoff(self, stage, source=None, required_late=()):
+        source = source or source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,
+                                                         lock_digest="b" * 64, bun_asset=BUN_ASSET)
+        handoff = runtime.PreparedInstall(stage, source, runtime.PlanResult(None, (), False, False, False),
+                                          required_late=required_late, checkout_rows=(),
+                                          baseline=runtime.installed_inputs(), repositories={}, generation=None)
+        handoff.record()
+        bun = source.path / source_tools.BUN
+        shutil.copy2(bun if bun.exists() else self.root / "bun", stage / "bun")
+        for path, value in (("fleet.json", {"irc": {"mode": "remote"}}), ("secrets.json", {}), ("extra-secrets.json", {})):
+            if not (stage / path).exists():
+                runtime.write_private(stage / path, json.dumps(value).encode())
+        return handoff
+
+    def installed_fleet(self, ref, *options):
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", ref, *options])
+        answers = setup.gather(args, {"slug": "example-fleet", "officerNames": "prefixed"})
+        members = setup.roster(answers, "atlas", ["ouzel"])
+        config = setup.fleet_config(answers, members, "a" * 40, source_tools.StagedStargate(
+            **answers["stargate"], path=self.root / "unused").pin(), hook={})
+        tls = self.inputs / "irc-tls"
+        tls.mkdir(exist_ok=True)
+        for name in ("cert.pem", "key.pem"):
+            (tls / name).touch()
+        (self.inputs / "answers.json").write_text(json.dumps({key: value for key, value in answers.items()
+                                                              if key != "stargateRequest"}))
+        for root in (self.inputs, self.etc):
+            (root / "fleet.json").write_text(json.dumps(config))
+            (root / "fleet.json").chmod(0o600)

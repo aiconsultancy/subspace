@@ -23,10 +23,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
+import stargate_source_fixture as stargate_fixture  # noqa: E402
+from stargate_source_fixture import (feature, require_feature, stargate_features, stargate_generation,  # noqa: E402
+                                     stargate_path)
 import people
 from fixture import example_config, firewall_names, firewall_users, officer_secrets, passwd  # noqa: E402
 import fleet_records  # noqa: E402
-import fleet_sections  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
 import installer_io
@@ -37,10 +39,25 @@ from payload import parse, read_payload
 import roles
 from roles import default_permissions
 import runtime
+import setup_stubs
 from fleet_validate import Invalid
 from runtime import repository_config, toolchain_config, validate
 import standard_channels
+from stargate_source import StagedStargate
 import workspaces
+
+
+def officer_tools(cfg):
+    features = stargate_features(cfg)
+    require_feature(cfg, features, "channel_status", "independent_status_fleet", "crew_scheduling",
+                            "morning_summary", "summary_active", "summary_inactive", "signed_publication")
+    runtime.require_officer_tool_sources(cfg, features)
+
+
+def selection_args(verb, work):
+    stage = work / f"stage-{verb}"
+    stage.mkdir(exist_ok=True)
+    return ["--stage", str(stage)]
 
 
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
@@ -93,13 +110,13 @@ class CrewMappingPolicyTests(unittest.TestCase):
         rear, captain = cfg["members"]
         for person, available in ((rear, True), (captain, False)):
             with self.subTest(role=person["role"]):
-                grants = runtime.harness_permissions(cfg, person)
+                grants = runtime.harness_permissions(cfg, stargate_features(cfg), person)
                 self.assertEqual(any(rule["resource"] == "subspace-crew-mapping" for rule in grants), available)
                 instructions = roles.role_documents(cfg, person, None, Path("/home"))["instructions"]
                 self.assertEqual("subspace-crew-mapping" in instructions, available)
         cfg["stargate"]["api"] = None
         self.assertFalse(any(rule["resource"] == "subspace-crew-mapping"
-                             for rule in runtime.harness_permissions(cfg, rear)))
+                             for rule in runtime.harness_permissions(cfg, stargate_features(cfg), rear)))
 
     def test_broker_keeps_the_fleet_api_token_in_the_gateway_directory(self):
         config = example_config()
@@ -377,7 +394,7 @@ class IncidentMonitoringTests(unittest.TestCase):
             "slug": "example-fleet", "members": [{"id": "example-rear"}],
             "stargate": {"repo": "repo", "ref": "revision"}, "incidentMonitoring": watches,
         }
-        with patch.object(runtime, "require_incident_monitoring_source"):
+        with feature("incident_monitoring", True):
             [rendered] = runtime.incident_monitoring_settings(cfg)
         self.assertEqual(rendered["subspace"]["fleet"], "example-fleet")
         self.assertEqual(rendered["subspace"]["api"], {"socketPath": str(runtime.agent_socket("example-rear"))})
@@ -402,7 +419,7 @@ class IncidentMonitoringTests(unittest.TestCase):
             "members": [{"id": "example-rear"}], "stargate": {"repo": "repo", "ref": "revision"},
             "incidentMonitoring": watches,
         }
-        with patch.object(runtime, "require_incident_monitoring_source"):
+        with feature("incident_monitoring", True):
             [rendered] = runtime.incident_monitoring_settings(cfg)
             self.assertEqual(rendered["subspace"]["fleet"], "registered-fleet")
             dispatch["fleet"] = "dispatch-fleet"
@@ -497,13 +514,19 @@ def copy_installer_payload(copy):
 
 
 class FleetPolicyTests(unittest.TestCase):
-    def test_enrolment_applies_the_published_release_version_to_the_same_commit_from_a_fork(self):
+    def test_enrolment_checks_the_fork_checkout_not_the_published_release_version(self):
         config = example_config()
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
         config["stargate"] = {"repo": "https://git.example.com/team/stargate.git", "ref": runtime.STARGATE_REF}
-        with patch.object(runtime, "STARGATE_RELEASE", "v0.1.0"):
-            with self.assertRaisesRegex(Invalid, "this installer's pinned release, v0.1.0"):
-                validate(config, officer_secrets(), check_files=False)
+        with patch.object(runtime, "STARGATE_RELEASE", "v0.1.0"), tempfile.TemporaryDirectory() as work:
+            source = Path(work)
+            cfg = validate(config, officer_secrets(), check_files=False)
+            with self.assertRaisesRegex(Invalid, "has not got it"):
+                require_feature(cfg, source, "subspace_agents")
+            bridge = source / runtime.SUBSPACE_AGENTS_FILE
+            bridge.parent.mkdir(parents=True)
+            bridge.touch()
+            require_feature(cfg, source, "subspace_agents")
 
     def test_subspace_permissions_replace_local_irc_and_teams_lists(self):
         config = example_config()
@@ -546,7 +569,7 @@ class FleetPolicyTests(unittest.TestCase):
         route["generation"] = generation
         cfg = validate(config, officer_secrets(), check_files=False)
         rear = cfg["members"][0]
-        registration = runtime.irc_officer(cfg, rear, {"backend": {"directory": "/work"}})
+        registration = runtime.irc_officer(cfg, stargate_features(cfg), rear, {"backend": {"directory": "/work"}})
         self.assertEqual(registration["fleetPolicy"]["permissionSource"], "subspace")
         self.assertTrue({"humanAccounts", "agentAccounts"}.isdisjoint(registration["fleetPolicy"]))
         self.assertNotIn("peerCaptains", registration["access"])
@@ -807,7 +830,7 @@ class FleetPolicyTests(unittest.TestCase):
         }
         cfg = validate(config, officer_secrets(), check_files=False)
         _, captain = cfg["members"]
-        rules = runtime.captain_permissions(cfg, captain)
+        rules = runtime.captain_permissions(cfg, stargate_features(cfg), captain)
         instructions = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
         for verb in ("comment", "review"):
             self.assertIn(f"`subspace-github gh pr {verb}`", instructions)
@@ -827,8 +850,8 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertNotIn("mergeCheckouts", rear)
         self.assertEqual(captain["mergeCheckouts"], {"project": "example/project"})
         command = "subspace-github gh pr merge 4 --squash --match-head-commit " + "a" * 40
-        self.assertEqual(fixture.opencode_decision(runtime.harness_permissions(cfg, captain), "shell", [command]), "allow")
-        self.assertEqual(fixture.opencode_decision(runtime.harness_permissions(cfg, rear), "shell", [command]), "deny")
+        self.assertEqual(fixture.opencode_decision(runtime.harness_permissions(cfg, stargate_features(cfg), captain), "shell", [command]), "allow")
+        self.assertEqual(fixture.opencode_decision(runtime.harness_permissions(cfg, stargate_features(cfg), rear), "shell", [command]), "deny")
         app["contents"] = "read"
         self.assertNotIn("mergeCheckouts", validate(config, officer_secrets(), check_files=False)["members"][1])
         config["githubPolicy"]["captainMergeRepositories"] = ["example/library"]
@@ -850,7 +873,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(captain["mergeTargets"], {"project": "integration"})
         instructions = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
         self.assertIn("squash-merge pull requests from the root of your own checkout of `project`", instructions)
-        rules = runtime.harness_permissions(cfg, captain)
+        rules = runtime.harness_permissions(cfg, stargate_features(cfg), captain)
         self.assertEqual(fixture.opencode_decision(rules, "shell", [
             "subspace-github-officer merge --repo project --pr 4 --expected-head " + "a" * 40]), "allow")
         self.assertNotIn({"action": "shell", "resource": "subspace-github gh pr merge *", "effect": "allow"}, rules)
@@ -879,7 +902,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(captain["signedPublicationRepos"], {"project": "example/project"})
         home = Path("/fixture/officer")
         with patch.object(runtime, "write") as write:
-            runtime.configure_github_officer_tools(cfg, {captain["id"]: home})
+            runtime.configure_github_officer_tools(cfg, stargate_features(cfg), {captain["id"]: home})
         policy = json.loads(write.call_args_list[0].args[1])[f"ss-{captain['id']}"]
         self.assertFalse(policy["directPublication"])
         self.assertEqual(policy["repos"]["project"]["crewCheckout"], str(home / "workspace/project"))
@@ -1063,13 +1086,13 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, headers, _ = runtime.render_engine(
-                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, None,
+                cfg, stargate_features(cfg), captain, home, home / "workspace/project", 4097, b"seed", documents, None,
                 ownership=ENGINE_OWNERSHIP)
             engine = saved["opencode-ouzel"]
             self.assertNotIn("plugins", engine)
             self.assertNotIn("sessionID", backend)
             _, backend, _, _ = runtime.render_engine(
-                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
+                cfg, stargate_features(cfg), captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
                 ownership=ENGINE_OWNERSHIP)
         engine = saved["opencode-ouzel"]
         self.assertEqual(engine["default_agent"], "build")
@@ -1082,7 +1105,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn(f"{home}/worktrees/codex-2/project", crew_agent["system"])
         self.assertNotIn("ship channel", crew_agent["system"])
         [plugin] = engine["plugins"]
-        self.assertEqual(plugin["package"], f"/opt/subspace-fleet/src/stargate-{runtime.STARGATE_REF}")
+        self.assertEqual(plugin["package"], str(stargate_path(cfg)))
         self.assertEqual(plugin["options"]["captainSessionID"], "ses_fixture")
         self.assertIs(plugin["options"]["completionWake"], True)
         self.assertEqual(backend["sessionID"], "ses_fixture")
@@ -1116,10 +1139,10 @@ class FleetPolicyTests(unittest.TestCase):
         documents = roles.role_documents(cfg, captain, Path("/references/atlas"), home)
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
                 patch.object(runtime, "serve_unit"):
-            runtime.render_engine(cfg, captain, home, workspace, 4097, b"seed", documents, "ses_fixture",
+            runtime.render_engine(cfg, stargate_features(cfg), captain, home, workspace, 4097, b"seed", documents, "ses_fixture",
                                   fleet_tools=True, ownership=ENGINE_OWNERSHIP)
         saved = {call.args[0]: call.args[1] for call in save.call_args_list}
-        source = runtime.stargate_checkout(cfg["stargate"]["ref"])
+        source = stargate_generation(cfg["stargate"]["ref"], runtime.STARGATE_REPO)
         self.assertEqual(saved["opencode-ouzel"]["plugins"], [
             {"package": str(source / "plugins/opencode/github"),
              "options": runtime.crew_options(cfg, captain, home, 4097, "ses_fixture", workspace)},
@@ -1136,7 +1159,7 @@ class FleetPolicyTests(unittest.TestCase):
         ]}}
         cfg = validate(config, secrets)
         captain = cfg["members"][1]
-        rules = runtime.captain_permissions(cfg, captain)
+        rules = runtime.captain_permissions(cfg, stargate_features(cfg), captain)
         self.assertEqual(fixture.opencode_decision(rules, "stargate_model", ["inspect"]), "allow")
         self.assertEqual(fixture.opencode_decision(rules, "stargate_model", ["effort"]), "deny")
         self.assertEqual(fixture.opencode_decision(rules, "stargate_model", ["switch"]), "deny")
@@ -1162,7 +1185,7 @@ class FleetPolicyTests(unittest.TestCase):
             with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                     patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
                 _, backend, _, _ = runtime.render_engine(
-                    cfg, person, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
+                    cfg, stargate_features(cfg), person, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
                     ownership=ENGINE_OWNERSHIP)
             engine = saved[f"opencode-{person['id']}"]
             # The officer, and crew sessions on its server, act as the officer's agent record, with no token.
@@ -1215,9 +1238,9 @@ class FleetPolicyTests(unittest.TestCase):
             "type": "claude-sdk", "family": "claude", "model": "example-model", "effort": None, "permissions": None,
             "allowedTools": ["Read"]})
         documents = {"claudePrompt": "Example prompt"}
-        backend = runtime.claude_backend(cfg, person, Path("/workspace"), documents)
+        backend = runtime.claude_backend(cfg, stargate_features(cfg), person, Path("/workspace"), documents)
         self.assertNotIn("effort", backend)
-        self.assertEqual(runtime.claude_backend(cfg, {**person, "harness": {**person["harness"], "effort": "xhigh"}},
+        self.assertEqual(runtime.claude_backend(cfg, stargate_features(cfg), {**person, "harness": {**person["harness"], "effort": "xhigh"}},
                                                 Path("/workspace"), documents)["effort"], "xhigh")
         self.assertIn("subspace_files", backend["mcpServers"])
         self.assertIn("subspace_publish", backend["mcpServers"])
@@ -1228,7 +1251,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(backend["allowedTools"], ["Read"])
         self.assertEqual(backend["systemPrompt"], "Example prompt")
         self.assertNotIn("mcpServers", runtime.claude_backend(
-            validate(dict(config, api={"url": "http://127.0.0.1:3000"}), api_secrets()), person,
+            validate(dict(config, api={"url": "http://127.0.0.1:3000"}), api_secrets()), stargate_features(), person,
             Path("/workspace"), documents))
 
     def test_configured_claude_captain_discovers_scoped_github_without_bash(self):
@@ -1240,10 +1263,10 @@ class FleetPolicyTests(unittest.TestCase):
             "type": "claude-sdk", "family": "claude", "model": "fixture", "effort": None, "allowedTools": ["Read"]}}
         home = Path("/var/lib/subspace-fleet/agents/ouzel")
         documents = roles.role_documents(cfg, captain, None, home)
-        backend = runtime.claude_backend(cfg, captain, home / "workspace", documents)
+        backend = runtime.claude_backend(cfg, stargate_features(cfg), captain, home / "workspace", documents)
         command = backend["mcpServers"]["github_officer"]
         self.assertEqual(command["type"], "stdio")
-        self.assertEqual([command["command"], *command["args"]], runtime.github_officer_mcp_command(cfg))
+        self.assertEqual([command["command"], *command["args"]], runtime.github_officer_mcp_command(stargate_features(cfg)))
         self.assertIn("scripts/github-officer-mcp.ts", command["args"][-2])
         self.assertEqual(backend["allowedTools"], ["Read"])
         self.assertIn("github_officer.operate", backend["systemPrompt"])
@@ -1270,18 +1293,18 @@ class FleetPolicyTests(unittest.TestCase):
         allow = {"action": "shell", "resource": resource, "effect": "allow"}
 
         with tempfile.TemporaryDirectory() as checkout, patch.object(
-            runtime, "stargate_checkout", return_value=Path(checkout)
+            stargate_fixture, "stargate_path", return_value=Path(checkout)
         ):
-            self.assertNotIn(allow, runtime.harness_permissions(cfg, captain))
+            self.assertNotIn(allow, runtime.harness_permissions(cfg, stargate_features(cfg), captain))
             cli = Path(checkout) / "scripts/github-officer.ts"
             cli.parent.mkdir()
             cli.write_text('export const requiredOptions = { "pr-close": ["pr", "expected-head"] };')
-            policy = runtime.harness_permissions(cfg, captain)
+            policy = runtime.harness_permissions(cfg, stargate_features(cfg), captain)
             self.assertIn(allow, policy)
             self.assertNotIn({**allow, "effect": "deny"}, policy)
-            self.assertNotIn(allow, runtime.harness_permissions(cfg, rear_admiral))
+            self.assertNotIn(allow, runtime.harness_permissions(cfg, stargate_features(cfg), rear_admiral))
             captain["githubApp"]["contents"] = "read"
-            self.assertNotIn(allow, runtime.harness_permissions(cfg, captain))
+            self.assertNotIn(allow, runtime.harness_permissions(cfg, stargate_features(cfg), captain))
 
     def test_an_operator_rule_for_the_api_tools_stands(self):
         config = example_config()
@@ -1289,16 +1312,16 @@ class FleetPolicyTests(unittest.TestCase):
         cfg = validate(config, api_secrets())
         person = cfg["members"][0]
         base = person["harness"]["permissions"]
-        self.assertEqual(runtime.harness_permissions(cfg, person)[-1], runtime.SUBSPACE_MCP_GRANT)
+        self.assertEqual(runtime.harness_permissions(cfg, stargate_features(cfg), person)[-1], runtime.SUBSPACE_MCP_GRANT)
         for effect in ("deny", "ask"):
             for action in ("subspace_*", "subspace_create_issue"):
                 rule = {"action": action, "resource": "*", "effect": effect}
                 operator = dict(person, harness=dict(person["harness"], permissions=[*base, rule]))
-                granted = runtime.harness_permissions(cfg, operator)
+                granted = runtime.harness_permissions(cfg, stargate_features(cfg), operator)
                 self.assertEqual(granted, [*base, rule])
                 self.assertNotIn(runtime.SUBSPACE_MCP_GRANT, granted)
         # The agent listener has no REST command of its own; a hosted API's is granted to every officer.
-        self.assertNotIn(runtime.SUBSPACE_REQUEST_GRANT, runtime.harness_permissions(cfg, person))
+        self.assertNotIn(runtime.SUBSPACE_REQUEST_GRANT, runtime.harness_permissions(cfg, stargate_features(cfg), person))
 
     def test_a_hosted_api_gives_every_officer_its_rest_command_and_the_operator_the_last_word(self):
         def hosted(harness=None):
@@ -1308,7 +1331,7 @@ class FleetPolicyTests(unittest.TestCase):
             if harness:
                 config["harness"] = {**config["harness"], **harness}
             cfg = validate(config, officer_secrets())
-            return [(person, runtime.harness_permissions(cfg, person)) for person in cfg["members"]]
+            return [(person, runtime.harness_permissions(cfg, stargate_features(cfg), person)) for person in cfg["members"]]
 
         def request(granted):
             return fixture.opencode_decision(granted, "shell", ["subspace-request /api/v1/me"])
@@ -1339,7 +1362,7 @@ class FleetPolicyTests(unittest.TestCase):
         cfg = validate(config, api_secrets())
         person = cfg["members"][1]
         self.assertNotIn("subspace-tracker", roles.role_documents(cfg, person, None, Path("/home"))["skills"])
-        self.assertEqual(runtime.harness_permissions(cfg, person), person["harness"]["permissions"])
+        self.assertEqual(runtime.harness_permissions(cfg, stargate_features(cfg), person), person["harness"]["permissions"])
         self.assertIsNone(runtime.subspace_mcp_url(cfg))
 
     def test_officer_guidance_asks_in_plain_text_and_uses_available_decisions(self):
@@ -1419,7 +1442,7 @@ class FleetPolicyTests(unittest.TestCase):
 
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
-            _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace", 4097, b"seed",
+            _, backend, _, _ = runtime.render_engine(cfg, stargate_features(cfg), captain, home, home / "workspace", 4097, b"seed",
                                                      documents, "ses_fixture", ownership=ENGINE_OWNERSHIP)
         engine = saved["opencode-ouzel"]
         self.assertEqual(engine["mcp"]["servers"], {"flint": {
@@ -1429,11 +1452,11 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertEqual(fixture.opencode_decision(permissions, "flint_get_flint_skill", ["*"]), "allow")
             self.assertEqual(fixture.opencode_decision(permissions, "flint_render_chart", ["*"]), "deny")
         claude = dict(captain, harness={**captain["harness"], "allowedTools": ["Read"]})
-        backend = runtime.claude_backend(cfg, claude, home / "workspace", documents)
+        backend = runtime.claude_backend(cfg, stargate_features(cfg), claude, home / "workspace", documents)
         self.assertEqual(backend["mcpServers"]["flint"], {
             "type": "stdio", "command": str(runtime.screenshots.FLINT_MCP),
         })
-        self.assertNotIn("mcpServers", runtime.claude_backend(cfg, claude, home / "workspace",
+        self.assertNotIn("mcpServers", runtime.claude_backend(cfg, stargate_features(cfg), claude, home / "workspace",
                          roles.role_documents(cfg, captain, None, home)))
 
     def test_a_missing_api_skill_is_named_before_anything_is_rendered(self):
@@ -1815,7 +1838,7 @@ class CaptainPolicyTests(unittest.TestCase):
             cfg = captain_fleet(tools)
             for person in cfg["members"]:
                 with self.subTest(tools=tools, officer=person["id"]):
-                    for permissions in (runtime.harness_permissions(cfg, person), runtime.captain_permissions(cfg, person)):
+                    for permissions in (runtime.harness_permissions(cfg, stargate_features(cfg), person), runtime.captain_permissions(cfg, stargate_features(cfg), person)):
                         self.assertEqual(fixture.opencode_decision(permissions, "question", ["*"]), "deny")
 
     def test_a_delegate_captain_runs_any_command_but_writes(self):
@@ -2201,18 +2224,18 @@ class StandardChannelTests(unittest.TestCase):
     def officers(self, cfg):
         def registration(person):
             return {"id": person["id"], "account": person["account"], "backend": {"directory": "/workspace"}}
-        return [runtime.irc_officer(cfg, person, registration(person)) for person in cfg["members"]]
+        return [runtime.irc_officer(cfg, stargate_features(cfg), person, registration(person)) for person in cfg["members"]]
 
     def test_model_metadata_is_emitted_only_for_a_compatible_gateway(self):
         cfg = validate(self.config, self.secrets)
         captain = cfg["members"][1]
         registration = {"account": captain["account"], "backend": {"directory": "/workspace", "type": "opencode"}}
         harness = captain["harness"]
-        with patch.object(runtime, "stargate_has_officer_model", return_value=False):
-            older = runtime.irc_officer(cfg, captain, registration)
+        with feature("officer_model", False):
+            older = runtime.irc_officer(cfg, stargate_features(cfg), captain, registration)
         self.assertNotIn("officerModel", older)
-        with patch.object(runtime, "stargate_has_officer_model", return_value=True):
-            compatible = runtime.irc_officer(cfg, captain, registration)
+        with feature("officer_model", True):
+            compatible = runtime.irc_officer(cfg, stargate_features(cfg), captain, registration)
         self.assertEqual(compatible["officerModel"]["model"], runtime.model_ref(harness["family"], harness["model"]))
         self.assertEqual(compatible["officerModel"].get("reasoningEffort"), harness["effort"])
         self.assertEqual(compatible["fleetPolicy"], older["fleetPolicy"])
@@ -2371,20 +2394,20 @@ class AgentDispatchTests(unittest.TestCase):
                 if slot in modes:
                     worker["scheduling"] = modes[slot]
             self.assertEqual(options, expected)
-            with patch.object(runtime, "stargate_has_assignment_requests", return_value=True), \
-                    patch.object(runtime, "stargate_has_morning_summary", return_value=False):
-                block, _ = runtime.agent_dispatch_settings(cfg)
+            with feature("assignment_requests", True), \
+                    feature("morning_summary", False):
+                block, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
             self.assertEqual(block.get("humanDirectedCaptains", []), excluded)
-            with patch.object(runtime, "stargate_checkout", return_value=Path("/nonexistent")):
+            with patch.object(stargate_fixture, "stargate_path", return_value=Path("/nonexistent")):
                 with self.assertRaisesRegex(Invalid, "crewScheduling requires a compatible"):
-                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+                    officer_tools(cfg)
 
     def test_reserved_captain_does_not_enable_dispatch(self):
         captain = self.config["captains"][0]
         captain["crew"] = {"claude": {"count": 1}, "codex": {"count": 0}}
         captain["crewScheduling"] = {"claude-1": "human"}
         cfg = validate(self.config, self.secrets)
-        self.assertEqual(runtime.agent_dispatch_settings(cfg), (None, {}))
+        self.assertEqual(runtime.agent_dispatch_settings(cfg, stargate_features(cfg)), (None, {}))
 
     def test_scheduling_rejects_unknown_slots_and_modes(self):
         for invalid in ("human", {"unknown": "human"}, {"claude-1": "automatic"}):
@@ -2395,7 +2418,7 @@ class AgentDispatchTests(unittest.TestCase):
     def test_dispatch_is_off_by_default(self):
         cfg = validate(self.config, self.secrets)
         self.assertIsNone(cfg["agentDispatch"])
-        self.assertEqual(runtime.agent_dispatch_settings(cfg), (None, {}))
+        self.assertEqual(runtime.agent_dispatch_settings(cfg, stargate_features(cfg)), (None, {}))
         self.config["agentDispatch"] = {"enabled": False, "pollIntervalSeconds": 60}
         self.assertIsNone(validate(self.config, self.secrets)["agentDispatch"])
 
@@ -2403,9 +2426,9 @@ class AgentDispatchTests(unittest.TestCase):
         self.enable()
         cfg = validate(self.config, self.secrets)
         # A Stargate from before assignment requests also predates the morning briefing.
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=False), \
-                patch.object(runtime, "stargate_has_morning_summary", return_value=False):
-            block, environment = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", False), \
+                feature("morning_summary", False):
+            block, environment = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         self.assertEqual(block, {
             "enabled": True, "fleet": "example-fleet",
             "api": {"baseUrl": "https://subspace.example.com/api", "tokenEnv": "SUBSPACE_DISPATCH_TOKEN"},
@@ -2423,14 +2446,14 @@ class AgentDispatchTests(unittest.TestCase):
         self.enable()
         cfg = validate(self.config, self.secrets)
         [captain] = cfg["members"][1:]
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            block, _ = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            block, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
             self.assertEqual(block["assignmentRequests"], {
                 "reminderSeconds": 86400,
                 "shipChannels": {captain["account"]: captain["channel"]},
             })
             self.enable(assignmentRequests=False, assignmentReminderSeconds=7200)
-            block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets))
+            block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets), stargate_features())
             self.assertIsNone(block["assignmentRequests"])
             self.assertTrue(block["enabled"])
 
@@ -2441,10 +2464,10 @@ class AgentDispatchTests(unittest.TestCase):
         self.secrets["ircOperatorPassword"] = "fixture-operator-password"
         cfg = validate(self.config, self.secrets)
         rear, captain = cfg["members"]
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            block, _ = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            block, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         registration = runtime.irc_officer(
-            cfg, rear, {"id": rear["id"], "account": rear["account"], "backend": {"directory": "/workspace"}},
+            cfg, stargate_features(cfg), rear, {"id": rear["id"], "account": rear["account"], "backend": {"directory": "/workspace"}},
         )
         self.assertEqual(block["messaging"]["registration"], registration["id"])
         self.assertEqual(block["assignmentRequests"]["shipChannels"], {captain["account"]: captain["channel"]})
@@ -2455,8 +2478,8 @@ class AgentDispatchTests(unittest.TestCase):
         self.config["agentDispatch"] = {"enabled": True, "readyOffers": False}
         del self.secrets["apiToken"]
         cfg = validate(self.config, self.secrets)
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            block, environment = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            block, environment = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         self.assertEqual(block["api"], {"socketPath": str(runtime.agent_socket(cfg["members"][0]["id"]))})
         self.assertFalse(block["readyOffers"])
         self.assertTrue(block["assignmentRequests"]["shipChannels"])
@@ -2474,21 +2497,17 @@ class AgentDispatchTests(unittest.TestCase):
         del self.secrets["rearAdmiralApiToken"]
         cfg = validate(self.config, self.secrets)
         with tempfile.TemporaryDirectory() as directory, \
-                patch.object(runtime, "stargate_checkout", return_value=Path(directory)):
-            schema = Path(directory) / runtime.ASSIGNMENT_REQUESTS_SOURCE
+                patch.object(stargate_fixture, "stargate_path", return_value=Path(directory)):
+            schema = Path(directory) / runtime.COMPOSITION
             schema.parent.mkdir(parents=True)
             schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER)
             with self.assertRaisesRegex(Invalid, "Tracker-scoped"):
-                runtime.agent_dispatch_settings(cfg)
+                require_feature(cfg, Path(directory), "ready_offer_parent")
             schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER + "\nreadyOfferParentId: Schema.optional")
-            block, _ = runtime.agent_dispatch_settings(cfg)
+            block, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         self.assertEqual(block["fleet"], "registered-fleet")
         self.assertEqual(block["readyOfferParentId"], tracker)
         self.assertIsNone(block["assignmentRequests"])
-        with patch.object(runtime, "check_stargate_source") as support_check:
-            runtime.require_ready_offer_parent_source(cfg, installed_only=False)
-        self.assertFalse(support_check.call_args.args[5])
-        self.assertTrue(support_check.call_args.kwargs["pinned"])
 
     def test_channel_status_requires_signed_officers_and_explicit_configuration(self):
         api = self.config["api"]
@@ -2510,38 +2529,34 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertIn(runtime.slack_bot_id(extra["members"][1]["id"]), ship["statusRegistrations"])
         self.assertTrue(all(person["socketPath"] for person in settings["officers"]))
         self.assertIsNone(cfg["agentDispatch"])
-        # Stop at the status probe before unrelated officer tools can fetch their manifest.
-        with patch.object(runtime, "check_stargate_source", side_effect=Invalid("fixture source probe")) as check:
-            with self.assertRaisesRegex(Invalid, "fixture source probe"):
-                runtime.require_officer_tool_sources(cfg)
+        with self.assertRaisesRegex(Invalid, "Channel status needs"):
+            officer_tools(cfg)
         mixed = {**self.config, "captains": list(self.config["captains"])}
         mixed["captains"][0] = {**mixed["captains"][0], "harness": {"type": "claude-sdk", "family": "claude"},
                                 "crew": {"claude": {"count": 0}, "codex": {"count": 0}}}
         with self.assertRaisesRegex(Invalid, "shared OpenCode gateway"):
             validate(mixed, self.secrets)
-        marker = check.call_args.kwargs["marker"]
-        self.assertEqual(marker, "channelStatus: Schema.optional(subspaceAgentsChannelStatus)")
-        self.assertIn('briefing --socket "$socket" "$@"', runtime.subspace_request_script(cfg))
+        _, marker, _, also, _ = runtime.STARGATE_FEATURES["channel_status"]
+        also += (runtime.STARGATE_FEATURES["independent_status_fleet"][:2],)
+        self.assertIn('briefing --socket "$socket" "$@"', runtime.subspace_request_script(cfg, stargate_features(cfg)))
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
             schema = source / "src/config/settings-schema.ts"
             schema.parent.mkdir(parents=True)
             schema.write_text("channelStatus: Schema.optional(Schema.String)")
-            for path, required in check.call_args.kwargs["also"]:
+            for path, required in also:
                 file = source / path
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(file.read_text() + "\n" + required if file.exists() else required)
             def probe():
-                runtime.check_stargate_source(source, "", "", check.call_args.args[3], "unsupported", True,
-                                              **check.call_args.kwargs)
-            with self.assertRaisesRegex(Invalid, "unsupported"):
+                require_feature(cfg, source, "channel_status", "independent_status_fleet")
+            with self.assertRaisesRegex(Invalid, "Channel status needs"):
                 probe()
             schema.write_text(schema.read_text() + "\n" + marker)
             probe()
             file.unlink()
-            with self.assertRaisesRegex(Invalid, "unsupported"):
+            with self.assertRaisesRegex(Invalid, "Channel status needs"):
                 probe()
-        self.assertTrue(check.call_args.kwargs["pinned"])
         for person in cfg["members"]:
             docs = roles.role_documents(cfg, person, None, Path("/example"))
             self.assertIn("Do not send routine progress reports", docs["instructions"])
@@ -2575,7 +2590,7 @@ class AgentDispatchTests(unittest.TestCase):
         del api["channelStatus"]
         cfg = validate(self.config, self.secrets)
         self.assertNotIn("channelStatus", runtime.subspace_agents_settings(cfg, Path("/example")))
-        self.assertNotIn("briefing --socket", runtime.subspace_request_script(cfg))
+        self.assertNotIn("briefing --socket", runtime.subspace_request_script(cfg, stargate_features(cfg)))
         for person in cfg["members"]:
             docs = roles.role_documents(cfg, person, None, Path("/example"))
             self.assertNotIn("subspace-request briefing", docs["instructions"])
@@ -2597,8 +2612,8 @@ class AgentDispatchTests(unittest.TestCase):
         self.config["agentDispatch"] = {"enabled": True}
         api["channelStatus"]["fleet"] = "registered-fleet"
         cfg = validate(self.config, self.secrets)
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            dispatch, _ = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            dispatch, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         self.assertEqual(dispatch["fleet"], "registered-fleet")
         self.assertEqual(runtime.subspace_agents_settings(cfg, Path("/example"))["channelStatus"],
                          settings["channelStatus"])
@@ -2614,8 +2629,8 @@ class AgentDispatchTests(unittest.TestCase):
         self.config["api"]["enrolment"] = True
         del self.secrets["apiToken"]
         cfg = validate(self.config, self.secrets)
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            block, environment = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            block, environment = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         self.assertEqual(block["api"], {"socketPath": str(runtime.agent_socket(cfg["members"][0]["id"]))})
         self.assertEqual(block["morningSummary"], summary)
         self.assertFalse(block["enabled"])
@@ -2629,13 +2644,13 @@ class AgentDispatchTests(unittest.TestCase):
         self.config["api"]["enrolment"] = True
         del self.secrets["apiToken"]
         cfg = validate(self.config, self.secrets)
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            block, environment = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            block, environment = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
             self.assertEqual(block["api"]["tokenEnv"], "SUBSPACE_DISPATCH_TOKEN")
             self.assertEqual(block["morningSummary"]["socketPath"], str(runtime.agent_socket(cfg["members"][0]["id"])))
             self.assertEqual(environment, {"SUBSPACE_DISPATCH_TOKEN": FIXTURE_JWT})
             self.config["agentDispatch"]["morningSummary"] = False
-            block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets))
+            block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets), stargate_features())
             self.assertFalse(block["morningSummary"])
 
     def test_a_morning_summary_left_out_stays_off_when_stargate_would_turn_it_on(self):
@@ -2643,9 +2658,9 @@ class AgentDispatchTests(unittest.TestCase):
         self.enable()
         cfg = validate(self.config, self.secrets)
         for supported in (True, False):
-            with patch.object(runtime, "stargate_has_assignment_requests", return_value=True), \
-                    patch.object(runtime, "stargate_has_morning_summary", return_value=supported):
-                block, _ = runtime.agent_dispatch_settings(cfg)
+            with feature("assignment_requests", True), \
+                    feature("morning_summary", supported):
+                block, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
             if supported:
                 self.assertIs(block["morningSummary"], False)
             else:
@@ -2653,10 +2668,10 @@ class AgentDispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as checkout:
             schema = Path(checkout) / "src/config/composition.ts"
             schema.parent.mkdir(parents=True)
-            with patch.object(runtime, "stargate_checkout", return_value=Path(checkout)):
-                self.assertFalse(runtime.stargate_has_morning_summary(cfg))
+            with patch.object(stargate_fixture, "stargate_path", return_value=Path(checkout)):
+                self.assertFalse(stargate_features(cfg).has("morning_summary"))
                 schema.write_text("  morningSummary: Schema.optional(morningSummarySchema),\n")
-                self.assertTrue(runtime.stargate_has_morning_summary(cfg))
+                self.assertTrue(stargate_features(cfg).has("morning_summary"))
 
     def test_issue_reply_wakes_need_assignment_requests_but_can_run_without_fleet_audit(self):
         self.enable(commentReplyWake=True, assignmentRequests=False)
@@ -2674,8 +2689,8 @@ class AgentDispatchTests(unittest.TestCase):
         })
         self.secrets["ircPasswords"]["example-vireo"] = "fixture-password"
         cfg = validate(self.config, self.secrets)
-        with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
-            block, _ = runtime.agent_dispatch_settings(cfg)
+        with feature("assignment_requests", True):
+            block, _ = runtime.agent_dispatch_settings(cfg, stargate_features(cfg))
         self.assertIs(block["assignmentRequests"]["commentReplyWake"], True)
         self.assertEqual(block["assignmentRequests"]["shipChannels"]["example-vireo"],
                          cfg["members"][2]["channel"])
@@ -2685,7 +2700,7 @@ class AgentDispatchTests(unittest.TestCase):
 
     def test_timings_are_overridable_within_stargates_ranges(self):
         self.enable(pollIntervalSeconds=30, answerTimeoutSeconds=600, retryLadderSeconds=[])
-        block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets))
+        block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets), stargate_features())
         self.assertEqual((block["pollIntervalSeconds"], block["answerTimeoutSeconds"], block["retryLadderSeconds"]),
                          (30, 600, []))
         for key, value in (("pollIntervalSeconds", 29), ("pollIntervalSeconds", 3601), ("answerTimeoutSeconds", 59),
@@ -2741,7 +2756,7 @@ class AgentDispatchTests(unittest.TestCase):
         cfg = validate(self.config, self.secrets)
         rear, captain = cfg["members"]
         gateway = Path("/var/lib/subspace-fleet/gateway")
-        self.assertIn(runtime.DISPATCH_GRANT, runtime.captain_permissions(cfg, captain))
+        self.assertIn(runtime.DISPATCH_GRANT, runtime.captain_permissions(cfg, stargate_features(cfg), captain))
         # Nothing until both the captain's and the rear admiral's roots are pinned.
         self.assertIsNone(runtime.fleet_control(cfg, captain, "ses_captain", None, gateway))
         self.assertIsNone(runtime.fleet_control(cfg, captain, None, "ses_rear", gateway))
@@ -2764,17 +2779,17 @@ class AgentDispatchTests(unittest.TestCase):
 
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
-            _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace/project", 4097, b"seed",
+            _, backend, _, _ = runtime.render_engine(cfg, stargate_features(cfg), captain, home, home / "workspace/project", 4097, b"seed",
                                                      documents, "ses_captain", fleet_tools=True,
                                                      ownership=ENGINE_OWNERSHIP)
             crew_plugin, fleet_plugin = saved["opencode-ouzel"]["plugins"]
             self.assertEqual(fleet_plugin, {
-                "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
+                "package": str(stargate_path(cfg) / "src/fleet"),
                 "options": {"socketPath": control["socketPath"]},
             })
             self.assertIn(runtime.DISPATCH_GRANT, backend["permissions"])
             # The rear admiral's IRC registration is pinned to the root that captains name.
-            _, backend, _, _ = runtime.render_engine(cfg, rear, Path("/var/lib/subspace-fleet/agents/atlas"),
+            _, backend, _, _ = runtime.render_engine(cfg, stargate_features(cfg), rear, Path("/var/lib/subspace-fleet/agents/atlas"),
                                                      Path("/references/atlas/project"), 4096, b"seed",
                                                      roles.role_documents(cfg, rear, Path("/references/atlas"), home),
                                                      "ses_rear", ownership=ENGINE_OWNERSHIP)
@@ -2782,16 +2797,16 @@ class AgentDispatchTests(unittest.TestCase):
             self.assertNotIn("plugins", saved["opencode-atlas"])
             self.assertNotIn("repo_refresh", saved["opencode-ouzel"].get("mcp", {}).get("servers", {}))
             tool = saved["opencode-atlas"]["mcp"]["servers"]["repo_refresh"]
-            self.assertEqual(tool["command"], runtime.repository_refresh_command(cfg))
+            self.assertEqual(tool["command"], runtime.repository_refresh_command(stargate_features(cfg)))
             self.assertIn({"action": "repo_refresh_refresh_origin", "resource": "*", "effect": "allow"},
                           backend["permissions"])
-        runtime.fleet_ipc_policy(runtime.captain_permissions(cfg, captain), "fixture")
+        runtime.fleet_ipc_policy(runtime.captain_permissions(cfg, stargate_features(cfg), captain), "fixture")
 
     def test_the_delegate_policy_and_extra_permissions_meet_stargates_fleet_tool_check(self):
         self.enable()
         self.config["captainTools"] = "delegate"
         cfg = validate(self.config, self.secrets)
-        runtime.fleet_ipc_policy(runtime.captain_permissions(cfg, cfg["members"][1]), "fixture")
+        runtime.fleet_ipc_policy(runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1]), "fixture")
         self.config["harness"] = {**self.config["harness"],
                                   "extraPermissions": [{"action": "fleet_*", "resource": "*", "effect": "ask"}]}
         with self.assertRaisesRegex(Invalid, "fleet tools"):
@@ -2832,7 +2847,7 @@ class AgentDispatchTests(unittest.TestCase):
         def registration(person):
             return {"id": person["id"], "account": person["account"], "backend": {"directory": "/workspace"}}
 
-        entry = runtime.irc_officer(cfg, captain, registration(captain))
+        entry = runtime.irc_officer(cfg, stargate_features(cfg), captain, registration(captain))
         command = cfg["irc"]["commandChannel"]
         self.assertIn(command, entry["channels"])
         self.assertEqual(entry["access"]["channelRequests"], "nick-mention")
@@ -2842,7 +2857,7 @@ class AgentDispatchTests(unittest.TestCase):
         # also the rear_admiral target is exempt from the peer turn limit.
         self.assertIn(rear["account"], entry["access"]["peerCaptains"])
         self.assertIn(rear["account"], entry["fleetPolicy"]["agentAccounts"])
-        rear_entry = runtime.irc_officer(cfg, rear, registration(rear))
+        rear_entry = runtime.irc_officer(cfg, stargate_features(cfg), rear, registration(rear))
         self.assertIn(command, rear_entry["channels"])
         self.assertIn(captain["account"], rear_entry["fleetPolicy"]["agentAccounts"])
 
@@ -2851,7 +2866,7 @@ def slack_settings(app="AFIXTURE1", **extra):
     return {"appId": app, "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"], **extra}
 
 
-class OfficerSlackTests(unittest.TestCase):
+class OfficerSlackTests(setup_stubs.OfflineStargateTest):
     """An officer's own Slack bot, on the root session its IRC registration uses."""
 
     def setUp(self):
@@ -3152,7 +3167,7 @@ class OfficerSlackTests(unittest.TestCase):
                     patch.object(runtime, "STATE", Path(self.root.name) / "state"), \
                     patch.object(runtime, "SESSIONS", Path(self.root.name) / "etc/sessions"), \
                     patch.object(runtime, "require_officer_tool_sources"), patch.object(sys, "stdout", output), patch.object(sys, "stderr", io.StringIO()):
-                runtime.main(["plan", str(config_path), str(secrets_path), str(self.directory), "false"])
+                fixture.run_plan([str(config_path), str(secrets_path), "false", "--secrets-dir", str(self.directory)])
             return output.getvalue()
 
         self.tokens()
@@ -3382,7 +3397,7 @@ class FleetRecordsTests(unittest.TestCase):
             validate(config, secrets)
 
 
-class PlainNamesTests(unittest.TestCase):
+class PlainNamesTests(setup_stubs.OfflineStargateTest):
     """An officer has one name, its ID: IRC account and nick, API agent name and Stargate ID; ship channels are
     #<captain-id>. A fleet installed with fleet-prefixed names keeps them until it is renamed."""
 
@@ -3471,13 +3486,13 @@ class PlainNamesTests(unittest.TestCase):
                 path.write_text(json.dumps(value))
                 path.chmod(0o600)
             # On a new VM the installer stops before anything else, dry run or not.
-            for verb, tail in (("plan", []), ("prepare", [str(work / "stage")])):
+            for verb in ("plan", "prepare"):
                 with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
                         patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
-                    runtime.main([verb, *map(str, paths), *tail, "", "false"])
+                    runtime.main([verb, *selection_args(verb, work), *map(str, paths), "false"])
         cfg = validate(self.config, self.secrets)
         # A captain installed with repositories keeps its crew as they are; a fleet installed with fleet-prefixed
         # names keeps its slot names.
@@ -3496,11 +3511,9 @@ class PlainNamesTests(unittest.TestCase):
         self.assertEqual((worker["id"], worker["name"], worker["agent"]), ("claude-1", "Rigel", "ouzel-crew-claude-1"))
         cfg["stargate"]["ref"] = "c" * 40
         with self.assertRaisesRegex(Invalid, "requires a crew member's name to match its ID"):
-            runtime.check_crew_ids(cfg)
-        with patch.object(runtime, "stargate_crew_names_free", return_value=True):
-            runtime.check_crew_ids(cfg)
-        # The dry run cannot read a Stargate that is not checked out yet (a release newer than the installed one):
-        # it says the install checks it, and refuses only a checkout that is there and has the rule.
+            require_feature(cfg, Path("/nonexistent"), "crew_names_free")
+        with feature("crew_names_free", True):
+            require_feature(cfg, Path("/nonexistent"), "crew_names_free")
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             paths = [work / "fleet.json", work / "fleet.secrets.json"]
@@ -3510,22 +3523,22 @@ class PlainNamesTests(unittest.TestCase):
             ref = validate(self.config, self.secrets)["stargate"]["ref"]
 
             def plan():
-                output = io.StringIO()
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                         patch.object(runtime, "SESSIONS", work / "none"), patch.object(runtime, "APP", work / "app"), \
-                        patch.object(runtime, "check_new_crew_named"), patch.object(runtime, "require_officer_tool_sources"), \
-                        contextlib.redirect_stdout(output):
-                    runtime.main(["plan", *map(str, paths), "", "false"])
-                return output.getvalue()
+                        patch.object(runtime, "check_new_crew_named"), \
+                        patch.object(runtime.stargate_source_tools, "stage_stargate", return_value=StagedStargate(
+                            runtime.STARGATE_REPO, ref, work / "staged")), \
+                        patch.object(runtime, "require_stargate_capabilities", side_effect=lambda cfg, source:
+                                     require_feature(cfg, source, "crew_names_free")), contextlib.redirect_stdout(io.StringIO()):
+                    fixture.run_plan([*map(str, paths), "false"])
 
-            self.assertIn("is not checked out here yet: the install checks", plan())
-            team = work / "app/src" / f"stargate-{ref}" / "src/coordination/crew/team.ts"
+            team = work / "staged/src/coordination/crew/team.ts"
             team.parent.mkdir(parents=True)
             team.write_text("throw new Error('Agent IDs must match assigned names')\n")
             with self.assertRaisesRegex(Invalid, "requires a crew member's name to match its ID"):
                 plan()
             team.write_text("export {}\n")
-            self.assertNotIn("is not checked out here yet", plan())
+            plan()
         self.config["captains"][0]["crewIds"] = {"claude-9": "x"}
         with self.assertRaisesRegex(Invalid, "crewIds may give only enabled crew slots"):
             validate(self.config, self.secrets)
@@ -3620,7 +3633,7 @@ def fixture_legacy():
     return config, officer_secrets()
 
 
-class RepositoryAccessTests(unittest.TestCase):
+class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
     """A repository the installer would clone as public must be readable without credentials."""
 
     def setUp(self):
@@ -3638,12 +3651,12 @@ class RepositoryAccessTests(unittest.TestCase):
     def main(self, verb, readable):
         output = io.StringIO()
         (self.work / "stage").mkdir(exist_ok=True)
-        tail = [str(self.work / "stage")] if verb == "prepare" else []
         with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
                 patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
-            runtime.main([verb, str(self.work / "fleet.json"), str(self.work / "fleet.secrets.json"), *tail, "", "false"])
+            runtime.main([verb, *selection_args(verb, self.work), str(self.work / "fleet.json"),
+                          str(self.work / "fleet.secrets.json"), "false"])
         return output.getvalue(), [call.args[0] for call in check.call_args_list]
 
     def test_the_dry_run_and_the_real_run_both_stop_before_cloning_and_say_how_to_go_on(self):
@@ -3682,7 +3695,7 @@ class RepositoryAccessTests(unittest.TestCase):
         home = self.work / "ouzel"
         with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
                 patch.object(runtime, "write") as write:
-            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
+            runtime.configure_github_officer_tools(cfg, stargate_features(cfg), {"ouzel": home})
         registry, command = [call.args for call in write.call_args_list]
         policy = json.loads(registry[1])["ss-ouzel"]
         self.assertFalse(policy["directPublication"])
@@ -3697,7 +3710,7 @@ class RepositoryAccessTests(unittest.TestCase):
         captain["mergeTargets"] = {"project": "integration"}
         with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
                 patch.object(runtime, "write") as write:
-            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
+            runtime.configure_github_officer_tools(cfg, stargate_features(cfg), {"ouzel": home})
         registry = json.loads(write.call_args_list[0].args[1])
         self.assertEqual(registry["ss-ouzel"]["repos"]["project"], {
             "owner": "example", "name": "actual-repo",
@@ -3716,13 +3729,13 @@ class RepositoryAccessTests(unittest.TestCase):
         cfg["members"][1] = captain
         home = self.work / "ouzel"
         documents = roles.role_documents(cfg, captain, None, home)
-        backend = runtime.claude_backend(cfg, captain, home / "workspace", documents)
+        backend = runtime.claude_backend(cfg, stargate_features(cfg), captain, home / "workspace", documents)
         self.assertNotIn("github_officer", backend.get("mcpServers", {}))
         self.assertNotIn("GitHub repository operations", documents["instructions"])
-        self.assertNotIn("subspace-github-officer", json.dumps(runtime.harness_permissions(cfg, captain)))
+        self.assertNotIn("subspace-github-officer", json.dumps(runtime.harness_permissions(cfg, stargate_features(cfg), captain)))
         with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
                 patch.object(runtime, "write") as write:
-            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
+            runtime.configure_github_officer_tools(cfg, stargate_features(cfg), {"ouzel": home})
         write.assert_not_called()
 
     def test_repository_refresh_policy_authorises_peer_before_minting_its_read_credential(self):
@@ -3759,15 +3772,15 @@ class RepositoryAccessTests(unittest.TestCase):
             "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40},
         }
         with patch.object(runtime, "APP", self.work / "app"):
-            source = runtime.stargate_entry(cfg).parents[1]
+            source = stargate_path(cfg)
             scripts = source / "scripts"
             scripts.mkdir(parents=True)
             with self.assertRaisesRegex(Invalid, "lacks scripts/repo-refresh.ts"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             (scripts / "repo-refresh.ts").touch()
             (scripts / "repo-refresh-host.ts").touch()
             with self.assertRaisesRegex(Invalid, "lacks scripts/officer-files.ts"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             (scripts / "officer-files.ts").touch()
             (scripts / "officer-rest-files.ts").touch()
             (scripts / "markdown-preview.ts").touch()
@@ -3777,12 +3790,12 @@ class RepositoryAccessTests(unittest.TestCase):
                                  {"files": 1, "refresh": 2, "preview": 1}):
                 contract.write_text(json.dumps(capabilities))
                 with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+                    officer_tools(cfg)
             contract.write_text(json.dumps({"files": 1, "refresh": 2, "preview": 1, "sandboxFiles": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             cfg["repositories"]["project"]["url"] = "https://github.com/example/project.git"
             with self.assertRaisesRegex(Invalid, "lacks scripts/github-officer.ts"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
 
     def test_signed_crew_publication_requires_a_complete_installed_plugin(self):
         cfg = {
@@ -3790,113 +3803,86 @@ class RepositoryAccessTests(unittest.TestCase):
             "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40},
         }
         with patch.object(runtime, "APP", self.work / "app"):
-            source = runtime.stargate_checkout(cfg["stargate"]["ref"]) / "plugins/opencode/github"
+            source = stargate_path(cfg) / "plugins/opencode/github"
             source.mkdir(parents=True)
             (source / "plugin.ts").write_text("createSignedCrewPlugin")
             (source / "local-app.ts").write_text("createCrewAdapter")
             with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
 
             (source / "package.json").write_text('{"name":"stargate-signed-github-publication"}')
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
             (source / "plugin.ts").write_text("publishCrewCommit")
             with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
 
     def test_no_officer_tools_needs_no_stargate_source(self):
         with patch.object(runtime.subprocess, "run") as git:
-            runtime.require_officer_tool_sources({})
-            runtime.require_officer_tool_sources({"members": [{"githubApp": {"botLogin": "fixture[bot]"}}]})
+            officer_tools({})
+            officer_tools({"members": [{"githubApp": {"botLogin": "fixture[bot]"}}]})
         git.assert_not_called()
 
     def test_issue_reply_dispatch_requires_the_selected_gateway_capability(self):
         cfg = {"irc": {"auditChannel": "#example-audit"}, "agentDispatch": {"enabled": True, "commentReplyWake": True},
                "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
         with patch.object(runtime, "APP", self.work / "app"):
-            contract = runtime.stargate_entry(cfg).parents[1] / "scripts/officer-tools-contract.json"
+            contract = stargate_path(cfg) / "scripts/officer-tools-contract.json"
             contract.parent.mkdir(parents=True)
             contract.write_text("{}")
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             contract.write_text(json.dumps({"commentReplyDispatch": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             cfg["irc"]["auditChannel"] = None
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             contract.write_text(json.dumps({"commentReplyDispatch": 1, "commentReplyOptionalAudit": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
     def test_explicit_http_previews_require_the_http_publisher_contract(self):
         cfg = {"mockupPreviews": {"enabled": True},
                "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
         with patch.object(runtime, "APP", self.work / "app"):
-            source = runtime.stargate_entry(cfg).parents[1]
+            source = stargate_path(cfg)
             (source / "scripts").mkdir(parents=True)
             for path in runtime.mockups.SCRIPTS:
                 (source / path).touch()
             contract = source / "scripts/officer-tools-contract.json"
             contract.write_text(json.dumps({"mockupPreviews": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             cfg["mockupPreviews"]["url"] = "https://previews.example.com"
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             for origin in ("http://previews.example.com", "HTTP://PREVIEWS.EXAMPLE.COM"):
                 cfg["mockupPreviews"]["url"] = origin
                 with self.subTest(origin=origin), self.assertRaisesRegex(Invalid, "HTTPS origin or --preview-url tunnel"):
-                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+                    officer_tools(cfg)
             contract.write_text(json.dumps({"mockupPreviews": 1, "mockupPreviewsHttp": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
     def test_enabled_teams_file_hosts_require_the_selected_gateway_capability(self):
         teams = {"attachmentFileHosts": ["contoso-my.sharepoint.com"]}
         cfg = {"integrations": {"teams": teams},
                "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
         with patch.object(runtime, "APP", self.work / "app"):
-            contract = runtime.stargate_entry(cfg).parents[1] / "scripts/officer-tools-contract.json"
+            contract = stargate_path(cfg) / "scripts/officer-tools-contract.json"
             contract.parent.mkdir(parents=True)
             contract.write_text(json.dumps({"files": 1, "sandboxFiles": 1}))
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             contract.write_text(json.dumps({"teamsAttachmentFiles": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             teams["attachmentFileHosts"] = []
             cfg.pop("stargate")
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
-    def test_officer_tools_accept_a_compatible_fetched_stargate_ref(self):
-        cfg = {"repositories": {"project": {"url": "https://git.example.test/team/project.git"}},
-               "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
-        paths = ("scripts/repo-refresh.ts", "scripts/repo-refresh-host.ts", "scripts/officer-tools-contract.json")
-        listing = "\n".join(f"100644 blob {'b' * 40}\t{path}" for path in paths)
-        responses = ["", "", listing, json.dumps({"refresh": 2})]
-        with patch.object(runtime, "APP", self.work / "app"), \
-                patch.object(runtime.subprocess, "run", side_effect=[
-                    subprocess.CompletedProcess([], 0, stdout=output) for output in responses]) as git:
-            runtime.require_officer_tool_sources(cfg)
-        self.assertEqual(git.call_args_list[1].args[0][-2:], [cfg["stargate"]["repo"], cfg["stargate"]["ref"]])
-        self.assertEqual(git.call_args.args[0][-1], "FETCH_HEAD:scripts/officer-tools-contract.json")
-
-    def test_usage_guard_shortcut_depends_only_on_the_published_pin(self):
+    def test_usage_guard_checks_the_published_pin_like_any_other_pin(self):
         cfg = {"usageGuard": {"enabled": True},
-               "stargate": {"repo": fleet_sections.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
-        with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime.subprocess, "run") as git:
-            runtime.require_usage_guard_source(cfg)
+               "stargate": {"repo": runtime.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
+        with patch.object(runtime.subprocess, "run") as git:
+            with self.assertRaisesRegex(runtime.Invalid, "Usage guard requires a newer Stargate"):
+                require_feature(cfg, self.work, "usage_guard")
             git.assert_not_called()
-            repo = cfg["stargate"]["repo"] = "https://git.example.com/team/stargate.git"
-            runtime.require_usage_guard_source(cfg)
-            git.assert_not_called()
-            ref = cfg["stargate"]["ref"] = "b" * 40
-            for url, hint in ((repo, "Check the VM's Git access"), (fleet_sections.STARGATE_REPO, "Open outbound HTTPS")):
-                with self.subTest(repo=url):
-                    cfg["stargate"]["repo"] = url
-                    git.reset_mock()
-                    git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(128, "git")]
-                    with self.assertRaises(runtime.StargateSourceUnavailable) as error:
-                        runtime.require_usage_guard_source(cfg)
-                    self.assertIn(f"Stargate {ref[:12]} from {url}", str(error.exception))
-                    self.assertIn(hint, str(error.exception))
-                    self.assertEqual(git.call_count, 2)
-                    self.assertEqual(git.call_args.args[0][-2:], [url, ref])
 
     def test_the_check_asks_git_with_no_credentials_or_prompt(self):
         with patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 128)) as run:
@@ -3909,7 +3895,7 @@ class RepositoryAccessTests(unittest.TestCase):
             self.assertFalse(readable_without_credentials("https://github.com/example/slow.git"))
 
 
-class OfficerModelTests(unittest.TestCase):
+class OfficerModelTests(setup_stubs.OfflineStargateTest):
     """Captains default to Claude Opus 5.5 at xhigh effort and the rear admiral to Claude Fable 5.2 at high."""
 
     def config(self, harness=None):
@@ -4073,11 +4059,11 @@ class OfficerModelTests(unittest.TestCase):
         def main(verb):
             output = io.StringIO()
             (work / "stage").mkdir(exist_ok=True)
-            tail = [str(work / "stage")] if verb == "prepare" else []
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                     contextlib.redirect_stdout(output):
-                runtime.main([verb, str(work / "fleet.json"), str(work / "fleet.secrets.json"), *tail, "", "false"])
+                runtime.main([verb, *selection_args(verb, work), str(work / "fleet.json"),
+                              str(work / "fleet.secrets.json"), "false"])
             return output.getvalue()
 
         # Before the first sign-in nothing is checked: the install comes first, then the sign-in.
@@ -4103,7 +4089,42 @@ class OfficerModelTests(unittest.TestCase):
         self.assertIn("The model proxy needs a codex account for them.", main("plan"))
 
 
-class IrcCertificateTests(unittest.TestCase):
+class IrcCertificateTests(setup_stubs.OfflineStargateTest):
+    def test_the_remote_audit_identity_is_the_supplied_bundle_unless_rename_chooses_the_installed_one(self):
+        irc = {"mode": "remote", "auth": "certificate", "host": "irc.example.com", "port": 6697,
+               "auditChannel": "#fixture-audit"}
+        cfg = {"irc": irc, "members": [{"id": "atlas", "account": "atlas"}]}
+        checked = []
+
+        def probe(*endpoint, client_pem):
+            self.assertEqual(endpoint, ("irc.example.com", 6697, None, "#fixture-audit"))
+            checked.append(Path(client_pem).read_text())
+
+        with patch.object(runtime, "read_irc_bundle", return_value="current fixture certificate"), \
+                patch.object(runtime.irc_accounts, "require_private_channel", side_effect=probe):
+            runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {"atlas": "prepared fixture certificate"}, False))
+            with self.assertRaisesRegex(runtime.Invalid, "Bind the rear admiral's IRC certificate"):
+                runtime.audit_signer(cfg, {}, False)
+            with patch.object(runtime, "installed_identity", return_value=cfg) as installed:
+                runtime.check_remote_audit(cfg, runtime.audit_signer(cfg, {"atlas": "prepared fixture certificate"}, True))
+            installed.assert_called_once_with(cfg)
+        self.assertEqual(checked, ["prepared fixture certificate", "current fixture certificate"])
+
+    def test_the_installed_audit_identity_needs_the_same_validated_server_and_officer(self):
+        validated = runtime.validate(self.config, self.SECRETS, check_files=False)
+        for change, accepted in ((lambda c: None, True), (lambda c: c["irc"].update(host="IRC.Example.com."), True),
+                                 (lambda c: c["irc"].update(port=7000), False),
+                                 (lambda c: c["rearAdmiral"].update(id="other"), False)):
+            installed = json.loads(json.dumps(self.config))
+            change(installed)
+            with self.subTest(installed=installed), \
+                    patch.object(runtime, "read_json", side_effect=[installed, self.SECRETS]):
+                if accepted:
+                    self.assertEqual(runtime.installed_identity(validated)["irc"]["host"], validated["irc"]["host"])
+                else:
+                    with self.assertRaisesRegex(Invalid, "another IRC server or as another officer"):
+                        runtime.installed_identity(validated)
+
     """Officers sign in to a remote IRC server with a certificate each (SASL EXTERNAL) unless told otherwise."""
 
     SECRETS = {"proxyKey": "fixture-model-proxy-key"}
@@ -4206,7 +4227,7 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertEqual(registration["clientPemFile"], f"/etc/subspace-fleet/irc-certs/{person['id']}.pem")
             self.assertNotIn("passwordEnv", registration)
             self.assertEqual(environment, {})
-            entry = runtime.irc_officer(cfg, person, registration)
+            entry = runtime.irc_officer(cfg, stargate_features(cfg), person, registration)
             self.assertTrue(entry["server"]["tls"])
             runtime.check_sign_in(entry, entry["server"])
         # Stargate's rule: exactly one of the two, and a certificate only over TLS.
@@ -4278,7 +4299,7 @@ class IrcCertificateTests(unittest.TestCase):
             secrets.chmod(0o600)
             output = io.StringIO()
             with patch.object(runtime, "IRC_CERTS", self.work / "installed"), contextlib.redirect_stdout(output):
-                runtime.main(["plan", str(config), str(secrets), str(self.work / "fleet.secrets"), "false"])
+                fixture.run_plan([str(config), str(secrets), "false", "--secrets-dir", str(self.work / "fleet.secrets")])
             return output.getvalue()
         # An installed remote fleet's secrets still hold the officers' passwords: even the dry run is refused.
         secrets.write_text(json.dumps({**self.SECRETS, "ircPasswords": {
@@ -4303,7 +4324,7 @@ class IrcCertificateTests(unittest.TestCase):
         secrets.chmod(0o600)
         output = io.StringIO()
         with patch.object(runtime, "IRC_CERTS", self.work / "installed"), contextlib.redirect_stdout(output):
-            runtime.main(["plan", str(config), str(secrets), str(self.work / "fleet.secrets"), "false"])
+            fixture.run_plan([str(config), str(secrets), "false", "--secrets-dir", str(self.work / "fleet.secrets")])
         text = output.getvalue()
         fingerprint = self.fingerprint(supplied)
         self.assertRegex(fingerprint, r"\A[0-9a-f]{64}\Z")
@@ -4378,14 +4399,15 @@ class PayloadInstallTests(unittest.TestCase):
 
     def test_the_engineer_survey_starts_after_the_cutover_and_never_fails_the_install(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        start = script.index('\nstart_services\nif "$no_systemd"; then')
-        end = script.index("\nfi\n", script.index("subspace-fleet-engineer-survey.service", start)) + 4
+        start = script.index('\n    start_services\n    if "$no_systemd"; then')
+        end = script.index("\n    fi\n", script.index("subspace-fleet-engineer-survey.service", start)) + 8
         for rc, enabled in ((0, True), (1, True), (0, False)):
             with self.subTest(rc=rc, enabled=enabled), tempfile.TemporaryDirectory() as folder:
                 if enabled:
                     (Path(folder) / "engineer-enabled").touch()
-                program = (f"set -euo pipefail\nscratch={folder} app={folder} no_systemd=false prune_secrets=false\n"
-                           "die() { echo \"$*\" >&2; exit 1; }; python3() { :; }\n"
+                program = (f"set -euo pipefail\nscratch={folder} app={folder} inputs={folder} no_systemd=false\n"
+                           "prune_secrets=false activated=false collector_retirement_failed=false\n"
+                           "die() { echo \"$*\" >&2; exit 1; }; python3() { :; }; remove_unstaged_credentials() { :; }\n"
                            "start_services() { echo cutover; }\n"
                            f"systemctl() {{ echo \"systemctl $*\"; return {rc}; }}\n"
                            + script[start:end] + "echo installed\n")
@@ -4404,7 +4426,7 @@ class PayloadInstallTests(unittest.TestCase):
                                          "reload_pending_units", "activate_units", "validate_unit_names",
                                          "retire_unit_files", "load_engineer_units", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
-        check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
+        check = script.index('python3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
         # The real rendered inventory: the service and timer start; the daily check and survey have no [Install].
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
@@ -4414,7 +4436,7 @@ class PayloadInstallTests(unittest.TestCase):
         self.maxDiff = None
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
-here=$3 python=$4 installer_lib=$3/lib
+here=$3 python=$4 installer_lib=$3/lib inputs=$1
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
     case $2 in
@@ -4596,7 +4618,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
                                          "reload_pending_units", "activate_units", "validate_unit_names",
-                                         "retire_unit_files", "contains", "start_services"))
+                                         "retire_unit_files", "contains", "start_services", "prepare_services", "submit_services"))
         program = r"""
 etc=$1 state=$1 app=$1 no_systemd=false
 engineer_unit_names=()
@@ -4661,15 +4683,16 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
     def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        start = script.index("\nacquire_install_lock() {")
-        lock_and_load = script[start:script.index("\nresolve_inputs() {", start)]
+        lock_and_load = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                                for name in ("acquire_install_lock", "request_files_present", "revoke_request_grant",
+                                             "prepare_request_grant"))
         program = ('here=$1 etc=$1 config=$1/source.json action=install dry_run=false wait_for_install_lock=false\n'
                    'export TMPDIR=$1\n'
                    'request_grant=$etc/engineer-requests.json\n'
                    'request_guard=$etc/engineer-requests.json.publishing\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
-                   + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
-                   + '\nprepare_request_grant || exit\necho unexpected >&2; exit 9\n')
+                   + lock_and_load
+                   + '\nacquire_install_lock "$1/install.lock"\nprepare_request_grant || exit\necho unexpected >&2; exit 9\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
             lib = Path(folder) / "lib"
             lib.mkdir()
@@ -4698,8 +4721,9 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         cleanup = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^}}\n", script).group(0)
                           for name in ("clean_scratch", "finish_install"))
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
-        self.assertIn(f'\nif ! "$dry_run"; then acquire_install_lock {installer_io.INSTALL_LOCK}; fi\n', script)
-        program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
+        self.assertIn("\n    acquire_install_lock /run/lock/subspace-fleet.lock\n", script)
+        program = ('scratch= impeccable_stage= installer_lock_busy=false invocations= services_submitted=false '
+                   'activated=false cleanup_incomplete=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
             run = ["bash", "-euc", program, "installer-test", lock.name]
@@ -4831,10 +4855,9 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
                             for name in ("payload_snapshot", "replace_file", "file_metadata", "install_file"))
-        start = script.index("\n# Refuse an incomplete payload before prepare or any fleet write.\n")
-        stop = script.index('install_file "$scratch/fleet.json" "$etc/fleet.json" 0600\n', start)
-        fragment = script[start:script.index("\n", stop) + 1]
-        self.assertIn('python3 "${installer_lib:?}/runtime.py" "${plan[@]}"', script, "the dry run's plan too")
+        prepare = re.search(r"(?ms)^prepare_inputs\(\) \{\n.*?^\}\n", script).group(0)
+        fragment = prepare + 'payload_snapshot\nruntime=${installer_lib:?}/runtime.py\nprepare_inputs "$scratch"\n'
+        self.assertIn('python3 "$runtime" "${plan[@]}"', script, "the dry run's plan too")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             here, app, etc, state, scratch = (root / name for name in ("here", "app", "etc", "state", "scratch"))
@@ -4852,8 +4875,10 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
             # prepare is the staged runtime's validation of the candidate; the skill appears in the checkout after
             # the snapshot, as a racing update would add it.
             program = functions + RUN_PAYLOAD + r'''
-here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false reapply=false
+here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false reapply=false action=install
 installer_lib=
+stargate_options=()
+defer_demo_overlay_user=false irc_checkout= installed_baseline=
 die() { printf '%s\n' "$*" >&2; exit 1; }
 ensure_packages() { :; }
 prepare_engineer_sudo() { :; }
@@ -4869,7 +4894,7 @@ import runtime
 try:
     runtime.validate(json.load(open(sys.argv[2])), json.load(open(sys.argv[3])), check_files=False)
 except runtime.Invalid as error:
-    sys.exit(f"subspace-fleet: {error}")' "${1%/runtime.py}" "$5" "$6"
+    sys.exit(f"subspace-fleet: {error}")' "${1%/runtime.py}" "$7" "$8"
     else
         run_payload "$@"  # The snapshot, after which the checkout gains the skill.
         mkdir -p -- "$(dirname -- "$skill")" && printf 'Raced API skill\n' > "$skill"
@@ -4943,7 +4968,7 @@ except runtime.Invalid as error:
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
                             for name in ("payload_snapshot", "replace_file", "file_metadata", "load_engineer_units",
                                          "prepare_engineer_sudo", "install_payload_manifest"))
-        self.assertIn('\n    prepare_engineer_sudo "${installer_lib:?}"\n', script)
+        self.assertIn('prepare_engineer_sudo "${installer_lib:?}"', script)
         self.assertIn('\n    prepare_engineer_sudo "$here/lib"  #', script, "guided setup's action takes no snapshot")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -5116,7 +5141,7 @@ systemctl() {
     def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("payload_snapshot", "install_releases"))
+                            for name in ("payload_snapshot", "install_releases", "fetch_release_archive", "extract_release"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             here, app, scratch = (root / name for name in ("here", "app", "scratch"))
@@ -5131,15 +5156,15 @@ systemctl() {
             program = functions + RUN_PAYLOAD + '''
 python3() { if [[ $1 == */payload.py ]]; then run_payload "$@"; else command python3 "$@"; fi; }
 here=$1 app=$2 scratch=$3 manifest=$4 arch=arm64
-curl() { printf '%s\\n' "$4"; printf 'fixture binary\\n' > "${@: -1}"; }
+curl() { printf '%s\\n' "$4" >&2; printf 'fixture binary\\n' > "${@: -1}"; }
 install_file() { install -m "$3" -- "$1" "$2"; }
 payload_snapshot
 sed -i s/1.0.0/2.0.0/ "$here/lib/releases.tsv"
-install_releases
+install_releases "$scratch"
 '''
             result = subprocess.run(["bash", "-euc", program, "release-test", here, app, scratch, manifest],
                                     capture_output=True, text=True, check=True)
-            self.assertIn("/releases/download/v1.0.0/binary", result.stdout)
+            self.assertIn("/releases/download/v1.0.0/binary", result.stderr)
             self.assertIn("Installed fixture 1.0.0", result.stdout)
             self.assertEqual((app / "bin/fixture").read_bytes(), b"fixture binary\n")
             self.assertIn(f"{hashlib.sha256(table.encode()).hexdigest()}  lib/releases.tsv\n", manifest.read_text())
@@ -5147,18 +5172,17 @@ install_releases
 
     def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        dry = script.index("\n        payload_snapshot\n")
         real = script.index("\npayload_snapshot\n")
-        self.assertLess(script.index("Install python3 to validate a dry run"), dry)
-        self.assertLess(dry, script.index('python3 "${installer_lib:?}/runtime.py" "${plan[@]}"'))
+        self.assertLess(script.index("Install python3 to validate a dry run"), real)
+        self.assertIn('python3 "$runtime" "${plan[@]}"', script)
         # Both runs check the destination in one place: the snapshot itself.
         self.assertIn('python3 "$here/lib/payload.py" --snapshot "$scratch" "$app"\n', script)
         self.assertNotIn("--check-destination", script)
         self.assertLess(script.index("ensure_packages python3\n"), real)
-        for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"${installer_lib:?}/runtime.py" prepare',
-                      '\n    revoke_engineer_sudo\nfi\nload_engineer_units "${installer_lib:?}"\n',
-                      '\ninstall_payload_files\n'):
-            self.assertLess(real, script.index(later), later)
+        dispatch = script[real:]
+        for later in ("dry_plan", "prepare_stargate", "install_fleet"):
+            self.assertIn(later, dispatch)
+        self.assertIn('runtime=${installer_lib:?}/runtime.py', dispatch)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
             copy_installer_payload(copy)
@@ -5258,6 +5282,8 @@ die() { echo "$*" >&2; exit 1; }
 ensure_packages() { [[ $1 == python3 ]] || return 1; echo bootstrap; installed=true; }
 command() { [[ $* == '-v python3' ]] && "$installed"; }
 python3() { "$installed" && [[ $2 == allow-no-systemd && $3 == "$config" ]] && echo guard; }
+acquire_install_lock() { :; }
+resolve_inputs() { :; }
 snapshot_inputs() { echo snapshot; }
 prepare_request_grant() { echo narrow; }
 '''
@@ -5280,10 +5306,10 @@ prepare_request_grant() { echo narrow; }
     def test_sudo_tools_are_restored_and_the_policy_checked_before_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         block = re.search(r"(?ms)^prepare_engineer_sudo\(\) \{\n.*?^}\n", script).group(0)
-        lock = script.index(f'\nif ! "$dry_run"; then acquire_install_lock {installer_io.INSTALL_LOCK}; fi\n')
+        lock = script.index(f'acquire_install_lock {installer_io.INSTALL_LOCK}\n')
         self.assertLess(lock, script.index('\n    prepare_engineer_sudo "$here/lib"'))
-        self.assertLess(script.index('\n    prepare_engineer_sudo "${installer_lib:?}"\nelse\n'),
-                        script.index('install_file "$scratch/fleet.json"'))
+        self.assertLess(script.index('prepare_engineer_sudo "${installer_lib:?}"'),
+                        script.index('install_file "$inputs/installed-fleet.json"'))
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             sudo, visudo = (scratch / name for name in ("sudo", "visudo"))

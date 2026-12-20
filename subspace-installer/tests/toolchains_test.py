@@ -33,8 +33,11 @@ import setup_stubs  # noqa: E402
 
 
 def setUpModule():
-    # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stargate_files")
+    # The tag lookup happens before staging a pinned checkout, even without the Fleet API.
+    release = patch.object(fleet_setup.stargate_source, "lookup_release", return_value="")
+    release.start()
+    unittest.addModuleCleanup(release.stop)
+    setup_stubs.install(fleet_setup, "latest_stargate")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1162,9 +1165,12 @@ class ScreenshotTests(unittest.TestCase):
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
+                    patch.object(runtime, "require_stargate_capabilities"), \
+                    patch.object(runtime, "prepare_stargate_install"), \
+                    patch.object(runtime.stargate_source_tools, "acquire_bun", return_value="a" * 64), \
                     contextlib.redirect_stdout(io.StringIO()):
-                runtime.main(["prepare", str(work / "fleet.json"), str(work / "fleet.secrets.json"), str(stage), "",
-                              "false"])
+                runtime.main(["prepare", "--stage", str(stage), str(work / "fleet.json"),
+                              str(work / "fleet.secrets.json"), "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
 
     def test_the_dry_run_says_what_an_existing_fleet_gains(self):
@@ -1589,7 +1595,7 @@ class SetupRecordTests(unittest.TestCase):
         self.assertIn("  go@1.26: shared (/opt/subspace-fleet/toolchains); confirmed", output.getvalue())
         self.assertIn("Repositories examined: none", output.getvalue())
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), patch.object(fleet_setup.os, "geteuid", return_value=0):
+        with contextlib.redirect_stdout(output), setup_stubs.effective_uid(fleet_setup, 0):
             fleet_setup.toolchains_command(["detect", "--json"])
         proposal = json.loads(output.getvalue())
         self.assertEqual(proposal["repositories"], ["harbour-api"])
@@ -1598,7 +1604,7 @@ class SetupRecordTests(unittest.TestCase):
         with patch.object(fleet_setup.os, "geteuid", return_value=1000), self.assertRaises(fleet_setup.SetupError):
             fleet_setup.toolchains_command(["detect"])
 
-    @patch.object(fleet_setup, "check_officer_tool_source")
+    @patch.object(runtime, "require_stargate_capabilities")
     def test_setups_dry_run_shows_the_proposal_and_records_nothing(self, _source_check):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
@@ -1612,10 +1618,11 @@ class SetupRecordTests(unittest.TestCase):
         def installer(config_path, dry_run=False, secrets_dir=None, **_):
             self.assertTrue(dry_run)
             planned.append(json.loads(Path(config_path).read_text()))
+            setup_stubs.write_empty_plan(**_)
 
         output = io.StringIO()
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "say", side_effect=said.append), \
-                patch.object(fleet_setup, "installer", side_effect=installer), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 contextlib.redirect_stdout(output):
             fleet_setup.setup(fleet_setup.parse_args(argv))
@@ -1628,7 +1635,7 @@ class SetupRecordTests(unittest.TestCase):
         # Nothing the dry run did is kept.
         self.assertEqual(sorted(path.name for path in self.inputs.iterdir()), [])
 
-    @patch.object(fleet_setup, "check_officer_tool_source")
+    @patch.object(runtime, "require_stargate_capabilities")
     def test_a_detection_failure_never_stops_setup_before_its_lockdown(self, _source_check):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
@@ -1640,17 +1647,30 @@ class SetupRecordTests(unittest.TestCase):
 
         def run(*command, **_options):
             order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
+            if order[-1] == "lockdown.sh apply":
+                raise fleet_setup.SetupError("stop here")
             return ""
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                patch.object(fleet_setup, "say", side_effect=said.append), \
-                patch.object(fleet_setup, "installer", side_effect=lambda *a, dry_run=False, **k: order.append(
-                    "check" if dry_run else "install")), \
-                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
+
+        installed = self.inputs.parent / "installed"
+
+        def installer(*args, result=None, prepare=None, **kwargs):
+            order.append("check" if result or prepare else "install")
+            setup_stubs.write_empty_plan(*args, result=result, **kwargs)
+            if not (result or prepare):  # As the install installs its prepared fleet.json.
+                installed.mkdir(exist_ok=True)
+                shutil.copyfile(args[0], installed / "fleet.json")
+
+        with patch.object(fleet_setup.pwd, "getpwnam"), setup_stubs.effective_uid(fleet_setup, 0), \
+                patch.object(fleet_setup, "say", side_effect=said.append), patch.object(fleet_setup, "FLEET_ETC", installed), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
+                setup_stubs.host_commands(fleet_setup, side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
-                patch.object(fleet_setup, "installed_stargate_source"), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
-                patch.object(runtime, "provision_accounts"), \
+                patch.object(fleet_setup, "installed_features"), \
+                patch.object(fleet_setup, "summary", return_value={"SUBSPACE_CHANNELS": "#base #command",
+                                                                   "SUBSPACE_FLEET_NAME": "Example Fleet",
+                                                                   "SUBSPACE_FLEET_SLUG": "example", "SUBSPACE_PORTS": ""}), \
+                patch.object(runtime, "provision_selected_accounts"), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
