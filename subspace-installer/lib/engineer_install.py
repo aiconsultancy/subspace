@@ -10,8 +10,8 @@ import subprocess
 import sys
 
 import engineer_model
-from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER, MODEL_AGENT,
-                            MODEL_STEPS, MODEL_WORKER, SUDO)
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER,
+                            MODEL_AGENT, MODEL_STEPS, MODEL_WORKER, SUDO)
 from fleet_validate import COMMIT_SHA, GIT_URL, require, secret_text
 
 IRC_PASSWORD = ("engineer", "irc-password")
@@ -20,7 +20,6 @@ IRC_PASSWORD = ("engineer", "irc-password")
 SETTINGS = "engineer"
 PROFILE = "engineer-opencode"
 FILES = (SETTINGS, PROFILE)
-RUNTIME_DIRECTORY = ENGINEER_RUNTIME
 TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 MODEL_POLICY = ("Restore the current service on this fleet VM only. Diagnose with local read-only checks first; prefer "
                 "reversible repairs in the owning configuration, using sudo -n if needed. Do not change access, discard "
@@ -122,7 +121,7 @@ def unit_files(home, etc, app):
                           exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
     return {
-        ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711"),
+        ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={ENGINEER_RUNTIME}", "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
                                 "Type=oneshot", *common, exec_start("check"), ""]),

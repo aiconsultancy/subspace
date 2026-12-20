@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 import re
+import uuid
 
 from fleet_validate import UNIT
 
@@ -20,6 +21,7 @@ REAPPLY = "subspace-fleet-engineer-reapply.service"
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_RUNTIME = "subspace-fleet-engineer"
+REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
@@ -120,7 +122,8 @@ JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, O
              Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
 
 
-def _text(value, limit) -> bool:
+def valid_text(value, limit=REQUEST_TEXT_LIMIT) -> bool:
+    """Whether value is non-blank UTF-8 text (no lone surrogate), without NUL, of at most limit bytes."""
     try:
         return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
     except UnicodeEncodeError:
@@ -135,11 +138,22 @@ class Request:
     target: str | None = None
 
     def __post_init__(self):
-        for field, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
-            if not _text(value, limit):
+        for field, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128),
+                                    ("text", self.text, REQUEST_TEXT_LIMIT)):
+            if not valid_text(value, limit):
                 raise ValueError(f"Invalid Engineer request {field}")
         if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
             raise ValueError("Invalid Engineer request target")
+
+
+def canonical_request_id(key):
+    """The request ID key, a UUID's text in any form uuid reads, in canonical form. Raises ValueError."""
+    return str(uuid.UUID(key if isinstance(key, str) else ""))
+
+
+def valid_request_number(value):
+    """Whether value is a request number: an int (not a bool) that SQLite's integer ID can hold."""
+    return type(value) is int and 1 <= value < 2**63
 
 
 @dataclass(frozen=True)

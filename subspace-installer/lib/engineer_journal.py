@@ -29,8 +29,7 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.settle_job(job, settlement, verification, report_for=None)   store the job, model run and optional report atomically
     journal.retire_job(job, reason)               close an unchanged job without an attempt, giving reason
     journal.enqueue_request(request) / journal.request_result(caller, job_id)   idempotent admission and its Receipt
-    connect(path), valid_request, canonical_request_id, valid_request_number
-                                                  the busy-tolerant connection and every intake's one set of rules
+    connect(path)                                 a connection that waits for another writer
     journal.job_counts()                          jobs per state
 Every write a worker races on says whether it won: claim returns the claimed Job or None, the rest a bool.
 
@@ -43,7 +42,6 @@ from dataclasses import fields
 import json
 import sqlite3
 import time
-import uuid
 
 from engineer_model import OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome, Receipt, Request
 
@@ -69,8 +67,6 @@ SCHEMA = ["""CREATE TABLE runs (
     WHERE kind='request' OR state NOT IN ('done', 'failed')"""]
 VERSION = 1
 BUSY_MS = 5000
-REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
-LOCAL_INTAKE = "localIntake"  # the local request listener's state, shown by engineer.py status
 
 
 class RequestReused(ValueError):
@@ -82,27 +78,6 @@ def connect(path):
     db = sqlite3.connect(path, timeout=BUSY_MS / 1000)
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     return db
-
-
-def valid_request(text):
-    """Whether text is non-blank UTF-8 (no lone surrogate), without NUL, of at most REQUEST_TEXT_LIMIT bytes."""
-    try:
-        size = len(text.encode()) if isinstance(text, str) else None
-    except UnicodeEncodeError:
-        return False
-    return size is not None and 0 < size <= REQUEST_TEXT_LIMIT and bool(text.strip()) and "\0" not in text
-
-
-def valid_request_number(value):
-    """Whether value is a request number: an int (not a bool) that SQLite's integer ID can hold."""
-    return type(value) is int and 1 <= value < 2**63
-
-
-def canonical_request_id(key):
-    """The request ID key, a UUID's text in any form uuid reads, in canonical form. Raises ValueError."""
-    if not isinstance(key, str):
-        raise ValueError("A request ID must be a UUID")
-    return str(uuid.UUID(key))
 
 
 def prepare(db, *, create=True):
@@ -143,7 +118,7 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"lastPass": None, "lastRun": None, "reports": {}, "modelJobs": {}, LOCAL_INTAKE: None}
+            return {"lastPass": None, "lastRun": None, "reports": {}, "modelJobs": {}}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -155,7 +130,6 @@ class Journal:
         if run is not None and run["verification"] is not None:
             run["verification"] = json.loads(run["verification"])
         return {"lastPass": self.status("lastPass"), "lastRun": run, "modelJobs": self.job_counts(),
-                LOCAL_INTAKE: self.status(LOCAL_INTAKE),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
@@ -264,10 +238,6 @@ class Journal:
                                " LIMIT 1", (Outcome.STARTED.value, *(a.value for a in OBSERVED))).fetchone() is not None
 
     def enqueue_request(self, request: Request):
-        """The job ID of request, queued now or by an earlier attempt with the same text and target. Raises
-        RequestReused if its ID came with other input, ValueError if its text is not a valid request."""
-        if not valid_request(request.text):
-            raise ValueError("Invalid Engineer request text")
         identity = (JobKind.REQUEST.value, request.caller, request.request_id)
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, caller, key, target, request) "

@@ -6,6 +6,7 @@ journal as LOCAL_INTAKE."""
 
 import argparse
 from contextlib import closing, contextmanager, suppress
+from dataclasses import asdict
 import json
 from pathlib import Path
 import socket
@@ -16,21 +17,21 @@ import threading
 import time
 import uuid
 
-from engineer_journal import (BUSY_MS, LOCAL_INTAKE, REQUEST_TEXT_LIMIT, Journal, RequestReused, canonical_request_id,
-                              connect, valid_request, valid_request_number)
-from engineer_model import ENGINEER_RUNTIME, Request
+from engineer_journal import BUSY_MS, Journal, RequestReused, connect
+from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, Request, canonical_request_id, valid_request_number,
+                            valid_text)
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
+LOCAL_INTAKE = "localIntake"  # the listener's state in the journal, which engineer.py status shows
 MAX_FRAME = 16 * 1024
 TIMEOUT = 2
 # A client waits longer than the server's worst case: TIMEOUT to read the body, then BUSY_MS for the journal, whose
-# busy timeout stays so that a request made during a busy repair pass waits for it rather than being refused.
+# busy timeout stays so that a request made during a busy repair pass waits for it rather than being refused. A
+# timeout leaves the result unconfirmed, and the client retries with the same request ID.
 ANSWER_TIMEOUT = TIMEOUT + BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
-REFUSALS = ((RequestReused, "That request ID was already used for other text. Send it without --request-id."),
-            (sqlite3.Error, "Request queue unavailable"), (Exception, "Invalid request or oversized body"))
 
 
 def peer_uid(conn):
@@ -76,10 +77,7 @@ def answer(journal, uid, request):
             raise ValueError("Invalid request number")
         # Every caller, root included, sees only their own requests.
         receipt = journal.request_result(caller(uid), id_)
-        if receipt is None:
-            return {"error": "Request not found"}
-        return {"id": receipt.id, "state": receipt.state.value, "attempts": receipt.attempts, "due": receipt.due,
-                "answer": receipt.answer, "cause": receipt.cause}
+        return {"error": "Request not found"} if receipt is None else asdict(receipt)
     if request.get("op") == "request":
         key = canonical_request_id(request.get("requestID"))
         return {"id": journal.enqueue_request(Request(caller(uid), key, request.get("text")))}
@@ -97,10 +95,18 @@ def handle(conn, journal, operators, credentials=peer_uid):
         send(conn, {"ready": True})
         send(conn, answer(journal, uid, receive(conn)))
     except (OSError, struct.error):
-        return  # A disconnect after commit is unconfirmed delivery, not rollback or re-admission.
-    except (ValueError, TypeError, RecursionError, sqlite3.Error) as error:
-        with suppress(OSError):
-            send(conn, {"error": next(text for kind, text in REFUSALS if isinstance(error, kind))})
+        return  # A timeout or disconnect, even after commit, leaves an unconfirmed result the client retries.
+    except RequestReused:
+        refuse(conn, "That request ID was already used for other text. Send it without --request-id.")
+    except sqlite3.Error:
+        refuse(conn, "Request queue unavailable")
+    except (ValueError, TypeError, RecursionError):
+        refuse(conn, "Invalid request or oversized body")
+
+
+def refuse(conn, text):
+    with suppress(OSError):
+        send(conn, {"error": text})
 
 
 @contextmanager
@@ -124,32 +130,24 @@ def record(database, state, clock=time.time):
         Journal(db, clock).set_status(LOCAL_INTAKE, {"state": state, "at": int(clock())})
 
 
-def intake_state(recorded, path=SOCKET):
-    """The recorded listener state as status shows it: listening only while the socket is there, else stopped."""
-    if recorded and recorded.get("state") == "listening" and not path.is_socket():
-        return {**recorded, "state": "stopped"}
-    return recorded
+def intake_state(database, path=SOCKET):
+    """The listener's state: stopped without its runtime directory, listening with its socket, else as recorded."""
+    recorded = None
+    if database.exists():
+        with Journal.read_only(database) as journal:
+            recorded = journal.status(LOCAL_INTAKE)
+    if not path.parent.is_dir():
+        return {**(recorded or {}), "state": "stopped"}
+    return {**(recorded or {}), "state": "listening"} if path.is_socket() else recorded
 
 
-class Stop(threading.Event):
-    """A test hook that ends serve(); the service never stops it. Shutting the listening socket wakes accept()."""
-    server = None
-
-    def set(self):
-        super().set()
-        with suppress(OSError, AttributeError):
-            self.server.shutdown(socket.SHUT_RDWR)
-
-
-def accept_forever(server, journal, operators, stop, sleep):
-    """Answer callers until stop is set; a failed accept(), such as running out of descriptors, backs off."""
+def accept_forever(server, journal, operators, sleep):
+    """Answer callers; a failed accept(), such as running out of descriptors, backs off."""
     failures = 0
-    while not stop.is_set():
+    while True:
         try:
             conn, _ = server.accept()
         except OSError:
-            if stop.is_set():
-                return
             failures += 1
             sleep(min(LONGEST_BACKOFF, 0.1 * 2 ** min(failures, 10)))
             continue
@@ -158,20 +156,18 @@ def accept_forever(server, journal, operators, stop, sleep):
             handle(conn, journal, operators)
 
 
-def serve(database, operators, path=SOCKET, stop=None, sleep=time.sleep):
-    """Listen on path until stop (the test hook) is set. Any failure is logged, recorded and retried with backoff."""
-    stop = stop or Stop()
+def serve(database, operators, path=SOCKET, sleep=time.sleep, on_listen=None):
+    """Listen on path, calling on_listen(server) if given; any failure is logged, recorded and retried with backoff."""
     failures = 0
-    while not stop.is_set():
+    while True:
         try:
             with closing(connect(database)) as db, listener(path) as server:
-                stop.server = server
                 record(database, "listening")
                 failures = 0
-                accept_forever(server, Journal(db), operators, stop, sleep)
+                if on_listen is not None:
+                    on_listen(server)
+                accept_forever(server, Journal(db), operators, sleep)
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
-            if stop.is_set():
-                return
             failures += 1
             print(f"Engineer local request listener unavailable: {error}", file=sys.stderr, flush=True)
             record(database, "retrying")
@@ -198,7 +194,7 @@ def exchange(request, path=SOCKET):
 
 # argparse's converters for the request verbs.
 def request_text(value):
-    if not valid_request(value):
+    if not valid_text(value):
         raise argparse.ArgumentTypeError(f"Request must be non-empty UTF-8 text of at most {REQUEST_TEXT_LIMIT} bytes.")
     return value
 
@@ -211,7 +207,7 @@ def request_number(value):
 
 def submit(text, key=None):
     """Send one request and print its number. key, a UUID, lets a retry after an unconfirmed admission find it."""
-    key = canonical_request_id(str(key or uuid.uuid4()))
+    key = str(key or uuid.uuid4())
     try:
         result = exchange({"op": "request", "requestID": key, "text": text})
         if "error" not in result and not valid_request_number(result.get("id")):

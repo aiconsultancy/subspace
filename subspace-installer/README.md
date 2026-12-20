@@ -3133,8 +3133,9 @@ through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection.
 A failed listener retries with backoff; `engineer.py status` shows `localIntake`
-(`listening` while its socket is there, else `retrying` or `stopped`). As root
-or an `operatorUsers` account, without IRC, Stargate or the Subspace API:
+(`stopped` once the service stops, `listening` while its socket is there, else
+as last recorded). As root or an `operatorUsers` account, without IRC,
+Stargate or the Subspace API:
 
 ```sh
 /opt/subspace-fleet/lib/engineer.py request 'Why is example-captain offline?'

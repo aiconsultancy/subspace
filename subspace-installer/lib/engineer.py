@@ -2,7 +2,7 @@
 """Diagnose and restore the installed fleet without depending on its services."""
 
 import argparse
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 import fcntl
 import json
@@ -13,12 +13,11 @@ import sqlite3
 import stat
 import sys
 import time
-from types import SimpleNamespace
 import uuid
 
 import engineer_jobs as jobs
 import engineer_requests as requests
-from engineer_journal import LOCAL_INTAKE, Journal, connect
+from engineer_journal import Journal, connect
 from engineer_launcher import check_model_settings
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
                             INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY,
@@ -65,6 +64,10 @@ class EngineerConfig:
     pins: dict[str, str | None]
     # Who may make local requests, as the installer decides: root among them.
     request_operator_uids: frozenset
+
+    @property
+    def journal(self):
+        return self.state_dir / "engineer.sqlite3"
 
 
 SKIPPED = object()  # Engineer.attempt's outcome for a repair skipped because a model attempt may be live.
@@ -416,7 +419,12 @@ def load_config(path):
                           tuple(unit for unit in supported if unit not in SELF), skipped, pins, frozenset(operators))
 
 
-def run_passes(engineer, lock, once=False, sleep=time.sleep):
+def run_passes(engineer, once=False, sleep=time.sleep):
+    with (engineer.config.state_dir / "check.lock").open("a") as lock:
+        passes(engineer, lock, once, sleep)
+
+
+def passes(engineer, lock, once, sleep):
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -440,43 +448,39 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
 
 
 @contextmanager
-def opened(args, lock=True):
-    """What run, check and model-worker share: the configuration and its path, the journal and the pass lock."""
+def opened(args):
+    """What run, check and model-worker share: the configuration and the journal."""
     os.umask(0o077)
-    settings = args.config.resolve()
-    config = load_config(settings)
-    database = config.state_dir / "engineer.sqlite3"
+    config = load_config(args.config)
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(connect(database)) as db, \
-            ((config.state_dir / "check.lock").open("a") if lock else nullcontext()) as pass_file:
-        yield SimpleNamespace(config=config, settings=settings, db=db, lock=pass_file, database=database)
+    with closing(connect(config.journal)) as db:
+        yield config, db
 
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
-    config = load_config(args.config.resolve())
-    summary = jobs.summary_at(config.state_dir / "engineer.sqlite3")
-    summary[LOCAL_INTAKE] = requests.intake_state(summary[LOCAL_INTAKE], requests.SOCKET)
-    print(json.dumps({"skippedUnits": list(config.skipped_units), **summary}))
+    config = load_config(args.config)
+    print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(config.journal),
+                      requests.LOCAL_INTAKE: requests.intake_state(config.journal, requests.SOCKET)}))
 
 
 def run(args):
     """The long-running service: local request intake beside the repair passes. Only it takes requests."""
-    with opened(args) as state:
-        requests.start(state.database, state.config.request_operator_uids)
-        run_passes(Engineer(state.db, Fleet(state.config), state.config), state.lock)
+    with opened(args) as (config, db):
+        requests.start(config.journal, config.request_operator_uids)
+        run_passes(Engineer(db, Fleet(config), config))
 
 
 def check(args):
     """One repair pass, as the daily check runs it; it takes no requests."""
-    with opened(args) as state:
-        run_passes(Engineer(state.db, Fleet(state.config), state.config), state.lock, once=True)
+    with opened(args) as (config, db):
+        run_passes(Engineer(db, Fleet(config), config), once=True)
 
 
 def model_worker(args):
-    check_model_settings(args.config.resolve())  # Only the worker needs the model settings.
-    with opened(args, lock=False) as state:
-        jobs.ModelWorker(Journal(state.db), Fleet(state.config), state.config, state.settings).loop()
+    check_model_settings(args.config)  # Only the worker needs the model settings.
+    with opened(args) as (config, db):
+        jobs.ModelWorker(Journal(db), Fleet(config), config, args.config).loop()
 
 
 def parser():
@@ -484,7 +488,8 @@ def parser():
     verbs = top.add_subparsers(dest="verb", required=True)
     for name, handler in (("run", run), ("check", check), ("status", status), ("model-worker", model_worker)):
         verb = verbs.add_parser(name)
-        verb.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
+        verb.add_argument("--config", type=lambda value: Path(value).resolve(),
+                          default="/etc/subspace-fleet/engineer.json")
         verb.set_defaults(handler=handler)
     # The request verbs read no configuration: an operator cannot read engineer.json, only reach the socket.
     request = verbs.add_parser("request", help="ask the Engineer to do something; put -- before text starting -")

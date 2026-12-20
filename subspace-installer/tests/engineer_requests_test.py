@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise local admission without using any deployed service or real operator."""
 
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 import json
 from pathlib import Path
@@ -24,12 +24,53 @@ import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as requests  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import PROXY_CHECK, ModelStatus  # noqa: E402
+from engineer_model import PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus, canonical_request_id, valid_request_number, \
+    valid_text  # noqa: E402
 
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"
 OPERATOR = 45678
 OUTSIDER = 45679
+
+
+class Stop(BaseException):
+    """Ends serve() in a test: the service itself never stops it, and it gets past serve's retry on Exception."""
+
+
+class Server:
+    """A real listener in a thread. stop() shuts its socket, which wakes accept(), and the next backoff ends it."""
+
+    def __init__(self, database, operators, path):
+        self.stopping, self.server = threading.Event(), None
+        self.thread = threading.Thread(target=self.serve, args=(database, operators, path), daemon=True)
+        self.thread.start()
+
+    def serve(self, database, operators, path):
+        with suppress(Stop):
+            requests.serve(database, operators, path, self.sleep, on_listen=self.listening)
+
+    def listening(self, server):
+        self.server = server
+
+    def sleep(self, seconds):
+        if self.stopping.is_set():
+            raise Stop
+        time.sleep(seconds)
+
+    def stop(self):
+        self.stopping.set()
+        with suppress(OSError, AttributeError):
+            self.server.shutdown(socket.SHUT_RDWR)
+        self.thread.join(4)
+
+
+def stop_after(count, calls):
+    """A sleep that records its delays and ends serve() after count of them."""
+    def sleep(seconds):
+        calls.append(seconds)
+        if len(calls) == count:
+            raise Stop
+    return sleep
 
 
 def submission(**overrides):
@@ -63,23 +104,20 @@ class Fixture(unittest.TestCase):
             return db.execute(sql).fetchall()
 
     def start_server(self):
-        stop = requests.Stop()
-        server = threading.Thread(target=requests.serve, args=(self.database, {os.geteuid()}, self.socket, stop),
-                                  daemon=True)
-        server.start()
-        self.addCleanup(server.join, 4)
-        self.addCleanup(stop.set)
+        server = Server(self.database, {os.geteuid()}, self.socket)
+        self.addCleanup(server.stop)
         deadline = time.monotonic() + 3
-        while time.monotonic() < deadline and server.is_alive():
+        while time.monotonic() < deadline and server.thread.is_alive():
             try:
                 if requests.exchange({"op": "status", "id": 1}, path=self.socket):
-                    return stop, server
+                    return server
             except OSError:
                 time.sleep(.01)
         self.fail("Fixture socket did not start")
 
     def intake(self):
-        return engineer_journal.Journal.summary_at(self.database)["localIntake"]
+        with engineer_journal.Journal.read_only(self.database) as journal:
+            return journal.status(requests.LOCAL_INTAKE)
 
 
 
@@ -102,7 +140,7 @@ class RequestsTest(Fixture):
         conn, sent = self.handle(None, raw=b"x" * (requests.MAX_FRAME + 1))
         conn.recv.assert_called_once_with(requests.MAX_FRAME + 1)
         self.assertEqual(sent[-1], {"error": "Invalid request or oversized body"})
-        limit = engineer_journal.REQUEST_TEXT_LIMIT
+        limit = REQUEST_TEXT_LIMIT
         for body in (submission(text="å" * (limit // 2 + 1)), submission(text="   "), submission(text="nul\0"),
                      submission(text=5), submission(requestID="not-a-uuid"), submission(requestID=7),
                      {"op": "status", "id": True}, {"op": "status", "id": "1"}, {"op": "status", "id": 0},
@@ -116,14 +154,14 @@ class RequestsTest(Fixture):
         self.assertIn(b"\\ud800", escaped)
         _, sent = self.handle(None, raw=escaped)
         self.assertEqual(sent[-1], {"error": "Invalid request or oversized body"})
-        self.assertFalse(engineer_journal.valid_request("bad \udcff byte"))
-        self.assertTrue(engineer_journal.valid_request("å" * (limit // 2)))
+        self.assertFalse(valid_text("bad \udcff byte"))
+        self.assertTrue(valid_text("å" * (limit // 2)))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
         # Every spelling uuid reads is one request ID.
-        self.assertEqual(engineer_journal.canonical_request_id("{" + REQUEST_ID.upper() + "}"), REQUEST_ID)
-        self.assertTrue(engineer_journal.valid_request_number(2**63 - 1))
+        self.assertEqual(canonical_request_id("{" + REQUEST_ID.upper() + "}"), REQUEST_ID)
+        self.assertTrue(valid_request_number(2**63 - 1))
         for number in (2**63, 0, True, "1", 1.0):
-            self.assertFalse(engineer_journal.valid_request_number(number))
+            self.assertFalse(valid_request_number(number))
 
     def test_duplicate_returns_same_id_and_reused_id_with_other_text_is_refused(self):
         _, first = self.handle(submission())
@@ -154,17 +192,17 @@ class RequestsTest(Fixture):
                 _, denied = self.handle({"op": "status", "id": other[-1]["id"], "uid": 0}, uid=uid)
                 self.assertEqual(denied[-1], {"error": "Request not found"})
                 _, report = self.handle({"op": "status", "id": own[-1]["id"]}, uid=uid)
-                self.assertEqual((report[-1]["state"], report[-1]["answer"], report[-1]["cause"]), ("queued", None, None))
+                self.assertEqual(report[-1], {"id": own[-1]["id"], "state": "queued", "attempts": 0, "due": 0,
+                                              "answer": None, "cause": None})
                 self.assertNotIn(submission()["text"], json.dumps(report))
 
     def test_real_socket_restart_keeps_queue_and_records_the_listener(self):
-        stop, thread = self.start_server()
+        server = self.start_server()
         self.assertEqual(stat.S_IMODE(self.socket.stat().st_mode), 0o666)
         self.assertEqual(self.intake()["state"], "listening")
         first = requests.exchange(submission(), path=self.socket)
-        stop.set()
-        thread.join(4)
-        self.assertFalse(thread.is_alive())
+        server.stop()
+        self.assertFalse(server.thread.is_alive())
         self.assertFalse(self.socket.exists(), "the listener removes its socket when it stops")
         self.start_server()
         self.assertEqual(requests.exchange(submission(), path=self.socket), first)
@@ -174,42 +212,39 @@ class RequestsTest(Fixture):
 
     def test_accept_errors_back_off_and_the_listener_keeps_serving(self):
         server, conn = Mock(), MagicMock()
-        stop = threading.Event()
         calls = []
 
         def accept():
             calls.append("accept")
+            if len(calls) == 5:
+                raise Stop
             if len(calls) <= 3:
                 raise OSError(24, "Too many open files")
-            stop.set()
             return conn, None
 
         server.accept.side_effect = accept
         sleeps = []
         with closing(engineer_journal.connect(self.database)) as db, \
-                patch.object(requests, "handle") as handle:
-            requests.accept_forever(server, engineer_journal.Journal(db), {OPERATOR}, stop, sleeps.append)
+                patch.object(requests, "handle") as handle, self.assertRaises(Stop):
+            requests.accept_forever(server, engineer_journal.Journal(db), {OPERATOR}, sleeps.append)
         self.assertEqual(sleeps, [0.2, 0.4, 0.8])
         handle.assert_called_once()
 
     def test_a_listener_that_cannot_start_retries_with_backoff_and_says_so(self):
-        stop = requests.Stop()
         sleeps = []
+        stop = stop_after(3, sleeps)
 
         def sleep(seconds):
-            sleeps.append(seconds)
             self.assertEqual(self.intake()["state"], "retrying")
-            if len(sleeps) == 3:
-                stop.set()
+            stop(seconds)
 
         missing = self.path / "absent" / "request.sock"
-        with redirect_stderr(StringIO()) as errors:
-            requests.serve(self.database, {OPERATOR}, missing, stop, sleep)
+        with redirect_stderr(StringIO()) as errors, self.assertRaises(Stop):
+            requests.serve(self.database, {OPERATOR}, missing, sleep)
         self.assertEqual(sleeps, [2, 4, 8])
         self.assertIn("listener unavailable: [Errno 2] No such file or directory", errors.getvalue())
 
     def test_any_failure_is_recorded_as_retrying_and_the_listener_comes_back(self):
-        stop = requests.Stop()
         calls = []
 
         def accept_forever(*_args):
@@ -217,26 +252,29 @@ class RequestsTest(Fixture):
             self.assertEqual(self.intake()["state"], "listening")
             if len(calls) == 1:
                 raise RuntimeError("fixture listener fault")
-            stop.set()
+            raise Stop
 
         def sleep(_seconds):
             self.assertEqual(self.intake()["state"], "retrying")
 
-        with patch.object(requests, "accept_forever", accept_forever), redirect_stderr(StringIO()) as errors:
-            requests.serve(self.database, {OPERATOR}, self.socket, stop, sleep)
+        with patch.object(requests, "accept_forever", accept_forever), redirect_stderr(StringIO()) as errors, \
+                self.assertRaises(Stop):
+            requests.serve(self.database, {OPERATOR}, self.socket, sleep)
         self.assertEqual(calls, [0, 1])
         self.assertIn("listener unavailable: fixture listener fault", errors.getvalue())
 
-    def test_status_shows_listening_only_while_the_socket_exists(self):
-        stop, thread = self.start_server()
-        recorded = self.intake()
-        self.assertEqual(requests.intake_state(recorded, self.socket)["state"], "listening")
-        # A listener that died without recording it, as after a crash, no longer counts as listening.
-        stop.set()
-        thread.join(4)
-        self.assertEqual(self.intake()["state"], "listening")
-        self.assertEqual(requests.intake_state(self.intake(), self.socket)["state"], "stopped")
-        self.assertIsNone(requests.intake_state(None, self.socket))
+    def test_status_shows_listening_while_the_socket_exists_and_stopped_without_its_directory(self):
+        self.assertIsNone(requests.intake_state(self.path / "absent.sqlite3", self.socket), "never started")
+        server = self.start_server()
+        self.assertEqual(requests.intake_state(self.database, self.socket)["state"], "listening")
+        server.stop()
+        engineer_journal.Journal(sqlite3.connect(self.database)).set_status(requests.LOCAL_INTAKE,
+                                                                            {"state": "retrying", "at": 1})
+        # Between retries the socket is gone and the recorded state stands.
+        self.assertEqual(requests.intake_state(self.database, self.socket), {"state": "retrying", "at": 1})
+        # systemd removes the runtime directory when the service stops.
+        self.assertEqual(requests.intake_state(self.database, self.path / "absent" / "request.sock"),
+                         {"state": "stopped", "at": 1})
 
     def test_start_always_starts_the_listener(self):
         with patch.object(requests.threading, "Thread") as thread:
@@ -297,7 +335,7 @@ class CommandLineTest(Fixture):
                          [("-v is the captain's verbose flag; check it",)])
         code, shown, _ = self.run_cli("request-status", "1")
         self.assertEqual((code, json.loads(shown)["state"]), (0, "queued"))
-        for argv, message in ((("request", " "), f"at most {engineer_journal.REQUEST_TEXT_LIMIT} bytes"),
+        for argv, message in ((("request", " "), f"at most {REQUEST_TEXT_LIMIT} bytes"),
                               (("request", "x" * 2001), "at most 2000 bytes"),
                               (("request", "bad \udcff byte"), "UTF-8"),
                               (("request", "text", "--request-id", "nope"), "invalid UUID value"),

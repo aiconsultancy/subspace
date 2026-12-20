@@ -439,7 +439,7 @@ class FleetIntegrationTest(unittest.TestCase):
         config_path = self.path / "engineer.json"
         config_path.write_text(json.dumps(self.vm.config))
         engineer_journal.Journal(self.db).set_status("localIntake", {"state": "listening", "at": 1})
-        absent = self.path / "absent.sock"
+        absent = self.path / "absent" / "request.sock"  # systemd removed the runtime directory
         with patch.object(engineer.requests, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
             engineer.main(["status", "--config", str(config_path)])
         self.assertEqual(json.loads(out.getvalue())["localIntake"], {"state": "stopped", "at": 1})
@@ -767,8 +767,8 @@ class EngineerTest(unittest.TestCase):
 
         self.fleet.scan = malformed
         self.fleet.faults[GATEWAY] = fault()
-        with (self.path / "check.lock").open("a") as lock, self.assertRaises(StopIteration):
-            engineer.run_passes(self.job, lock, sleep=sleep)
+        with self.assertRaises(StopIteration):
+            engineer.run_passes(self.job, sleep=sleep)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
                          [(engineer.CONFIG, "observe", "observed"), (GATEWAY, "restart", "restored")])
         self.assertEqual(len(self.rows("SELECT * FROM reports")), 2)
@@ -862,8 +862,7 @@ class EngineerTest(unittest.TestCase):
     def test_status_never_creates_or_upgrades_the_journal(self):
         path = self.path / "absent.sqlite3"
         self.assertEqual(engineer_journal.Journal.summary_at(path), {"lastPass": None, "lastRun": None,
-                                                                  "reports": {}, "modelJobs": {},
-                                                                  "localIntake": None})
+                                                                  "reports": {}, "modelJobs": {}})
         self.assertFalse(path.exists())
         path.touch()
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
