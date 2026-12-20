@@ -1,0 +1,100 @@
+"""Release selection against small, local Git remotes (no deployment or network)."""
+
+from datetime import date
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from engineer_git import run  # noqa: E402
+from engineer_releases import HOLD, RUNTIME, Release, recommended_pair, release_candidates  # noqa: E402
+from engineer_source_cache import FetchError, SourceCache  # noqa: E402
+from engineer_inventory_fixture import git  # noqa: E402
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        store = self.root / "sources"
+        store.mkdir(mode=0o700)
+        self.cache = SourceCache(store, run, schemes=("file",))
+
+    def repo(self, name):
+        path = self.root / name
+        git("init", "--quiet", "-b", "main", str(path))
+        return path
+
+    def commit(self, repo, files):
+        for path, content in files.items():
+            file = repo / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content)
+        git("add", ".", cwd=repo)
+        git("commit", "-qm", "Fixture change", cwd=repo)
+        return git("rev-parse", "HEAD", cwd=repo)
+
+    def test_selects_annotated_and_lightweight_stable_tags_in_numeric_order(self):
+        repo = self.repo("upstream")
+        first = self.commit(repo, {"README": "First"})
+        git("tag", "subspace-desktop-v1.9.0", cwd=repo)
+        second = self.commit(repo, {"README": "Second"})
+        git("tag", "-am", "A release", "subspace-desktop-v1.10.0", cwd=repo)
+        git("tag", "subspace-desktop-v9.0.0-rc.1", cwd=repo)
+        git("tag", "product+v2.0.0", cwd=repo)
+        inventory = {"sourceModel": "oss", "desiredPin": {"repo": repo.as_uri()}}
+        self.assertEqual(list(release_candidates(self.cache, "subspace", inventory)), [
+            Release(repo.as_uri(), "subspace-desktop-v1.10.0", second),
+            Release(repo.as_uri(), "subspace-desktop-v1.9.0", first),
+        ])
+        inventory["sourceModel"] = "private-deployment"
+        with self.assertRaisesRegex(FetchError, "declared tag pattern"):
+            list(release_candidates(self.cache, "subspace", inventory))
+        self.assertEqual(list(release_candidates(self.cache, "subspace", inventory, tag_pattern="product+v*")),
+                         [Release(repo.as_uri(), "product+v2.0.0", second)])
+        fork = {"sourceModel": "private-fork", "ossOrigin": repo.as_uri(),
+                "desiredPin": {"repo": "file:///not-the-release-source"}}
+        self.assertEqual(next(release_candidates(self.cache, "subspace", fork)).commit, second)
+
+    def test_a_repointed_tag_cannot_use_an_old_target_already_in_the_cache(self):
+        repo = self.repo("upstream")
+        first = self.commit(repo, {"README": "First"})
+        git("tag", "-am", "Before", "v1.0.0", cwd=repo)
+        self.cache.fetch_release(repo.as_uri(), "v1.0.0", first)
+        second = self.commit(repo, {"README": "Second"})
+        git("tag", "-fam", "After", "v1.0.0", cwd=repo)
+        self.assertEqual(self.cache.remote_tags(repo.as_uri()), {"v1.0.0": second})
+        with self.assertRaisesRegex(FetchError, "expected commit"):
+            self.cache.fetch_release(repo.as_uri(), "v1.0.0", first)
+
+    def test_pin_is_read_without_executing_runtime_and_hold_only_covers_its_named_release(self):
+        subspace, stargate = self.repo("subspace"), self.repo("stargate")
+        pin = self.commit(stargate, {"README": "Pinned"})
+        git("tag", "v1.0.0", cwd=stargate)
+        self.commit(stargate, {"README": "Latest"})
+        git("tag", "v1.1.0", cwd=stargate)
+        hold = {"pinned": "v1.0.0", "holding": "v1.1.0", "until": "2026-12-20",
+                "reason": "A fixture compatibility decision."}
+        sha = self.commit(subspace, {RUNTIME: 'raise RuntimeError("Not executable input")\n'
+                                    f'STARGATE_RELEASE = "v1.0.0"\nSTARGATE_REF = "{pin}"\n',
+                                    HOLD: json.dumps(hold)})
+        tag = "subspace-desktop-v1.0.0"
+        git("tag", tag, cwd=subspace)
+        release = Release(subspace.as_uri(), tag, sha)
+        pair = recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
+        self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
+        self.assertEqual(pair.hold, hold)
+        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 21)).hold)
+        git("tag", "v1.2.0", cwd=stargate)
+        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20)).hold)
+        git("tag", "-f", "v1.0.0", cwd=stargate)
+        with self.assertRaisesRegex(FetchError, "does not name"):
+            recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
+
+
+if __name__ == "__main__":
+    unittest.main()

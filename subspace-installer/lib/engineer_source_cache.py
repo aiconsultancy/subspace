@@ -28,6 +28,7 @@ from git_source import display_url, proof_key
 
 OSS_REF = "refs/engineer/oss"
 PIN_REF = "refs/engineer/pin"
+RELEASE_REF = "refs/engineer/release"
 
 
 class FetchError(RuntimeError):
@@ -103,12 +104,7 @@ class SourceCache:
                                      f"history for {commit[:12]} from {display_url(repo)}", *flags)
             if inspect_pin is not None:
                 # The pin has been verified at its own remote. This local probe uses the trees already fetched.
-                no_transport = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
-                def objects(*args, binary=False):
-                    return self.git(dest, *args, config=no_transport, binary=binary,
-                                    env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
-
-                inspect_pin(objects, pin)
+                inspect_pin(self.local_objects(dest), pin)
             upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok:
@@ -137,6 +133,53 @@ class SourceCache:
             if not updated.ok:
                 raise FetchError(f"could not publish the deployment repository HEAD: Git exit {updated.returncode}")
 
+    def remote_tags(self, repo):
+        """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
+        self.check_remote(repo)
+        with self.fetching(repo) as dest:
+            listed = self.git(dest, "ls-remote", "--tags", "--", repo)
+        if not listed.ok:
+            raise FetchError(f"could not list release tags at {display_url(repo)}: Git exit {listed.returncode}")
+        tags, peeled = {}, {}
+        for line in listed.stdout.splitlines():
+            sha, _, ref = line.partition("\t")
+            name, marker, tail = ref.removeprefix("refs/tags/").partition("^{}")
+            if not COMMIT_SHA.fullmatch(sha) or not ref.startswith("refs/tags/") or not name or tail:
+                raise FetchError("the remote returned an invalid tag listing")
+            targets = peeled if marker else tags
+            if name in targets:
+                raise FetchError("the remote returned a duplicate tag")
+            targets[name] = sha
+        if peeled.keys() - tags.keys():
+            raise FetchError("the remote returned a peeled target without a tag")
+        return tags | peeled
+
+    def fetch_release(self, repo, tag, commit, *, inspect=None):
+        """Prove the advertised commit at the named tag, and optionally read it while locked."""
+        self.check_remote(repo)
+        if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+            raise FetchError("the release commit is not a full SHA")
+        if not isinstance(tag, str) or not tag or tag.startswith("-"):
+            raise FetchError("the release tag is invalid")
+        ref = f"refs/tags/{tag}"
+        with self.fetching(repo) as dest:
+            if not self.git(dest, "check-ref-format", ref).ok:
+                raise FetchError("the release tag is invalid")
+            self._fetch_commit(dest, repo, ref, RELEASE_REF, f"release tag at {display_url(repo)}",
+                               "--refmap=", expected=commit)
+            if inspect is not None:
+                return inspect(self.local_objects(dest), commit)
+
+    def local_objects(self, dest):
+        """Read only objects already in this store, without transport, lazy fetching or replace refs."""
+        disabled = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
+
+        def objects(*args, binary=False):
+            return self.git(dest, *args, config=disabled, binary=binary,
+                            env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
+
+        return objects
+
     @contextmanager
     def fetching(self, repo, *, deployment=False):
         try:
@@ -147,7 +190,7 @@ class SourceCache:
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
-    def _fetch_commit(self, dest, url, wanted, ref, what, *flags):
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected=None):
         """A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
         cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
         if not cleared.ok:
@@ -157,7 +200,8 @@ class SourceCache:
             raise FetchError(f"could not fetch {what}: Git exit {fetched.returncode}")
         resolved = self.git(dest, "rev-parse", "--verify", f"{ref}^{{commit}}")
         sha = resolved.stdout.strip()
-        if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (wanted != "HEAD" and sha != wanted):
+        expected = wanted if expected is None and wanted != "HEAD" else expected
+        if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (expected is not None and sha != expected):
             reason = f"the fetch did not supply the expected commit for {what}"
             raise FetchError(reason if resolved.ok else f"{reason}: Git exit {resolved.returncode}")
         return sha
