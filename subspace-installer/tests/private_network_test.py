@@ -867,6 +867,7 @@ else:
         # A failed record sync, rules reload or sshd validation cannot certify rollback. A retry must first finish
         # recovery, before a fresh apply can touch anything.
         source = (VM / "lockdown.sh").read_text()
+        self.assertIn("RuntimeDirectory=sshd\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes", source)
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
                      ("stop_private_ingress", "restore_pending", "finish_recovery", "rollback", "boot", "apply",
                       "confirmed_id", "awaiting_confirmation")]

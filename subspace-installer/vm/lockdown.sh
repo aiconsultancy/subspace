@@ -456,6 +456,10 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# Recovery runs sshd -t before ssh.service creates its privilege-separation directory.
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ExecStart=$stable boot
 
 [Install]
