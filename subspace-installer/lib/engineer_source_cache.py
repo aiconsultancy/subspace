@@ -110,11 +110,12 @@ class SourceCache:
             self._verify_remote_pin(repo, commit)
             flags = ("--filter=blob:none", "--refmap=")
             pin = self._fetch_commit(dest, repo, commit, PIN_REF,
-                                     f"history for {commit[:12]} from {display_url(repo)}", *flags)
+                                     f"history for {commit[:12]} from {display_url(repo)}", *flags, expected=commit)
             if inspect_pin is not None:
                 # The pin has been verified at its own remote. This local probe uses the trees already fetched.
                 inspect_pin(self.local_objects(dest), pin)
-            upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
+            upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags,
+                                          expected=None)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok:
                 raise FetchError(f"could not check the cache's history: Git exit {shallow.returncode}")
@@ -136,7 +137,7 @@ class SourceCache:
         self.check_remote(repo)
         with self.fetching(repo, Store.DEPLOYMENT) as dest:
             commit = self._fetch_commit(dest, repo, "HEAD", PIN_REF, "the deployment repository",
-                                        "--refmap=", "--depth=1")
+                                        "--refmap=", "--depth=1", expected=None)
             self.compact(dest)
             updated = self.git(dest, "update-ref", "--no-deref", "HEAD", commit)
             if not updated.ok:
@@ -207,8 +208,9 @@ class SourceCache:
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
-    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected=None):
-        """A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected):
+        """Fetch wanted into ref and return the commit it resolves to, which must be expected unless that is None.
+        A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
         cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
         if not cleared.ok:
             raise FetchError(f"could not clear the old ref for {what}: Git exit {cleared.returncode}")
@@ -217,7 +219,6 @@ class SourceCache:
             raise FetchError(f"could not fetch {what}: Git exit {fetched.returncode}")
         resolved = self.git(dest, "rev-parse", "--verify", f"{ref}^{{commit}}")
         sha = resolved.stdout.strip()
-        expected = wanted if expected is None and wanted != "HEAD" else expected
         if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (expected is not None and sha != expected):
             reason = f"the fetch did not supply the expected commit for {what}"
             raise FetchError(reason if resolved.ok else f"{reason}: Git exit {resolved.returncode}")
@@ -316,7 +317,7 @@ class SourceCache:
             if not made.ok:
                 raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
             self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
-                               "--depth=1", "--filter=tree:0")
+                               "--depth=1", "--filter=tree:0", expected=commit)
         except GroupUncertain as error:
             uncertain = True
             error.scratch = scratch.name
