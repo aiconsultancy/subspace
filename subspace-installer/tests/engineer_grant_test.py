@@ -660,13 +660,15 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
 
 
 class PayloadValueTests(unittest.TestCase):
-    """install.sh reads the guard suffix and the staged input budget once, at its top level, with the patterns that
-    engineer_grant and agent_files apply when they load them."""
+    """install.sh reads the guard suffix once, at its top level, and the staged input budget under the installer lock
+    (staged_input_limit), with the patterns that engineer_grant and agent_files apply when they load them."""
 
     def test_the_shell_and_python_accept_the_same_payload_values(self):
         installer = (LIB.parent / "install.sh").read_text()
-        block = re.search(r"(?ms)^# Shared with Python.*?^request_guard=.*?$", installer).group(0)
-        script = ('here=$1 request_grant=/grant\n' + block
+        block = re.search(r"(?ms)^# Shared with lib/engineer_grant.py.*?^request_guard=.*?$", installer).group(0)
+        script = ('here=$1 request_grant=/grant\n' + block + "\n" + shell_lifecycle("staged_input_limit")
+                  + '\nstaged_input_bytes=$(staged_input_limit) || '
+                  + '{ echo "The installer payload is incomplete" >&2; exit 1; }'
                   + '\nprintf "%s %s\\n" "$request_guard" "$staged_input_bytes"\n')
         with tempfile.TemporaryDirectory() as folder:
             lib = Path(folder) / "lib"
@@ -735,7 +737,8 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
     def test_snapshot_and_real_grant_commands_across_install_failures_and_reapply(self):
         installer = (LIB.parent / "install.sh").read_text()
         lifecycle = shell_lifecycle("clean_scratch", "request_files_present", "revoke_request_grant",
-                                    "prepare_request_grant", "finalise_install", "snapshot_config")
+                                    "prepare_request_grant", "finalise_install", "staged_input_limit",
+                                    "snapshot_config")
         start = installer.index("    scratch=$(mktemp -d) ||")
         stage_config = dedent(installer[start:installer.index("    check_secrets_directory\n", start)])
         for failure, reapply in (("bootstrap", False), ("check", False), ("activation", False),
@@ -746,7 +749,8 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
                                  ("unreadable-prepare", False), ("unreadable-registered", False), ("stale-operator", False),
                                  ("stale-retained", True), ("stale-retained", False), ("snapshot", False), ("missing-explicit", False),
                                  ("missing-default", False), ("engineer-registration-prepare", False),
-                                 ("engineer-registration-render", False)):
+                                 ("engineer-registration-render", False), ("budget-missing", False),
+                                 ("budget-malformed", False)):
             with self.subTest(failure=failure, reapply=reapply), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 app, checkout = root / "app", root / "checkout"
@@ -754,6 +758,10 @@ die() { printf '%s\\n' "$1" >&2; exit 9; }
                     (directory / "lib").mkdir(parents=True)
                 if failure != "reader":
                     shutil.copyfile(LIB / "engineer_admission.py", checkout / "lib/engineer_admission.py")
+                if failure == "budget-malformed":
+                    (checkout / "lib/staged-input.bytes").write_text("1 MiB\n")
+                elif failure != "budget-missing":  # An incomplete payload: the budget's file is not there.
+                    shutil.copyfile(LIB / "staged-input.bytes", checkout / "lib/staged-input.bytes")
                 shutil.copyfile(LIB / "engineer_admission.py", app / "lib/engineer_admission.py")
                 etc = root / "etc"
                 etc.mkdir()
@@ -933,6 +941,8 @@ finalise_install "${{options[@]}}"
                     self.assertEqual(result.returncode, admission.INVALID_POLICY, result.stderr)
                 if failure == "snapshot":
                     self.assertTrue(source.is_fifo(), "the regular input was swapped just before opening it")
+                if failure.startswith("budget-"):
+                    self.assertEqual(result.returncode, 9, "die() after revoking, before the snapshot")
                 if failure == "retained-render":
                     self.assertIn(b"Fleet service and model proxy UIDs cannot be", result.stderr)
                 if failure in {"grant", "retained-final"}:
@@ -945,7 +955,7 @@ finalise_install "${{options[@]}}"
                 guarded = {"sync", "cleanup", "grant", "retained-render", "retained-final", "scratch-cleanup",
                            "reader", "snapshot", "oversize", "missing-explicit", "missing-default",
                            "unreadable-prepare", "unreadable-registered", "engineer-registration-prepare",
-                           "engineer-registration-render"}
+                           "engineer-registration-render", "budget-missing", "budget-malformed"}
                 if failure in guarded | {"malformed"}:
                     expected = {0: "root"}
                 if failure in {"off", "guard"}:

@@ -29,11 +29,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
 request_grant=$etc/engineer-requests.json
-# Shared with Python (lib/engineer_grant.py and lib/agent_files.py), which validates them with the same patterns.
+# Shared with lib/engineer_grant.py, which validates it with the same pattern. Revocation needs only this.
 if ! IFS= read -r request_guard_suffix < "$here/lib/engineer-admission.guard" ||
-    [[ ! $request_guard_suffix =~ ^\.[a-z]+$ ]] ||
-    ! IFS= read -r staged_input_bytes < "$here/lib/staged-input.bytes" ||
-    [[ ! $staged_input_bytes =~ ^[1-9][0-9]{0,9}$ ]]; then
+    [[ ! $request_guard_suffix =~ ^\.[a-z]+$ ]]; then
     printf 'subspace-fleet: The installer payload is incomplete; reinstall it.\n' >&2
     exit 1
 fi
@@ -213,6 +211,13 @@ finalise_install() {
     python3 -B "$app/lib/engineer_admission.py" finish
 }
 
+staged_input_limit() {
+    # Shared with lib/agent_files.py, which validates it with the same pattern; read under the installer lock, so
+    # an incomplete payload goes through the same revocation as a failed snapshot.
+    local limit
+    IFS= read -r limit < "$here/lib/staged-input.bytes" && [[ $limit =~ ^[1-9][0-9]{0,9}$ ]] && printf '%s\n' "$limit"
+}
+
 snapshot_config() {
     # perl-base is Essential on the supported systems, including hosts that have not installed Python yet.
     # Open non-blocking before checking the descriptor so a FIFO cannot hold the installer or retain its old grant.
@@ -235,6 +240,10 @@ snapshot_config() {
 acquire_install_lock /run/lock/subspace-fleet.lock
 if [[ $action != uninstall ]]; then
     scratch=$(mktemp -d) || { revoke_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
+    if ! staged_input_bytes=$(staged_input_limit); then
+        revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
+        die 'The installer payload is incomplete; reinstall it.'
+    fi
     # Narrow and prepare must see the same policy; a later source edit belongs to the next install.
     if ! snapshot_config "$config" "$scratch/input-fleet.json"; then
         revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
