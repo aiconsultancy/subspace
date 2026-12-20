@@ -4,6 +4,7 @@
 import base64
 from contextvars import ContextVar
 import difflib
+from enum import Enum, auto
 import fcntl
 import grp
 import hashlib
@@ -2239,6 +2240,12 @@ def read_grant():
         return engineer_grant.load(ETC / engineer_grant.FILENAME) or {}
     except ValueError:
         return {}
+
+
+def configured_grant(engineer):
+    """The existing grant filtered by policy alone, including its existing UID 0 pair while enabled."""
+    return (engineer_grant.narrowed(read_grant(), set(people.request_users(engineer)), keep_root=True)
+            if engineer else {})
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
@@ -5323,23 +5330,24 @@ def engineer_preflight(*, real):
     return engineer_install.preflight(real=real) or deferred
 
 
-def render(cfg, extra, prune=False, *, install=True):
+def render(cfg, extra, prune=False, *, install=True, reapply=False):
     """Converge the system from cfg. Without the Engineer its sudo goes first; then an install render checks the
     host's identities (check_hosts), for its firewall too, before anything is written; a maintenance render (install
     False) neither resolves nor checks them."""
     if not (engineer := cfg["engineer"]):
         engineer_install.revoke_sudo()  # Before anything can fail.
-    humans = check_hosts(cfg, strict=True) if install else None
+    humans = check_hosts(cfg, strict=True, reapply=reapply) if install else None
     if engineer:
         check_engineer_identity(real=True)
         engineer_install.check_sudo()
-    render_fleet(cfg, extra, prune, install=install, humans=humans)
+    render_fleet(cfg, extra, prune, humans=humans)
     if engineer:
         engineer_install.grant_sudo(write)
 
 
-def render_fleet(cfg, extra, prune, *, install, humans):
+def render_fleet(cfg, extra, prune, *, humans):
     # Only an install passes preflight-resolved humans; maintenance never resolves or publishes admissions.
+    install = humans is not None
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5864,13 +5872,14 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-def check_hosts(cfg, *, strict):
+def check_hosts(cfg, *, strict, reapply=False):
     """The host identity preflight a plan and an install make before anything changes: every person and model proxy
     resolved, none a registered fleet service's UID (strict: the registry must be readable) or a proxy's, and the
     loopback gateway's account none of them. Returns the fleet's HumanUids."""
-    humans = people.human_uids(cfg)
-    services = people.fleet_service_uids(STATE, strict=strict) | web.overlay_uids(cfg["sites"])
-    people.check_people(humans, services)
+    retained = people.retained_request_uids(configured_grant(cfg["engineer"])) if reapply else None
+    humans = people.human_uids(cfg, retained)
+    services = people.fleet_service_uids(STATE, strict=strict)
+    people.check_people(humans, services, web.overlay_uids(cfg["sites"]))
     if local_gateway := cfg["loopbackGateway"]:
         web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services))
     try:
@@ -5895,12 +5904,7 @@ def grant_requests(tail):
     if tail == ["--revoke"]:
         publish_grant({})
         return
-    resolved = check_hosts(checked_config(ETC), strict=True).requests
-    if tail == ["--reapply"]:
-        # A failed upgrade may have narrowed admissions without publishing fleet.json. Do not re-grant any
-        # requester from that stale configuration, nor transfer a grant to a different UID for the same name.
-        resolved = {uid: name for uid, name in read_grant().items() if resolved.get(uid) == name}
-    publish_grant(resolved)
+    publish_grant(check_hosts(checked_config(ETC), strict=True, reapply=tail == ["--reapply"]).requests)
 
 
 def usage_guard_summary(tail):
@@ -5909,36 +5913,38 @@ def usage_guard_summary(tail):
 
 
 def render_command(tail):
-    """render CONFIG SECRETS [PRUNE]: converge the installed fleet."""
+    """render CONFIG SECRETS [PRUNE] [--reapply]: converge the installed fleet."""
+    tail, reapply = reapply_args(tail)
     require(len(tail) in (2, 3), "render takes CONFIG SECRETS [PRUNE]")
     config_path, secrets_path, prune = (*tail, "false")[:3]
     require(prune in ("true", "false"), "render's PRUNE must be true or false.")
-    inputs = validated_inputs(read_json(config_path), read_json(secrets_path, private=True))
-    saved = installed_fleet_config(ETC / "fleet.json")
-    cfg = check_inputs(inputs, saved, installed_only=True)
+    config, private = read_json(config_path), read_json(secrets_path, private=True)
+    saved_config, prior = installed_fleet_config(ETC / "fleet.json")
+    cfg = check_inputs(config, private, saved_config, prior, mode=InputMode.RENDER)
     # Say once per install which captains keep a root other than the workspace, and why.
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
-    render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true")
+    render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune == "true", reapply=reapply)
 
 
-def validated_inputs(config, secrets):
-    """Validate the input objects and the policy needed to revoke local admissions, using only supplied data.
-
-    The rest of fleet validation needs installed defaults, port allocations and persistent checkout records.
-    Leave it to check_inputs: none of those reads may block a revocation.
-    """
-    require(isinstance(config, dict), "fleet must be an object.")
-    require(isinstance(secrets, dict), "secrets must be an object.")
-    return {"config": config, "secrets": secrets, "engineer": engineer_options(config.get("engineer", {}))}
+def reapply_args(tail):
+    return (tail[:-1], True) if tail[-1:] == ["--reapply"] else (tail, False)
 
 
-def check_inputs(inputs, saved, *, installed_only, preparing=False):
+class InputMode(Enum):
+    RENDER = auto()
+    PLAN = auto()
+    PREPARE = auto()
+
+
+def check_inputs(config, private, saved_config, prior, *, mode):
     """Validate the fleet against installed inputs, and check its files, identities and Stargate source."""
     installed = ETC / "fleet.json"
-    saved_config, prior = saved
-    cfg = validate(inputs["config"], inputs["secrets"], installed=prior)
+    installed_only = mode is InputMode.RENDER
+    preparing = mode is InputMode.PREPARE
+    require(isinstance(private, dict), "secrets must be an object.")
+    cfg = validate(config, private, installed=prior)
     if not installed_only and cfg["engineer"]:
         if engineer_preflight(real=preparing) and not preparing:
             print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
@@ -5980,19 +5986,17 @@ def main(args):
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan"}:
-        config, private = read_json(tail[0]), read_json(tail[1], private=True)
-        inputs = validated_inputs(config, private)
+        reapply = False
+        config = read_json(tail[0])
         if verb == "prepare":
-            # Narrow under the install lock, before even reading the installed fleet's records.
-            try:
-                keep = people.granted_names(inputs)
-            except Invalid:
-                publish_grant({})  # An unavailable root passwd record must not stop revocation.
-                raise
-            publish_grant(engineer_grant.narrowed(read_grant(), keep))
-        saved = installed_fleet_config(ETC / "fleet.json")
-        saved_config, _ = saved
-        cfg = check_inputs(inputs, saved, installed_only=False, preparing=verb == "prepare")
+            tail, reapply = reapply_args(tail)
+            # Narrow under the install lock using only the requested policy, before reading secrets or passwd.
+            require(isinstance(config, dict), "fleet must be an object.")
+            publish_grant(configured_grant(engineer_options(config.get("engineer", {}))))
+        private = read_json(tail[1], private=True)
+        saved_config, prior = installed_fleet_config(ETC / "fleet.json")
+        mode = InputMode.PREPARE if verb == "prepare" else InputMode.PLAN
+        cfg = check_inputs(config, private, saved_config, prior, mode=mode)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
         directory = Path(tail[-2]) if tail[-2] else None
@@ -6015,7 +6019,7 @@ def main(args):
         web.check_files(cfg["sites"], site_files)
         web.check_host(cfg["sites"])
         # Host identities, after the prepare path has narrowed its grant.
-        check_hosts(cfg, strict=verb == "prepare")
+        check_hosts(cfg, strict=verb == "prepare", reapply=reapply)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

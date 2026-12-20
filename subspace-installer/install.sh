@@ -481,7 +481,9 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+grant_options=()
+if "$reapply"; then grant_options+=(--reapply); fi
+python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets" "${grant_options[@]}"
 [[ -e $scratch/engineer-sudo ]] || revoke_engineer_sudo
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
 install -d -m 0711 "$etc"
@@ -565,7 +567,7 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets" "${grant_options[@]}"
 python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
 python3 "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
@@ -615,8 +617,6 @@ if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
     # Publish local Engineer request admissions, checked again, while a failure still leaves the install pending.
-    grant_options=()
-    if "$reapply"; then grant_options+=(--reapply); fi
     python3 "$app/lib/runtime.py" grant-requests "${grant_options[@]}"
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
 fi

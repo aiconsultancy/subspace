@@ -225,12 +225,12 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
 
 
 def overlay_uids(sites):
-    """The service accounts of the overlay nodes that forward to these sites."""
-    uids = set()
+    """The service accounts of the overlay nodes that forward to these sites, by UID."""
+    uids = {}
     for site in sites:
         if user := site.get("overlayUser"):
             try:
-                uids.add(pwd.getpwnam(user).pw_uid)
+                uids[pwd.getpwnam(user).pw_uid] = user
             except KeyError:
                 raise Invalid(f"Site {site['name']}: overlayUser {user} is not a Linux account on this VM.") from None
     return uids
@@ -246,7 +246,7 @@ def gateway_uid(gateway, sites, protected):
         user = pwd.getpwnam(gateway["user"])
     except KeyError:
         raise Invalid("The loopbackGateway account does not exist.") from None
-    require(user.pw_uid not in protected | overlays and user.pw_uid != 0
+    require(user.pw_uid not in protected | overlays.keys() and user.pw_uid != 0
             and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
             "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
     return user.pw_uid

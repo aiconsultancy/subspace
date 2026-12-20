@@ -1,19 +1,18 @@
 """The local Engineer request grant: root and the engineer.requestUsers an install resolved and checked, as
 {UID: account name}, in its own file. The installer narrows it before other checks, and only an operator install
 can widen it after success. The Engineer reads it for every connection, so a revocation applies as soon as it is
-written. Root's, mode 0644: UIDs and names are not secret. Standard library and
-fleet_validate only."""
+written. Root's, mode 0644: UIDs and names are not secret."""
 
 import json
 import os
-from pathlib import Path
 import re
 import stat
 
+from engineer_model import ETC
 from fleet_validate import LINUX_USER
 
 FILENAME = "engineer-requests.json"
-PATH = Path("/etc/subspace-fleet") / FILENAME
+PATH = ETC / FILENAME
 LIMIT = 64 * 1024  # bytes
 OWNER = 0
 
@@ -70,6 +69,6 @@ def load(path=None):
     return decode(raw.decode("utf-8"))
 
 
-def narrowed(grant, keep):
+def narrowed(grant, keep, *, keep_root=False):
     """Keep only grants to names in keep. No account lookup, and no new UID or name."""
-    return {uid: name for uid, name in grant.items() if name in keep}
+    return {uid: name for uid, name in grant.items() if name in keep or keep_root and uid == 0}

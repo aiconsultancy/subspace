@@ -27,8 +27,9 @@ from engineer_install_test import enabled  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import (PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus,  # noqa: E402
+from engineer_model import (ANSWER_BYTES, PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus,  # noqa: E402
                             valid_request_number, valid_text)
+from fleet_validate import UNIT_NAME_LIMIT  # noqa: E402
 import engineer_requests as intake  # noqa: E402
 from fixture import passwd  # noqa: E402
 import people  # noqa: E402
@@ -193,7 +194,7 @@ class RequestsTest(Fixture):
         self.assertIs(kind, intake.Reply.ADMITTED)
         cases = (("state='lost'", "JournalDataError"),
                  ("state='queued', answer=CAST(X'FF' AS TEXT)", "JournalDataError"),
-                 (f"answer=printf('%0{intake.MAX_FRAME}d', 1)", "status failed: Oversized"),
+                 (f"answer=printf('%0{ANSWER_BYTES + 1}d', 1)", "status failed: JournalDataError"),
                  # Refused in the query, never read: 10 MB of stored answer or state, and numbers that are not.
                  ("answer=hex(zeroblob(5000000))", "status failed: JournalDataError"),
                  ("answer=NULL, state=hex(zeroblob(5000000))", "status failed: JournalDataError"),
@@ -228,6 +229,7 @@ class RequestsTest(Fixture):
         self.assertIs(intake.exchange(submission(), path=self.socket)[0], intake.Reply.ADMITTED)
         for update, values in (("request=CAST(? AS TEXT)", (secret.encode() + b"\xff",)),
                                ("request=hex(zeroblob(5000000))", ()), ("request=' '", ()),
+                               ("request=?, target=?", (secret, "x" * (UNIT_NAME_LIMIT - len(".service") + 1) + ".service")),
                                ("request=?, target='not a unit'", (secret,)), ("request=?, target=X'00'", (secret,))):
             with self.subTest(update=update):
                 with closing(sqlite3.connect(self.database)) as db, db:
@@ -454,6 +456,17 @@ class RequestsTest(Fixture):
             self.assertEqual(result["localIntake"]["grant"], {"0": "root"})
             self.assertIn("RuntimeError" if summary is None else "RecursionError",
                           result.get("configError", result["summaryError"]))
+
+    def test_status_preserves_local_intake_when_the_summary_cannot_be_serialised(self):
+        self.granted("engineer-requests.json", {0: "root"})
+        config = SimpleNamespace(skipped_units=[], journal_path=self.database)
+        with patch.object(engineer, "load_config", return_value=config), \
+                patch.object(engineer.jobs, "summary_at", return_value={"lastRun": object()}), \
+                patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertIn("TypeError", result["summaryError"])
+        self.assertEqual(result["localIntake"]["grant"], {"0": "root"})
 
     def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})

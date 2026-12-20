@@ -449,6 +449,7 @@ def opened(path):
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
+    local = {"localIntake": intake.describe()}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
@@ -456,12 +457,15 @@ def status(args):
                    "summaryError": "Engineer journal summary unavailable without a valid configuration",
                    "skippedUnits": []}
     else:
+        local["skippedUnits"] = list(config.skipped_units)
         try:
-            summary = jobs.summary_at(config.journal_path)
+            encoded = json.dumps({**jobs.summary_at(config.journal_path), **local})
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
             summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
-        summary["skippedUnits"] = list(config.skipped_units)
-    print(json.dumps({**summary, "localIntake": intake.describe()}))
+        else:
+            print(encoded)
+            return
+    print(json.dumps({**summary, **local}))
 
 
 def passes(args, once):

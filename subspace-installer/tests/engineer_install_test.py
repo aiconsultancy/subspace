@@ -467,8 +467,11 @@ class SettingsTests(unittest.TestCase):
             with passwd({"maintainer": 1700, "overlay-node": 1800}):
                 self.assertEqual(runtime.check_hosts(cfg, strict=True).requests, {0: "root", 1700: "maintainer"})
             with passwd({"maintainer": 1700, "overlay-node": 1700}), \
-                    self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be"):
+                    self.assertRaisesRegex(Invalid, "overlayUser overlay-node shares a UID with an Engineer request user"):
                 runtime.check_hosts(cfg, strict=True)
+            operator = {**cfg, "operators": ["maintainer"], "engineer": None}
+            with passwd({"maintainer": 1700, "overlay-node": 1700}):
+                self.assertEqual(runtime.check_hosts(operator, strict=True).operators, {1700})
 
     def test_render_takes_config_and_secrets_with_an_optional_prune(self):
         with patch.object(runtime, "read_json", return_value={}), patch.object(runtime, "validate") as check, \
@@ -521,7 +524,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_installer_only_publishes_admissions_after_activation_and_commissioning(self):
         installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        early = installer[installer.index('python3 "$runtime" prepare'):installer.index('install -d -m 0755 "$app"')]
+        early = installer[installer.index('grant_options=()'):installer.index('install -d -m 0755 "$app"')]
         late = installer[installer.index('python3 "$app/lib/runtime.py" render'):]
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
@@ -549,7 +552,8 @@ with patch.object(runtime, "ETC", etc), patch.multiple(engineer_grant, PATH=etc 
         if failure.name == "grant":
             sys.exit(5)
         with patch.object(runtime, "checked_config"), patch.object(runtime, "check_hosts") as checked:
-            checked.return_value.requests = {new!r}
+            checked.return_value.requests = ({new!r} if not args else
+                                             {{uid: name for uid, name in {new!r}.items() if runtime.read_grant().get(uid) == name}})
             runtime.grant_requests(args)
     elif command == "commission" and args[-1] != "existing" and failure.name == "commission":
         sys.exit(8)
@@ -826,11 +830,21 @@ class PrepareTests(unittest.TestCase):
                 with passwd({}), self.assertRaisesRegex(Invalid, "Cannot read JSON.*fleet.json"):
                     runtime.main(prepare)
                 self.assertEqual(engineer_grant.load(), {0: "root"})
-                path.write_text(GRANT_TEXT)
-                with patch.object(people.pwd, "getpwuid", side_effect=OSError), \
-                        self.assertRaisesRegex(Invalid, "Cannot resolve root's passwd name"):
-                    runtime.main(prepare)
-                self.assertFalse(path.exists(), "even a failed root lookup cannot stop revocation")
+                for bad, message in ((None, "Cannot read JSON"), ("not JSON", "Cannot read JSON"),
+                                     ("[]", "secrets must be an object")):
+                    if bad is None:
+                        private.unlink()
+                    else:
+                        private.write_text(bad)
+                        private.chmod(0o600)
+                    if (etc / "fleet.json").exists():
+                        (etc / "fleet.json").unlink()
+                    path.write_text(engineer_grant.encode({0: "existing-root", 1700: "maintainer"}))
+                    with self.subTest(secrets=bad), patch.object(people.pwd, "getpwuid", side_effect=AssertionError), \
+                            patch.object(people.pwd, "getpwnam", side_effect=AssertionError), \
+                            self.assertRaisesRegex(Invalid, message):
+                        runtime.main(prepare)
+                    self.assertEqual(engineer_grant.load(), {0: "existing-root"})
 
     def test_a_reapply_after_failed_revocation_never_readmits_the_removed_user(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -846,18 +860,35 @@ class PrepareTests(unittest.TestCase):
             grant = root / engineer_grant.FILENAME
             with (patch.object(runtime, "ETC", root), patch.object(runtime, "STATE", root),
                   patch.object(engineer_grant, "OWNER", os.getuid()), patch.object(os, "fchown"),
-                  passwd({"maintainer": 1700})):
-                runtime.main(["grant-requests"])
-                self.assertEqual(engineer_grant.load(grant), {0: "root", 1700: "maintainer"})
+                  patch.object(runtime, "engineer_preflight"), patch.object(runtime, "require_officer_tool_sources"),
+                  patch.object(runtime, "readable_without_credentials", return_value=True)):
+                with passwd({"maintainer": 1700}):
+                    runtime.main(["grant-requests"])
+                    self.assertEqual(engineer_grant.load(grant), {0: "root", 1700: "maintainer"})
                 with self.assertRaisesRegex(Invalid, "irc.caFile must name an existing file"):
                     runtime.main(["prepare", str(desired), str(secrets), str(root / "stage"), "", "false"])
                 self.assertEqual(engineer_grant.load(grant), {0: "root"})
                 self.assertEqual(json.loads(installed.read_text()), old)
-                runtime.main(["grant-requests", "--reapply"])
-                self.assertEqual(engineer_grant.load(grant), {0: "root"})
-                grant.unlink()
-                runtime.main(["grant-requests", "--reapply"])
-                self.assertFalse(grant.exists(), "a repair does not recreate an absent grant")
+                stage = root / "stage"
+                stage.mkdir()
+                supplied = root / "supplied/engineer"
+                supplied.mkdir(mode=0o700, parents=True)
+                password = supplied / "irc-password"
+                password.write_text("fixture-engineer-password\n")
+                password.chmod(0o600)
+                with passwd({}):  # The old fleet still names maintainer, but that account no longer exists.
+                    runtime.main(["prepare", str(installed), str(secrets), str(stage), str(supplied.parent), "false", "--reapply"])
+                    (root / "extra-secrets.json").write_bytes((stage / "extra-secrets.json").read_bytes())
+                    (root / "extra-secrets.json").chmod(0o600)
+                    with (patch.object(runtime, "check_engineer_identity"), patch.object(engineer_install, "check_sudo"),
+                          patch.object(engineer_install, "grant_sudo"), patch.object(runtime, "render_fleet") as rendered):
+                        runtime.main(["render", str(installed), str(secrets), "false", "--reapply"])
+                        self.assertEqual(rendered.call_args.kwargs["humans"].requests, {0: "root"})
+                    runtime.main(["grant-requests", "--reapply"])
+                    self.assertEqual(engineer_grant.load(grant), {0: "root"})
+                    grant.unlink()
+                    runtime.main(["grant-requests", "--reapply"])
+                    self.assertFalse(grant.exists(), "a repair does not recreate an absent grant")
 
     def test_prepare_asks_install_sh_for_sudo_only_when_the_engineer_is_on(self):
         for on in (True, False):

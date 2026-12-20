@@ -11,7 +11,9 @@ MEMBER_ID = re.compile(r"[a-z][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
 LINUX_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")  # A Linux account name, as the fleet's inputs accept one.
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
-UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
+UNIT_STEM_LIMIT = 156
+UNIT_NAME_LIMIT = UNIT_STEM_LIMIT + len(".service")
+UNIT = re.compile(rf"[a-zA-Z0-9][a-zA-Z0-9_.@-]{{0,{UNIT_STEM_LIMIT - 1}}}\.(?:service|timer)")
 GIT_URL = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.

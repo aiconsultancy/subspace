@@ -13,25 +13,25 @@ def linux_users(value, label):
     return users
 
 
-def request_users(cfg):
+def request_users(engineer):
     """engineer.requestUsers, or none while the Engineer is off."""
-    return cfg["engineer"]["requestUsers"] if cfg["engineer"] else []
+    return engineer["requestUsers"] if engineer else []
 
 
-def granted_names(cfg):
+def granted_names(engineer):
     """The local Engineer request policy, by name: root's passwd name and the configured requesters, if enabled."""
-    if not cfg["engineer"]:
+    if not engineer:
         return set()
     try:
         root = pwd.getpwuid(0).pw_name
     except (KeyError, OSError):
         raise Invalid("Cannot resolve root's passwd name for the Engineer request grant.") from None
-    return {root, *request_users(cfg)}
+    return {root, *request_users(engineer)}
 
 
-def slack_model_proxy_uids(cfg):
+def slack_model_proxy_uids(cfg, requesters=None):
     """The dedicated proxy accounts may not be shared with a dashboard operator or a local requester."""
-    names = {*cfg["operators"], *request_users(cfg)}
+    names = {*cfg["operators"], *(request_users(cfg["engineer"]) if requesters is None else requesters)}
     settings = [person.get("slack", {}).get("participants", {}) for person in cfg["members"]]
     users = {entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry}
     uids = set()
@@ -58,11 +58,22 @@ class HumanUids:
     proxies: set[int]
 
 
-def human_uids(cfg):
-    """Resolve, by name only, the dashboard operators to UIDs, the requesters to their canonical passwd identity and
-    the model proxies to UIDs. Checking them against each other and the fleet's services is runtime.check_hosts'."""
+def retained_request_uids(grant):
+    """Keep only still-current pairs from an already narrowed grant. Never transfer one to a new UID or name."""
+    retained = {}
+    for uid, name in grant.items():
+        try:
+            if pwd.getpwuid(uid).pw_name == name and pwd.getpwnam(name).pw_uid == uid:
+                retained[uid] = name
+        except KeyError:
+            continue
+    return retained
+
+
+def request_uids(engineer):
+    """Resolve a fresh request policy to canonical passwd identities, refusing missing accounts and aliases."""
     granted = {}
-    for user in sorted(granted_names(cfg)):
+    for user in sorted(granted_names(engineer)):
         uid = linux_uid(user, "engineer.requestUsers")
         try:
             require(pwd.getpwuid(uid).pw_name == user,
@@ -70,13 +81,21 @@ def human_uids(cfg):
         except KeyError:
             raise Invalid("Every engineer.requestUsers entry must name an existing Linux account.") from None
         granted[uid] = user
-    return HumanUids({linux_uid(user, "operatorUsers") for user in cfg["operators"]}, granted,
-                     slack_model_proxy_uids(cfg))
+    return granted
 
 
-def check_people(humans, services):
-    """SO_PEERCRED and the firewall see only a UID, so one rule: no person's UID may be a registered fleet service's
-    or a model proxy's, whatever the name."""
+def human_uids(cfg, requests=None):
+    """Resolve operators and model proxies, using the supplied retain-only grant on reapply."""
+    if requests is None:
+        requests = request_uids(cfg["engineer"])
+    return HumanUids({linux_uid(user, "operatorUsers") for user in cfg["operators"]}, requests,
+                     slack_model_proxy_uids(cfg, requests.values()))
+
+
+def check_people(humans, services, overlays=None):
+    """Keep people separate from fleet services and model proxies, and requesters separate from site overlays."""
+    for uid, user in (overlays or {}).items():
+        require(uid not in humans.requests, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
     require(not (humans.operators | set(humans.requests)) & (services | humans.proxies),
             "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
 

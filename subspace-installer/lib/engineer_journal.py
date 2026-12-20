@@ -42,8 +42,9 @@ import json
 import sqlite3
 import time
 
-from engineer_model import (MAX_FRAME, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault, Job, JobKind,
-                            JobState, Outcome, Receipt, Request, valid_request_number)
+from engineer_model import (ANSWER_BYTES, MAX_FRAME, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault, Job,
+                            JobKind, JobState, Outcome, Receipt, Request, valid_request_number)
+from fleet_validate import UNIT_NAME_LIMIT
 
 RECENT_RUN_LIMIT = 6
 
@@ -107,6 +108,25 @@ def prepare(db, *, create=True):
 
 
 JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
+
+
+def _bounded(columns):
+    """Guard SQL projections from trusted (column, byte limit or None for integer, nullable) triples."""
+    checks, projections = [], []
+    for column, limit, nullable in columns:
+        value = column if limit is None else f"CAST({column} AS BLOB)"
+        text_types = "'text', 'null'" if nullable else "'text'"
+        checks.append(f"typeof({column}) = 'integer'" if limit is None else
+                      f"typeof({column}) IN ({text_types}) "
+                      f"AND coalesce(length({value}), 0) <= {limit}")
+        projections.append(f"CASE WHEN valid THEN {value} END AS {column}")
+    return ", ".join(projections), " AND ".join(checks)
+
+
+REQUEST_COLUMNS = (("target", UNIT_NAME_LIMIT, True), ("request", REQUEST_TEXT_LIMIT, False))
+RECEIPT_COLUMNS = (("state", max(len(state.value) for state in JobState), False),
+                   ("attempts", None, False), ("due", None, False),
+                   ("answer", ANSWER_BYTES, True), ("cause", MAX_FRAME, True))
 
 
 def job_row(cursor, values):
@@ -252,14 +272,12 @@ class Journal:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, caller, key, target, request) "
                             "VALUES (?, ?, ?, ?, ?)", (*identity, request.target, request.text))
-            row = self.db.execute("""
-                SELECT id, valid, CASE WHEN valid THEN CAST(target AS BLOB) END,
-                       CASE WHEN valid THEN CAST(request AS BLOB) END
-                FROM (SELECT id, target, request,
-                             typeof(target) IN ('text', 'null') AND coalesce(length(CAST(target AS BLOB)), 0) <= ?
-                             AND typeof(request) = 'text' AND length(CAST(request AS BLOB)) <= ? AS valid
+            projected, valid = _bounded(REQUEST_COLUMNS)
+            row = self.db.execute(f"""
+                SELECT id, valid, {projected}
+                FROM (SELECT id, target, request, {valid} AS valid
                       FROM model_jobs WHERE kind=? AND caller=? AND key=?)""",
-                                  (REQUEST_TEXT_LIMIT, REQUEST_TEXT_LIMIT, *identity)).fetchone()
+                                  identity).fetchone()
             try:
                 if row is None or not row[1] or not valid_request_number(row[0]):
                     raise ValueError("Invalid stored request")
@@ -274,26 +292,18 @@ class Journal:
 
     def request_result(self, caller, job_id) -> Receipt | None:
         """The caller's request job_id as a Receipt, None if it has none, or JournalDataError for a row no valid
-        write makes. The query checks every projected value first, each text column's type and length in bytes (at
-        most MAX_FRAME) and each number's type, and returns none of them for an invalid row, so nothing oversized or
+        write makes. The query checks every projected value first, each text column's type and byte limit and each
+        number's type, and returns none of them for an invalid row, so nothing oversized or
         mistyped is read. Text is decoded here, not in sqlite3's fetch: invalid UTF-8 is bad receipt data, not a
         failed SQL query, and a blob never passes as text because its bytes happen to decode."""
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
-        row = cursor.execute("""
-            SELECT id, valid, CASE WHEN valid THEN CAST(state AS BLOB) END AS state,
-                   CASE WHEN valid THEN attempts END AS attempts, CASE WHEN valid THEN due END AS due,
-                   CASE WHEN valid THEN CAST(answer AS BLOB) END AS answer,
-                   CASE WHEN valid THEN CAST(cause AS BLOB) END AS cause
-            FROM (SELECT id, state, attempts, due, answer, cause,
-                         typeof(state) = 'text' AND length(CAST(state AS BLOB)) <= :limit
-                         AND typeof(attempts) = 'integer' AND typeof(due) = 'integer'
-                         AND typeof(answer) IN ('text', 'null') AND coalesce(length(CAST(answer AS BLOB)), 0) <= :limit
-                         AND typeof(cause) IN ('text', 'null') AND coalesce(length(CAST(cause AS BLOB)), 0) <= :limit
-                         AS valid
-                  FROM model_jobs WHERE id = :id AND kind = :kind AND caller = :caller)""",
-                             {"limit": MAX_FRAME, "id": job_id, "kind": JobKind.REQUEST.value,
-                              "caller": caller}).fetchone()
+        projected, valid = _bounded(RECEIPT_COLUMNS)
+        row = cursor.execute(f"""
+            SELECT id, valid, {projected}
+            FROM (SELECT id, state, attempts, due, answer, cause, {valid} AS valid
+                  FROM model_jobs WHERE id=? AND kind=? AND caller=?)""",
+                             (job_id, JobKind.REQUEST.value, caller)).fetchone()
         if row is None:
             return None
         try:
