@@ -1,5 +1,7 @@
 """Offline tests: Stargate gateway roster and launch evidence."""
 
+import contextlib
+import io
 import os
 import json
 from pathlib import Path
@@ -87,6 +89,64 @@ class GatewayEvidenceTests(SourceInventoryTestCase):
         self.assertEqual(report["components"]["stargate"]["status"], "match")
         self.assertFalse(any("malformed" in line for line in report["evidence"]))
         self.assertFalse(any(call[-1] in sockets for call in runner.calls))
+
+    @unittest.skipIf(os.geteuid() == 0, "needs a non-root reader")
+    def test_root_only_unit_lists_use_the_privileged_reader_and_keep_its_refusals(self):
+        fx = self.fx
+        fleet = fx.fleet({"stargate": {"ref": fx.st2}})
+        config = fx.config(fleet=fleet, units=[GATEWAY])
+        retired = "subspace-fleet-gateway-retired.service"
+        fx.roster([GATEWAY], retired=[retired])
+        # Keep the declaration readable; only the 0600 unit lists are behind the fixture's privilege boundary.
+        protected = fx.root / "root-only"
+        protected.mkdir(mode=0o700)
+        paths = {fleet_sections.UNITS: protected / "units", fleet_sections.RETIRED_UNITS: protected / "retired-units"}
+        for src, dst in zip((inv.UNITS, inv.RETIRED_UNITS), paths.values()):
+            src.replace(dst)
+            dst.chmod(0o600)
+        privileged = []
+
+        class Protected(Runner):
+            def __call__(self, args, *rest, **options):
+                if tuple(args[:2]) != SUDO:
+                    return super().__call__(args, *rest, **options)
+                path = Path(args[6])
+                privileged.append(path)
+                assert args[5] == "read" and args[7] == ",".join(str(uid) for uid in sorted(fx.owners))
+                if path == paths[retired_path] and refuse:
+                    return Result(1, "", "sudo refused")
+                protected.chmod(0o700)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        observe.main(args[5:])
+                finally:
+                    protected.chmod(0o000)
+                return Result(0, out.getvalue())
+
+        units_path, retired_path = fleet_sections.UNITS, fleet_sections.RETIRED_UNITS
+        units = fx.started({GATEWAY: self.launcher(fx.st2)})
+        units[retired] = fx.gateway(fx.st2, "inactive")[:2]
+        runner = Protected(units)
+        allowed = tuple(paths.get(path, path) for path in observe.PRIVILEGED_INPUTS)
+        with (contextlib.ExitStack() as cleanup, patch.multiple(inv, UNITS=paths[units_path], RETIRED_UNITS=paths[retired_path]),
+              patch.multiple(fleet_sections, UNITS=paths[units_path], RETIRED_UNITS=paths[retired_path]),
+              patch.object(observe, "PRIVILEGED_INPUTS", allowed)):
+            cleanup.callback(protected.chmod, 0o700)
+            protected.chmod(0o000)
+            for kind in ("trusted", "sudo refused", "untrusted"):
+                with self.subTest(kind=kind):
+                    refuse = kind == "sudo refused"
+                    if kind == "untrusted":
+                        protected.chmod(0o700)
+                        paths[retired_path].chmod(0o666)
+                        protected.chmod(0o000)
+                    privileged.clear()
+                    report = inventory(config, runner, fetch_upstream=False)["components"]["stargate"]
+                    self.assertEqual(privileged, list(paths.values()) * 2, "re-read both lists after sampling")
+                    self.assertEqual(report["status"], "match" if kind == "trusted" else "unknown")
+                    if kind != "trusted":
+                        self.assertTrue(any(line.startswith(f"unknown: installer unit list {paths[retired_path]} refused:")
+                                            for line in report["evidence"]))
 
     def test_a_gateway_is_observed_through_its_running_process(self):
         fx = self.fx

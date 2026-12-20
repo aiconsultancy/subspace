@@ -50,9 +50,10 @@ UNIT_STATES = frozenset({"active", "reloading", "inactive", "failed", "activatin
 STOPPED_STATES = ("inactive", "failed")
 PATH_TEXT = re.compile(r"/[^\s;'\"{}]+")
 REVISION_LABEL = "org.opencontainers.image.revision"
-# The declarations the survey compares that only root can read on a stock install: the installed fleet.json and guided
-# setup's inputs. The Engineer's existing sudo grant reads exactly these, by the same rules (read_input).
-PRIVILEGED_INPUTS = (ETC / "fleet.json", SETUP_INPUTS / "fleet.json", SETUP_INPUTS / "answers.json")
+# The declarations and installer unit lists only root can read on a stock install. The Engineer's existing sudo
+# grant reads exactly these, by the same rules (read_input).
+PRIVILEGED_INPUTS = (ETC / "fleet.json", SETUP_INPUTS / "fleet.json", SETUP_INPUTS / "answers.json",
+                     fleet_sections.UNITS, fleet_sections.RETIRED_UNITS)
 DOCKER = "/usr/bin/docker"
 # The local daemon the installed IRC service's docker compose uses: never the caller's DOCKER_HOST or context.
 DOCKER_HOST = "unix:///var/run/docker.sock"
@@ -166,7 +167,7 @@ def privileged_process(runner, pid):
 
 
 def read_input(runner, path, trusted):
-    """(text, why) of a declaration file, as read_trusted gives them: read as this account, then, for one of
+    """(text, why) of a survey input, as read_trusted gives them: read as this account, then, for one of
     PRIVILEGED_INPUTS this account cannot read, the same read as root via the Engineer's existing sudo grant."""
     text, why = read_trusted(path, trusted)
     if why is None or Path(path) not in PRIVILEGED_INPUTS:
@@ -464,7 +465,9 @@ def main(argv):
     """Emit one Process, or one read_input answer, and nothing else, for the Engineer's read-only sudo calls."""
     if argv[:1] == ["read"] and len(argv) == 3 and Path(argv[1]) in PRIVILEGED_INPUTS and re.fullmatch(
             r"[0-9]{1,10}(,[0-9]{1,10})*", argv[2]):
-        text, why = read_trusted(argv[1], {int(uid) for uid in argv[2].split(",")})
+        owners = (engineer_trust.INSTALLER_OWNERS if Path(argv[1]) in (fleet_sections.UNITS, fleet_sections.RETIRED_UNITS)
+                  else {int(uid) for uid in argv[2].split(",")})
+        text, why = read_trusted(argv[1], owners)
         print(json.dumps({"text": text, "why": why}))
         return
     if len(argv) != 2 or argv[0] != "process" or not re.fullmatch(r"[1-9][0-9]{0,9}", argv[1]):
