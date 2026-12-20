@@ -115,6 +115,30 @@ files. Run without `--no-systemd`, or turn the Engineer off with a normal run
 first. With the Engineer neither installed nor enabled, `--no-systemd` works as
 it always has.
 
+### `subspace-setup` commands
+
+The launcher takes the setup lock before opening bootstrap. These commands do
+not open bootstrap and do not need that lock:
+
+- `help`, `providers`, `status` and `stargate-token` use the launcher or
+  installed services and files. Before the fleet is installed, `providers`
+  runs the payload's helper under the lock.
+- `lockdown confirm`, `lockdown rollback` and `lockdown status` use
+  `/usr/local/sbin/subspace-lockdown` and report if lockdown has never been applied.
+
+The host uploads into a private directory before taking the setup lock. Payload
+publication, setup and the private result bundle share one lock. Even `secret`
+and `token` can wait behind that locked work or a reapply, but not a slow upload.
+The Chief Engineer defers reapply while setup holds the lock, including during
+an installer dry run. If a payload upload was killed and left only the old tree
+aside, rerun the upload to restore it before running setup.
+
+On the workstation, `install.sh` and `install.ps1` run against one target at a
+time: a second run against the same target waits for the first to finish, so an
+older run cannot overwrite a newer run's saved summary or credentials. Running
+the installer against one target from two different workstations at once is not
+supported.
+
 ### Model provider sign-in
 
 Select exact CLIProxyAPI model IDs. OpenCode routes the `codex` family to

@@ -29,8 +29,9 @@ import setup_stubs  # noqa: E402
 
 def setUpModule():
     # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
-    # setup_test covers.
-    setup_stubs.install(fleet_setup, "stargate_files", "check_usage_guard_source", "check_officer_tool_source")
+    # setup_test covers; the privacy audit runs through each test's command stub.
+    setup_stubs.install(fleet_setup, "stargate_files", "check_usage_guard_source", "check_officer_tool_source",
+                        "privacy_audit")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
@@ -151,8 +152,7 @@ class SetupTests(unittest.TestCase):
 
     def test_a_blocked_retirement_warns_and_setup_still_reaches_its_audit_and_sync(self):
         """Off stops the proxy and isolates before retiring the account, so only an unrelated failure stops the run
-        before the host can confirm its lockdown. The warning is repeated last, after the summary and audit, and a
-        clean retirement prints none."""
+        before the host can confirm its lockdown. The warning is printed before the rollback window opens."""
         member = (None, SimpleNamespace(gr_gid=902, gr_mem=["example"]))
         account = SimpleNamespace(pw_uid=901, pw_gid=902, pw_gecos=private_network.ACCOUNT[0],
                                   pw_dir=private_network.ACCOUNT[1], pw_shell=private_network.ACCOUNT[2])
@@ -190,6 +190,8 @@ class SetupTests(unittest.TestCase):
 
                 def run(*command, **_options):
                     order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2] if part != "--"))
+                    if command[1:2] == ("applied-id",):
+                        return "0123456789abcdef"
                     return status.get(command[0], "")
 
                 def summary(*_):
@@ -225,11 +227,11 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(order[:2], ["lockdown.sh revoke-metadata", "remove"])
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
-                    self.assertEqual(order[-1], "lockdown.sh applied-id")
+                    self.assertNotIn("lockdown.sh apply", order)
                     continue
-                self.assertEqual(order[order.index("lockdown.sh applied-id"):],
-                                 ["lockdown.sh applied-id", *status, "summary", "audit.sh", "sync",
-                                  "runtime.py memory-summary", "providers.sh status"])
+                self.assertEqual(order[order.index("summary"):],
+                                 ["summary", "runtime.py memory-summary", "providers.sh status",
+                                  "lockdown.sh apply", "lockdown.sh applied-id", "audit.sh", "sync"])
                 self.assertIn("fleet Example Fleet (example-fleet) is set up.", said)
                 if warning == "":
                     self.assertEqual([line for line in said if "retiring" in line or "None" in line], [])
@@ -847,22 +849,167 @@ else:
                 if confirmed is not None:
                     (root / "rules.nft").write_text(confirmed)
                 result = subprocess.run(["bash", "-euc", "\n".join([
-                    "state=$1; pending=$state/pending.nft; rules=$state/rules.nft",
+                    "state=$1; pending=$state/pending.nft; rules=$state/rules.nft; recovering=$state/recovering",
                     f"private_ingress_unit={private_network.UNIT.name}",
                     'sshd_conf=$state/sshd.conf; backup=$state/backup; isolation=$state/isolation; boot_unit=$state/boot',
                     ': > "$isolation"',
-                    'lock_state() { :; }; cancel_rollback() { :; }; stop_rollback_timer() { :; }; sync() { :; }',
-                    'say() { :; }; sshd() { return 1; }; restore_pending() { rm -- "$pending"; }',
+                    'rollback_unit=test-rollback; active_rollback_unit() { echo "$rollback_unit"; }',
+                    'lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { :; }; stop_rollback_timer() { :; }; sync() { :; }',
+                    'say() { :; }; in_recovery() { return 1; }; restore_pending() { rm -- "$pending"; }',
                     'systemctl() { echo "$*"; }; nft() { echo "restore rules"; }; delete_table() { echo "remove rules"; }',
+                    'finish_recovery() { if [[ -f $rules ]]; then nft -f "$rules"; else delete_table subspace_lockdown; fi; }',
                     *(function.replace("/etc/systemd/system/", '$state/') for function in functions),
                     f"rollback {'--from-timer' if pending else ''}",
                 ]), "bash", str(root)], capture_output=True, check=True, text=True)
                 self.assertEqual(result.stdout.splitlines(), [f"{action} {private_network.UNIT.name}", firewall])
 
+    def test_only_a_completed_recovery_is_a_verified_rollback(self):
+        # A failed record sync, rules reload or sshd validation cannot certify rollback. A retry must first finish
+        # recovery, before a fresh apply can touch anything.
+        source = (VM / "lockdown.sh").read_text()
+        self.assertIn("RuntimeDirectory=sshd\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes", source)
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
+                     ("stop_private_ingress", "restore_pending", "finish_recovery", "rollback", "boot", "apply",
+                      "confirmed_id", "awaiting_confirmation")]
+        functions.append(re.search(r"^in_recovery\(\).*?$", source, re.M).group())
+        functions.append(re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group())
+        ident = "fedcba9876543210"
+        body = r'''
+state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering isolation=$1/isolation
+sshd_conf=$1/sshd.conf private_ingress_unit=fixture.service rollback_unit=fixture
+lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { touch "$state/timer-stopped"; }; say() { :; }
+active_rollback_unit() { echo fixture; }; ensure_nft() { :; }
+die() { echo "$*" >&2; exit 1; }; reload_sshd() { :; }
+sync() { [[ ! -e $state/fail-sync ]]; }
+systemctl() { [[ $1 != is-active || ! -e $state/timer-stopped ]]; }
+sshd() { [[ $1 == -t && ! -e $state/fail-sshd ]]; }
+nft() { [[ $1 != -f || ! -e $state/fail-rules ]]; }
+parse() { touch "$state/apply-entered"; die 'fixture stops after the recovery gate'; }
+'''
+        def attempt(failure, root):
+            (root / "rules.nft").write_text("# lockdown-id 0123456789abcdef\nold rules\n")
+            (root / "pending.nft").write_text("new rules\n")
+            (root / "pending.id").write_text(ident + "\n")
+            (root / "sshd.conf").write_text("new settings\n")
+            (root / "backup").write_text("old settings\n")
+            if failure == "create":
+                # Refuse the record rather than following an entry that is not a regular file.
+                (root / "recovering").mkdir()
+            else:
+                (root / f"fail-{failure}").touch()
+
+            def run(*commands):
+                return subprocess.run(["bash", "-euc", "\n".join([body, *functions, *commands]), "fixture", root],
+                                      capture_output=True, text=True, timeout=5)
+
+            self.assertNotEqual(run("rollback").returncode, 0)
+            expected = "new settings\n" if failure in {"create", "sync"} else "old settings\n"
+            self.assertEqual((root / "sshd.conf").read_text(), expected)
+            self.assertTrue((root / "recovering").exists())
+            result = run(f"confirm_id {ident}")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("still in progress", result.stderr)
+            if failure == "rules":
+                refused = run('apply "$state"')
+                self.assertEqual(refused.returncode, 1, refused.stderr)
+                self.assertIn("sudo subspace-setup lockdown rollback", refused.stderr)
+                self.assertFalse((root / "apply-entered").exists())
+                self.assertFalse((root / "pending.nft").exists())
+            if failure == "create":
+                (root / "recovering").rmdir()
+                self.assertEqual(run(f"confirm_id {ident}").returncode, 1, "the failed rollback stopped its timer")
+            else:
+                (root / f"fail-{failure}").unlink()
+            if failure == "rules":
+                self.assertIn("fixture stops after the recovery gate", run('apply "$state"').stderr)
+                self.assertTrue((root / "apply-entered").is_file())
+            else:
+                self.assertEqual(run("boot" if failure == "sshd" else "rollback").returncode, 0)
+            self.assertFalse((root / "recovering").exists())
+            self.assertEqual(run(f"confirm_id {ident}").returncode, 42, "now a verified rollback")
+
+        for failure in ("create", "sync", "sshd", "rules"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                attempt(failure, Path(directory))
+
+    def test_boot_loads_confirmed_firewall_before_recovery_record_sync_can_fail(self):
+        source = (VM / "lockdown.sh").read_text()
+        helpers = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
+                   for name in ("boot", "restore_pending")]
+        body = r'''
+state=$1; rules=$state/rules.nft; pending=$state/pending.nft; backup=$state/backup; isolation=$state/isolation
+recovering=$state/recovering; sshd_conf=$state/sshd.conf
+lock_state() { :; }; finish_confirmation() { :; }
+nft() { [[ $1 == -f && $2 == "$rules" ]] || exit 99; printf 'loaded confirmed rules\n' >> "$state/order"; }
+sync() { printf 'sync recovery record\n' >> "$state/order"; return 1; }
+die() { echo "$*" >&2; exit 1; }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, value in (("rules.nft", "confirmed rules"), ("pending.nft", "pending rules"),
+                                ("backup", "confirmed SSH settings"), ("sshd.conf", "pending SSH settings")):
+                (root / name).write_text(value)
+            boot = subprocess.run(["bash", "-euc", "\n".join([body, *helpers, "boot"]), "fixture", root],
+                                  capture_output=True, text=True, timeout=5)
+            self.assertEqual(boot.returncode, 1, boot.stderr)
+            self.assertIn("Could not durably record lockdown recovery", boot.stderr)
+            self.assertEqual((root / "order").read_text(), "loaded confirmed rules\nsync recovery record\n")
+            self.assertEqual((root / "sshd.conf").read_text(), "pending SSH settings")
+            self.assertTrue((root / "recovering").exists())
+
+    def test_boot_loads_isolation_and_runs_recovery_when_confirmed_rules_fail(self):
+        source = (VM / "lockdown.sh").read_text()
+        boot = re.search(r"^boot\(\) \{.*?^\}$", source, re.M | re.S).group()
+        program = r'''
+rules=$1/rules; pending=$1/pending; isolation=$1/isolation
+lock_state() { :; }
+nft() { [[ $1 == -f ]] || exit 99; echo "load ${2##*/}"; [[ $2 != "$rules" ]]; }
+finish_confirmation() { echo 'finish confirmation'; }
+restore_pending() { echo 'restore pending'; }
+finish_recovery() { echo 'finish recovery'; }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("rules", "pending", "isolation"):
+                (Path(directory) / name).touch()
+            result = subprocess.run(["bash", "-euc", "\n".join((program, boot, "boot")), "fixture", directory],
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["load isolation", "load rules", "finish confirmation",
+                                                     "restore pending", "finish recovery"])
+
+    def test_an_interrupted_rollback_retry_keeps_at_least_one_armed_timer(self):
+        source = (VM / "lockdown.sh").read_text()
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
+                     for name in ("active_rollback_unit", "arm_rollback")]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old = root / "fixture.timer"
+            old.touch()
+            body = r'''
+state=$1 rollback_unit=fixture stable=/unused
+systemd-run() {
+    [[ $2 == --unit ]] || return 1
+    touch "$state/$3.timer"
+}
+cancel_rollback() {
+    if [[ $1 == "$rollback_unit" ]]; then
+        [[ -f $state/$rollback_unit-next.timer ]] || exit 27
+        kill -KILL "$BASHPID"
+    fi
+    rm -f -- "$state/$1.timer"
+}
+'''
+            result = subprocess.run(["bash", "-euc", "\n".join([body, *functions, "arm_rollback 180"]),
+                                     "bash", root], capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, -9, result.stderr)
+            self.assertTrue(old.exists())
+            self.assertTrue((root / "fixture-next.timer").exists())
+            self.assertEqual((root / "rollback-unit").read_text(), "fixture-next\n")
+
     def test_lockdown_starts_ingress_under_the_state_lock_only_for_the_current_change(self):
         source = (VM / "lockdown.sh").read_text()
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
-                     for name in ("lock_state", "start_private_ingress")]
+                     for name in ("lock_state", "awaiting_confirmation", "confirmed_id", "start_private_ingress")]
         for pending, confirmed, timed_out in (("new", "old", False), (None, "new", False),
                                               (None, "old", False), ("later", "new", False),
                                               ("new", "old", True)):
@@ -875,10 +1022,11 @@ else:
                     (root / "pending.id").write_text(f"{pending}\n")
                     (root / "pending.nft").touch()
                 result = subprocess.run(["bash", "-euc", "\n".join([
-                    'state=$1; pending=$state/pending.nft; locked=false; timed_out=$2',
+                    'state=$1; pending=$state/pending.nft; rules=$state/rules.nft; recovering=$state/recovering',
+                    'locked=false; timed_out=$2',
                     f"private_ingress_unit={private_network.UNIT.name}",
                     'die() { echo "$*" >&2; exit 1; }',
-                    'timeout() { shift 3; "$@"; }',
+                    'timeout() { [[ $1 == --foreground && ! -e /proc/$BASHPID/fd/9 ]] || exit 98; shift 4; "$@"; }',
                     'systemctl() { if flock -n "$state/lock" true; then exit 99; fi; echo "$*"; '
                     'if [[ $timed_out == yes && $1 == enable ]]; then return 124; fi; }',
                     *functions,
@@ -895,6 +1043,50 @@ else:
                         expected.append(f"disable --now --no-block {private_network.UNIT.name}")
                         self.assertIn("Could not start private ingress", result.stderr)
                     self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_confirmation_commit_survives_kill_before_or_after_the_single_rename(self):
+        source = (VM / "lockdown.sh").read_text()
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
+                     ("confirmed_id", "awaiting_confirmation", "finish_confirmation", "confirm")]
+        functions.append(re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group())
+        ident = "fedcba9876543210"
+        for interrupted in ("before", "after", "sync-error"):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "rules.nft").write_text("old rules\n")
+                (root / "rules.id").write_text("0123456789abcdef\n")
+                (root / "pending.nft").write_text("new rules\n")
+                (root / "pending.id").write_text(ident + "\n")
+                (root / "backup").touch()
+                body = r'''
+state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering interruption=$2
+lock_state() { :; }; systemctl() { :; }; nft() { :; }; say() { :; }; die() { echo "$*" >&2; exit 1; }
+in_recovery() { return 1; }; active_rollback_unit() { echo fixture; }
+cancel_rollback() { :; }
+sync() { if [[ $interruption == sync-error && $pending -ef $rules ]]; then return 42; fi; }
+mv() {
+    if [[ ${*: -1} == "$rules" && $interruption == before ]]; then kill -KILL "$BASHPID"; fi
+    command mv "$@"
+    if [[ ${*: -1} == "$rules" && $interruption == after ]]; then kill -KILL "$BASHPID"; fi
+}
+'''
+                command = "\n".join([body, *functions, 'confirm_id "$3"'])
+                result = subprocess.run(["bash", "-euc", command, "fixture", root, interrupted, ident],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 1 if interrupted == "sync-error" else 137, result.stderr)
+                self.assertTrue((root / "backup").is_file())
+                self.assertTrue((root / "pending.nft").is_file())
+                rules = (root / "rules.nft").read_text()
+                self.assertEqual(rules, "old rules\n" if interrupted == "before" else f"# lockdown-id {ident}\nnew rules\n")
+                result = subprocess.run(["bash", "-euc", command, "fixture", root, "retry", ident],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / "rules.nft").read_text(), f"# lockdown-id {ident}\nnew rules\n")
+                self.assertFalse((root / "pending.nft").exists())
+                self.assertFalse((root / "backup").exists())
+                result = subprocess.run(["bash", "-euc", command, "fixture", root, "retry", "0123456789abcdef"],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 42, result.stderr)
 
     def test_lockdown_route_is_exact_and_checked_before_the_old_allows(self):
         source = (VM / "lockdown.sh").read_text()
