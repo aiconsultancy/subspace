@@ -3179,6 +3179,7 @@ proxy and no other service the fleet's firewall guards. The fleet's proxy client
 a rotated key reaches the Engineer.
 `/etc/subspace-fleet/engineer-opencode.json` holds the model, provider and repair agent, but no credentials.
 The launcher uses a systemd deadline, keeps recovery receipts and rejects managed or project configuration.
+A retired model job leaves its escalation backoff in place. The same target can escalate again only after a healthy pass expires that retry row.
 A receipt needs a matching completion record so that a stray file cannot trigger a retry or supply an answer.
 The launcher and its repair tools share the same trusted administrator account. The completion record and
 shell environment cleanup provide no protection against deliberate changes by that administrator.

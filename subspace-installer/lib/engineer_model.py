@@ -130,6 +130,7 @@ class Action(str, Enum):
     REAPPLY = "reapply"
     ESCALATE = "escalate"
     OBSERVE = "observe"
+    MODEL = "model"
     WATCH = "watch"  # Observe, never repair: a timer job's failing runs, which its timer runs again.
 
 
@@ -164,12 +165,15 @@ class Run(namedtuple("Run", "id started fault units launch_at", defaults=(None,)
 # repair rows are dropped, keeping the action that restored it (its clears).
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
+# A recheck's intended outcome for a ladder row, which the journal applies only to a row still pending from its run.
+Change = namedtuple("Change", "target action outcome")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
 # unit's Outcome, decide what follows (Engineer.accept) and are not stored apart from the verification.
 # deadline_faults, the confirmed failures its verification deadline added (verification_scan), are not stored either:
-# the pass folds them into its status once the settlement commits (Engineer.accept).
-Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults",
-                        defaults=((), (), None, MappingProxyType({})))
+# the pass folds them into its status once the settlement commits (Engineer.accept). A recheck has changes (Change)
+# instead of climbs.
+Settlement = namedtuple("Settlement", "outcome verification report climbs clears results deadline_faults changes",
+                        defaults=((), (), None, MappingProxyType({}), ()))
 
 
 class Outcome(str, Enum):
@@ -177,6 +181,11 @@ class Outcome(str, Enum):
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
     RESTORED = "restored"
     UNRESOLVED = "unresolved"
+    ANSWERED = "answered"
+    CLEARED = "cleared"
+    BACKOFF = "backoff"
+    HELD = "held"
+    FAILED = "failed"
     PENDING = "verification pending"  # Attempt charged, evidence incomplete; recheck without replay.
     OBSERVED = "observed"  # Recorded and reported only.
     REMOVED = "removed"  # A run's unit the readable inventory no longer lists: no ladder row, no escalation.
@@ -199,6 +208,8 @@ class Evidence(Enum):
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.PENDING: "recheck without repeating the repair",
+                    Outcome.CLEARED: "monitor", Outcome.ANSWERED: "read the request result",
+                    Outcome.BACKOFF: "retry after model backoff", Outcome.HELD: "inspect now", Outcome.FAILED: "inspect now",
                     Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: no repair needed",
                     Outcome.UNVERIFIED: "check again after backoff"}
 
@@ -218,6 +229,7 @@ class ModelStatus(str, Enum):
     SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
     CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
     STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+    INTERRUPTED = "interrupted"  # An attempt that left nothing to recover; never replayed.
 
     @property
     def retryable(self):
@@ -527,15 +539,14 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
     return climbs, clears
 
 
-def recheck_rows(run, resolved, outcome, rows):
-    """Write only rows still pending from this run. Restoration clears older rows on the same target."""
+def recheck_changes(run, resolved, outcome):
+    """The ladder outcomes a recheck intends (Change), and the older rows a restoration would clear (Clear): the
+    journal applies each only to a row still pending from this run (Journal.write_update)."""
     updates = {**resolved, FLEET: outcome} if run.fleet_wide else resolved
-    climbs = [Climb(target, run.fault.action, row.attempts, row.after, result)
-              for target, result in updates.items() if (row := rows[target]) is not None
-              and row.run == run.id and row.outcome is Outcome.PENDING]
-    clears = [Clear(row.target, row.action) for row in climbs
-              if row.outcome is Outcome.RESTORED and row.target != FLEET]
-    return climbs, clears
+    changes = tuple(Change(target, run.fault.action, result) for target, result in updates.items())
+    clears = tuple(Clear(target, run.fault.action) for target, result in updates.items()
+                   if result is Outcome.RESTORED and target != FLEET)
+    return changes, clears
 
 
 def cooldown_row(run, attempts, now):
@@ -723,3 +734,86 @@ MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+class JobKind(str, Enum):
+    FAULT = "fault"  # an escalated fault, one open job per target
+    REQUEST = "request"  # an operator request, one per caller and request ID
+
+
+class JobState(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    HELD = "held"
+    DONE = "done"
+    FAILED = "failed"  # a request that cannot be answered; final, like DONE
+
+
+FINAL = frozenset({JobState.DONE, JobState.FAILED})
+OPEN = frozenset(JobState) - FINAL
+RETIRABLE = OPEN - {JobState.RUNNING}
+JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, Outcome.CLEARED: JobState.DONE,
+             Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
+
+
+def _text(value, limit) -> bool:
+    try:
+        return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
+
+@dataclass(frozen=True)
+class Request:
+    caller: str
+    request_id: str
+    text: str
+    target: str | None = None
+
+    def __post_init__(self):
+        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
+            if not _text(value, limit):
+                raise ValueError(f"Invalid Engineer request {label}")
+        if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
+            raise ValueError("Invalid Engineer request target")
+
+
+@dataclass(frozen=True)
+class Job:
+    id: int
+    kind: JobKind
+    target: str | None
+    request: str | None
+    state: JobState
+    attempts: int
+    started: int | None
+    scan_failures: int
+    version: int
+
+
+@dataclass(frozen=True)
+class Receipt:
+    id: int
+    state: JobState
+    attempts: int
+    due: int | None
+    answer: str | None
+    cause: str | None
+
+
+@dataclass(frozen=True)
+class ModelSettlement:
+    """A model run's outcome and retry delay, observation, cause and optional answer."""
+    delay: int
+    outcome: Outcome
+    observed: str
+    cause: str
+    answer: str | None = None
+
+    def __post_init__(self):
+        if self.outcome not in JOB_STATE:
+            raise ValueError("Invalid model settlement outcome")
+
+    @property
+    def state(self):
+        return JOB_STATE[self.outcome]

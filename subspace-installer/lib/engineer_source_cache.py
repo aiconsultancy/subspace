@@ -16,8 +16,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import tempfile
+import threading
 
 from engineer_git import GroupUncertain, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
@@ -127,9 +129,6 @@ class SourceCache:
             with self.locked(repo, deployment=deployment) as dest:
                 yield dest
         except GroupUncertain as error:
-            # locked() has synced the quarantine record and released the lock. Honour cancellation now.
-            if error.pending_signal is not None:
-                raise Terminated(128 + error.pending_signal) from None
             raise FetchError(str(error)) from None
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
@@ -151,28 +150,40 @@ class SourceCache:
 
     @contextmanager
     def locked(self, oss, *, deployment=False):
-        """The cache's repository for this OSS remote under an exclusive lock, or FetchError if busy. Make it if
-        missing, check it before every use and rebuild it once if it fails the check, as private() sets out."""
+        """The deployment store or the cache for this OSS remote, under its exclusive lock.
+
+        Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
+        the lock released, then raised as Terminated. A grouped Git command still stops at once on its own."""
         dest = (self.root.parent / "deployment.git" if deployment else
                 self.root / (hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24] + ".git"))
-        handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        handled = threading.current_thread() is threading.main_thread()
+        pending = []
+        previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
         try:
+            handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise FetchError(f"the source cache for {display_url(oss)} is busy") from None
-            self.check_quarantine(handle)
-            try:
-                yield self.prepare_repository(dest)
-            except GroupUncertain as error:
-                # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
-                stamp = f"{error.pgid} {error.scratch}\n".encode("ascii")
-                if os.pwrite(handle, stamp, 0) != len(stamp):
-                    raise FetchError("could not record the source cache quarantine") from None
-                os.fsync(handle)
-                raise
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise FetchError(f"the source cache for {display_url(oss)} is busy") from None
+                self.check_quarantine(handle)
+                try:
+                    yield self.prepare_repository(dest)
+                except GroupUncertain as error:
+                    pending += [error.pending_signal] if error.pending_signal is not None else []
+                    # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
+                    stamp = f"{error.pgid} {error.scratch}\n".encode("ascii")
+                    if os.pwrite(handle, stamp, 0) != len(stamp):
+                        raise FetchError("could not record the source cache quarantine") from None
+                    os.fsync(handle)
+                    raise
+            finally:
+                os.close(handle)
         finally:
-            os.close(handle)
+            if handled:
+                signal.signal(signal.SIGTERM, previous)
+            if pending:
+                raise Terminated(128 + pending[0]) from None
 
     def check_quarantine(self, handle):
         value = os.pread(handle, 256, 0)
