@@ -87,12 +87,13 @@ class CompareTests(unittest.TestCase):
         base = self.commit(self.upstream, "Original", {**versions("1.0.0"), template + "local.sh": "Old",
                                                        template + "pins.json": "Old"})
         candidate = self.commit(self.upstream, "Update", {**versions("2.0.0"), template + "local.sh": "New",
-                                                          template + "pins.json": "New",
+                                                          template + "pins.json": "New", "go.sum": "Not parsed",
                                                           migration: "DROP TABLE old_data;\n",
                                                           sql: "ALTER TABLE work ALTER COLUMN title TYPE text;\n"})
         with self.cache.work_store(self.upstream.as_uri()) as store, self.cache.work_store(deployment.as_uri()) as dep:
             result = compare(store.objects, base, candidate, deployment=DeploymentBaseline(dep.objects, scaffold, current))
-        self.assertEqual(result["templateDrift"], {"local.sh": "locally modified", "pins.json": "scaffold match"})
+        self.assertEqual(result["templateDrift"], [{"path": "local.sh", "state": "locally modified"},
+                                                   {"path": "pins.json", "state": "scaffold match"}])
         self.assertEqual(result["migrations"], [
             {"path": migration, "status": "A", "risk": "potentially irreversible", "reasons": ["DROP"]},
             {"path": sql, "status": "A", "risk": "potentially irreversible", "reasons": ["ALTER TYPE"]}])
@@ -102,6 +103,11 @@ class CompareTests(unittest.TestCase):
                 self.assertEqual(row["status"], "summarised")
                 self.assertEqual(len(row["changes"]), 1)
                 self.assertIn("2.0.0", str(row["changes"][0]["after"]))
+        classes = {row["after"]: row["classes"] for row in result["paths"]}
+        self.assertEqual(classes["go.sum"], ["other"], "only a file a parser detects is a dependency")
+        self.assertEqual(classes[template + "local.sh"], ["generated", "template"])
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            self.assertIsNone(compare(store.objects, base, candidate)["templateDrift"], "no baseline, not assessed")
 
     def test_invalid_inputs_and_work_store_lock(self):
         base = self.commit(self.upstream, "Original", {"README": "Original"})

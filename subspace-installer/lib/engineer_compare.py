@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import json
 import os
@@ -15,9 +16,11 @@ from stargate_source import CONTRACT, ReleaseRow, feature_pattern
 from toolchains import jsonc, mise_versions, toml_load
 
 TEMPLATE = "deployment-repo/template/"
+GENERATED = (TEMPLATE, "agent-skills/", "subspace-web/src/lib/api/generated/")
+OPENAPI = "subspace-api/openapi.json"
 MIGRATIONS = ("subspace-api/drizzle/", "subspace-api/drizzle-sqlite/")
 CONFIG = frozenset(f"subspace-installer/lib/{name}.py" for name in ("fleet_sections", "fleet_validate", "runtime"))
-DEPENDENCIES = frozenset({"package.json", "bun.lock", "pnpm-lock.yaml", "Cargo.lock"})
+RELEASES = "subspace-installer/lib/releases.tsv"
 AUTH_PARTS = frozenset({"auth", "authentication", "authorisation", "authorization", "identity", "permissions"})
 AUTH_FILE = re.compile(r"(?:auth|authentication|authorisation|authorization|identity|permissions?|initiative-access)(?:[-_.].*)?\Z")
 MAX_RECORD = 1024 * 1024
@@ -89,26 +92,6 @@ def contract_paths(catalogue):
     return [feature_pattern(path) for path in sorted({CONTRACT.as_posix()} | {
         path for f in catalogue.values() for path in (f.path, *f.alternates, *(row[0] for row in f.also))
     })]
-
-
-def classify(path, contracts=()):
-    name = PurePosixPath(path).name
-    kinds = []
-    if path == "install.sh" or path.startswith("subspace-installer/"):
-        kinds.append("installer")
-    if path in CONFIG:
-        kinds.append("config-schema")
-    if path.startswith(MIGRATIONS):
-        kinds.append("migrations")
-    if (path == "subspace-installer/lib/releases.tsv" or name in DEPENDENCIES
-            or (name.startswith("mise") and name.endswith(".toml"))):
-        kinds.append("dependencies")
-    if (path.startswith((TEMPLATE, "agent-skills/", "subspace-web/src/lib/api/generated/"))
-            or path == "subspace-api/openapi.json"):
-        kinds.append("generated")
-    if any(pattern.fullmatch(path) for pattern in contracts):
-        kinds.append("stargate-contract")
-    return kinds or ["other"]
 
 
 def commit_rows(objects, base, candidate):
@@ -280,16 +263,33 @@ def mise_tools(text):
             for name, value in toml(text).get("tools", {}).items()}
 
 
-def dependency_changes(objects, base, candidate, change):
-    before, after = blob_pair(objects, base, candidate, change)
-    name = PurePosixPath(change.after or change.before).name
-    parse = {"package.json": package_manifest, "bun.lock": bun_lock, "pnpm-lock.yaml": pnpm_lock,
-             "Cargo.lock": cargo_lock, "releases.tsv": release_rows}.get(name, mise_tools)
+# Each dependency file a parser can summarise: the entry that detects a file also chooses its parser.
+DEPENDENCY_FILES = (
+    (lambda path, name: name == "package.json", package_manifest),
+    (lambda path, name: name == "bun.lock", bun_lock),
+    (lambda path, name: name == "pnpm-lock.yaml", pnpm_lock),
+    (lambda path, name: name == "Cargo.lock", cargo_lock),
+    (lambda path, name: path == RELEASES, release_rows),
+    (lambda path, name: name.startswith("mise") and name.endswith(".toml"), mise_tools),
+)
+
+
+def dependency_parser(path):
+    """The parser of a dependency file at path, or None for any other file."""
+    name = PurePosixPath(path).name
+    return next((parse for detects, parse in DEPENDENCY_FILES if detects(path, name)), None)
+
+
+def dependency_rows(span, change):
+    """The changed entries of a dependency file, read on both sides with the parser that detects it."""
+    path = next(path for path in (change.after, change.before) if path and dependency_parser(path))
+    parse = dependency_parser(path)
+    before, after = blob_pair(span.objects, span.base, span.candidate, change)
     try:
-        return {"changes": entry_delta(parse(before) if before else {}, parse(after) if after else {}),
-                "status": "summarised"}
+        delta = entry_delta(parse(before) if before else {}, parse(after) if after else {})
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return {"changes": [], "status": "unrecognised format; inspect the file diff"}
+        return [{"path": path, "changes": [], "status": "unrecognised format; inspect the file diff"}]
+    return [{"path": path, "changes": delta, "status": "summarised"}]
 
 
 # Conservative flags, not a SQL parser or a proof that a migration is reversible: each can lose or rewrite data.
@@ -338,6 +338,14 @@ def sql_code(text):
     return "".join(code)
 
 
+def migration_rows(span, change):
+    """The risk of a migration the candidate can run: SQL at a migration path in the candidate."""
+    if not (change.after and change.after.startswith(MIGRATIONS) and change.after.endswith(".sql")):
+        return []
+    risk, reasons = migration_risk(span.objects, span.candidate, change)
+    return [{"path": change.after, "status": change.status, "risk": risk, "reasons": reasons}]
+
+
 def migration_risk(objects, candidate, change):
     """(risk, reasons) for a migration the candidate can run: a new path (added, renamed or copied), or an applied
     migration edited in place, which needs review whatever it holds. Unreadable SQL needs review, never passes."""
@@ -355,16 +363,47 @@ def migration_risk(objects, candidate, change):
     return UNFLAGGED, []
 
 
-def template_drift(change, deployment):
-    paths = sorted(path.removeprefix(TEMPLATE) for path in change.paths() if path.startswith(TEMPLATE))
-    if deployment is None:
-        return {path: "scaffold baseline unavailable" for path in paths}
-    decisions = {}
-    for path in paths:
+def template_rows(deployment, span, change):
+    """Whether the deployment still holds each changed template file as scaffolded."""
+    rows = []
+    for path in sorted(path.removeprefix(TEMPLATE) for path in change.paths() if path.startswith(TEMPLATE)):
         before = entries_at(deployment.objects, deployment.scaffold, [path])
         now = entries_at(deployment.objects, deployment.current, [path])
-        decisions[path] = ("locally modified" if before != now else "scaffold match" if before else "not scaffolded")
-    return decisions
+        rows.append({"path": path, "state": "locally modified" if before != now
+                     else "scaffold match" if before else "not scaffolded"})
+    return rows
+
+
+@dataclass(frozen=True)
+class Span:
+    """The commit range every analyser reads, through the work store's offline reader."""
+    objects: Callable[..., Result]
+    base: str
+    candidate: str
+
+
+@dataclass(frozen=True)
+class PathClass:
+    """A class of changed path: its predicate, and optionally the analyser that fills its section of the record."""
+    name: str
+    matches: Callable[[str], bool]
+    section: str | None = None
+    analyse: Callable[[Span, Change], list] | None = None
+
+
+def path_classes(contracts, deployment):
+    """Every class a changed path can fall in. Stargate's contract paths come from its feature catalogue, and template
+    drift is analysed only against a deployment baseline."""
+    return (
+        PathClass("installer", lambda path: path == "install.sh" or path.startswith("subspace-installer/")),
+        PathClass("config-schema", CONFIG.__contains__),
+        PathClass("migrations", lambda path: path.startswith(MIGRATIONS), "migrations", migration_rows),
+        PathClass("dependencies", lambda path: dependency_parser(path) is not None, "dependencies", dependency_rows),
+        PathClass("generated", lambda path: path.startswith(GENERATED) or path == OPENAPI),
+        PathClass("template", lambda path: path.startswith(TEMPLATE), "templateDrift",
+                  partial(template_rows, deployment) if deployment is not None else None),
+        PathClass("stargate-contract", lambda path: any(pattern.fullmatch(path) for pattern in contracts)),
+    )
 
 
 def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_catalogue=None,
@@ -384,22 +423,18 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}
     patches, overlap = local_patches(objects, base, candidate, fork, upstream_paths) if fork else ([], [])
-    paths, dependencies, migrations, drift = [], [], [], {}
+    classes, span, paths = path_classes(contracts, deployment), Span(objects, base, candidate), []
+    sections = {"dependencies": [], "migrations": [], "templateDrift": [] if deployment is not None else None}
     for change in upstream:
-        kinds = sorted({kind for path in change.paths() for kind in classify(path, contracts)})
-        row = {"status": change.status, "before": change.before, "after": change.after, "classes": kinds}
-        paths.append(row)
-        path = change.after or change.before
-        if "dependencies" in kinds:
-            dependencies.append({"path": path, **dependency_changes(objects, base, candidate, change)})
-        if change.after and change.after.startswith(MIGRATIONS) and change.after.endswith(".sql"):
-            risk, reasons = migration_risk(objects, candidate, change)
-            migrations.append({"path": change.after, "status": change.status, "risk": risk, "reasons": reasons})
-        if any(name.startswith(TEMPLATE) for name in change.paths()):
-            drift.update(template_drift(change, deployment))
+        matched = [kind for kind in classes if any(map(kind.matches, change.paths()))]
+        paths.append({"status": change.status, "before": change.before, "after": change.after,
+                      "classes": sorted(kind.name for kind in matched) or ["other"]})
+        for kind in matched:
+            if kind.analyse is not None:
+                sections[kind.section] += kind.analyse(span, change)
     result = {"base": base, "candidate": candidate, "fork": fork,
               "commits": commit_rows(objects, base, candidate), "paths": paths, "localPatches": patches,
-              "overlap": overlap, "dependencies": dependencies, "migrations": migrations, "templateDrift": drift}
+              "overlap": overlap, **sections}
     detail = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     if len(detail) > MAX_RECORD:
         if save_detail is None:
