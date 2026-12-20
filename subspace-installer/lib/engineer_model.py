@@ -5,6 +5,7 @@ The service, its probes, journal, installer and engineer_settlement all use thes
 
 from dataclasses import asdict, dataclass, fields, replace
 from enum import Enum
+import json
 from pathlib import Path
 import re
 
@@ -21,10 +22,11 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_RUNTIME = "subspace-fleet-engineer"
 REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
-# engineer.json's local request grant: root and the engineer.requestUsers an install render resolved and checked, as
-# {UID: account name}. A new key, so a settings file from before the opt-in (requestOperatorUids, from operatorUsers)
-# grants nothing.
-LOCAL_REQUEST_UIDS = "localRequestUids"
+# The local request grant: root and the engineer.requestUsers an install render resolved and checked, as
+# {UID: account name}. Only an install writes it (root's, 0644: UIDs and names are not secret); the Engineer reads it
+# for every connection, so a revocation applies as soon as it is written.
+REQUEST_GRANT = ETC / "engineer-requests.json"
+ACCOUNT = r"[a-z_][a-z0-9_-]{0,31}"  # A Linux account name, as the fleet's inputs accept one.
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
@@ -160,6 +162,28 @@ class Job:
     started: int | None
     scan_failures: int
     version: int
+
+
+def encode_grant(grant):
+    """The grant file's text for {UID: account name}, UIDs in order."""
+    return json.dumps({str(uid): grant[uid] for uid in sorted(grant)}, indent=2) + "\n"
+
+
+def decode_grant(text):
+    """The grant file's {UID: account name}. Raises ValueError unless every key is a canonical decimal UID (at most
+    10 digits, below 2**32 - 1), unique, and every name an account name."""
+    def pairs(items):
+        grant = {}
+        for key, name in items:
+            if not (isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32 - 1
+                    and int(key) not in grant and isinstance(name, str) and re.fullmatch(ACCOUNT, name)):
+                raise ValueError("Malformed local request grant")
+            grant[int(key)] = name
+        return grant
+    grant = json.loads(text, object_pairs_hook=pairs)
+    if not isinstance(grant, dict):
+        raise ValueError("Malformed local request grant")
+    return grant
 
 
 def valid_request_number(value):

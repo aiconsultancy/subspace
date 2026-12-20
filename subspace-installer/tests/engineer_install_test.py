@@ -19,9 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
+import engineer_model  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS  # noqa: E402
 from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
-from policy_test import example_config, officer_secrets  # noqa: E402
+from policy_test import example_config, officer_secrets, passwd, people  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
 
@@ -39,27 +40,21 @@ def enabled(irc=None, **settings):
     return validate(config, secrets, check_files=False)
 
 
+GRANT_TEXT = '{\n  "0": "root",\n  "1700": "maintainer"\n}\n'
 LOCAL_IRC = {"mode": "local", "allowedAccounts": ["operator"], "auth": "password",
              "compose": {"operator": "ircop", "ref": "1" * 40}}
-
-
-def NAMES(uid):
-    return SimpleNamespace(pw_name={0: "root", 1700: "maintainer"}[uid])
-
-
-def people(cfg, services=frozenset()):
-    """cfg's HumanUids, checked against services."""
-    return runtime.human_uids(cfg["members"], cfg["operators"], runtime.request_users(cfg["engineer"]), services)
 
 
 class ConfigTests(unittest.TestCase):
     def test_request_users_are_opted_in_separately_and_must_exist(self):
         cfg = enabled(requestUsers=["maintainer"])
         self.assertEqual(cfg["engineer"]["requestUsers"], ["maintainer"])
-        with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1700)) as account:
-            self.assertEqual(people(cfg), runtime.HumanUids(set(), {1700}, set()))
-            account.assert_called_once_with("maintainer")
-        with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError), \
+        with passwd({"maintainer": 1700}):
+            self.assertEqual(people(cfg), runtime.HumanUids(set(), {0: "root", 1700: "maintainer"}, set()))
+        # Peer credentials carry only a UID, so an alias sharing another account's UID is refused.
+        with passwd({"maintainer-old": 1700, "maintainer": 1700}), self.assertRaisesRegex(Invalid, "shares its UID"):
+            people(cfg)
+        with passwd({}), \
              self.assertRaisesRegex(Invalid, "Every engineer.requestUsers entry must name an existing Linux account"):
             people(cfg)
         for users, message in (("maintainer", "engineer.requestUsers must be an array"),
@@ -74,8 +69,10 @@ class ConfigTests(unittest.TestCase):
 
         def account(user):
             return SimpleNamespace(pw_uid=uids[user], pw_name=user, pw_shell="/usr/sbin/nologin")
-        with patch.object(runtime.pwd, "getpwnam", account), \
-                patch.object(runtime.pwd, "getpwuid", lambda uid: account([u for u in uids if uids[u] == uid][-1])):
+
+        def named(uid):
+            return account([u for u in uids if uids[u] == uid][-1]) if uid else SimpleNamespace(pw_name="root")
+        with patch.object(runtime.pwd, "getpwnam", account), patch.object(runtime.pwd, "getpwuid", named):
             # SO_PEERCRED sees only the UID, so a name without ss- that resolves to a service's is that service, and
             # the same one rule holds for the dashboard's operators.
             for someone in (cfg, {**cfg, "operators": ["maintainer"], "engineer": {**cfg["engineer"],
@@ -84,7 +81,7 @@ class ConfigTests(unittest.TestCase):
                     people(someone, {1800})
             uids["maintainer"] = 1700
             humans = people(cfg, {1800})
-            self.assertEqual(humans, runtime.HumanUids(set(), {1700}, set()))
+            self.assertEqual(humans, runtime.HumanUids(set(), {0: "root", 1700: "maintainer"}, set()))
             # Nor can the loopback gateway run as a request user's account.
             with self.assertRaisesRegex(Invalid, "separate from operators and fleet services"):
                 runtime.web.gateway_uid({"user": "maintainer", "port": 1}, [], runtime.gateway_protected(humans, set()))
@@ -93,7 +90,7 @@ class ConfigTests(unittest.TestCase):
                      "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"}}
             members = [{**cfg["members"][0], "slack": {"participants": proxy}}, *cfg["members"][1:]]
             uids["example-proxy"] = 1700
-            with self.assertRaisesRegex(Invalid, "model proxy UIDs cannot be operators or Engineer request users"):
+            with self.assertRaisesRegex(Invalid, "maintainer shares its UID with another account"):
                 people({**cfg, "members": members})
             with self.assertRaisesRegex(Invalid, "modelProxyUser must be its dedicated service account"):
                 people({**cfg, "members": members, "engineer": {**cfg["engineer"], "requestUsers": ["example-proxy"]}})
@@ -292,13 +289,12 @@ class SettingsTests(unittest.TestCase):
         home = Path("/var/lib/subspace-fleet/engineer")
         irc = runtime.service_irc(cfg, "example-engineer", "#example-fleet-starbase", "fixture-engineer-password")
         with tempfile.TemporaryDirectory() as folder, \
-                patch.object(engineer_install.engineer_model, "BOOTSTRAP_CHECKOUT", Path(folder)), \
-                patch.object(engineer_install.pwd, "getpwuid", NAMES):
+                patch.object(engineer_install.engineer_model, "BOOTSTRAP_CHECKOUT", Path(folder)):
             payload = {"repo": "https://git.example.com/example/subspace.git", "commit": "2" * 40}
             (Path(folder) / "source.json").write_text(json.dumps(payload))
             settings = engineer_install.settings(
                 cfg, home=home, irc=irc, units=["subspace-fleet-gateway.service"], etc=runtime.ETC, app=runtime.APP,
-                stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"), request_uids={1700},
+                stargate_checkout=Path("/opt/subspace-fleet/src/stargate-x"),
                 session_model=runtime.session_model(cfg["engineer"]["model"]))
             self.assertEqual(settings["components"]["subspace"],
                              {"checkout": folder, "repo": payload["repo"], "ref": payload["commit"]})
@@ -320,7 +316,7 @@ class SettingsTests(unittest.TestCase):
                          (str(home / "deployment"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["units"]),
                          (300, ["subspace-fleet-gateway.service"]))
-        self.assertEqual(settings["localRequestUids"], {"0": "root", "1700": "maintainer"})
+        self.assertNotIn("localRequestUids", settings, "the grant has its own file")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "engineer.json"
             path.write_text(json.dumps({**settings, "stateDir": folder}))
@@ -370,8 +366,7 @@ class SettingsTests(unittest.TestCase):
             with (patch.object(runtime, "ETC", etc), patch.object(runtime, "SYSTEMD", etc), patch.object(runtime, "APP", etc),
                   patch.object(runtime, "STATE", etc / "state"), patch.object(runtime, "directory"),
                   patch.object(runtime, "write", write), patch.object(runtime, "account") as account,
-                  patch.object(engineer_install, "payload_source", return_value={"repo": None, "ref": None}),
-                  patch.object(engineer_install.pwd, "getpwuid", NAMES)):
+                  patch.object(engineer_install, "payload_source", return_value={"repo": None, "ref": None})):
                 identity = ENGINEER_USER, etc / "state/engineer"
                 runtime.provision_accounts({**cfg, "engineer": None})
                 self.assertNotIn(identity, [call.args for call in account.call_args_list])
@@ -379,7 +374,7 @@ class SettingsTests(unittest.TestCase):
                 runtime.provision_accounts(cfg)
                 self.assertEqual([call.args for call in account.call_args_list].count(identity), 1)
                 account.reset_mock()
-                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [], {1700})
+                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [], GRANT_TEXT)
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
                 choice = cfg["engineer"]["model"]
@@ -390,7 +385,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
-                self.assertEqual(settings["localRequestUids"], {"0": "root", "1700": "maintainer"})
+                self.assertEqual(json.loads((etc / "engineer-requests.json").read_text()),
+                                 {"0": "root", "1700": "maintainer"})
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"]),
                                  (str(etc / "engineer-opencode.json"), key))
                 self.assertNotIn("proxyKeyEnv", settings)
@@ -399,16 +395,20 @@ class SettingsTests(unittest.TestCase):
                                  {f"{{env:{PROXY_KEY_ENV}}}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
+                                           "engineer-requests.json": (0o644, "root"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
                 self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
-                                 ["engineer-opencode.json", "engineer.json"])
+                                 ["engineer-opencode.json", "engineer-requests.json", "engineer.json"])
                 # A rotated key reaches the Engineer at the next install.
                 rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
-                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [], {1700})
+                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [], None)
                 self.assertEqual(json.loads((etc / "engineer.json").read_text())["proxyKey"],
                                  "fixture-rotated-proxy-key")
+                self.assertTrue((etc / "engineer-requests.json").exists(), "only an install render rewrites the grant")
                 runtime.engineer_units({**cfg, "engineer": None}, {}, [], None)
+                self.assertEqual([path.name for path in etc.glob("engineer*.json")], ["engineer-requests.json"])
+                runtime.engineer_units({**cfg, "engineer": None}, {}, [], GRANT_TEXT)
                 self.assertEqual(list(etc.glob("engineer*.json")), [])
                 account.assert_not_called()
 
@@ -422,29 +422,28 @@ class SettingsTests(unittest.TestCase):
         write.assert_not_called()
         provision.assert_not_called()
 
-    def test_only_an_install_render_resolves_the_grant_and_a_maintenance_render_carries_it_forward(self):
+    def test_only_an_install_render_resolves_the_grant_and_a_maintenance_render_leaves_it(self):
         cfg = enabled(requestUsers=["maintainer"])
         with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "ETC", Path(folder)), \
                 patch.object(runtime, "STATE", Path(folder)):
             (Path(folder) / "identity").mkdir()
             (Path(folder) / "identity" / "ss-gateway").write_text("1800\n")
-            published = {"0": "root", "1700": "maintainer"}
-            (Path(folder) / "engineer.json").write_text(json.dumps({"localRequestUids": published}))
             # maintainer is remapped to the gateway's UID: an install render refuses it, and a maintenance render
-            # (checkout activation, session pins) neither looks it up nor changes what is published.
-            with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1800)) as lookup:
-                with patch.object(runtime, "check_crew_ids"), \
-                        self.assertRaisesRegex(Invalid, "cannot be operators or Engineer request users"):
+            # (checkout activation, session pins) neither looks it up nor writes a grant.
+            with passwd({"maintainer": 1800}), patch.object(runtime, "check_crew_ids"):
+                with self.assertRaisesRegex(Invalid, "cannot be operators or Engineer request users"):
                     runtime.render_fleet(cfg, {}, False, install=True)
-                lookup.reset_mock()
-                self.assertEqual(engineer_install.published_grant(Path(folder)), published)
-                with patch.object(runtime, "check_crew_ids"), \
+                with patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("looked up")), \
+                        patch.object(engineer_install, "grant_text", side_effect=AssertionError("granted")), \
                         patch.object(runtime, "provision_accounts", side_effect=StopIteration), \
                         self.assertRaises(StopIteration):
                     runtime.render_fleet(cfg, {}, False, install=False)
-                lookup.assert_not_called()
-            (Path(folder) / "engineer.json").write_text(json.dumps({"requestOperatorUids": [0, 1000]}))
-            self.assertIsNone(engineer_install.published_grant(Path(folder)), "a legacy grant is never carried")
+
+    def test_the_grant_is_written_only_as_it_reads_back(self):
+        self.assertEqual(engineer_model.decode_grant(GRANT_TEXT), {0: "root", 1700: "maintainer"})
+        for grant in ({1700: "Bad Name"}, {2**32 - 1: "maintainer"}, {"1700": "maintainer"}):
+            with self.subTest(grant=grant), self.assertRaisesRegex(Invalid, "grant cannot be written"):
+                engineer_install.grant_text(grant)
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()

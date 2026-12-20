@@ -8,18 +8,20 @@ starts and removes it when it stops, so no earlier socket is ever there to repla
 read from the filesystem alone (intake_state).
 
 The listener answers one caller at a time, on purpose. It checks the caller's Linux user before reading anything, its
-UID and the account name that UID has now against the grant, so only root and the listed requesters can hold it,
-each for at most one read deadline and the journal's bounded busy wait. A caller that times out retries with the
-same request ID, which is idempotent. Concurrent handlers and an overload policy would be more machinery than a
+UID and the account name that UID has now against the grant, read from its file (REQUEST_GRANT) for every connection,
+so a revocation applies as soon as an install writes it. Peer credentials carry only a UID, so accounts that share one
+cannot be told apart: an install refuses a requester whose name is not its UID's passwd name. Only root and the
+listed requesters can hold the listener, each for at most one read deadline and the journal's bounded busy wait. A
+caller that times out retries with the same request ID, which is idempotent. Concurrent handlers and an overload policy would be more machinery than a
 local operator intake needs."""
 
 import argparse
+from collections import namedtuple
 from contextlib import closing, contextmanager, suppress
 from enum import Enum
 import json
 from pathlib import Path
 import pwd
-import re
 import socket
 import sqlite3
 import struct
@@ -28,8 +30,8 @@ import threading
 import time
 import uuid
 
-from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused
-from engineer_model import (ENGINEER_RUNTIME, LOCAL_REQUEST_UIDS, REQUEST_TEXT_LIMIT, Receipt, Request,
+from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
+from engineer_model import (ENGINEER_RUNTIME, REQUEST_GRANT, REQUEST_TEXT_LIMIT, Receipt, Request, decode_grant,
                             valid_request_number, valid_text)
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
@@ -44,8 +46,6 @@ TIMEOUT = 2
 ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
-_CONFIG_ERROR = f"{LOCAL_REQUEST_UIDS} missing or malformed; local requests are off"
-ACCOUNT = r"[a-z_][a-z0-9_-]{0,31}"
 
 
 class Reply(str, Enum):
@@ -65,24 +65,22 @@ REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid requ
             Reply.NOT_FOUND: "Request not found"}
 
 
-def request_grant(value):
-    """engineer.json's grant as {UID: account name}, or None if it is missing or malformed: the intake then stays
-    closed, and only it."""
-    if not isinstance(value, dict):
-        return None
-    grant = {}
-    for uid, name in value.items():
-        if not (uid.isascii() and uid.isdecimal() and int(uid) < 2**32 - 1 and isinstance(name, str)
-                and re.fullmatch(ACCOUNT, name)):
-            return None
-        grant[int(uid)] = name
-    return grant
+def current_grant(path=REQUEST_GRANT):
+    """The grant in path as {UID: account name}; none at all, so every caller is refused, if it cannot be read."""
+    try:
+        return decode_grant(path.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
-def describe(grant):
-    """The local intake as status shows it: the grant as configured, and the listener as observed, each on its
-    own, since a running listener keeps the grant it started with."""
-    return {"grant": "configured" if grant is not None else _CONFIG_ERROR, "listener": intake_state(SOCKET)}
+def describe(path=REQUEST_GRANT):
+    """The local intake as status shows it: the grant in effect, from its file, and the listener as observed, which
+    is off without a grant. An install always grants root, so an empty grant is one that cannot be read."""
+    if not path.exists():
+        return {"grant": None, "listener": "off"}
+    grant = {str(uid): name for uid, name in current_grant(path).items()}
+    return {"grant": grant or f"{path} unreadable or malformed; every request is refused",
+            "listener": intake_state(SOCKET)}
 
 
 def tagged(kind, **body):
@@ -100,11 +98,42 @@ def admitted(body):
     return body["id"]
 
 
-# Each phase's legal kinds, each with its body's parser. Any other reply, an out-of-phase refusal included, leaves
-# the result unconfirmed; the server sends nothing else (reply).
-PHASES = {"hello": {Reply.READY: bare, Reply.NOT_AUTHORISED: bare},
-          "request": {Reply.ADMITTED: admitted, Reply.RETRY: bare, Reply.INVALID: bare, Reply.REUSED: bare},
-          "status": {Reply.RECEIPT: Receipt.from_wire, Reply.RETRY: bare, Reply.INVALID: bare, Reply.NOT_FOUND: bare}}
+def decode_request(who, frame):
+    return Request(who, canonical_request_id(frame.get("requestID")), frame.get("text"))
+
+
+def decode_status(who, frame):
+    if not valid_request_number(frame.get("id")):
+        raise ValueError("Invalid request number")
+    return frame["id"]
+
+
+def submit_request(journal, who, request):
+    try:
+        return Reply.ADMITTED, {"id": journal.enqueue_request(request)}
+    except RequestReused:
+        return Reply.REUSED, {}
+
+
+def request_status(journal, who, number):
+    """Every caller, root included, sees only their own requests."""
+    receipt = journal.request_result(who, number)
+    return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt.to_wire())
+
+
+# The handshake's replies; each operation's decoder of its frame, its handler (journal, caller, query) -> (kind,
+# body), and the replies, each with its body's parser, it may end with besides COMMON, which every operation may.
+# Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
+HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
+COMMON = {Reply.RETRY: bare, Reply.INVALID: bare}
+Operation = namedtuple("Operation", "decode handle replies")
+OPERATIONS = {"request": Operation(decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
+              "status": Operation(decode_status, request_status, {Reply.RECEIPT: Receipt.from_wire,
+                                                                    Reply.NOT_FOUND: bare})}
+
+
+def replies(operation):
+    return {**operation.replies, **COMMON}
 
 
 def account_name(uid):
@@ -158,70 +187,46 @@ def canonical_request_id(key):
     return str(uuid.UUID(key))
 
 
-def decode(who, request):
-    """The caller who's status query (a request number) or submission (a Request) from its frame. Raises ValueError
-    for anything else, which is the caller's to fix."""
-    if request.get("op") == "status" and valid_request_number(request.get("id")):
-        return request["id"]
-    if request.get("op") == "request":
-        return Request(who, canonical_request_id(request.get("requestID")), request.get("text"))
-    raise ValueError("Invalid operation")
-
-
-def answer(journal, who, query):
-    """(phase, kind, body) of the journal's answer to a valid query; its errors are handle's."""
-    if isinstance(query, Request):
-        try:
-            return "request", Reply.ADMITTED, {"id": journal.enqueue_request(query)}
-        except RequestReused:
-            return "request", Reply.REUSED, {}
-    # Every caller, root included, sees only their own requests.
-    receipt = journal.request_result(who, query)
-    return ("status", Reply.NOT_FOUND, {}) if receipt is None else ("status", Reply.RECEIPT, receipt.to_wire())
-
-
-def reply(conn, phase, kind, **body):
-    """Send a reply of kind, which must be legal in phase."""
-    assert kind in PHASES[phase], (phase, kind)
+def reply(conn, allowed, kind, **body):
+    """Send a reply of kind, which must be one allowed here."""
+    assert kind in allowed, kind
     conn.settimeout(TIMEOUT)
     send(conn, tagged(kind, **body))
 
 
-def retryable(error):
-    """Whether a journal error is only contention, which the caller retries."""
-    return ((getattr(error, "sqlite_errorcode", None) or 0) & 0xFF) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
-
-
-def handle(conn, journal, grant, credentials=peer_uid):
+def handle(conn, journal, grant_path, credentials=peer_uid):
     """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
     journal asks the caller to retry, and any other journal error, invalid stored data included, after that
     restarts the listener."""
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
-        # Authorise before the client sends its body: the peer's UID, and the name it has now, as granted. No claimed
-        # identity is consulted.
+        # Authorise before the client sends its body: the peer's UID, and the name it has now, as the grant in
+        # effect now names it. No claimed identity is consulted.
+        grant = current_grant(grant_path)
         if uid not in grant or account_name(uid) != grant[uid]:
-            reply(conn, "hello", Reply.NOT_AUTHORISED)
+            reply(conn, HELLO, Reply.NOT_AUTHORISED)
             return False
-        reply(conn, "hello", Reply.READY)
+        reply(conn, HELLO, Reply.READY)
+        who = caller(uid, grant[uid])
         try:
-            query = decode(caller(uid, grant[uid]), receive(conn))
-        except (ValueError, RecursionError):
-            reply(conn, "request", Reply.INVALID)
+            frame = receive(conn)
+            operation = OPERATIONS[frame.get("op")]
+            query = operation.decode(who, frame)
+        except (KeyError, TypeError, ValueError, RecursionError):
+            reply(conn, COMMON, Reply.INVALID)
             return False
-        phase = "request" if isinstance(query, Request) else "status"
         try:
-            phase, kind, body = answer(journal, caller(uid, grant[uid]), query)
+            kind, body = operation.handle(journal, who, query)
         except (sqlite3.Error, JournalDataError) as error:
             # Never the request's text in the log.
             print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
             with suppress(OSError):
-                reply(conn, phase, Reply.RETRY)
-            if not retryable(error):
+                reply(conn, COMMON, Reply.RETRY)
+            if not contention(error):
                 raise
             return False
-        reply(conn, phase, kind, **body)
+        reply(conn, replies(operation), kind, **body)
         return True
     except (OSError, struct.error):
         return False  # An unconfirmed result, which the client retries with the same request ID.
@@ -248,7 +253,7 @@ def intake_state(path=SOCKET):
     return "stopped" if not path.parent.is_dir() else "listening" if path.is_socket() else "retrying"
 
 
-def serve(database, grant, path=SOCKET, sleep=time.sleep):
+def serve(database, grant_path=REQUEST_GRANT, path=SOCKET, sleep=time.sleep):
     """Listen on path for the life of the service, answering one caller at a time. Any failure, a failed accept()
     included (out of descriptors, say), closes and removes the socket, so status shows retrying, is logged and is
     retried with a backoff that resets only on a final reply from the journal."""
@@ -261,7 +266,7 @@ def serve(database, grant, path=SOCKET, sleep=time.sleep):
                     while True:
                         conn, _ = server.accept()
                         with conn:
-                            if handle(conn, journal, grant):
+                            if handle(conn, journal, grant_path):
                                 failures = 0
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
             failures += 1
@@ -269,35 +274,34 @@ def serve(database, grant, path=SOCKET, sleep=time.sleep):
             sleep(min(LONGEST_BACKOFF, 2 ** min(failures, 6)))
 
 
-def start(database, grant):
-    """Run serve() in a daemon thread, which ends with the service; nothing without a grant (None)."""
-    if grant is None:
-        return None
-    thread = threading.Thread(target=serve, args=(database, grant), daemon=True)
+def start(database):
+    """Run serve() in a daemon thread, which ends with the service. Without a grant file it refuses every caller."""
+    thread = threading.Thread(target=serve, args=(database,), daemon=True)
     thread.start()
     return thread
 
 
-def parse(phase, reply):
-    """(kind, parsed body) of reply, if phase allows its kind and the body parses."""
-    parsers, kind = PHASES[phase], reply.get("reply")
-    if not isinstance(kind, str) or kind not in parsers:
-        raise ValueError("Engineer reply out of phase")
-    return Reply(kind), parsers[kind]({key: value for key, value in reply.items() if key != "reply"})
+def parse(allowed, frame):
+    """(kind, parsed body) of a reply frame, if its kind is allowed and its body parses."""
+    kind = frame.get("reply")
+    if not isinstance(kind, str) or kind not in allowed:
+        raise ValueError("Unexpected Engineer reply")
+    return Reply(kind), allowed[kind]({key: value for key, value in frame.items() if key != "reply"})
 
 
-def exchange(request, phase, path=SOCKET):
-    """(kind, parsed body) of the Engineer's reply to request in phase: a refusal of the caller in the handshake, or
-    the verb's."""
+def exchange(request, path=SOCKET):
+    """(kind, parsed body) of the Engineer's reply to request: a refusal of the caller in the handshake, or one of
+    the replies request's operation may end with."""
+    allowed = replies(OPERATIONS[request["op"]])
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(TIMEOUT)
         conn.connect(str(path))
-        hello = parse("hello", receive(conn, ANSWER_TIMEOUT))
+        hello = parse(HELLO, receive(conn, ANSWER_TIMEOUT))
         if hello[0] is not Reply.READY:
             return hello
         conn.settimeout(TIMEOUT)
         send(conn, request)
-        return parse(phase, receive(conn, ANSWER_TIMEOUT))
+        return parse(allowed, receive(conn, ANSWER_TIMEOUT))
 
 
 def parser():
@@ -343,7 +347,7 @@ def submit(args):
     a retryable or an unexpected reply, it names the request ID, args.request_id or a new UUID, a retry must reuse."""
     key = args.request_id or str(uuid.uuid4())
     try:
-        kind, number = exchange({"op": "request", "requestID": key, "text": args.text}, "request")
+        kind, number = exchange({"op": "request", "requestID": key, "text": args.text})
         if kind is Reply.ADMITTED:
             print(number, flush=True)
             return
@@ -357,16 +361,15 @@ def submit(args):
 def lookup(args):
     """Print the state and result of the caller's request args.number."""
     try:
-        kind, receipt = exchange({"op": "status", "id": args.number}, "status")
+        kind, receipt = exchange({"op": "status", "id": args.number})
         if kind is Reply.RECEIPT and receipt.id != args.number:
             kind = Reply.RETRY  # Another request's receipt confirms nothing.
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         kind = Reply.RETRY
-    if kind is Reply.RETRY:
-        sys.exit("Engineer request status unavailable; try again.")
-    if kind in REFUSALS:
-        sys.exit(REFUSALS[kind])
-    print(json.dumps(receipt.to_wire()))
+    if kind is Reply.RECEIPT:
+        print(json.dumps(receipt.to_wire()))
+        return
+    sys.exit(REFUSALS.get(kind, "Engineer request status unavailable; try again."))
 
 
 if __name__ == "__main__":

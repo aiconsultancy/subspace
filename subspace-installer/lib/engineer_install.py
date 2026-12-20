@@ -1,9 +1,9 @@
 """The installer's side of the Chief Engineer: its IRC credential, settings, units and sudoers rule. Like web.py,
 it returns what to install and runtime.py makes the account and writes the files."""
 
+from contextlib import suppress
 import json
 import os
-import pwd
 from pathlib import Path
 import re
 import secrets
@@ -13,7 +13,7 @@ import sys
 import engineer_model
 from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PATH, ENGINEER_RUNTIME, ENGINEER_SERVICE, ENGINEER_USER,
                             MODEL_AGENT, MODEL_STEPS, MODEL_WORKER, SUDO)
-from fleet_validate import COMMIT_SHA, GIT_URL, require, secret_text
+from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
 
 IRC_PASSWORD = ("engineer", "irc-password")
 # Its settings, with its IRC password and the proxy key, and its OpenCode model profile: <etc>/<name>.json, both
@@ -160,27 +160,20 @@ def payload_source():
     return origin
 
 
-def request_grant(request_uids):
-    """The local request grant an install render publishes: root and request_uids, each UID with the account name
-    it has now, so a UID recycled under another name is not granted (engineer_requests.handle)."""
-    return {str(uid): pwd.getpwuid(uid).pw_name for uid in sorted({0, *request_uids})}
+def grant_text(grant):
+    """The local request grant file's text for {UID: account name}, an install render's checked mapping
+    (runtime.human_uids). Raises Invalid unless it reads back as exactly that grant."""
+    text = engineer_model.encode_grant(grant)
+    with suppress(ValueError):
+        if engineer_model.decode_grant(text) == grant:
+            return text
+    raise Invalid("The local Engineer request grant cannot be written: every UID and account name must be valid.")
 
 
-def published_grant(etc):
-    """The grant engineer.json publishes now, which a maintenance render carries forward unchanged: None if there
-    is none, or only the requestOperatorUids of settings from before the opt-in."""
-    try:
-        grant = json.loads((etc / f"{SETTINGS}.json").read_text()).get(engineer_model.LOCAL_REQUEST_UIDS)
-    except (FileNotFoundError, ValueError, AttributeError):
-        return None
-    return grant if isinstance(grant, dict) else None
-
-
-def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model, request_uids):
+def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
-    make requests, and the expected sessionModel identity, OpenCode profile and proxy key. request_uids are the
-    request users' UIDs an install render checked, or None for a maintenance render, which keeps the published
-    grant; null publishes none."""
+    make requests over IRC, and the expected sessionModel identity, OpenCode profile and proxy key. The local request
+    grant has its own file (grant_text)."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
     components = {
         "subspace": {"checkout": str(engineer_model.BOOTSTRAP_CHECKOUT), **payload_source()},
@@ -201,6 +194,4 @@ def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_mode
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
-        engineer_model.LOCAL_REQUEST_UIDS:
-            published_grant(etc) if request_uids is None else request_grant(request_uids),
     }

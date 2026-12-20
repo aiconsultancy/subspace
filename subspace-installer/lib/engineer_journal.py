@@ -69,7 +69,20 @@ BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare
 
 
 class JournalDataError(ValueError):
-    """The journal holds data no valid write produces: never the caller's to fix, nor fixed by a retry."""
+    """Stored data that no valid write produces. The caller cannot fix it, and a retry will not."""
+
+
+SQLITE_BUSY, SQLITE_LOCKED = 5, 6  # SQLite's primary result codes for contention.
+
+
+def contention(error):
+    """Whether a journal error is only contention, another connection holding a lock this one needs, which the
+    caller retries. Python 3.11 and later give the SQLite result code; 3.10 only an OperationalError's message."""
+    code = getattr(error, "sqlite_errorcode", None)
+    if code is not None:
+        return code & 0xFF in {SQLITE_BUSY, SQLITE_LOCKED}
+    message = str(error) if isinstance(error, sqlite3.OperationalError) else ""
+    return message == "database is locked" or message.startswith("database table is locked")
 
 
 class RequestReused(ValueError):

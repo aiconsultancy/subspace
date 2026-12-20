@@ -84,10 +84,19 @@ def officer_secrets(*extra):
     }}
 
 
+@contextlib.contextmanager
+def passwd(accounts):
+    """passwd holding root and accounts, {name: UID}; a name that shares a UID is an alias of the first name."""
+    names = {**{uid: name for name, uid in reversed(accounts.items())}, 0: "root"}
+    with patch.object(runtime.pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
+            patch.object(runtime.pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
+        yield
 
-def people(cfg):
-    """cfg's HumanUids, as an install render resolves them, with no registered services."""
-    return runtime.human_uids(cfg["members"], cfg["operators"], [], set())
+
+def people(cfg, services=frozenset()):
+    """cfg's HumanUids, checked against services."""
+    return runtime.human_uids(cfg["members"], cfg["operators"], runtime.request_users(cfg["engineer"]), services)
+
 
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
@@ -253,8 +262,7 @@ class SiteTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "identity").mkdir()
-            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
                 runtime.render_firewall(cfg, {"example": 4096}, people(cfg))
                 # Without anything to serve, the web server has no rule of its own.
@@ -273,8 +281,7 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096},
-                                            people(cfg))
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, people(cfg))
                 runtime.render_firewall(cfg, {"example": 4096}, people(cfg), collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
@@ -470,8 +477,7 @@ class AgentEgressTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "identity").mkdir()
-            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
                 runtime.render_firewall(cfg, {}, people(cfg))
@@ -628,7 +634,7 @@ class FleetPolicyTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "ETC", root), \
                     patch.object(runtime, "SYSTEMD", root), \
                     patch.object(runtime, "write", side_effect=lambda path, content, *_: path.write_text(content)), \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):

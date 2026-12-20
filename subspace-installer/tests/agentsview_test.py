@@ -4,7 +4,6 @@ from pathlib import Path
 import sys
 import tempfile
 import tomllib
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,12 +12,8 @@ sys.path[:0] = [str(INSTALLER / "lib"), str(INSTALLER / "vm")]
 import agentsview  # noqa: E402
 import runtime  # noqa: E402
 import fleet_setup  # noqa: E402
+from policy_test import passwd, people  # noqa: E402
 
-
-
-def people(cfg):
-    """cfg's HumanUids, as an install render resolves them, with no registered services."""
-    return runtime.human_uids(cfg["members"], cfg["operators"], [], set())
 
 class AgentsViewTests(unittest.TestCase):
     def test_writer_and_reader_must_be_distinct_on_the_same_database(self):
@@ -59,8 +54,7 @@ class AgentsViewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "identity").mkdir()
-            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
                 runtime.render_firewall(cfg, {}, people(cfg))
         rules = write.call_args_list[0].args[1]

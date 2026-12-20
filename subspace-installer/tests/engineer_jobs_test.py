@@ -26,7 +26,7 @@ from irc_client import IrcSettings  # noqa: E402
 
 VERIFIED = ModelResult(ModelStatus.VERIFIED, "Gateway diagnosis is complete.")
 CONFIG = {"fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
-          "checkIntervalSeconds": 300, "units": [GATEWAY], "localRequestUids": {"0": "root"},
+          "checkIntervalSeconds": 300, "units": [GATEWAY],
           "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
           "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
                   "channel": "#example-fleet", "password": "synthetic-password"}}
@@ -40,7 +40,7 @@ class Fleet(engineer.Fleet):
         irc = IrcSettings("irc.example.com", 6697, True, "example-engineer", "fixture-password", "#example-engineering")
         self.config = engineer.EngineerConfig(path, str(path / "fleet.json"), 15, irc,
                                               None, (GATEWAY,), (),
-                                              {"subspace": "a" * 40, "fixture-component": None}, frozenset({0}))
+                                              {"subspace": "a" * 40, "fixture-component": None})
         self.action = Action.ESCALATE
         self.repairs = []
         self.active = False

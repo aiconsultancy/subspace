@@ -19,7 +19,7 @@ import engineer_requests as intake
 from engineer_journal import Journal
 from engineer_launcher import check_model_settings
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
-                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, LOCAL_REQUEST_UIDS, OBSERVED,
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED,
                             OFFICER_CHECK, PROXY, REAPPLY, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault,
                             LockState, Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
@@ -61,9 +61,6 @@ class EngineerConfig:
     units: tuple
     skipped_units: tuple
     pins: dict[str, str | None]
-    # Root and accounts explicitly opted in through engineer.requestUsers; None, so local requests are off, if the
-    # setting is missing or malformed, which stops nothing else.
-    request_grant: dict | None
 
     @property
     def journal_path(self):
@@ -413,8 +410,7 @@ def load_config(path):
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
     return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
-                          tuple(unit for unit in supported if unit not in SELF), skipped, pins,
-                          intake.request_grant(data.get(LOCAL_REQUEST_UIDS)))
+                          tuple(unit for unit in supported if unit not in SELF), skipped, pins)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -451,36 +447,32 @@ def opened(path):
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
-    config = load_config(args.config.resolve())
+    config = load_config(args.config)
     try:
         summary = jobs.summary_at(config.journal_path)
     except (OSError, sqlite3.Error, ValueError) as error:
         summary = {"summaryError": f"Engineer journal summary unavailable ({type(error).__name__})"}
     print(json.dumps({**summary, "skippedUnits": list(config.skipped_units),
-                      "localIntake": intake.describe(config.request_grant)}))
+                      "localIntake": intake.describe()}))
 
 
-def run(args):
-    """The long-running service: local request intake beside the repair passes. Only it takes requests."""
-    with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
-        intake.start(config.journal_path, config.request_grant)
-        run_passes(Engineer(db, Fleet(config), config), lock)
-
-
-def check(args):
-    """One repair pass, as the daily check runs it; it takes no requests."""
-    with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
-        run_passes(Engineer(db, Fleet(config), config), lock, once=True)
+def passes(args, once):
+    """The repair passes, under the check lock: run's, beside the local request intake, which only it takes, or the
+    daily check's one."""
+    with opened(args.config) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
+        if not once:
+            intake.start(config.journal_path)
+        run_passes(Engineer(db, Fleet(config), config), lock, once=once)
 
 
 def model_worker(args):
-    settings = args.config.resolve()
-    check_model_settings(settings)  # Only the worker needs the model settings.
-    with opened(settings) as (config, db):
-        jobs.ModelWorker(Journal(db), Fleet(config), config, settings).loop()
+    check_model_settings(args.config)  # Only the worker needs the model settings.
+    with opened(args.config) as (config, db):
+        jobs.ModelWorker(Journal(db), Fleet(config), config, args.config).loop()
 
 
-VERBS = {"run": run, "check": check, "status": status, "model-worker": model_worker}
+VERBS = {"run": lambda args: passes(args, once=False), "check": lambda args: passes(args, once=True),
+         "status": status, "model-worker": model_worker}
 
 
 def main(argv=None):
@@ -488,6 +480,7 @@ def main(argv=None):
     parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
     args = parser.parse_args(argv)
+    args.config = args.config.resolve()
     os.umask(0o077)
     VERBS[args.verb](args)
 

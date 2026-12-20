@@ -3136,15 +3136,20 @@ these requests can direct a model that has root-equivalent sudo. Requests go
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
 its socket there, and it checks the caller's Linux user on each connection:
-its UID, and the account name that UID has now, against the grant. Before
-removing an opted-in account, revoke it: drop it from `engineer.requestUsers`,
-apply the installer configuration and confirm with `engineer.py status`, so a
-later account given the same UID is not granted. `engineer.py status` shows
-`localIntake` as the grant in `engineer.json` (`configured`, or an error if it
-is missing or malformed, which stops nothing else) and the listener as seen
-(`stopped` once the service stops, `listening` while its socket is there, else
-`retrying`). Only an install writes that grant; checkout and session updates
-keep it as it is. As root or an `engineer.requestUsers` account, without IRC,
+its UID, and the account name that UID has now, against the grant in
+`/etc/subspace-fleet/engineer-requests.json`, which it reads for every
+connection and which only an install writes (root's, mode 0644: UIDs and names
+are not secret; checkout and session updates leave it as it is). The kernel
+reports only a UID, so accounts that share one cannot be told apart: the
+installer refuses a requester whose name is not its UID's own account name.
+To revoke an account, drop it from `engineer.requestUsers` and apply the
+installer configuration: the Engineer refuses it from the next connection,
+with no restart. Do this before removing the account, so a later account given
+the same UID is not granted, and confirm with `engineer.py status`, whose
+`localIntake` shows the grant in effect, from that file, and the listener as
+seen (`off` with no grant, `stopped` once the service stops, `listening` while
+its socket is there, else `retrying`). A grant file that cannot be read refuses
+every request. As root or an `engineer.requestUsers` account, without IRC,
 Stargate or the Subspace API:
 
 ```sh

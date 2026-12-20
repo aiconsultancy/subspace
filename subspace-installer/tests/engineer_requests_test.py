@@ -24,14 +24,19 @@ import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as intake  # noqa: E402
 import runtime  # noqa: E402
+from engineer_install_test import enabled  # noqa: E402
+from policy_test import passwd, people  # noqa: E402
 from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus, valid_request_number, valid_text  # noqa: E402
+from engineer_model import (PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus, encode_grant,  # noqa: E402
+                            valid_request_number, valid_text)
 
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"
 OPERATOR = 45678
 OUTSIDER = 45679
 GRANT = {0: "root", OPERATOR: "example-operator"}
+# The account this suite runs as, which the fixture socket grants: root keeps its real name.
+SELF = {os.geteuid(): GRANT.get(os.geteuid(), "example-self")}
 
 
 class Stop(BaseException):
@@ -42,7 +47,7 @@ class Server:
     """A real listener in a thread. stop() shuts its socket, which fails accept(), and the backoff that follows ends
     serve()."""
 
-    def __init__(self, database, operators, path):
+    def __init__(self, database, grant_path, path):
         self.stopping, self.server, real = threading.Event(), None, intake.listener
 
         @contextmanager
@@ -51,12 +56,12 @@ class Server:
                 yield self.server
         self.watch = patch.object(intake, "listener", watched)
         self.watch.start()
-        self.thread = threading.Thread(target=self.serve, args=(database, operators, path), daemon=True)
+        self.thread = threading.Thread(target=self.serve, args=(database, grant_path, path), daemon=True)
         self.thread.start()
 
-    def serve(self, database, operators, path):
+    def serve(self, database, grant_path, path):
         with suppress(Stop):
-            intake.serve(database, operators, path, self.sleep)
+            intake.serve(database, grant_path, path, self.sleep)
 
     def sleep(self, seconds):
         if self.stopping.is_set():
@@ -100,17 +105,23 @@ class Fixture(unittest.TestCase):
         quiet.start()
         self.addCleanup(quiet.stop)
         # The account names the kernel gives each UID now; None when it cannot say.
-        self.names = {**GRANT, OUTSIDER: "example-outsider", os.geteuid(): "example-self"}
+        self.names = {**GRANT, OUTSIDER: "example-outsider", **SELF}
+        self.grant_file = self.granted("engineer-requests.json", GRANT)
         names = patch.object(intake, "account_name", lambda uid: self.names.get(uid))
         names.start()
         self.addCleanup(names.stop)
+
+    def granted(self, name, grant):
+        """A grant file for grant, as an install writes it."""
+        (self.path / name).write_text(encode_grant(grant))
+        return self.path / name
 
     def handle(self, body, uid=OPERATOR, raw=None):
         conn = Mock()
         conn.getsockopt.return_value = intake.PEERCRED.pack(1234, uid, 789)
         conn.recv.return_value = raw if raw is not None else json.dumps(body).encode() + b"\n"
         with closing(sqlite3.connect(self.database)) as db:
-            intake.handle(conn, engineer_journal.Journal(db), GRANT)
+            intake.handle(conn, engineer_journal.Journal(db), self.grant_file)
         sent = [json.loads(call.args[0]) for call in conn.sendall.call_args_list]
         conn.getsockopt.assert_called_once_with(socket.SOL_SOCKET, socket.SO_PEERCRED, intake.PEERCRED.size)
         return conn, sent
@@ -120,12 +131,12 @@ class Fixture(unittest.TestCase):
             return db.execute(sql).fetchall()
 
     def start_server(self):
-        server = Server(self.database, {os.geteuid(): "example-self"}, self.socket)
+        server = Server(self.database, self.granted("self-grant.json", SELF), self.socket)
         self.addCleanup(server.stop)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and server.thread.is_alive():
             try:
-                intake.exchange({"op": "status", "id": 1}, "status", path=self.socket)
+                intake.exchange({"op": "status", "id": 1}, path=self.socket)
                 return server
             except OSError:
                 time.sleep(.01)
@@ -164,7 +175,7 @@ class RequestsTest(Fixture):
         conn = Mock()
         conn.recv.return_value = json.dumps({"op": "status", "id": first[-1]["id"]}).encode() + b"\n"
         with closing(sqlite3.connect(self.database)) as db:
-            intake.handle(conn, engineer_journal.Journal(db), {OPERATOR: "example-newcomer"},
+            intake.handle(conn, engineer_journal.Journal(db), self.granted("new.json", {OPERATOR: "example-newcomer"}),
                           credentials=lambda _: OPERATOR)
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"reply": "not-found"})
 
@@ -177,20 +188,20 @@ class RequestsTest(Fixture):
         conn.recv.return_value = json.dumps({"op": "status", "id": first[-1]["id"]}).encode() + b"\n"
         with closing(sqlite3.connect(self.database)) as db, redirect_stderr(StringIO()) as errors, \
                 self.assertRaises(engineer_journal.JournalDataError):
-            intake.handle(conn, engineer_journal.Journal(db), GRANT)
+            intake.handle(conn, engineer_journal.Journal(db), self.grant_file)
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"reply": "retry"})
         self.assertIn("not answered: JournalDataError", errors.getvalue())
 
     def test_the_server_sends_only_kinds_legal_in_their_phase(self):
         with self.assertRaises(AssertionError):
-            intake.reply(Mock(), "hello", intake.Reply.RECEIPT)
+            intake.reply(Mock(), intake.HELLO, intake.Reply.RECEIPT)
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
         conn = Mock()
-        with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=OPERATOR)):
-            humans = runtime.human_uids([], ["viewer"], [], set())
-            self.assertEqual(humans, runtime.HumanUids({OPERATOR}, set(), set()))
-            self.assertFalse(intake.handle(conn, Mock(), {0: "root", **dict.fromkeys(humans.requests, "viewer")},
+        with passwd({"viewer": OPERATOR}):
+            humans = people({**enabled(), "operators": ["viewer"]})
+            self.assertEqual(humans, runtime.HumanUids({OPERATOR}, {0: "root"}, set()))
+            self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]), intake.tagged("not-authorised"))
@@ -237,7 +248,7 @@ class RequestsTest(Fixture):
         conn.recv.return_value = json.dumps(submission()).encode() + b"\n"
         conn.sendall.side_effect = [None, BrokenPipeError]
         with closing(sqlite3.connect(self.database)) as db:
-            intake.handle(conn, engineer_journal.Journal(db), GRANT, credentials=lambda _: OPERATOR)
+            intake.handle(conn, engineer_journal.Journal(db), self.grant_file, credentials=lambda _: OPERATOR)
         _, sent = self.handle(submission())
         self.assertEqual(sent[-1], {"reply": "admitted", "id": 1})
         self.assertEqual(self.rows("SELECT id, state FROM model_jobs"), [(1, "queued")])
@@ -258,14 +269,14 @@ class RequestsTest(Fixture):
         server = self.start_server()
         self.assertEqual(stat.S_IMODE(self.socket.stat().st_mode), 0o666)
         self.assertEqual(self.intake(), {"state": "listening"})
-        kind, first = intake.exchange(submission(), "request", path=self.socket)
+        kind, first = intake.exchange(submission(), path=self.socket)
         self.assertEqual(kind, "admitted")
         server.stop()
         self.assertFalse(server.thread.is_alive())
         self.assertFalse(self.socket.exists(), "the listener removes its socket when it stops")
         self.start_server()
-        self.assertEqual(intake.exchange(submission(), "request", path=self.socket), ("admitted", first))
-        _, status = intake.exchange({"op": "status", "id": first}, "status", path=self.socket)
+        self.assertEqual(intake.exchange(submission(), path=self.socket), ("admitted", first))
+        _, status = intake.exchange({"op": "status", "id": first}, path=self.socket)
         self.assertEqual((status.state, status.attempts), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
 
@@ -280,7 +291,7 @@ class RequestsTest(Fixture):
             return conn, None
 
         busy, broken = sqlite3.OperationalError("database is locked"), sqlite3.DatabaseError("malformed")
-        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY_SNAPSHOT
+        busy.sqlite_errorcode = engineer_journal.SQLITE_BUSY | 0x200  # SQLITE_BUSY_SNAPSHOT, an extended code
         failures = iter([busy, broken])
         enqueue = engineer_journal.Journal.enqueue_request
 
@@ -312,7 +323,7 @@ class RequestsTest(Fixture):
 
         with patch.object(intake, "listener", watched), redirect_stderr(StringIO()) as errors, \
                 patch.object(engineer_journal.Journal, "enqueue_request", flaky), self.assertRaises(Stop):
-            intake.serve(self.database, GRANT, self.socket, sleep)
+            intake.serve(self.database, self.grant_file, self.socket, sleep)
         self.assertEqual(sleeps, [2, 4, 8, 16, 2], "only the answered caller resets the backoff")
         retry = intake.tagged(intake.Reply.RETRY)
         self.assertEqual([reply for reply in replies if reply["reply"] != "ready"],
@@ -332,7 +343,7 @@ class RequestsTest(Fixture):
 
     def test_a_journal_failure_is_not_blamed_on_the_caller(self):
         busy = sqlite3.OperationalError("database is locked")
-        busy.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+        busy.sqlite_errorcode = engineer_journal.SQLITE_LOCKED
         with redirect_stderr(StringIO()) as errors, \
                 patch.object(engineer_journal.Journal, "enqueue_request", side_effect=busy):
             _, sent = self.handle(submission())
@@ -340,11 +351,25 @@ class RequestsTest(Fixture):
         self.assertIn("Engineer local request not answered: OperationalError", errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
 
+    def test_a_real_held_journal_lock_asks_for_a_retry_and_the_listener_stays_up(self):
+        """Contention as SQLite reports it, on any supported Python: 3.10 gives only the message."""
+        with patch.object(engineer_journal, "BUSY_MS", 50):
+            self.start_server()
+            with closing(sqlite3.connect(self.database, isolation_level=None)) as holder:
+                holder.execute("BEGIN EXCLUSIVE")
+                self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.RETRY, None))
+                holder.execute("ROLLBACK")
+            self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.ADMITTED, 1))
+            self.assertEqual(self.intake(), {"state": "listening"}, "a retry never restarts the listener")
+        locked = sqlite3.OperationalError("database is locked")
+        self.assertTrue(engineer_journal.contention(locked))
+        self.assertFalse(engineer_journal.contention(sqlite3.DatabaseError("database disk image is malformed")))
+
     def test_a_listener_that_cannot_start_retries_with_backoff_and_says_so(self):
         sleeps = []
         missing = self.path / "absent" / "request.sock"
         with redirect_stderr(StringIO()) as errors, self.assertRaises(Stop):
-            intake.serve(self.database, GRANT, missing, stop_after(3, sleeps))
+            intake.serve(self.database, self.grant_file, missing, stop_after(3, sleeps))
         self.assertEqual(sleeps, [2, 4, 8])
         self.assertIn("listener unavailable: [Errno 2] No such file or directory", errors.getvalue())
 
@@ -359,25 +384,36 @@ class RequestsTest(Fixture):
 
     def test_status_still_shows_local_intake_when_the_summary_fails(self):
         self.database.write_bytes(b"not a journal")
-        config = SimpleNamespace(skipped_units=[], journal_path=self.database, request_grant={0: "root"})
+        config = SimpleNamespace(skipped_units=[], journal_path=self.database)
         with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
-             redirect_stdout(StringIO()) as output:
+                patch.object(intake.describe, "__defaults__", (self.granted("status.json", {0: "root"}),)), \
+                redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
-        self.assertEqual(result["localIntake"], {"grant": "configured", "listener": "retrying"})
+        self.assertEqual(result["localIntake"], {"grant": {"0": "root"}, "listener": "retrying"})
         self.assertIn("summary unavailable", result["summaryError"])
 
-    def test_start_starts_the_listener_for_any_grant_and_none_without_one(self):
+    def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
+        self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})
+        self.grant_file.write_text(encode_grant({0: "root"}))  # An install revokes the operator: no restart.
+        self.assertEqual(self.handle(submission())[1], [{"reply": "not-authorised"}])
+        for broken in ('{"00": "root"}', '{"0": "root", "0": "root"}', "not json", None):
+            with self.subTest(grant=broken):
+                if broken is None:
+                    self.grant_file.unlink()
+                else:
+                    self.grant_file.write_text(broken)
+                self.assertEqual(self.handle(submission(), uid=0)[1], [{"reply": "not-authorised"}])
+        self.assertEqual(intake.describe(self.grant_file), {"grant": None, "listener": "off"})
+        self.grant_file.write_text("not json")
+        self.assertIn("unreadable or malformed", intake.describe(self.grant_file)["grant"])
         with patch.object(intake.threading, "Thread") as thread:
-            self.assertIsNone(intake.start(self.database, None))
-            thread.assert_not_called()
-            intake.start(self.database, {})
-        thread.assert_called_once_with(target=intake.serve, args=(self.database, {}), daemon=True)
-        thread.return_value.start.assert_called_once()
+            intake.start(self.database)
+        thread.assert_called_once_with(target=intake.serve, args=(self.database,), daemon=True)
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()
-        _, accepted = intake.exchange(submission(), "request", path=self.socket)
+        _, accepted = intake.exchange(submission(), path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
                                 scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}), root=Mock(),
@@ -397,7 +433,7 @@ class RequestsTest(Fixture):
                                       invoke=answer)
             worker.step()
             worker.step()
-        _, receipt = intake.exchange({"op": "status", "id": accepted}, "status", path=self.socket)
+        _, receipt = intake.exchange({"op": "status", "id": accepted}, path=self.socket)
         self.assertEqual((receipt.state, receipt.answer, receipt.cause),
                          ("done", "The fixture gateway is responding.", "model verified"))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
@@ -409,7 +445,7 @@ class CommandLineTest(Fixture):
 
     def run_cli(self, *argv):
         exchange = intake.exchange
-        with patch.object(intake, "exchange", lambda body, phase: exchange(body, phase, path=self.socket)), \
+        with patch.object(intake, "exchange", lambda body: exchange(body, path=self.socket)), \
                 redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
             try:
                 intake.main(list(argv))
@@ -451,7 +487,7 @@ class CommandLineTest(Fixture):
         self.start_server()
         unconfirmed = f"Admission not confirmed. Retry the same text with --request-id {REQUEST_ID}."
         busy = sqlite3.OperationalError("database is locked")
-        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        busy.sqlite_errorcode = engineer_journal.SQLITE_BUSY
         with patch.object(engineer_journal.Journal, "enqueue_request", side_effect=busy):
             self.assertEqual(self.run_cli("request", "Check example-captain", "--request-id", REQUEST_ID)[:2],
                              (unconfirmed, ""))
@@ -470,13 +506,17 @@ class CommandLineTest(Fixture):
                                                f"{REQUEST_ID}.")
 
     def test_interruption_during_receipt_flush_names_the_request_id(self):
+        flushed = []
+
         class Output(StringIO):
             def flush(self):
+                flushed.append(self.getvalue())
                 raise KeyboardInterrupt
 
-        with patch.object(intake, "exchange", return_value=("admitted", 7)), redirect_stdout(Output()), \
+        with patch.object(intake, "exchange", return_value=(intake.Reply.ADMITTED, 7)), redirect_stdout(Output()), \
              self.assertRaisesRegex(SystemExit, f"--request-id {REQUEST_ID}"):
             intake.main(["request", "Check example-captain", "--request-id", REQUEST_ID])
+        self.assertEqual(flushed, ["7\n"], "the number was printed and its flush interrupted")
 
     def test_malformed_and_out_of_phase_replies_never_confirm_admission_or_status(self):
         ready = {"reply": "ready"}

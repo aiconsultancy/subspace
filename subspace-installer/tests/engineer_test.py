@@ -29,7 +29,7 @@ class FleetVM:
         self.path = path
         self.config = {
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
-            "components": {"subspace": {"checkout": None, "ref": "a" * 40}}, "localRequestUids": {"0": "root"},
+            "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
             "units": [engineer.GATEWAY, engineer.PROXY],
             "irc": {"host": "irc.example.com", "port": 6697, "tls": True,
                     "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},
@@ -432,7 +432,7 @@ class FleetIntegrationTest(unittest.TestCase):
                 engineer.main([verb, "--config", str(config_path)])
             self.assertEqual(start.called, started)
             if started:
-                start.assert_called_once_with(self.path / "engineer.sqlite3", {0: "root"})
+                start.assert_called_once_with(self.path / "engineer.sqlite3")
             self.assertEqual(passes.call_args.kwargs.get("once", False), verb == "check")
 
     def test_the_engineer_takes_only_its_service_verbs_and_sets_its_umask_once(self):
@@ -451,39 +451,12 @@ class FleetIntegrationTest(unittest.TestCase):
         config_path = self.path / "engineer.json"
         config_path.write_text(json.dumps(self.vm.config))
         absent = self.path / "absent" / "request.sock"  # systemd removed the runtime directory
-        with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
+        grant = self.path / "engineer-requests.json"
+        grant.write_text('{"0": "root"}')
+        with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out, \
+                patch.object(engineer.intake.describe, "__defaults__", (grant,)):
             engineer.main(["status", "--config", str(config_path)])
-        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"grant": "configured", "listener": "stopped"})
-
-    def test_local_request_operators_come_from_the_installer_alone(self):
-        config_path = self.path / "engineer.json"
-        for value, expected in (({"0": "root", "1700": "maintainer"}, {0: "root", 1700: "maintainer"}), ({}, {})):
-            with self.subTest(value=value):
-                config_path.write_text(json.dumps({**self.vm.config, "localRequestUids": value}))
-                # Root is a requester only if the installer listed it.
-                self.assertEqual(engineer.load_config(config_path).request_grant, expected)
-
-    def test_a_missing_malformed_or_legacy_request_grant_closes_only_the_intake(self):
-        config_path = self.path / "engineer.json"
-        missing = {key: value for key, value in self.vm.config.items() if key != "localRequestUids"}
-        # Settings as the stack base rendered them: requestOperatorUids from operatorUsers, a grant no one opted into.
-        legacy = {**missing, "requestOperatorUids": [0, 1700]}
-        for config in (missing, legacy, *({**self.vm.config, "localRequestUids": value}
-                                          for value in ([0], {"0": True}, {"x": "root"}, {str(2**32 - 1): "a"},
-                                                        {"0": "Bad Name"}, "0", None))):
-            config_path.write_text(json.dumps(config))
-            with self.subTest(config=config.get("localRequestUids", config.get("requestOperatorUids"))), \
-                    patch.object(engineer.intake.threading, "Thread") as listener, \
-                    patch.object(engineer, "run_passes") as passes, \
-                    patch.object(engineer.jobs, "ModelWorker") as worker, patch.object(engineer.os, "umask"), \
-                    patch.object(engineer, "check_model_settings"), redirect_stdout(io.StringIO()) as out:
-                for verb in ("run", "check", "model-worker", "status"):
-                    engineer.main([verb, "--config", str(config_path)])
-                listener.assert_not_called()
-                self.assertEqual(passes.call_count, 2, "run and check still repair")
-                worker.return_value.loop.assert_called_once()
-                self.assertEqual(json.loads(out.getvalue())["localIntake"],
-                                 engineer.intake.describe(None))
+        self.assertEqual(json.loads(out.getvalue())["localIntake"], {"grant": {"0": "root"}, "listener": "stopped"})
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
@@ -641,8 +614,7 @@ class EngineerTest(unittest.TestCase):
                                          IrcSettings(host="irc.example.com", port=6697, tls=True,
                                                      account="example-engineer", password="fixture-password",
                                                      channel="#example-fleet"),
-                                         None, tuple(self.fleet.units), (), {"subspace": None},
-                                         frozenset({0}))
+                                         None, tuple(self.fleet.units), (), {"subspace": None})
         self.job = engineer.Engineer(self.db, self.fleet, config, self.inbox.connect, lambda: self.now)
 
     def rows(self, query):

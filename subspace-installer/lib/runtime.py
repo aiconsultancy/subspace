@@ -1374,7 +1374,7 @@ def integrations_config(cfg):
 
 def linux_users(value, label):
     require(isinstance(value, list), f"{label} must be an array.")
-    users = [pattern(user, r"[a-z_][a-z0-9_-]{0,31}", f"{label} Linux username") for user in value]
+    users = [pattern(user, engineer_model.ACCOUNT, f"{label} Linux username") for user in value]
     require(all(not user.startswith("ss-") for user in users), f"{label} cannot name fleet service users.")
     return users
 
@@ -2021,6 +2021,9 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require_reply_dispatch(dispatch, irc["auditChannel"])
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
+    if check_files:
+        # For the maintenance verbs, which check no request users; an install checks them too (human_uids).
+        slack_model_proxy_uids(agents, operators)
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",
                            "protectedBranches captainMergeRepositories captainMergeTargets workflowRepositories crewSignedPublicationRepositories")
     protected = github_policy.get("protectedBranches", ["main", "master", "release/*"])
@@ -2060,8 +2063,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not (irc.get("permissionSource") == "subspace" and medical and medical["target"]),
             "Medical IRC messages require standalone permissions for their service account.")
     engineer = engineer_config(cfg.get("engineer", {}), irc, agents, medical)
-    if check_files:
-        slack_model_proxy_uids(agents, operators)
     required = {person["account"] for person in agents}
     operator_password = private.get("ircOperatorPassword")
     permitted = required
@@ -4104,6 +4105,9 @@ def slack_model_proxy_uids(agents, people):
     return uids
 
 
+# The fleet's people as the kernel names them: operatorUsers' UIDs, for the dashboard; root and
+# engineer.requestUsers', for local Engineer requests, as the checked {UID: configured name} the grant publishes; and
+# the Slack participants' model proxy UIDs.
 HumanUids = namedtuple("HumanUids", "operators requests proxies")
 
 
@@ -4113,11 +4117,11 @@ def request_users(engineer):
 
 
 def human_uids(members, operators, requests, services):
-    """The fleet's people as the kernel names them: operatorUsers' UIDs, for the dashboard, and
-    engineer.requestUsers', for local Engineer requests, each list kept apart, with the Slack participants' model
-    proxy UIDs, checked against services, the registered service UIDs the caller read once (fleet_service_uids)."""
+    """The fleet's HumanUids, each list kept apart, checked against services, the registered service UIDs the caller
+    read once (fleet_service_uids). Root is always a requester."""
     proxies = slack_model_proxy_uids(members, [*operators, *requests])
-    humans = HumanUids(user_uids(operators, "operatorUsers"), user_uids(requests, "engineer.requestUsers"), proxies)
+    granted = {0: pwd.getpwuid(0).pw_name, **user_uids(requests, "engineer.requestUsers")}
+    humans = HumanUids(set(user_uids(operators, "operatorUsers")), granted, proxies)
     check_people(humans, services)
     return humans
 
@@ -4125,13 +4129,14 @@ def human_uids(members, operators, requests, services):
 def check_people(humans, services):
     """SO_PEERCRED and the firewall see only a UID, so one rule: no person's UID may be a registered fleet service's
     or a model proxy's, whatever the name."""
-    require(not (humans.operators | humans.requests) & (services | humans.proxies),
+    require(not (humans.operators | set(humans.requests)) & (services | humans.proxies),
             "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
 
 
 def gateway_protected(humans, services):
-    """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services."""
-    return {0, *humans.operators, *humans.requests, *humans.proxies, *services}
+    """The UIDs the loopback gateway's account may never be: root, the fleet's people and its services. The model
+    proxy accounts are the firewall's to add, with its other proxy clients."""
+    return {0, *humans.operators, *humans.requests, *services}
 
 
 def fleet_service_uids(*, strict):
@@ -4148,10 +4153,18 @@ def fleet_service_uids(*, strict):
 
 
 def user_uids(users, label):
-    try:
-        return {pwd.getpwnam(user).pw_uid for user in users}
-    except KeyError:
-        raise Invalid(f"Every {label} entry must name an existing Linux account.") from None
+    """{UID: name} for users, each an existing account whose UID's passwd name is that name: peer credentials carry
+    only the UID, so an alias that shares another account's UID would be granted under the other's name."""
+    resolved = {}
+    for user in users:
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+            require(pwd.getpwuid(uid).pw_name == user,
+                    f"{label} entry {user} shares its UID with another account; name that account instead.")
+        except KeyError:
+            raise Invalid(f"Every {label} entry must name an existing Linux account.") from None
+        resolved[uid] = user
+    return resolved
 
 
 def render_firewall(cfg, engines, humans, collector_uid=None):
@@ -5029,12 +5042,18 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, extra, others, request_uids):
-    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
+def engineer_units(cfg, extra, others, grant):
+    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Only an
+    install render passes grant, the local request grant file's checked text, which it writes, or removes with the
+    Engineer; a maintenance render (None) leaves it as it is."""
     if not (engineer := cfg["engineer"]):
         for name in engineer_install.FILES:
             (ETC / f"{name}.json").unlink(missing_ok=True)
+        if grant is not None:
+            (ETC / engineer_model.REQUEST_GRANT.name).unlink(missing_ok=True)
         return []
+    if grant is not None:
+        write(ETC / engineer_model.REQUEST_GRANT.name, grant, 0o644)
     user, home = engineer_account()
     files = engineer_install.unit_files(home, ETC, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
@@ -5045,7 +5064,7 @@ def engineer_units(cfg, extra, others, request_uids):
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
         stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]),
-        session_model=session_model(choice), request_uids=request_uids)
+        session_model=session_model(choice))
     save_settings(engineer_install.SETTINGS, settings, user)
     save_settings(engineer_install.PROFILE, engineer_install.model_profile(profile, APP), user)
     for name, text in files.items():
@@ -5376,9 +5395,10 @@ def render(cfg, extra, prune=False, *, install=True):
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
     # Before anything is written, an install render checks every person's account again, as prepare did; a
-    # maintenance render does not, and keeps the published grant (request_uids None).
+    # maintenance render does not, and leaves the local request grant as it is.
     humans = human_uids(cfg["members"], cfg["operators"], request_users(cfg["engineer"]),
                         fleet_service_uids(strict=True)) if install else None
+    grant = engineer_install.grant_text(humans.requests) if install else None
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -5674,7 +5694,7 @@ def render_fleet(cfg, extra, prune, *, install):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units, None if humans is None else humans.requests))
+    units.extend(engineer_units(cfg, extra, units, grant))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
