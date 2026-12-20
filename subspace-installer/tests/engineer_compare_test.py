@@ -128,6 +128,46 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(result["detailSha256"], digest)
         self.assertEqual(json.loads(raw)["paths"][0]["after"], "README")
 
+    def fork(self):
+        fork = self.root / "fork"
+        git("clone", "--quiet", self.upstream.as_uri(), str(fork))
+        return fork
+
+    def local(self, base, candidate, head, fork):
+        with self.cache.work_store(self.upstream.as_uri(), pins=[(fork.as_uri(), head)]) as store:
+            return compare(store.objects, base, candidate, fork=head)["localPatches"]
+
+    def test_an_override_made_while_resolving_a_merge_is_a_local_patch(self):
+        base = self.commit(self.upstream, "Original", {"policy.txt": "allow members\n", "notes.txt": "Original\n"})
+        fork = self.fork()
+        self.commit(fork, "Local note", {"notes.txt": "Local\n"})
+        upstream = self.commit(self.upstream, "Upstream policy", {"policy.txt": "allow everyone\n"})
+        git("fetch", "--quiet", "origin", cwd=fork)
+        git("merge", "--quiet", "--no-commit", "origin/main", cwd=fork)
+        (fork / "policy.txt").write_text("allow everyone except guests\n")  # The override, made in the merge.
+        git("commit", "--quiet", "-am", "Merge upstream", cwd=fork)
+        merge = git("rev-parse", "HEAD", cwd=fork)
+        patches = self.local(base, upstream, merge, fork)
+        self.assertIn({"commit": merge, "subject": "Merge upstream", "paths": ["policy.txt"], "atRisk": ["policy.txt"]},
+                      patches)
+        # Whatever no commit or merge explains, the fork's tree still shows.
+        with patch("engineer_compare.resolution_paths", return_value=set()):
+            patches = self.local(base, upstream, merge, fork)
+        self.assertIn({"commit": None, "subject": "fork tree changes no reported patch explains",
+                       "paths": ["policy.txt"], "atRisk": ["policy.txt"]}, patches)
+
+    def test_an_upstream_match_counts_only_while_the_candidate_still_has_the_change(self):
+        base = self.commit(self.upstream, "Original", {"limits.txt": "10\n"})
+        fork = self.fork()
+        backport = self.commit(fork, "Backport the limit", {"limits.txt": "20\n"})
+        self.commit(self.upstream, "Raise the limit", {"limits.txt": "20\n"})
+        kept = self.commit(self.upstream, "Unrelated", {"README": "Kept\n"})
+        self.assertEqual(self.local(base, kept, backport, fork), [], "the candidate still has it")
+        reverted = self.commit(self.upstream, "Revert the limit", {"limits.txt": "10\n"})
+        self.assertEqual(self.local(base, reverted, backport, fork),
+                         [{"commit": backport, "subject": "Backport the limit", "paths": ["limits.txt"],
+                           "atRisk": [], "upstreamMatchNotInCandidate": True}])
+
 
 if __name__ == "__main__":
     unittest.main()

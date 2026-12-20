@@ -124,30 +124,81 @@ def auth_path(path):
     return bool(AUTH_PARTS.intersection(parts[:-1]) or AUTH_FILE.fullmatch(parts[-1]))
 
 
-def local_patches(objects, base, candidate, fork, upstream_paths):
-    """Report only commits unmatched by upstream patch ID, but keep both sides of renames."""
-    raw = checked(objects, "cherry", "-v", "--abbrev=40", candidate, fork, base)
+def bounded_rows(raw, what):
     rows = raw.rstrip("\n").split("\n") if raw else []
     if len(rows) > MAX_ENTRIES:
-        raise ComparisonError("the fork range contains too many commits")
-    patches, overlap = [], set()
-    entries = 0
-    for row in rows:
+        raise ComparisonError(f"the fork range contains too many {what}")
+    return rows
+
+
+def tree_entries(objects, commit, paths):
+    """{path: "mode oid"} at commit for each of paths it holds."""
+    if not paths:
+        return {}
+    raw = checked(objects, "ls-tree", "-z", "--full-tree", commit, "--", *(f":(literal){path}" for path in sorted(paths)),
+                  binary=True)
+    found = {}
+    for entry in raw.split(b"\0")[:-1]:
+        meta, _, name = entry.partition(b"\t")
+        mode, _, oid = meta.decode("ascii").split(" ")
+        found[os.fsdecode(name)] = f"{mode} {oid}"
+    return found
+
+
+def in_candidate(objects, commit, candidate, paths):
+    """Whether candidate holds commit's result for every path commit touched. A patch-ID match is only provisional:
+    upstream may have reverted or changed the change since, leaving the fork's commit live."""
+    return tree_entries(objects, commit, paths) == tree_entries(objects, candidate, paths)
+
+
+def commit_paths(objects, commit):
+    return {path for change in changes(objects, f"{commit}^", commit) for path in change.paths()}
+
+
+def resolution_paths(objects, merge):
+    """The paths where a merge's result differs from Git's own merge of its parents: conflict resolutions and any
+    other edit made in the merge, which patch IDs never see."""
+    raw = checked(objects, "show", "--remerge-diff", "--format=", "--name-only", "-z", merge, binary=True)
+    return {os.fsdecode(name) for name in raw.split(b"\0") if name}
+
+
+def local_patches(objects, base, candidate, fork, upstream_paths):
+    """The fork's own changes: commits unmatched by upstream patch ID or matched but no longer in candidate,
+    fork-only merges' resolutions, and any path the fork's tree changes that none of those explains. Both
+    sides of renames are kept."""
+    found = []
+    for row in bounded_rows(checked(objects, "cherry", "-v", "--abbrev=40", candidate, fork, base), "commits"):
         mark, _, rest = row.partition(" ")
         commit, _, subject = rest.partition(" ")
         if mark not in {"+", "-"} or not COMMIT_SHA.fullmatch(commit):
             raise ComparisonError("Git returned an invalid local patch listing")
-        if mark != "+":
-            continue
-        paths = {path for change in changes(objects, f"{commit}^", commit) for path in change.paths()}
-        entries += len(paths)
-        if entries > MAX_ENTRIES:
-            raise ComparisonError("the fork patches touch too many paths in total")
+        paths = commit_paths(objects, commit)
+        if mark == "+" or not in_candidate(objects, commit, candidate, paths):
+            found.append((commit, subject, paths, mark == "-"))
+    merges = checked(objects, "log", "--merges", f"--max-count={MAX_ENTRIES + 1}", "--format=%H%x00%s", fork,
+                     "--not", candidate)
+    for row in reversed(bounded_rows(merges, "merges")):
+        commit, _, subject = row.partition("\0")
+        if paths := resolution_paths(objects, commit):
+            found.append((commit, subject, paths, False))
+    explained = {path for *_, paths, _ in found for path in paths}
+    # Reconcile with the tree: a path the fork changed since the upstream it incorporated, which still differs
+    # from candidate, is a live local change even when no commit or merge above accounts for it.
+    incorporated = checked(objects, "merge-base", candidate, fork).strip()
+    net = {path for change in changes(objects, incorporated, fork) for path in change.paths()} - explained
+    ours, theirs = tree_entries(objects, fork, net), tree_entries(objects, candidate, net)
+    unexplained = {path for path in net if ours.get(path) != theirs.get(path)}
+    if unexplained:
+        found.append((None, "fork tree changes no reported patch explains", unexplained, False))
+    if sum(len(paths) for *_, paths, _ in found) > MAX_ENTRIES:
+        raise ComparisonError("the fork patches touch too many paths in total")
+    patches, overlap = [], set()
+    for commit, subject, paths, reverted in found:
         shared = paths & upstream_paths
         overlap.update(shared)
         risks = shared | {path for path in paths if path in CONFIG or auth_path(path)}
         patches.append({"commit": commit, "subject": subject[:MAX_SUBJECT], "paths": sorted(paths),
-                        "atRisk": sorted(risks)})
+                        "atRisk": sorted(risks), **({"upstreamMatchNotInCandidate": True} if reverted else {})})
     return patches, sorted(overlap)
 
 
