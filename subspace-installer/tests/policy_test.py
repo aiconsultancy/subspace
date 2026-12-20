@@ -60,6 +60,13 @@ def selection_args(verb, work):
     return ["--stage", str(stage)]
 
 
+def engineer_grant_under(work):
+    """The Engineer admission grant under work/etc, owned by the test's user: a run never reads or locks the host's
+    grant, which a fleet VM with the Engineer installed has, and the lock beside it."""
+    return patch.multiple(runtime.engineer_grant, OWNER=os.getuid(),
+                          PATH=work / "etc" / runtime.engineer_grant.FILENAME)
+
+
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
 # checks the real one.
 readable_without_credentials = runtime.readable_without_credentials
@@ -3543,7 +3550,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
             for verb in ("plan", "prepare"):
                 with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
-                        patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+                        engineer_grant_under(work), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *selection_args(verb, work), *map(str, paths), "false"])
@@ -3706,7 +3713,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         output = io.StringIO()
         (self.work / "stage").mkdir(exist_ok=True)
         with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
-                patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+                engineer_grant_under(self.work), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
             runtime.main([verb, *selection_args(verb, self.work), str(self.work / "fleet.json"),
@@ -4114,7 +4121,7 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
             output = io.StringIO()
             (work / "stage").mkdir(exist_ok=True)
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+                    engineer_grant_under(work), \
                     contextlib.redirect_stdout(output):
                 runtime.main([verb, *selection_args(verb, work), str(work / "fleet.json"),
                               str(work / "fleet.secrets.json"), "false"])
