@@ -2,6 +2,7 @@
 subspace-installer/dispatch.sh
 subspace-installer/lib/dashboard.py
 subspace-installer/lib/engineer.py
+subspace-installer/lib/engineer_inventory.py
 subspace-installer/lib/fleetctl.py
 subspace-installer/lib/github_app.py
 subspace-installer/lib/medical.py

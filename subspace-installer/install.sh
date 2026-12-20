@@ -481,7 +481,7 @@ uninstall() {
         retire_unit_files --defer-reload "${units[@]}"
         reload_unit_files
     fi
-    rm -f -- "$etc/engineer.json"  # The Engineer's settings go only once its units have.
+    rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"  # The Engineer's settings go only once its units have.
     if ! "$no_systemd" && /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
         /usr/sbin/nft delete table inet subspace_fleet
     fi
@@ -673,7 +673,7 @@ start_engineer() {
             [[ -e $state/pending-unit-reload ]]; then
             reload_unit_files
         fi
-        rm -f -- "$etc/engineer.json"
+        rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
         return
     fi
     activate_units true "${engineer_unit_names[@]}"
