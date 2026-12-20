@@ -17,6 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import memory  # noqa: E402
 from memory import GIB, OFF  # noqa: E402
+from payload import payload_entries  # noqa: E402
 import runtime  # noqa: E402
 
 runtime.readable_without_credentials = lambda url: True
@@ -356,11 +357,16 @@ class ReportTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         root = Path(work.name)
         installer = root / "subspace-installer"
-        (installer / "lib").mkdir(parents=True)
+        # A dry run still validates the complete required payload before reaching the runtime stub.
+        package = Path(__file__).resolve().parents[1]
+        for name, _, _ in payload_entries(optional=False):
+            path = installer / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((package / name).read_bytes())
         # install.sh as it is, on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
         release = root / "os-release"
         release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        script = (installer / "install.sh").read_text()
         for old, new in (("/etc/os-release", str(release)), ("$(dpkg --print-architecture)", "amd64")):
             self.assertEqual(script.count(old), 1, old)
             script = script.replace(old, new)
