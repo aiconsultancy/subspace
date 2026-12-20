@@ -277,6 +277,15 @@ class LauncherTest(unittest.TestCase):
         inference.assert_not_called()
         self.assertEqual(launcher.read_receipt(private), result)
 
+    def test_uncommitted_receipt_cannot_supply_an_answer_or_trigger_a_retry(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.mkdir(parents=True)
+        self.assertTrue(launcher.claim(private))
+        for status in ("verified", "systemd_failed"):
+            answer = "stray answer" if status == "verified" else None
+            (private / "result.json").write_text(json.dumps({"status": status, "answer": answer}))
+            self.assertEqual(launcher.recover(private), launcher.ModelResult(ModelStatus.UNVERIFIED))
+
     def test_accidental_result_file_in_the_model_home_does_not_replace_the_receipt(self):
         result = self.run_model("home-result")
         private = launcher.attempt_path(self.state, 4)

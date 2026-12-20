@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -152,23 +153,34 @@ def read_receipt(private) -> ModelResult | None:
     try:
         with (private / "result.json").open("rb") as receipt:
             data = receipt.read(RECEIPT_LIMIT + 1)
-        if len(data) <= RECEIPT_LIMIT:
+        # Only accept a published result whose writer also completed the claim.
+        # Both processes are trusted as the same administrator. This detects stray
+        # files and incomplete writes, not deliberate tampering by that administrator.
+        with (private / ATTEMPT_STARTED).open("rb") as marker:
+            complete = marker.read(33) == hashlib.sha256(data).digest()
+        if complete and len(data) <= RECEIPT_LIMIT:
             result = json.loads(data)
             status, answer = ModelStatus(result["status"]), result["answer"]
             if answer is None or (status is ModelStatus.VERIFIED and isinstance(answer, str)):
                 return ModelResult(status, answer)
     except FileNotFoundError:
-        return None
+        return ModelResult(ModelStatus.UNVERIFIED) if os.path.lexists(private / "result.json") else None
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return ModelResult(ModelStatus.UNVERIFIED)
 
 
 def write_receipt(private, result):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=private) as receipt:
-        json.dump(asdict(result), receipt, ensure_ascii=False, separators=(",", ":"))
+    data = json.dumps(asdict(result), ensure_ascii=False, separators=(",", ":")).encode()
+    with NamedTemporaryFile(dir=private) as receipt:
+        receipt.write(data)
         receipt.flush()
+        os.fsync(receipt.fileno())
         os.link(receipt.name, private / "result.json")
+        with (private / ATTEMPT_STARTED).open("wb") as marker:
+            marker.write(hashlib.sha256(data).digest())
+            marker.flush()
+            os.fsync(marker.fileno())
 
 
 def sweep_drafts(attempts):
@@ -196,9 +208,17 @@ def publish_attempt(private, context):
 
 def claim(private) -> bool:
     try:
-        (private / ATTEMPT_STARTED).touch(exist_ok=False)
+        with (private / ATTEMPT_STARTED).open("xb") as marker:
+            os.fsync(marker.fileno())
     except FileExistsError:
         return False
+    # Persist both the claim and the published attempt before running any tools.
+    for directory in (private, private.parent, private.parent.parent):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     return True
 
 
