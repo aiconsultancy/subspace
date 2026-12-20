@@ -172,7 +172,7 @@ class PayloadTests(PayloadFixture):
 
     def test_local_demo_retry_can_resume_a_partially_published_profile(self):
         source = (Path(__file__).resolve().parents[2] / "install.sh").read_text()
-        helpers = (source[source.index("check_local_demo_profile() {"):source.index("local_demo_forward() {")] +
+        helpers = (source[source.index("read_local_demo_profile() {"):source.index("local_demo_forward() {")] +
                    source[source.index("finish_local_demo() {"):source.index('\n}\n', source.index("finish_local_demo() {")) + 2])
         state, profile = self.work / "demo-state", self.work / "demo-profile"
         state.mkdir()
@@ -184,20 +184,24 @@ class PayloadTests(PayloadFixture):
         entry = r'''
 state=$1 profile=$2 receipt=$3
 desktop_dir() { printf '%s' "$profile"; }
-have_python() { :; }; write_fleet_universe() { :; }; local_demo_forward() { :; }; say() { :; }; note() { :; }
+have_python() { :; }; write_fleet_universe() { :; }; say() { :; }; note() { :; }
+local_demo_forward() { [ "${FAIL_FORWARD:-0}" = 0 ]; }
+write_private() { local dest=$1; shift 2; "$@" > "$dest"; }
 die() { echo "$*" >&2; exit 1; }
 '''
         argv = ["bash", "-euc", entry + helpers + '\ncheck_local_demo_profile\nfinish_local_demo "$receipt"',
                 "fixture", state, profile, receipt]
         failed = subprocess.run(argv, capture_output=True, timeout=5)
         self.assertNotEqual(failed.returncode, 0, failed.stderr)
-        self.assertEqual((state / "local-demo-profile").read_text(), str(profile) + "\n")
-        self.assertTrue((state / "local-demo-publishing").exists())
+        self.assertEqual((state / "local-demo-profile").read_text(), f"publishing\n{profile}\n")
         self.assertTrue((profile / "embedded-network.json").exists())
         (profile / "connection.json").rmdir()
+        failed_forward = subprocess.run(argv, env={**os.environ, "FAIL_FORWARD": "1"}, capture_output=True, timeout=5)
+        self.assertNotEqual(failed_forward.returncode, 0, failed_forward.stderr)
+        self.assertEqual((state / "local-demo-profile").read_text(), f"publishing\n{profile}\n")
         retried = subprocess.run(argv, capture_output=True, timeout=5)
         self.assertEqual(retried.returncode, 0, retried.stderr)
-        self.assertFalse((state / "local-demo-publishing").exists())
+        self.assertEqual((state / "local-demo-profile").read_text(), f"ready\n{profile}\n")
         self.assertTrue((profile / "connection.json").is_file())
 
     def test_a_failure_before_the_lockdown_reports_it_and_removes_the_upload(self):
@@ -230,7 +234,7 @@ die() { echo "$*" >&2; exit 1; }
         command, env = self.archive_command(powershell=powershell)
         log = self.work / "failure.ssh"
         log.unlink(missing_ok=True)
-        env.update(FIXTURE_SETUP_EXIT="1", FIXTURE_SSH_LOG=str(log), **extra)
+        env.update({"FIXTURE_SETUP_EXIT": "1", "FIXTURE_SSH_LOG": str(log), **extra})
         install = [*command[:-3], "install", "--target", "example", "--database-url-file", str(secret)]
         result = subprocess.run(install, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -269,13 +273,15 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
             for case, extra, message in (
                     # The setup connection failed while a separate read of the receipt succeeds: setup may still run.
                     ("lost while running", {"FIXTURE_LOCKDOWN_RECEIPT": "running", "FIXTURE_SETUP_LOST": "1"},
-                     "Setup recorded no outcome, so it may still be running."),
+                     "Setup recorded no outcome (running)"),
                     ("killed while running", {"FIXTURE_LOCKDOWN_RECEIPT": "running"},
-                     "Setup recorded no outcome, so it may still be running."),
+                     "Setup recorded no outcome (running)"),
                     ("apply failed before its ID", {"FIXTURE_LOCKDOWN_RECEIPT": "applying"},
-                     "A pending change rolls back automatically."),
+                     "Setup recorded no outcome (applying)"),
                     ("no receipt", {"FIXTURE_LOCKDOWN_RECEIPT": "none", "FIXTURE_NO_RECEIPT": "1"},
-                     "The lockdown receipt could not be read.")):
+                     "The lockdown receipt could not be read"),
+                    ("signalled before setup", {"FIXTURE_LOCKDOWN_RECEIPT": "none", "FIXTURE_SETUP_EXIT": "137"},
+                     "outcome is unknown")):
                 with self.subTest(powershell=powershell, case=case):
                     output, log = self.failed_install(powershell, secret, **extra)
                     self.assertIn(message, output)
@@ -308,6 +314,14 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                 self.assertIn("lockdown confirm-id", log, "the workstation's clock does not decide")
                 self.assertIn("rm -rf", log)
                 self.assertEqual(list((self.vm / "root").iterdir()), [])
+            for code, keep in ((1, True), (42, False)):
+                with self.subTest(powershell=powershell, confirmation=code):
+                    output, log = self.failed_install(powershell, secret, FIXTURE_LOCKDOWN_RECEIPT=LOCKDOWN_ID,
+                                                      FIXTURE_CONFIRM_EXIT=str(code))
+                    self.assertIn("confirmation outcome is unknown" if keep else "rolled back or was replaced", output)
+                    self.assertEqual("rm -rf" not in log, keep)
+                    for upload in (self.vm / "root").iterdir():
+                        shutil.rmtree(upload)
 
     def test_dry_run_connection_loss_keeps_the_upload(self):
         for powershell in (False, True):
@@ -317,7 +331,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                 if powershell:
                     self.powershell_host()
                 command, env = self.archive_command(powershell=powershell)
-                env.update(FIXTURE_SETUP_LOST="1", FIXTURE_LOCKDOWN_RECEIPT="none")
+                env.update(FIXTURE_SETUP_EXIT="137", FIXTURE_LOCKDOWN_RECEIPT="none")
                 result = subprocess.run([*command[:-3], "install", "--target", "example", "--dry-run"], cwd=self.work,
                                         env=env, capture_output=True, text=True, timeout=60)
                 output = result.stdout + result.stderr
@@ -339,6 +353,50 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                                 env={**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"]})
         self.assertEqual(result.returncode, 124, result.stderr)
 
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_powershell_timeout_reaps_ssh_after_stopping_surviving_children(self):
+        source = (Path(__file__).resolve().parents[2] / "install.ps1").read_text()
+        wrapper = source[source.index("function Read-Vm("):source.index("function Get-VmOutput(")]
+        mock = r'''
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+$State = $PSScriptRoot
+class FixtureProcess {
+    [int]$Id = 123
+    [int]$Handle = 4
+    [int]$ExitCode = 0
+    [bool]$HasExited = $false
+    [string]$Output
+    [bool]WaitForExit([int]$Limit) { return $Limit -lt 10000 }
+    [void]WaitForExit() {
+        if (-not [IO.File]::Exists($this.Output)) { throw 'Output was removed before reaping' }
+        [IO.File]::AppendAllText($env:TRACE, 'reap;')
+    }
+    [void]Kill() { $this.HasExited = $true; [IO.File]::AppendAllText($env:TRACE, 'kill;') }
+    [void]Dispose() { }
+}
+function Format-Arguments($ArgsToFormat) { return $ArgsToFormat }
+function taskkill.exe { }
+function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
+    if ($Filter -ne 'ParentProcessId = 123') { throw 'Wrong parent' }
+    [IO.File]::AppendAllText($env:TRACE, 'children;')
+    return [pscustomobject]@{ ProcessId = 456 }
+}
+function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$PassThru, $RedirectStandardOutput) {
+    $process = [FixtureProcess]::new()
+    if ($FilePath -eq 'taskkill.exe') { [IO.File]::AppendAllText($env:TRACE, (($ArgumentList -join ' ') + ';')) }
+    else { $script:outputFile = $RedirectStandardOutput; $process.Output = $RedirectStandardOutput }
+    return $process
+}
+'''
+        script, trace = self.work / "reap.ps1", self.work / "reap.log"
+        script.write_text(mock + wrapper + "\n$result = Read-Vm @('true') -Fresh\n"
+                          "if ($result.Code -ne 124 -or (Test-Path $outputFile)) { exit 1 }\n")
+        result = subprocess.run(["pwsh", "-NoProfile", "-File", script], capture_output=True, timeout=10,
+                                env={**os.environ, "TRACE": str(trace)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(trace.read_text(), "kill;children;/T /F /PID 456;reap;")
+
     def test_a_receipt_lost_with_the_connection_keeps_the_upload(self):
         for powershell in (False, True):
             if powershell and not (shutil.which("pwsh") and BSDTAR):
@@ -347,11 +405,11 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                 if powershell:
                     self.powershell_host()
                 command, env = self.archive_command(powershell=powershell)
-                env["FIXTURE_RECEIPT_LOST"] = "1"
+                env["FIXTURE_RECEIPT_LOST"] = "137"
                 result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
                 output = result.stdout + result.stderr
                 self.assertNotEqual(result.returncode, 0, output)
-                self.assertIn("the connection failed", output)
+                self.assertIn("receipt could not be read; the outcome is unknown", output)
                 self.assertIn("Kept /root/subspace-setup-run.", output)
                 self.assertEqual(len(list((self.vm / "root").iterdir())), 1, "only the VM can settle it")
                 for upload in (self.vm / "root").iterdir():
@@ -472,7 +530,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                                            "SUBSPACE_IRC_PORT=6697\nSUBSPACE_ADMIN_ACCOUNT=admiral\n"
                                            "SUBSPACE_FLEET_SLUG=fleet\nSUBSPACE_FLEET_NAME=Fleet\nSUBSPACE_CHANNELS=#a #b\n"
                                            "SUBSPACE_STARGATE_API=0\nSUBSPACE_AGENTSVIEW=1\n")
-        (fleet / "irc-target").write_text("example\n")
+        (fleet / "irc-target").write_text("example\nirc.example.com\n6697\n")
         profile = self.work / "profile"
         shutil.rmtree(profile, ignore_errors=True)
         return fleet, profile
@@ -585,7 +643,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                         self.assertEqual(run.returncode, 0, output)
                     network, = json.loads((profile / "irc/config.json").read_text())["networks"]
                     self.assertEqual(network["id"], "example")
-                    self.assertEqual((fleet / "irc-target").read_text().strip(), "example")
+                    self.assertEqual((fleet / "irc-target").read_text(), "example\nirc.example.com\n6697\n")
                 finally:
                     release.touch()
                     for run in (server, desktop):
@@ -632,6 +690,81 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
                                             capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual((fleet / "irc-target").exists(), "--dry-run" in flags)
+
+    def test_move_retry_uses_the_old_binding_not_the_already_published_summary(self):
+        self.assert_irc_move_retry(legacy=False)
+
+    def test_move_retry_also_works_with_a_legacy_name_only_binding(self):
+        self.assert_irc_move_retry(legacy=True)
+
+    def assert_irc_move_retry(self, *, legacy):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                fleet, profile = self.irc_fleet()
+                if legacy:
+                    (fleet / "irc-target").write_text("example\n")
+                binding = (fleet / "irc-target").read_text()
+                (self.home / "targets/example/publishing").touch()
+                summary = (fleet / "summary.env").read_text().replace("irc.example.com", "new.example.com").replace(
+                    "SUBSPACE_STARGATE_API=0", "SUBSPACE_STARGATE_API=1\nSUBSPACE_STARGATE_API_PORT=8484")
+                results = {"summary.env": summary, "audit.txt": "PASS fixture\n", "audit.exit": "0\n"}
+                self.results_bundle(results)
+                command, env = self.archive_command(powershell=powershell)
+                env["SUBSPACE_DESKTOP_DIR"] = str(profile)
+                command = [*command[:-3], "install", "--target", "fleet", "--irc-host", "new.example.com"]
+                result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("stargate-api.token", result.stdout + result.stderr)
+                self.assertEqual((fleet / "summary.env").read_text(), summary)
+                self.assertEqual((fleet / "irc-target").read_text(), binding)
+                self.results_bundle({**results, "stargate-api.token": "fixture\n"})
+                result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse((fleet / "irc-target").exists())
+
+    def test_given_irc_server_publishes_the_new_binding_as_one_record(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                fleet, profile = self.irc_fleet()
+                other = self.home / "targets/other"
+                shutil.copytree(self.home / "targets/example", other, dirs_exist_ok=True)
+                (other / "summary.env").write_text("SUBSPACE_IRC_HOST=new.example.com\nSUBSPACE_IRC_PORT=6698\n")
+                summary = (fleet / "summary.env").read_text().replace("irc.example.com", "new.example.com").replace("6697", "6698")
+                self.results_bundle({"summary.env": summary, "audit.txt": "PASS fixture\n", "audit.exit": "0\n",
+                                     "irc-bundle.json": '{"fleet":"fleet"}\n'})
+                command, env = self.archive_command(powershell=powershell)
+                env["SUBSPACE_DESKTOP_DIR"] = str(profile)
+                command = [*command[:-3], "install", "--target", "fleet", "--irc-server", "other"]
+                result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((fleet / "irc-target").read_text(), "other\nnew.example.com\n6698\n")
+                network, = json.loads((profile / "irc/config.json").read_text())["networks"]
+                self.assertEqual((network["id"], network["host"], network["port"]), ("other", "new.example.com", 6698))
+
+    def test_noncanonical_dry_run_is_refused_before_any_ssh(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            command, env = self.archive_command(powershell=powershell)
+            log = self.work / 'refused-dry-run.ssh'
+            env['FIXTURE_SSH_LOG'] = str(log)
+            for flag in ('--dry-ru', '--dry-run=true', '--DRY-RUN'):
+                with self.subTest(powershell=powershell, flag=flag):
+                    result = subprocess.run([*command[:-3], 'install', '--target', 'example', flag], cwd=self.work,
+                                            env=env, capture_output=True, text=True, timeout=60)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Spell --dry-run', result.stdout + result.stderr)
+                    self.assertFalse(log.exists())
 
     def test_without_limactl_on_path_the_wrapper_is_not_taken_for_lima(self):
         # The ssh() and limactl() wrappers shadow the commands; the dependency probe looks for the executable.
@@ -697,7 +830,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
         original = receiver.read_bytes()
         try:
             receiver.write_bytes(b"#!/bin/bash\nexit 0\n" + original)
-            self.assertIn("The lockdown receipt could not be read.", archive(publish=True, fails=True))
+            self.assertIn("The lockdown receipt could not be read", archive(publish=True, fails=True))
         finally:
             receiver.write_bytes(original)
 

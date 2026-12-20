@@ -587,10 +587,21 @@ fi''')
         self.assertEqual(os.readlink(pending_link), "fixture")
         self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
         self.assertTrue(os.access(dry.with_suffix(".setup"), os.X_OK))
-        invalid = self.receiver_command("irc-dry-run", self.archive(), args=["irc-server", "setup", "--dry-run"])
+        invalid = self.receiver_command("irc-dry-run", self.archive(), mode="dry-run", dest=dry,
+                                        args=["irc-server", "setup", "--dry-run"])
         refused = subprocess.run(invalid, capture_output=True)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(b"Expected a setup command.", refused.stderr)
+        before = self.installed_files()
+        launcher = self.installed.with_suffix(".setup")
+        previous = launcher.stat()
+        for flag in ("--dry-run", "--dry-ru", "--dry-run=true"):
+            invalid = self.receiver_command("refused-dry-run", self.archive(), args=["setup", flag])
+            refused = subprocess.run(invalid, capture_output=True)
+            self.assertNotEqual(refused.returncode, 0, refused.stderr)
+            self.assertEqual(self.installed_files(), before)
+            self.assertTrue(os.path.samestat(launcher.stat(), previous))
+            self.assertEqual(os.readlink(self.public), str(launcher))
 
     @receiver_tools
     def test_interrupted_first_migration_recovers_the_legacy_link_and_tree_together(self):

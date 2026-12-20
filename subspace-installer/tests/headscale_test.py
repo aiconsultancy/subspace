@@ -113,6 +113,8 @@ class HeadscaleTest(unittest.TestCase):
             text = INSTALL.read_text()
             start = text.index("finish_local_demo() {\n")
             end = text.index("\n}\n", start) + 3
+            writer = text.index("write_private() {\n")
+            write_private = text[writer:text.index("\n}\n", writer) + 3]
             script = root / "run.sh"
             script.write_text(f"""#!/usr/bin/env bash
 set -euo pipefail
@@ -122,6 +124,8 @@ write_fleet_universe() {{ :; }}
 local_demo_forward() {{ :; }}
 say() {{ :; }}
 note() {{ :; }}
+die() {{ printf '%s\\n' "$*" >&2; exit 1; }}
+{write_private}
 {text[start:end]}
 finish_local_demo {root / "finish.json"}
 """)
@@ -134,6 +138,7 @@ finish_local_demo {root / "finish.json"}
             self.assertNotEqual(network["control_ca_pem"], network["api_ca_pem"])
             self.assertFalse((state / "api.crt").exists())
             self.assertFalse((state / "irc.crt").exists())
+            self.assertEqual((state / "local-demo-profile").read_text(), f"ready\n{profile}\n")
 
 
 if __name__ == "__main__":

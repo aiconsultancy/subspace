@@ -257,6 +257,7 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
     if timeout is None:
         result = subprocess.run(argv, check=False, text=True, env=env, input=input_text, stdin=stdin, stdout=stdout)
     else:
+        require(not host_upload.deadline_armed, "A timed setup command cannot leave the lockdown watchdog's process group.")
         with subprocess.Popen(argv, text=True, env=env, stdin=subprocess.PIPE if input_text is not None else stdin,
                               stdout=stdout, start_new_session=True) as child:
             try:
@@ -4278,10 +4279,12 @@ def staged_configure(args):
         scratch = tempfile.TemporaryDirectory(prefix="subspace-setup-")
         INPUTS = Path(scratch.name) / "inputs"
         try:
-            host, uploads = host_upload.HostResults.from_environment(SECRET_OWNER, live, INPUTS)
+            upload = host_upload.take_upload()
+            host = host_upload.setup_results(upload, SECRET_OWNER)
+            uploads = host_upload.HostInputs(upload, SECRET_OWNER, live, INPUTS)
             with host, scratch:
                 staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-                require(not args.demo_network_port or (args.local_demo and not args.dry_run and not isinstance(host, host_upload.NoHost)),
+                require(not args.demo_network_port or (args.local_demo and not args.dry_run and host.from_host),
                         "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
                 uploads.import_(args)
                 configure(args, None if args.dry_run else staging, host, uploads)

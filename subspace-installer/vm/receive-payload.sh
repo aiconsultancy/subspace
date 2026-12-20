@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# receive-payload.sh UPLOAD -- SETUP_ARGS...
+# receive-payload.sh UPLOAD {install|dry-run} -- SETUP_ARGS...
 # The host spools payload.tgz, source.json, this receiver (receiver.sh) and operator files to its private UPLOAD,
 # then runs this copy by path over the setup TTY. Publish the payload, then exec its launcher under the same setup
-# lock: at the installed path, or for a dry run (--dry-run among SETUP_ARGS) at UPLOAD/bootstrap, which leaves the
+# lock: at the installed path, or for a dry run at UPLOAD/bootstrap, which leaves the
 # installed command alone.
 #
 # Validate and publish under the setup lock. A first link migration is committed with its new tree; a receiver
 # killed before that commit leaves the old tree and link available to restore on the next upload.
 set -euo pipefail
-[[ ${2:-} == -- ]] || { echo 'receive-payload: expected UPLOAD -- SETUP_ARGS' >&2; exit 2; }
+[[ ${3:-} == -- && ( $2 == install || $2 == dry-run ) ]] || {
+    echo 'receive-payload: expected UPLOAD {install|dry-run} -- SETUP_ARGS' >&2; exit 2;
+}
 upload=$1
-shift 2
+mode=$2
+shift 3
 payload_dir=/opt/subspace/bootstrap  # The one install path; tests rewrite it.
 command_path=/usr/local/sbin/subspace-setup
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
@@ -20,9 +23,21 @@ receipt=$(mktemp "$upload/.lockdown-confirmation.XXXXXXXX") || die 'Could not st
 if ! printf 'none\n' > "$receipt" || ! mv -Tf -- "$receipt" "$upload/lockdown-confirmation"; then
     die 'Could not publish the setup receipt.'
 fi
-mode=install dest=$payload_dir
-for arg do [[ $arg != --dry-run ]] || { mode=dry-run; dest=$upload/bootstrap; }; done
+dest=$payload_dir
+if [[ $mode == dry-run ]]; then dest=$upload/bootstrap; fi
 [[ ${1:-} == setup || ( ${1:-} == irc-server && ${2:-} == setup && $mode == install ) ]] || die 'Expected a setup command.'
+dry_flag=false
+shopt -s nocasematch
+for arg do
+    case ${arg%%=*} in
+        --d|--dr|--dry|--dry-|--dry-r|--dry-ru|--dry-run)
+            [ "$arg" = --dry-run ] || die 'Spell --dry-run in full, without a value.'
+            dry_flag=true ;;
+    esac
+done
+shopt -u nocasematch
+[[ $mode == dry-run && $dry_flag == true || $mode == install && $dry_flag == false ]] ||
+    die 'Publication mode does not match the setup command.'
 for file in payload.tgz source.json; do
     [[ -f $upload/$file && ! -L $upload/$file && -O $upload/$file ]] || die "Invalid uploaded $file."
 done

@@ -40,7 +40,7 @@ def install(fleet_setup, *names):
     unittest.addModuleCleanup(folder.cleanup)
     for attribute, value in (*((name, STUBS[name]) for name in names),
                              ("SETUP_LOCK", Path(folder.name) / "setup.lock")):
-        targets = ((fleet_setup.host_upload.HostResults, fleet_setup.host_upload.NoHost)
+        targets = ((fleet_setup.host_upload.HostResults, fleet_setup.host_upload.SetupResults)
                    if attribute == "privacy_audit" else (fleet_setup,))
         for target in targets:
             patcher = patch.object(target, attribute, value)

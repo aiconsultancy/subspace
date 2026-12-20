@@ -25,33 +25,9 @@ ARTIFACT_ERRORS = "artifact-errors.txt"
 RECEIPT, RUNNING, APPLYING, NO_LOCKDOWN, STOPPED = "lockdown-confirmation", "running", "applying", "none", "stopped"
 # The rollback window setup asks lockdown.sh apply for (--timeout): the host must confirm within it over fresh SSH.
 LOCKDOWN_ROLLBACK_SECONDS = 180
-# Two fresh connections (receipt and confirm-id), each bounded to 35 seconds on Windows, plus ten seconds' margin.
+# Two fresh connections (35 seconds each, remote limits 5 and 15 seconds in both hosts), plus ten seconds' margin.
 CONFIRMATION_SECONDS = 80
-# The watchdog that enforces it: it kills the group at the deadline, an absolute time.time() value, unless the pipe
-# from setup closes first (setup exited). Each line setup writes replaces the deadline.
-WATCHDOG = ("import os, select, signal, sys, tempfile, time\n"
-            "pipe, group, deadline, pending = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), b''\n"
-            "while True:\n"
-            "    left = deadline - time.time()\n"
-            "    if left <= 0 or not select.select([pipe], [], [], left)[0]:\n"
-            "        marker = None\n"
-            "        try:\n"
-            "            with tempfile.NamedTemporaryFile(dir=sys.argv[4], delete=False) as staged:\n"
-            "                marker = staged.name\n"
-            "        finally:\n"
-            "            try:\n"
-            "                os.killpg(group, signal.SIGKILL)\n"
-            "            except ProcessLookupError:\n"
-            "                pass\n"
-            "        if marker is not None:\n"
-            "            os.replace(marker, os.path.join(sys.argv[4], 'setup-stopped'))\n"
-            "        break\n"
-            "    data = os.read(pipe, 256)\n"
-            "    if not data:\n"
-            "        break\n"
-            "    *lines, pending = (pending + data).split(b'\\n')\n"
-            "    for line in lines:\n"
-            "        deadline = float(line)\n")
+deadline_armed = False  # Setup is serial under its VM lock.
 # The options a host may give a file from its upload (HostInputs.import_): None for a run-only input, which setup
 # reads where the host put it, on this run only, so removing the upload removes it however setup ends; otherwise the
 # saved answer, as a path of keys, that names the persistent copy. irc_ca and database_ca_file are public CA
@@ -106,12 +82,13 @@ def answer_strings(value):
 
 
 def arm_deadline(deadline, upload):
-    """Start the WATCHDOG for this process group at deadline, a time.time() value, and return the descriptor whose
+    """Start the watchdog for this process group at deadline, a time.time() value, and return the descriptor whose
     close stops it. The pipe is not inheritable, so only this process holds its write end, and the watchdog runs in
     its own session, which the kill does not reach."""
     read, write = os.pipe()
     try:
-        subprocess.Popen([sys.executable, "-c", WATCHDOG, str(read), str(os.getpgrp()), repr(deadline), str(upload)], pass_fds=(read,),
+        subprocess.Popen([sys.executable, Path(__file__).with_name("lockdown_watchdog.py"),
+                          str(read), str(os.getpgrp()), repr(deadline), str(upload)], pass_fds=(read,),
                          start_new_session=True, stdin=subprocess.DEVNULL)
     except BaseException:
         os.close(write)
@@ -121,17 +98,62 @@ def arm_deadline(deadline, upload):
     return write
 
 
-class HostResults:
+def take_upload():
+    value = os.environ.pop("SUBSPACE_SETUP_UPLOAD", None)
+    return None if value is None else Path(value)
+
+
+def setup_results(upload, owner):
+    return SetupResults() if upload is None else HostResults(upload, owner)
+
+
+class SetupResults:
+    """A VM-local run still applies and audits its firewall but has no host to report to."""
+
+    from_host = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def ignore(self, *_):
+        pass
+
+    applying = confirmation = add = artifact = finish = ignore
+
+    def apply_lockdown(self, command, run):
+        self.applying()
+        run(*command, "--timeout", str(LOCKDOWN_ROLLBACK_SECONDS))
+        reported = (run(Path(__file__).with_name("lockdown.sh"), "applied-id", capture=True) or "").split()
+        require(len(reported) in (1, 2) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
+                and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
+                "lockdown.sh reported an invalid applied change.")
+        self.confirmation(reported[0], int(reported[1]) if len(reported) == 2 else None)
+        return reported[0]
+
+    def privacy_audit(self, warning, say):
+        audit = subprocess.run([str(Path(__file__).with_name("audit.sh"))], check=False, text=True, errors="replace",
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        sys.stdout.write(audit.stdout)
+        sys.stdout.flush()
+        if audit.returncode:
+            say(warning)
+        self.add("audit.txt", audit.stdout)
+        self.add("audit.exit", f"{audit.returncode}\n")
+
+
+class HostResults(SetupResults):
     """One admitted host upload's receipt and results, under the setup lock."""
+
+    from_host = True
 
     def __init__(self, upload, owner):
         self.upload, self.owner = upload, owner
         self.results, self.errors, self.deadline = {}, [], None
         self.check()
         self.receipt(RUNNING)
-
-    def __enter__(self):
-        return self
 
     def __exit__(self, *_):
         self.close()
@@ -149,13 +171,6 @@ class HostResults:
     def receipt(self, value):
         write_private(self.upload / RECEIPT, f"{value}\n".encode("ascii"))
         self.outcome = value
-
-    @classmethod
-    def from_environment(cls, owner, live, inputs):
-        value = os.environ.pop("SUBSPACE_SETUP_UPLOAD", None)
-        upload = None if value is None else Path(value)
-        staged = HostInputs(upload, owner, live, inputs)
-        return (NoHost() if upload is None else cls(upload, owner)), staged
 
     def check(self):
         """Use the upload only once the launcher and setup lock have admitted this run, and only root's own private
@@ -177,7 +192,10 @@ class HostResults:
         """Call just before lockdown.sh apply, which may start its rollback timer: from then on this process group is
         killed CONFIRMATION_SECONDS before the window can end, unless setup exits first. The
         deadline is provisional until confirmation() gives the one the lockdown reported, which is no earlier."""
+        global deadline_armed
+        require(not deadline_armed, "The lockdown deadline is already armed.")
         self.deadline = arm_deadline(time.time() + LOCKDOWN_ROLLBACK_SECONDS - CONFIRMATION_SECONDS, self.upload)
+        deadline_armed = True
         self.receipt(APPLYING)
 
     def confirmation(self, lockdown_id, rollback=None):
@@ -196,29 +214,11 @@ class HostResults:
         self.receipt("off" if lockdown_id is None else lockdown_id if rollback is None else f"{lockdown_id} {rollback}")
 
     def end_deadline(self):
+        global deadline_armed
         if self.deadline is not None:
             os.close(self.deadline)
             self.deadline = None
-
-    def apply_lockdown(self, command, run):
-        self.applying()
-        run(*command, "--timeout", str(LOCKDOWN_ROLLBACK_SECONDS))
-        reported = (run(Path(__file__).with_name("lockdown.sh"), "applied-id", capture=True) or "").split()
-        require(len(reported) in (1, 2) and re.fullmatch(r"[0-9a-f]{16}", reported[0])
-                and all(re.fullmatch(r"[1-9][0-9]{0,11}", value) for value in reported[1:]),
-                "lockdown.sh reported an invalid applied change.")
-        self.confirmation(reported[0], int(reported[1]) if len(reported) == 2 else None)
-        return reported[0]
-
-    def privacy_audit(self, warning, say):
-        audit = subprocess.run([str(Path(__file__).with_name("audit.sh"))], check=False, text=True, errors="replace",
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        sys.stdout.write(audit.stdout)
-        sys.stdout.flush()
-        if audit.returncode:
-            say(warning)
-        self.add("audit.txt", audit.stdout)
-        self.add("audit.exit", f"{audit.returncode}\n")
+            deadline_armed = False
 
     def artifact(self, name, produce):
         """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
@@ -252,24 +252,6 @@ class HostResults:
                 path.replace(self.upload / "result.tgz")
             finally:
                 path.unlink(missing_ok=True)
-
-
-class NoHost:
-    """A VM-local run has no upload, result files or host confirmation budget."""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        pass
-
-    def ignore(self, *_):
-        pass
-
-    applying = confirmation = add = artifact = finish = ignore
-    # VM-local setup still applies and audits its firewall; only host reporting is a no-op.
-    apply_lockdown = HostResults.apply_lockdown
-    privacy_audit = HostResults.privacy_audit
 
 
 class HostInputs:

@@ -4719,7 +4719,8 @@ export PATH="$state/bin:$PATH"
 private_ingress_unit=fixture.service
 start_private_ingress 0123456789abcdef
 '''
-        confirmation = common + "\n" + functions("lock_state", "confirmed_id", "awaiting_confirmation", "finish_confirmation", "confirm_id") + '''
+        confirm_id = re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group()
+        confirmation = common + "\n" + functions("lock_state", "confirmed_id", "awaiting_confirmation", "finish_confirmation") + "\n" + confirm_id + '''
 nft() { :; }; systemctl() { :; }
 confirm_id 0123456789abcdef
 '''
@@ -4745,6 +4746,12 @@ confirm_id 0123456789abcdef
     def test_the_host_keeps_time_for_two_fresh_connections(self):
         self.assertGreaterEqual(host_upload.CONFIRMATION_SECONDS, 2 * 35, "receipt and confirm-id")
         self.assertLess(host_upload.CONFIRMATION_SECONDS, host_upload.LOCKDOWN_ROLLBACK_SECONDS)
+
+    def test_timed_commands_cannot_leave_the_armed_watchdog_group(self):
+        with patch.object(host_upload, "deadline_armed", True), patch.object(fleet_setup.subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(fleet_setup.SetupError, "cannot leave the lockdown watchdog"):
+                fleet_setup.run("true", timeout=1)
+            launch.assert_not_called()
 
     def test_work_blocked_after_the_receipt_is_killed_in_time_for_the_host_to_confirm(self):
         # The lockdown reports a rollback 3 s away: setup, blocked in its post-receipt work (a child it waits for,
@@ -5850,7 +5857,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 (shell, 'if "$hosted"; then lock_routed_targets false true; else lock_routed_targets true true; fi',
                  'note "Leaving out the saved --api-target', 'if "$hosted"; then rm -f "$state/api-target"; fi',
                  'say "Dry run complete.'),
-                (powershell, "$api = if ($ApiTarget -or $hosted) { $ApiTarget } else { Read-SavedRoute 'api-target' }",
+                (powershell, 'Invoke-RoutedLocked $true (-not $hosted)',
                  'Write-Host "    Leaving out the saved --api-target',
                  "if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }",
                  "Say 'Dry run complete.")):
@@ -5911,7 +5918,7 @@ class HostedApiSetupTests(unittest.TestCase):
 
     def test_the_host_scripts_take_api_url_with_an_equals_sign(self):
         root = Path(fleet_setup.HERE).parents[1]
-        self.assertIn("            --api-url|--api-url=*) hosted=true ;;", (root / "install.sh").read_text())
+        self.assertIn("--api-url|--api-url=*) hosted=true ;;", (root / "install.sh").read_text())
         self.assertIn("$_ -ceq '--api-url' -or $_ -clike '--api-url=*'", (root / "install.ps1").read_text())
 
     def test_a_dry_run_on_the_pinned_release_stops_before_anything_else(self):

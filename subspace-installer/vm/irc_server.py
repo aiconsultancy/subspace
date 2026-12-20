@@ -38,7 +38,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 import fleet_setup
 from fleet_setup import (PAYLOAD, SetupError, inner_deadline, password_file, read_json,
                          require, run, say, setup_lock, write_json, write_private)
-from host_upload import HostResults, summary_text
+from host_upload import setup_results, summary_text, take_upload
 import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
 
@@ -725,7 +725,7 @@ def main(argv):
         parser.add_argument("--non-interactive", action="store_true")
         args = parser.parse_args(rest)
         with setup_lock():
-            host, _ = HostResults.from_environment(fleet_setup.SECRET_OWNER, STATE, STATE)
+            host = setup_results(take_upload(), fleet_setup.SECRET_OWNER)
             with host:
                 setup(args, host)
     elif command == "add":

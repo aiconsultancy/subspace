@@ -154,9 +154,16 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
+
+def fixture_exit(code):
+    code = int(code)
+    if code == 137:
+        os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(code)
 
 host = next(index for index, arg in enumerate(sys.argv) if arg == 'subspace-target' or arg.startswith('lima-'))
 command = ' '.join(sys.argv[host + 1:])
@@ -179,6 +186,12 @@ elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'confirm-id']:
     if 'FIXTURE_CONFIRM_EXIT' in os.environ:
         sys.exit(int(os.environ['FIXTURE_CONFIRM_EXIT']))
     (Path(os.environ['FIXTURE_VM']) / 'lockdown-confirmed').write_text(remote[5])
+elif remote == ['sudo', '-n', 'subspace-setup', 'irc-server', 'add', '-']:
+    assert json.load(sys.stdin)['fleet'] == 'fleet'
+elif remote == ['sudo', '-n', 'subspace-setup', 'irc-server', 'secret', 'admiral']:
+    print('fixture password')
+elif remote == ['sudo', '-n', 'subspace-setup', 'irc-server', 'hq', 'admiral']:
+    print('#org-hq')
 elif remote[:3] == ['sudo', '-n', 'mktemp']:
     if 'FIXTURE_UPLOAD_REPLY' in os.environ:
         print(os.environ['FIXTURE_UPLOAD_REPLY'])
@@ -208,8 +221,8 @@ elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and (spool := re.fullmatch(r'umask
         Path(os.environ['FIXTURE_RECEIVER']).write_bytes(data)
     target.write_bytes(data)
 elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh'):
-    receiver, upload, separator, *args = remote[3:]
-    assert receiver == upload + '/receiver.sh' and separator == '--'
+    receiver, upload, mode, separator, *args = remote[3:]
+    assert receiver == upload + '/receiver.sh' and mode in ('install', 'dry-run') and separator == '--'
     if record := os.environ.get('FIXTURE_SETUP_ARGS'):
         Path(record).write_text(' '.join(args))
     vm = os.environ['FIXTURE_VM']
@@ -224,18 +237,18 @@ elif remote[:3] == ['sudo', '-n', 'bash'] and remote[3].endswith('/receiver.sh')
             Path(vm + upload + '/setup-stopped').touch()
         if 'FIXTURE_SETUP_LOST' in os.environ:
             sys.exit(255)  # The setup connection is lost; the receipt is read over a new one.
-        sys.exit(int(os.environ.get('FIXTURE_SETUP_EXIT', '0')))
+        fixture_exit(os.environ.get('FIXTURE_SETUP_EXIT', '0'))
     # Redirect the receiver's fixed system paths into the fake VM, then run the uploaded copy.
     code = patched(Path(vm + receiver).read_bytes(),
                    {path: vm.encode() + path for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup',
                                                           b'/opt/subspace/bootstrap')})
     Path(vm + receiver).write_bytes(code)
-    result = subprocess.run(['bash', vm + receiver, vm + upload, separator, *args],
+    result = subprocess.run(['bash', vm + receiver, vm + upload, mode, separator, *args],
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
     sys.exit(result.returncode)
 elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and 'cat ' in remote[4] and '/lockdown-confirmation' in remote[4]:
     if 'FIXTURE_RECEIPT_LOST' in os.environ:
-        sys.exit(255)
+        fixture_exit(os.environ['FIXTURE_RECEIPT_LOST'])
     vm = os.environ['FIXTURE_VM']
     path = Path(vm + remote[4].split()[1])
     sys.stdout.buffer.write(path.read_bytes())
@@ -370,7 +383,7 @@ else:
         if args is None:
             args = ["setup", "--dry-run"] if mode == "dry-run" else ["setup"]
         (upload / "receiver.sh").write_text(code)
-        return ["bash", str(upload / "receiver.sh"), str(upload), "--", *args]
+        return ["bash", str(upload / "receiver.sh"), str(upload), mode, "--", *args]
 
     def vm_mv(self, body):
         """Run body, which sees mv's arguments (-T -- SOURCE DEST), before each of the receiver's renames."""

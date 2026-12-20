@@ -847,18 +847,30 @@ confirm() {
     say "confirmed change ${actual:-unknown}. The firewall now loads at boot."
 }
 
-confirm_id() {
-    local expected=$1 LC_ALL=C
+confirm_id() (
+    # 42 is reserved for an observed rollback or replacement, not an unsuccessful confirmation.
+    set -E
+    trap 'exit 1' ERR
+    local expected=$1 actual tables LC_ALL=C
     [[ $expected =~ ^[0-9a-f]{16}$ ]] || die 'Invalid lockdown ID.'
     lock_state
-    nft list table inet subspace_lockdown >/dev/null 2>&1 || die 'The lockdown firewall is not loaded.'
     finish_confirmation
-    if awaiting_confirmation; then confirm "$expected"; fi
-    if [[ ! -f $rules || $(confirmed_id) != "$expected" ]] ||
-            ! systemctl is-enabled --quiet subspace-lockdown.service; then
-        die "No confirmed lockdown with ID $expected."
+    if awaiting_confirmation; then
+        actual=$(cat -- "$state/pending.id")
+        [[ $actual =~ ^[0-9a-f]{16}$ ]] || die 'The pending change has no valid ID.'
+        nft list table inet subspace_lockdown >/dev/null
+        if [[ $actual != "$expected" ]]; then exit 42; fi
+        confirm "$expected"
+    elif [[ ! -e $rules && ! -L $rules ]]; then
+        tables=$(nft list tables)
+        if [[ $'\n'$tables$'\n' != *$'\ntable inet subspace_lockdown\n'* ]]; then exit 42; fi
     fi
-}
+    actual=$(confirmed_id)
+    [[ -f $rules && $actual =~ ^[0-9a-f]{16}$ ]] || die "Cannot verify lockdown $expected."
+    nft list table inet subspace_lockdown >/dev/null
+    systemctl is-enabled --quiet subspace-lockdown.service
+    if [[ $actual != "$expected" ]]; then exit 42; fi
+)
 
 boot() {
     lock_state

@@ -927,9 +927,10 @@ cancel_rollback() {
     def test_confirmation_commit_survives_kill_before_or_after_the_single_rename(self):
         source = (VM / "lockdown.sh").read_text()
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
-                     ("confirmed_id", "awaiting_confirmation", "finish_confirmation", "confirm", "confirm_id")]
+                     ("confirmed_id", "awaiting_confirmation", "finish_confirmation", "confirm")]
+        functions.append(re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group())
         ident = "fedcba9876543210"
-        for interrupted in ("before", "after"):
+        for interrupted in ("before", "after", "sync-error"):
             with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / "rules.nft").write_text("old rules\n")
@@ -940,7 +941,8 @@ cancel_rollback() {
                 body = r'''
 state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup interruption=$2
 lock_state() { :; }; systemctl() { :; }; nft() { :; }; say() { :; }; die() { echo "$*" >&2; exit 1; }
-cancel_rollback() { :; }; sync() { :; }
+cancel_rollback() { :; }
+sync() { if [[ $interruption == sync-error && $pending -ef $rules ]]; then return 42; fi; }
 mv() {
     if [[ ${*: -1} == "$rules" && $interruption == before ]]; then kill -KILL "$BASHPID"; fi
     command mv "$@"
@@ -950,7 +952,7 @@ mv() {
                 command = "\n".join([body, *functions, 'confirm_id "$3"'])
                 result = subprocess.run(["bash", "-euc", command, "fixture", root, interrupted, ident],
                                         capture_output=True, timeout=5)
-                self.assertEqual(result.returncode, -9, result.stderr)
+                self.assertEqual(result.returncode, 1 if interrupted == "sync-error" else 137, result.stderr)
                 self.assertTrue((root / "backup").is_file())
                 self.assertTrue((root / "pending.nft").is_file())
                 rules = (root / "rules.nft").read_text()
@@ -961,6 +963,9 @@ mv() {
                 self.assertEqual((root / "rules.nft").read_text(), f"# lockdown-id {ident}\nnew rules\n")
                 self.assertFalse((root / "pending.nft").exists())
                 self.assertFalse((root / "backup").exists())
+                result = subprocess.run(["bash", "-euc", command, "fixture", root, "retry", "0123456789abcdef"],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 42, result.stderr)
 
     def test_lockdown_route_is_exact_and_checked_before_the_old_allows(self):
         source = (VM / "lockdown.sh").read_text()
