@@ -261,7 +261,8 @@ def publish_and_drop_the_copy():
 
 def access(answers):
     """api_access() as a run resolves it, signed local access from the planned API block."""
-    signed = bool(answers.get("api")) and fleet_setup.local_signed_api({"api": fleet_setup.planned_api_block(answers)})
+    planned = fleet_setup.planned_api_block(answers, fleet_setup.api_mode(answers))
+    signed = bool(answers.get("api")) and fleet_setup.local_signed_api({"api": planned})
     return fleet_setup.api_access(answers, signed)
 
 
@@ -2011,6 +2012,33 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertRegex(build, r"(?m)^ +args:\n +WEB: build$")
         self.assertRegex(build, r"(?m)^ +additional_contexts:\n +web: \.\./subspace-web$")
 
+    def test_api_up_writes_the_environment_preflight_resolved_never_api_env_reread(self):
+        # An operator's api.env edit after preflight (here, after the inputs were published) is not what the API is
+        # started with: setup's checks and plan went by the environment preflight resolved.
+        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
+        store = fleet_setup.Secrets(answers["slug"], None)
+        payload = Path(self.directory.name) / "payload"
+        (payload / "subspace-api").mkdir(parents=True)
+        (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
+        (payload / "subspace-web").mkdir()
+        (payload / "subspace-web" / "package.json").write_text("{}\n")
+        api_env = fleet_setup.INPUTS / "api.env"
+        api_env.write_text("EXAMPLE_OPERATOR_SETTING=kept\n")
+        mode = fleet_setup.api_mode(answers)
+        self.assertTrue(mode.dev_sign_in)
+        api_env.write_text("AUTH_PROVIDERS=workos\nENABLE_DEV_AUTH=false\nWORKOS_CLIENT_ID=client_example\n")
+        with patch.object(fleet_setup, "PAYLOAD", payload), \
+                patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
+                patch.object(fleet_setup, "compose"):
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), mode)
+        written = api_env.read_text()
+        self.assertTrue(fleet_setup.dev_auth_enabled())
+        self.assertIn("EXAMPLE_OPERATOR_SETTING=kept\n", written)
+        self.assertNotIn("WORKOS_CLIENT_ID", written)
+        # Only the connection values and secrets setup learns then are its own, over the earlier ones.
+        self.assertIn(f"DEV_CHANNELS=#{answers['slug']}-starbase\n", written)
+        self.assertIn(f"POSTGRES_PASSWORD={store.password('postgres')}\n", written)
+
     def test_the_api_runs_an_agent_listener_for_the_sign_in_organisation(self):
         answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
         store = fleet_setup.Secrets(answers["slug"], None)
@@ -2127,7 +2155,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         store = fleet_setup.Secrets(answers["slug"], None)
         _, rear, captains = answers_for(argv[3:])
         members = fleet_setup.roster(answers, rear, captains)
-        actual = fleet_setup.planned_api_block(answers)
+        actual = fleet_setup.planned_api_block(answers, fleet_setup.api_mode(answers))
         real = runtime.validate(*fleet_setup.run_inputs(answers, members, store, public_stargate("c" * 40), "a" * 40,
                                                          actual, token="header.payload.signature",
                                                          hook=fleet_setup.planned_irc_hook(answers)),
@@ -2558,7 +2586,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "api_call", side_effect=call), \
                     patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
                     patch.object(fleet_setup, "installed_features", return_value=runtime.StargateFeatures(
-                        Path("/unused"), frozenset({"fleet_api"}), frozenset(), {}, runtime.APP / "bin/bun")), \
+                        Path("/unused"), frozenset({"fleet_api"}), frozenset(), {}, runtime.APP / "bin/bun",
+                        frozenset(runtime.STARGATE_FEATURES))), \
                     patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
                 fleet_setup.setup(fleet_setup.parse_args([*argv, *extra]))
@@ -2983,7 +3012,8 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
             fixture_local_irc_tls()
             source = public_stargate("b" * 40)
             cfg, private = fleet_setup.planned_run_inputs(answers, members, fleet_setup.Secrets(answers["slug"], None),
-                                                         source, stargate_api=False, hook={})
+                                                         source, stargate_api=False, hook={},
+                                                         mode=fleet_setup.api_mode(answers))
             checked = runtime.validate(cfg, private, installed=inputs, check_files=False)
         self.assertIs(checked["agentDispatch"]["commentReplyWake"], True)
 
@@ -2992,7 +3022,8 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         env, listener = fleet_setup.api_environment(answers, {})
         self.assertFalse(listener)
         self.assertEqual(env["AGENT_TOKEN_AUDIENCE"], fleet_setup.local_api_origin())
-        self.assertEqual(fleet_setup.planned_api_block(answers)["url"], env["AGENT_TOKEN_AUDIENCE"])
+        planned = fleet_setup.planned_api_block(answers, fleet_setup.api_mode(answers))
+        self.assertEqual(planned["url"], env["AGENT_TOKEN_AUDIENCE"])
         legacy, listener = fleet_setup.api_environment({**answers, "agentListener": True}, {})
         self.assertTrue(listener)
         self.assertNotIn("AGENT_TOKEN_AUDIENCE", legacy)
@@ -3025,23 +3056,24 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         signed = {**self.api, "enrolment": True}
         fresh, _, _ = answers_for(self.argv)
         decision_features = runtime.StargateFeatures(bundle, frozenset({"decision_dms", "assignment_requests"}),
-                                                     frozenset(), {}, runtime.APP / "bin/bun")
+                                                     frozenset(), {}, runtime.APP / "bin/bun",
+                                                     frozenset(runtime.STARGATE_FEATURES))
         self.assertEqual(fresh["decisionOutcomeMode"], "auto")
         with patch.object(fleet_setup, "PAYLOAD", bundle), patch.object(
                 fleet_setup, "planned_api_block", return_value=signed):
-            fleet_setup.configure_decision_outcome_dms(fresh, "atlas", decision_features)
+            fleet_setup.configure_decision_outcome_dms(fresh, "atlas", decision_features, fleet_setup.api_mode(fresh))
             self.assertNotIn("decisionOutcomeDms", fresh)
             feed = bundle / "subspace-api/src/decision-outcomes.ts"
             feed.parent.mkdir(parents=True)
             feed.touch()
-            fleet_setup.configure_decision_outcome_dms(fresh, "atlas", decision_features)
+            fleet_setup.configure_decision_outcome_dms(fresh, "atlas", decision_features, fleet_setup.api_mode(fresh))
             self.assertIs(fresh["decisionOutcomeDms"], True)
             fleet_setup.save_answers(fresh)
             saved = fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")
             self.assertEqual(saved["decisionOutcomeMode"], "auto")
             self.assertNotIn("decisionOutcomeDms", saved)
             remote = {**fresh, "irc": "remote"}
-            fleet_setup.configure_decision_outcome_dms(remote, "atlas", decision_features)
+            fleet_setup.configure_decision_outcome_dms(remote, "atlas", decision_features, fleet_setup.api_mode(remote))
             self.assertNotIn("decisionOutcomeDms", remote)
 
     def test_decision_dms_keep_explicit_preferences_and_validate_before_writes(self):
@@ -3054,7 +3086,8 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         explicit, _, _ = answers_for([*self.argv, "--decision-outcome-dms", "--no-api"])
         self.assertEqual(explicit["decisionOutcomeMode"], "on")
         with self.assertRaisesRegex(fleet_setup.SetupError, "need the bundled Subspace API and signed officer access"):
-            fleet_setup.configure_decision_outcome_dms(explicit, "atlas", stargate_features())
+            fleet_setup.configure_decision_outcome_dms(explicit, "atlas", stargate_features(),
+                                                       fleet_setup.api_mode(explicit))
         self.assertFalse((fleet_setup.INPUTS / "answers.json").exists())
 
     def test_remote_irc_change_requires_a_fresh_opt_in(self):
@@ -3141,7 +3174,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
             stargate_api = fleet_setup.fleet_api_choice(answers["stargateApi"], stargate, runtime.stargate_features(stargate.path))
         self.assertIs(stargate_api, True)
         config, secrets = fleet_setup.planned_run_inputs(
-            answers, members, store, stargate, stargate_api=stargate_api, hook={},
+            answers, members, store, stargate, stargate_api=stargate_api, hook={}, mode=fleet_setup.api_mode(answers),
         )
         self.assertEqual(validate(config, secrets, check_files=False)["fleetCheckout"], checkout)
 
@@ -3152,7 +3185,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         store = fleet_setup.Secrets(answers["slug"], None)
         with patch.object(fleet_setup, "planned_api_block", return_value={**self.api, "enrolment": True}):
             config, secrets = fleet_setup.planned_run_inputs(answers, members, store, public_stargate("b" * 40),
-                                                             stargate_api=False, hook={})
+                                                             stargate_api=False, hook={}, mode=None)
         self.assertNotIn("rearAdmiralApiToken", secrets)
         cfg = validate(config, secrets, check_files=False)
         with feature("assignment_requests", True):
@@ -4297,9 +4330,11 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         # The next run resumes at the switch. While the installed certificates do not sign in as the new accounts,
         # the rename is not finished, and nothing says to drop the old ones.
         output.clear()
+        # The rename's last check runs inside the switch's post-activation boundary: exit 76, its instruction kept.
         with patch.object(fleet_setup, "configure") as configure, patch.object(fleet_setup, "finish_setup"), \
-                self.assertRaisesRegex(fleet_setup.SetupError, "atlas, ouzel does not sign in as the new account.*"
-                                       "not finished"):
+                self.assertRaisesRegex(fleet_setup.PostActivationError, "atlas, ouzel does not sign in as the new "
+                                       "account.*not finished.*'sudo subspace-setup rename-officers' again.* "
+                                       "Nothing was rolled back.$"):
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
         configure.assert_called_once()
         self.assertIn("have their plain names on IRC and in the API, but setup has not yet finished",
@@ -4308,7 +4343,8 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("switched", fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["officerRename"])
         # Once setup has installed the new certificates, the rename is done and says what is left.
 
-        def install(_args, _staging=None, *_source):
+        def install(_args, staging=None, *_source):
+            fleet_setup.INPUTS = staging.live  # As configure works on the live inputs once they are published.
             (fleet_setup.FLEET_ETC / "irc-certs").mkdir(parents=True, exist_ok=True)
             for agent in ("atlas", "ouzel"):
                 shutil.copy(fleet_setup.INPUTS / "fleet.secrets" / agent / "irc-client.pem",

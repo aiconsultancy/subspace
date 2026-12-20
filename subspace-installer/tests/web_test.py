@@ -526,10 +526,11 @@ class MigrationTests(unittest.TestCase):
 
 class ActivationTests(unittest.TestCase):
     def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False):
-        """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
-        and share-previews exits with share."""
+        """install.sh's own start_services (prepare_services, then submit_services) with systemctl and python3
+        stubbed: systemctl fails for the verb failing, and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+        function = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0)
+                           for name in ("start_services", "prepare_services", "submit_services"))
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             (root / "etc").mkdir()
@@ -543,7 +544,8 @@ class ActivationTests(unittest.TestCase):
             if pending:
                 (root / "pending").touch()
             program = f"""set -euo pipefail
-no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app
+no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app candidates_started=false
+service_units=() service_publisher=
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
 python3() {{
     if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi

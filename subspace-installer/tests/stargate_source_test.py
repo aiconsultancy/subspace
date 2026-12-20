@@ -100,6 +100,34 @@ class SourceTest(SourcePreflightCase):
         finally:
             (checkout / "src").chmod(0o755)
 
+    def test_a_generation_is_self_contained_its_links_relative_and_inside_it(self):
+        checkout = self.root / "published"
+        for directory in ("src", "node_modules/one", "node_modules/.bin"):
+            (checkout / directory).mkdir(parents=True)
+        (checkout / "node_modules/one/cli.js").write_text("// fixture\n")
+        outside = self.root / "outside"
+        outside.write_text("not the generation's\n")
+        # A package's .bin link, relative and inside the generation, is kept and inventoried.
+        (checkout / "node_modules/.bin/one").symlink_to("../one/cli.js")
+        inventory, _ = source_tools.inspect_generation(checkout)
+        self.assertEqual(inventory["node_modules/.bin/one"], ["link", "../one/cli.js"])
+        for link, target in (("src/escape", "../../outside"), ("node_modules/one/escape", "../../../outside"),
+                             ("node_modules/one/absolute", str(outside)), ("src/absolute", str(checkout / "src")),
+                             ("node_modules/.bin/through", "../one/escape")):
+            with self.subTest(link=link, target=target):
+                (checkout / link).symlink_to(target)
+                if link.endswith("through"):  # Resolving through another link that leaves counts too.
+                    (checkout / "node_modules/one/escape").symlink_to("../../../outside")
+                try:
+                    with self.assertRaisesRegex(runtime.Invalid, "link .* leaves the generation"):
+                        source_tools.inspect_generation(checkout)
+                finally:
+                    for path in (checkout / link, checkout / "node_modules/one/escape"):
+                        if path.is_symlink():
+                            path.unlink()
+        self.assertEqual(source_tools.inspect_generation(checkout)[0]["node_modules/.bin/one"],
+                         ["link", "../one/cli.js"])
+
     def test_bun_is_acquired_from_its_cache_or_its_pinned_release_and_verified(self):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as bundle:
@@ -223,9 +251,8 @@ class SourceTest(SourcePreflightCase):
         self.assertTrue(features.has("assignment_requests") and features.has("fleet_api"))
         batches = [call for call in calls.call_args_list if "cat-file" in call.args[0]]
         self.assertEqual(len(batches), 1)
-        self.assertEqual(runtime.feature_pattern("src/**/api/v1/server.ts").fullmatch("src/api/v1/server.ts") is not None,
-                         True)
-        self.assertIsNone(runtime.feature_pattern("src/*/x.ts").fullmatch("src/a/b/x.ts"))
+        self.assertIsNotNone(source_tools.feature_pattern("src/**/api/v1/server.ts").fullmatch("src/api/v1/server.ts"))
+        self.assertIsNone(source_tools.feature_pattern("src/*/x.ts").fullmatch("src/a/b/x.ts"))
 
     def test_interrupted_dependency_install_does_not_change_the_active_checkout(self):
         fork = self.root / "fork"

@@ -15,7 +15,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-from collections.abc import Mapping
 import pwd
 import re
 import secrets
@@ -29,7 +28,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from types import MappingProxyType
 from typing import NamedTuple
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -52,6 +50,7 @@ import screenshots
 import sessions
 import standard_channels
 import stargate_source as stargate_source_tools
+from stargate_source import Feature, StargateFeatures
 import toolchains
 from fleet_validate import (PROBE_TIMEOUT, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
                             fleet_slug, host, irc_account_name, port, require)
@@ -2534,14 +2533,6 @@ MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
 MORNING_APP = "src/app/morning-summary.ts"
 
 
-class Feature(NamedTuple):
-    path: str
-    marker: str | None = None
-    alternates: tuple = ()
-    also: tuple = ()
-    absent: str | None = None
-
-
 STARGATE_FEATURES = {
     "subspace_agents": Feature(SUBSPACE_AGENTS_FILE),
     "usage_guard": Feature(USAGE_GUARD_SOURCE),
@@ -2579,100 +2570,10 @@ STARGATE_FEATURES = {
 }
 
 
-@dataclass(frozen=True)
-class StargateFeatures:
-    path: Path
-    supported: frozenset[str]
-    scripts: frozenset[str]
-    contract: Mapping[str, int]
-    bun: Path
-
-    @property
-    def entry(self):
-        return self.path / STARGATE_MAIN
-
-    def tool(self, script):
-        return [str(self.bun), "--config=/dev/null", "--no-env-file", "--no-install",
-                str(self.path / "scripts" / script)]
-
-    def has(self, name):
-        if name not in STARGATE_FEATURES:
-            raise KeyError(name)
-        return name in self.supported
-
-
-def feature_pattern(path):
-    """A feature path as a regular expression over tracked paths: ** spans directories, * stays within one."""
-    parts = re.split(r"(\*\*/|\*)", path)
-    return re.compile("".join({"**/": "(?:[^/]+/)*", "*": "[^/]*"}.get(part, re.escape(part)) for part in parts))
-
-
-CONTRACT = Path("scripts/officer-tools-contract.json")
-
-
-def feature_files(paths):
-    """The tracked files each feature path names, and those whose text a scan reads."""
-    named = {}
-    for feature in STARGATE_FEATURES.values():
-        for path in (feature.path, *feature.alternates, *(path for path, _ in feature.also)):
-            expression = feature_pattern(path)
-            named.setdefault(path, {file for file in paths if expression.fullmatch(file.as_posix())})
-    read = {file for feature in STARGATE_FEATURES.values() for path in (feature.path, *feature.alternates)
-            if feature.marker is not None or feature.absent is not None for file in named[path]}
-    read |= {file for feature in STARGATE_FEATURES.values() for path, _ in feature.also for file in named[path]}
-    return named, read | ({CONTRACT} & set(paths))
-
-
-def read_blobs(source, files):
-    """Each file's committed text, in one git cat-file --batch; a file that is not UTF-8 has none."""
-    files = sorted(files)
-    if not files:
-        return {}
-    output = subprocess.run(["git", "-C", source, "cat-file", "--batch"], input=b"".join(
-        f"HEAD:{file.as_posix()}\n".encode() for file in files), capture_output=True, timeout=60, check=True).stdout
-    contents = {}
-    for file in files:
-        header, _, output = output.partition(b"\n")
-        header_fields = header.split()
-        require(len(header_fields) == 3 and header_fields[1] == b"blob",
-                f"Could not read {file} from the Stargate checkout.")
-        size = int(header_fields[2])
-        try:
-            contents[file] = output[:size].decode()
-        except UnicodeError:
-            pass
-        output = output[size + 1:]
-    return contents
-
-
-def stargate_features(source, *, files=stargate_source_tools.tracked_files, read=read_blobs):
-    """Feature evidence from the checkout's committed files only, never its working tree."""
-    paths = frozenset(files(source))
-    named, needed = feature_files(paths)
-    contents = read(source, needed)
-
-    def matches(path, marker, absent=None):
-        for file in named[path]:
-            if marker is None and absent is None:
-                return True
-            if (content := contents.get(file)) is not None and (marker is None or marker in content) \
-                    and (absent is None or absent not in content):
-                return True
-        return False
-
-    supported = frozenset(name for name, feature in STARGATE_FEATURES.items()
-                          if any(matches(p, feature.marker, feature.absent) for p in (feature.path, *feature.alternates))
-                          and all(matches(*r) for r in feature.also))
-    try:
-        declared = json.loads(contents.get(CONTRACT, "{}"))
-    except ValueError:
-        declared = {}
-    contract = ({key: value for key, value in declared.items() if type(value) is int}
-                if isinstance(declared, dict) else {})
-    scripts = frozenset(str(file) for file in paths if file.parent == Path("scripts") and file.suffix == ".ts")
-    # A gateway installed before generation-owned binaries still uses its legacy Bun.
-    bun = source / stargate_source_tools.BUN if (source / stargate_source_tools.BUILD_RECEIPT).is_file() else APP / "bin/bun"
-    return StargateFeatures(source, supported, scripts, MappingProxyType(contract), bun)
+def stargate_features(source, **options):
+    """Feature evidence for STARGATE_FEATURES from the checkout's committed files (stargate_source.stargate_features),
+    with the installer's shared Bun for a gateway installed before generation-owned binaries."""
+    return stargate_source_tools.stargate_features(source, STARGATE_FEATURES, APP, **options)
 
 
 def needs_assignment_requests(dispatch, *, signed):
@@ -5943,7 +5844,7 @@ class PreparedInstall:
     plan: PlanResult
     required_late: tuple[str, ...]
     checkout_rows: tuple[dict, ...]
-    installed: dict
+    baseline: dict
     repositories: dict
     generation: Path | None
 
@@ -5955,7 +5856,7 @@ class PreparedInstall:
     def wire(self):
         return {"source": self.source.wire(), "plan": self.plan.wire(), "requiredLate": list(self.required_late),
                 "generation": None if self.generation is None else str(self.generation),
-                "checkoutRows": list(self.checkout_rows), "installed": self.installed,
+                "checkoutRows": list(self.checkout_rows), "baseline": self.baseline,
                 "repositories": self.repositories}
 
     def config(self):
@@ -5998,8 +5899,8 @@ class PreparedInstall:
                 "The prepared install must be in a private installer directory.")
         raw = read_json(directory / "prepared.json", private=True)
         require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate", "checkoutRows",
-                                                       "installed", "repositories"}
-                and isinstance(raw["repositories"], dict) and isinstance(raw["installed"], dict),
+                                                       "baseline", "repositories"}
+                and isinstance(raw["repositories"], dict) and isinstance(raw["baseline"], dict),
                 "Invalid prepared install record.")
         source = stargate_source_tools.PreparedStargate.parse(raw["source"])
         require(source.path == directory / "stargate" or cls.generation_of(source.pin(), source.path),
@@ -6012,7 +5913,7 @@ class PreparedInstall:
                 "Invalid required late installer values.")
         rows = raw["checkoutRows"]
         require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "Invalid prepared checkout rows.")
-        return cls(directory, source, PlanResult.parse(raw["plan"]), tuple(required), tuple(rows), raw["installed"],
+        return cls(directory, source, PlanResult.parse(raw["plan"]), tuple(required), tuple(rows), raw["baseline"],
                    raw["repositories"], None if generation is None else Path(generation))
 
     def record(self):
@@ -6113,7 +6014,7 @@ def snapshot_file_inputs(stage, config):
     rebase(config, stage)
 
 
-def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, checkout_rows, installed):
+def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, checkout_rows, baseline):
     """Build with the stage's own Bun (stage/bun, acquire_bun's), or pin the generation already built with those
     exact bytes."""
     staged_bun = stage / "bun"
@@ -6126,7 +6027,7 @@ def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, check
         stargate_source_tools.pin(APP, selected.path, stage)
     handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late,
                               repositories=cfg["repositories"], checkout_rows=tuple(checkout_rows),
-                              installed=installed, generation=None)
+                              baseline=baseline, generation=None)
     handoff.record()
     return handoff
 
@@ -6208,7 +6109,7 @@ def check_prepared(handoff, *, verify_source=False):
     """With the installer lock held, refuse stale work before beginning guided cutover or publishing anything."""
     require(list(handoff.checkout_rows) == checkout_registry(),
             "The fleet checkout registry changed after prepare. Re-run setup or the installer.")
-    require(handoff.installed == installed_inputs(),
+    require(handoff.baseline == installed_inputs(),
             "Installed fleet inputs changed after prepare. Re-run setup or the installer.")
     require(handoff.source.bun_asset == stargate_source_tools.release_row("bun").checksum,
             "The installer's pinned Bun release changed after prepare. Re-run setup or the installer.")
@@ -6254,7 +6155,7 @@ def gateway_checks():
         rows = read_json(ETC / "gateway-checks.json", private=True)
     except Invalid:
         raise Invalid(stale) from None
-    types = GatewayCheck.__annotations__
+    types = {"user": str, "settings": str, "unit": str, "primary": bool}
     require(isinstance(rows, list) and all(isinstance(row, dict) and row.keys() == types.keys()
                                            and all(type(row[key]) is kind for key, kind in types.items())
                                            for row in rows), stale)
@@ -6337,8 +6238,13 @@ def stop_gateways():
     valid record, the primary. Invalid if any is not confirmed stopped: guided setup then keeps what it revoked."""
     try:
         units = [check.unit for check in gateway_checks()]
-    except Invalid:
-        units = [f"{PREFIX}gateway.service"]
+    except Invalid as error:
+        # Render writes the record before any candidate starts: one that cannot be read leaves the candidates
+        # unknown. The primary is stopped as a best effort, and the cleanup still fails.
+        stop_units([f"{PREFIX}gateway.service"])
+        raise Invalid(f"{error} The candidate gateways are unknown, so the installer's cleanup could not be "
+                      "completed: stop the fleet's gateway units with systemctl, then run the installer again.") \
+            from None
     require(stop_units(units), "The candidate gateways could not all be confirmed stopped: the installer's cleanup "
             "could not be completed. Stop them with systemctl, then run the installer again.")
 
@@ -6499,28 +6405,29 @@ def render_install(options):
 
 def installer_actions():
     """The install-time actions, each with its own arguments."""
-    def parser(verb, handler):
-        result = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", allow_abbrev=False)
+    # The verbs still in main's own chain move into this table over time.
+    actions = {}
+
+    def action(verb, handler):
+        result = actions[verb] = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", allow_abbrev=False)
         result.set_defaults(handler=handler)
         return result
 
-    render_parser = parser("render", render_install)
-    render_parser.add_argument("--prepared-stage", type=Path, required=True)
-    render_parser.add_argument("prune", choices=("true", "false"))
-    publish = parser("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
+    render = action("render", render_install)
+    render.add_argument("--prepared-stage", type=Path, required=True)
+    render.add_argument("prune", choices=("true", "false"))
+    publish = action("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
     publish.add_argument("directory", type=Path)
     publish.add_argument("--late", type=Path)
-    activate = parser("activate-stargate", lambda options: activate_prepared(options.directory))
+    activate = action("activate-stargate", lambda options: activate_prepared(options.directory))
     activate.add_argument("directory", type=Path)
-    prune = parser("prune-stargate", lambda options: prune_prepared(options.directory))
+    prune = action("prune-stargate", lambda options: prune_prepared(options.directory))
     prune.add_argument("directory", type=Path)
-    actions = {"render": render_parser, "publish-stargate": publish, "activate-stargate": activate,
-               "prune-stargate": prune}
-    plan = actions["plan"] = parser("plan", install_plan)
+    plan = action("plan", install_plan)
     add_input_arguments(plan)
     plan.add_argument("--plan-result", type=Path)
     plan.add_argument("--no-systemd", action="store_true")
-    prepare = actions["prepare"] = parser("prepare", install_prepare)
+    prepare = action("prepare", install_prepare)
     add_input_arguments(prepare)
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--irc-checkout", type=Path)

@@ -205,7 +205,7 @@ def fake_install(fleet_setup, args, capture, inspect):
                                     bun_asset=BUN_ASSET)
         late = runtime.stood_in(config, private, extra)
         runtime.PreparedInstall(stage, prepared, plan, required_late=late, repositories=cfg["repositories"],
-                                checkout_rows=tuple(rows), installed=baseline, generation=None).record()
+                                checkout_rows=tuple(rows), baseline=baseline, generation=None).record()
     elif not result.exists():
         cfg = runtime.validate(config, private, check_files=False)
         result.write_text(json.dumps(runtime.plan_result(cfg).wire()))

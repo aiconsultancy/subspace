@@ -211,7 +211,7 @@ class SourcePreflightCase(unittest.TestCase):
                                                          lock_digest="b" * 64, bun_asset=BUN_ASSET)
         handoff = runtime.PreparedInstall(stage, source, runtime.PlanResult(None, (), False, False, False),
                                           required_late=required_late, checkout_rows=(),
-                                          installed=runtime.installed_inputs(), repositories={}, generation=None)
+                                          baseline=runtime.installed_inputs(), repositories={}, generation=None)
         handoff.record()
         bun = source.path / source_tools.BUN
         shutil.copy2(bun if bun.exists() else self.root / "bun", stage / "bun")

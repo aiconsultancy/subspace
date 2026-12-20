@@ -439,11 +439,8 @@ install_releases() {
         record="$app/bin/.$tool"
         if [[ $tool == bun ]]; then
             # Bun's one rule: the staged binary, prepare's verified copy of the release, wins over whatever is
-            # installed, its record included.
-            if ! cmp -s -- "$inputs/bun" "$app/bin/bun"; then
-                install_file "$inputs/bun" "$app/bin/bun" 0755
-                printf 'Installed %s %s\n' "$tool" "$version"
-            fi
+            # installed, its record included; install_file checks its contents and mode.
+            install_file "$inputs/bun" "$app/bin/bun" 0755
             printf '%s\n' "$checksum" > "$record"
             continue
         fi
@@ -534,13 +531,23 @@ publish_staged_source() {
     touch "$state/pending"
 }
 
+# The units prepare_services readied and submit_services starts, and the preview publisher to restart on failure.
+service_units=()
+service_publisher=
 start_services() {
-    local unit
-    local -a units=() retired=() removing=()
     if "$no_systemd"; then
         printf 'Service definitions installed. Activation skipped (--no-systemd).\n'
         return
     fi
+    prepare_services
+    submit_services
+}
+
+# Everything before the start: retire, reload, enable and the staged proxy's activation. A failure here starts no
+# candidate, so the live gateways keep running (finish_install stops nothing).
+prepare_services() {
+    local unit
+    local -a units=() retired=() removing=()
     if [[ -f $etc/retired-units ]]; then
         mapfile -t retired < "$etc/retired-units"
     fi
@@ -577,11 +584,22 @@ start_services() {
     # share only warns: the next install tries again.
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
+    service_units=("${units[@]}")
+    service_publisher=$publisher
+    if [[ -f $etc/staged-proxy/proxy.json ]] && ! python3 "$app/lib/runtime.py" activate-proxy; then
+        systemctl start "$publisher" || true
+        return 1
+    fi
+}
+
+# The start (or restart) of the units prepare_services readied: from its submission to systemd on, a failure before
+# the commit point stops the candidate gateways (finish_install).
+submit_services() {
     local activation=start
     if [[ -e $state/pending ]]; then activation=restart; fi
-    if { [[ -f $etc/staged-proxy/proxy.json ]] && ! python3 "$app/lib/runtime.py" activate-proxy; } ||
-        ! systemctl "$activation" "${units[@]}"; then
-        systemctl start "$publisher" || true
+    candidates_started=true
+    if ! systemctl "$activation" "${service_units[@]}"; then
+        systemctl start "$service_publisher" || true
         return 1
     fi
     rm -f -- "$etc/retired-units"
@@ -719,7 +737,6 @@ install_fleet() {
     if ! "$no_systemd"; then
         # Update pinned captain sessions' permissions before the gateway restarts with the new policy.
         python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
-        candidates_started=true  # From here a pre-commit failure stops the candidate gateways (finish_install).
     fi
     start_services
     if "$no_systemd"; then
@@ -769,7 +786,8 @@ if "$dry_run"; then
     dry_plan
 else
     acquire_install_lock /run/lock/subspace-fleet.lock
-    scratch=$(mktemp -d)
+    # prepare-stargate works only in its own output folder.
+    [[ $action == prepare-stargate ]] || scratch=$(mktemp -d)
     case $action in
         uninstall) uninstall ;;
         prepare-stargate) prepare_stargate ;;

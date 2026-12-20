@@ -1,5 +1,6 @@
 """Verify a Stargate source, then publish its checkout without changing another source's files."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import hashlib
 import http.client
@@ -13,6 +14,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import MappingProxyType
+from typing import NamedTuple
 from urllib.request import urlopen
 import zipfile
 
@@ -434,9 +437,20 @@ def generation_entries(checkout):
     """(relative path, lstat) of the generation's root (".") and, once each, everything in it: its source files,
     their folders and the dependency trees, never following a link. Of .git, only the folder itself, the Bun the
     gateway runs (BUN) and the build receipt (BUILD_RECEIPT), where they exist: the path to the executable is
-    covered, the repository's own files are Git's. One that cannot be read raises."""
+    covered, the repository's own files are Git's. One that cannot be read raises. A generation is self-contained:
+    a link must be relative and resolve inside it, in the sources and the dependencies alike, or Invalid."""
     def fail(error):
         raise error
+
+    inside = Path(os.path.realpath(checkout))
+
+    def entry(relative):
+        info = (checkout / relative).lstat()
+        if stat.S_ISLNK(info.st_mode):
+            target = os.readlink(checkout / relative)
+            require(not os.path.isabs(target) and Path(os.path.realpath(checkout / relative)).is_relative_to(inside),
+                    f"The Stargate generation's link {relative.as_posix()} leaves the generation.")
+        return relative, info
 
     yield Path("."), checkout.lstat()
     for parent, directories, files in os.walk(checkout, onerror=fail):
@@ -445,9 +459,9 @@ def generation_entries(checkout):
             directories.remove(".git")
             for relative in (Path(".git"), Path(BUN), Path(BUILD_RECEIPT)):
                 if os.path.lexists(checkout / relative):
-                    yield relative, (checkout / relative).lstat()
+                    yield entry(relative)
         for name in (*directories, *files):
-            yield root / name, (checkout / root / name).lstat()
+            yield entry(root / name)
 
 
 def inspect_generation(checkout):
@@ -591,3 +605,114 @@ def publish(app, pending, source, *, reuse=False):
             pending.touch()
             selector.replace(selector_path)
     return destination
+
+
+# Feature evidence ---------------------------------------------------------------
+
+class Feature(NamedTuple):
+    path: str
+    marker: str | None = None
+    alternates: tuple = ()
+    also: tuple = ()
+    absent: str | None = None
+
+
+@dataclass(frozen=True)
+class StargateFeatures:
+    path: Path
+    supported: frozenset[str]
+    scripts: frozenset[str]
+    contract: Mapping[str, int]
+    bun: Path
+    known: frozenset[str]  # Every feature the catalogue names, which has() refuses to guess beyond.
+
+    @property
+    def entry(self):
+        return self.path / ENTRYPOINT
+
+    def tool(self, script):
+        return [str(self.bun), "--config=/dev/null", "--no-env-file", "--no-install",
+                str(self.path / "scripts" / script)]
+
+    def has(self, name):
+        if name not in self.known:
+            raise KeyError(name)
+        return name in self.supported
+
+
+def feature_pattern(path):
+    """A feature path as a regular expression over tracked paths: ** spans directories, * stays within one."""
+    parts = re.split(r"(\*\*/|\*)", path)
+    return re.compile("".join({"**/": "(?:[^/]+/)*", "*": "[^/]*"}.get(part, re.escape(part)) for part in parts))
+
+
+CONTRACT = Path("scripts/officer-tools-contract.json")
+
+
+def feature_files(paths, catalogue):
+    """The tracked files each feature path of catalogue ({name: Feature}) names, and those whose text a scan
+    reads."""
+    named = {}
+    for feature in catalogue.values():
+        for path in (feature.path, *feature.alternates, *(path for path, _ in feature.also)):
+            expression = feature_pattern(path)
+            named.setdefault(path, {file for file in paths if expression.fullmatch(file.as_posix())})
+    read = {file for feature in catalogue.values() for path in (feature.path, *feature.alternates)
+            if feature.marker is not None or feature.absent is not None for file in named[path]}
+    read |= {file for feature in catalogue.values() for path, _ in feature.also for file in named[path]}
+    return named, read | ({CONTRACT} & set(paths))
+
+
+def read_blobs(source, files):
+    """Each file's committed text, in one git cat-file --batch; a file that is not UTF-8 has none."""
+    files = sorted(files)
+    if not files:
+        return {}
+    output = subprocess.run(["git", "-C", source, "cat-file", "--batch"], input=b"".join(
+        f"HEAD:{file.as_posix()}\n".encode() for file in files), capture_output=True, timeout=60, check=True).stdout
+    contents = {}
+    for file in files:
+        header, _, output = output.partition(b"\n")
+        header_fields = header.split()
+        require(len(header_fields) == 3 and header_fields[1] == b"blob",
+                f"Could not read {file} from the Stargate checkout.")
+        size = int(header_fields[2])
+        try:
+            contents[file] = output[:size].decode()
+        except UnicodeError:
+            pass
+        output = output[size + 1:]
+    return contents
+
+
+def stargate_features(source, catalogue, app, *, files=None, read=None):
+    """Feature evidence for catalogue ({name: Feature}) from the checkout's committed files only, never its working
+    tree. app is the installer's, whose shared Bun a gateway installed before generation-owned binaries uses."""
+    paths = frozenset((files or tracked_files)(source))
+    named, needed = feature_files(paths, catalogue)
+    read = read or read_blobs
+    contents = read(source, needed)
+
+    def matches(path, marker, absent=None):
+        for file in named[path]:
+            if marker is None and absent is None:
+                return True
+            if (content := contents.get(file)) is not None and (marker is None or marker in content) \
+                    and (absent is None or absent not in content):
+                return True
+        return False
+
+    supported = frozenset(name for name, feature in catalogue.items()
+                          if any(matches(path, feature.marker, feature.absent)
+                                 for path in (feature.path, *feature.alternates))
+                          and all(matches(*row) for row in feature.also))
+    try:
+        declared = json.loads(contents.get(CONTRACT, "{}"))
+    except ValueError:
+        declared = {}
+    contract = ({key: value for key, value in declared.items() if type(value) is int}
+                if isinstance(declared, dict) else {})
+    scripts = frozenset(str(file) for file in paths if file.parent == Path("scripts") and file.suffix == ".ts")
+    # A gateway installed before generation-owned binaries still uses its legacy Bun.
+    bun = source / BUN if (source / BUILD_RECEIPT).is_file() else Path(app) / "bin/bun"
+    return StargateFeatures(source, supported, scripts, MappingProxyType(contract), bun, frozenset(catalogue))
