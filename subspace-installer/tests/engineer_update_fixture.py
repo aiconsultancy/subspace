@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,6 @@ CHECKS = ".subspace/engineer-checks.json"
 RUNTIME = "subspace-installer/lib/runtime.py"
 TEMPLATE_HELPER = "deployment-repo/template/scripts/new-helper.sh"
 UPDATE_PINS = Path(__file__).resolve().parents[2] / "deployment-repo/template/scripts/update-pins.py"
-PIN = re.compile(r'^STARGATE_(RELEASE|REF) = "([^"]*)"$', re.M)
 
 
 def tag(version):
@@ -53,11 +51,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         raise Invalid("irc.auth certificate needs irc.certificateBundle")
     return effective
 '''
-
-
-def recommended(remote, commit):
-    """{"STARGATE_RELEASE": tag, "STARGATE_REF": commit} from the runtime.py blob at commit, read as text."""
-    return {f"STARGATE_{key}": value for key, value in PIN.findall(git("show", f"{commit}:{RUNTIME}", cwd=remote))}
 
 
 def load_runtime(remote, commit):
@@ -391,7 +384,8 @@ class LocalForge:
 class FakeDecisionsAPI:
     """A loopback Subspace Decisions API: POST /api/v1/decisions, GET /api/v1/decisions/{id}, and GET
     /api/v1/decisions?tag=… to search. Each request needs a bearer token. answer() records an admin's answer as the
-    API would after a chat or web answer. Use it as a context manager; base_url is its origin."""
+    API would after a chat or web answer. Use it as a context manager; base_url is its origin. It deliberately stays
+    a minimal subset of the Decisions API: only what the Engineer's decisions client uses."""
 
     REQUIRED = ("projectId", "title", "decidedOn", "decision")
 

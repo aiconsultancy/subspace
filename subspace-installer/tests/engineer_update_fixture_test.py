@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_update_fixture import (  # noqa: E402
     KIT_FIX, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI, LocalForge, ResponseLost, ScriptedModel,
-    UPDATE_PINS, UpdateFixture, load_runtime, passed, recommended, run_checks, tag)
+    UPDATE_PINS, UpdateFixture, load_runtime, passed, run_checks, tag)
 from engineer_inventory_fixture import GIT_ENV, git, url  # noqa: E402
 
 
@@ -41,6 +41,11 @@ class FixtureTestCase(unittest.TestCase):
         with patch.dict(os.environ, self.fx.update_pins_env()):
             return update_pins.remote_tags(repository)
 
+    def pin(self, commit):
+        """The (STARGATE_RELEASE, STARGATE_REF) pair the fixture runtime.py at commit recommends."""
+        runtime = load_runtime(self.fx.subspace_oss, commit)
+        return runtime["STARGATE_RELEASE"], runtime["STARGATE_REF"]
+
     def clone(self, remote, ref="main"):
         work = tempfile.mkdtemp(dir=self.fx.root)
         git("clone", "--quiet", str(remote), work)
@@ -62,13 +67,12 @@ class FixtureTestCase(unittest.TestCase):
 class ReleaseTests(FixtureTestCase):
     def test_release_tags_are_annotated_and_name_their_stargate(self):
         self.fx.clean_release()
-        oss, listed = self.fx.subspace_oss, git("ls-remote", "--tags", url(self.fx.subspace_oss))
+        listed = git("ls-remote", "--tags", url(self.fx.subspace_oss))
         for version in ("1.0.0", "1.0.1", "1.1.0"):
             self.assertIn(f"refs/tags/{tag(version)}^{{}}", listed)  # annotated: ls-remote peels it
         self.assertEqual(self.tags("oss/subspace")[tag("1.0.0")], self.fx.base)
-        self.assertEqual(recommended(oss, self.fx.base), {"STARGATE_RELEASE": "v0.1.0", "STARGATE_REF": self.fx.st1})
-        self.assertEqual(recommended(oss, self.tags("oss/subspace")[tag("1.1.0")]),
-                         {"STARGATE_RELEASE": "v0.2.0", "STARGATE_REF": self.fx.st2})
+        self.assertEqual(self.pin(self.fx.base), ("v0.1.0", self.fx.st1))
+        self.assertEqual(self.pin(self.tags("oss/subspace")[tag("1.1.0")]), ("v0.2.0", self.fx.st2))
         self.assertEqual({name: self.tags("oss/stargate")[name] for name in ("v0.1.0", "v0.2.0")}, self.fx.stargate)
 
     def test_skipped_release_is_inside_the_range_and_one_installer_file_changes(self):
