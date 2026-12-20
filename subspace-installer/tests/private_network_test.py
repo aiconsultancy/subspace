@@ -1192,7 +1192,8 @@ engineer.main(sys.argv[1:], state=state)
                                   "uninstall"])
             subprocess.run(["bash", "-euc", program], check=True, capture_output=True,
                            env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}"})
-            self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()), ["90-other", "python3"])
+            self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()),
+                             ["90-other", "pending-unit-reload", "python3"])
 
     def test_installer_revokes_an_existing_rule_if_its_guard_cannot_run(self):
         script = (VM.parent / "install.sh").read_text()

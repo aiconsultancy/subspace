@@ -59,6 +59,7 @@ INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
 import engineer_install  # noqa: E402
+from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
 from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
 import fleet_records  # noqa: E402
 import irc_accounts  # noqa: E402
@@ -95,8 +96,7 @@ IRC_TLS = 6697
 DASHBOARD = 8070
 AGENTSVIEW = 8080
 OPERATOR_ACCOUNT = "ircop"
-RESERVED = {"nickserv", "chanserv", "hostserv", "histserv", "operserv", "memoserv", "global", "ergo",
-            "root", "admin", "operator", "ircop", "server", "services"}
+RESERVED = ERGO_SERVICE_NAMES | {"root", "admin", "operator", "ircop"}
 NAME_ID = re.compile(r"[a-z][a-z0-9-]{0,15}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,23}")
@@ -1055,7 +1055,7 @@ def check_answers(answers):
             "Your IRC account must differ from the agents' names and accounts.")
     for agent in ids:
         # With plain names an officer's ID is its IRC account and API username, which these may not be.
-        require(not plain or agent not in RESERVED | {"botserv", "guest"} and not agent.startswith("guest-"),
+        require(not plain or agent not in RESERVED | {"guest"} and not agent.startswith("guest-"),
                 f"{agent} is a name the IRC server, the Subspace API or the installer keeps for itself. Choose "
                 "another name for that officer.")
         require(len(officer_account(answers, agent)) <= standard_channels.MAX_ACCOUNT,
@@ -3947,8 +3947,7 @@ def register_fleet(registration):
         fields["fleetApiUrl"] = None
     token = api_token(answers)
     try:
-        fleet = fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records,
-                                       say=say)
+        fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records, say=say)
     except fleet_records.Refused as error:
         raise SetupError(str(error)) from None
     registered = answers.setdefault("registeredFleets", {}).setdefault(slug, {})

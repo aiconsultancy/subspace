@@ -525,12 +525,13 @@ class MigrationTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
-    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, retired=0):
+    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, reload_pending=False):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         function = re.search(r"^start_services\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
         function = (re.search(r"^engineer_units=\([^\n]*\)\n", script, re.M).group(0)
+                    + re.search(r"^reload_unit_files\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
                     + re.search(r"^is_engineer_unit\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0) + function)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -544,6 +545,8 @@ class ActivationTests(unittest.TestCase):
             (root / "etc" / "units").write_text("\n".join(units) + "\n")
             if pending:
                 (root / "pending").touch()
+            if reload_pending:
+                (root / "pending-unit-reload").touch()
             program = f"""set -euo pipefail
 no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} app={root}/app
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
@@ -553,7 +556,7 @@ python3() {{
     if [[ $2 == activate-proxy ]]; then [[ $2 != "{failing}" ]]; else return {share}; fi
 }}
 grep() {{ return 0; }}
-retire_unit_files() {{ retired_on_disk={retired}; }}
+retire_unit_files() {{ :; }}
 {function}
 start_services
 echo activated
@@ -571,7 +574,7 @@ echo activated
         self.assertIn("warning: earlier previews could not be shared", result.stderr)
 
     def test_retired_unit_files_reload_systemd_without_a_pending_change(self):
-        result = self.activate(share=0, retired=1)
+        result = self.activate(share=0, reload_pending=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[0], "systemctl daemon-reload")
         self.assertNotIn("systemctl enable", result.stdout, "nothing pending: only units not yet enabled are")

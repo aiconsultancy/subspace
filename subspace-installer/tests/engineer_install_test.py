@@ -18,9 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 from engineer_credentials import EngineerCredentials  # noqa: E402
 import engineer_install  # noqa: E402
+from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
+
 
 def enabled(irc=None, **settings):
     config = example_config()
@@ -83,6 +85,13 @@ class ConfigTests(unittest.TestCase):
                     cfg = validate(config, officer_secrets(), check_files=False, installed=installed)
                     self.assertIn("engineer", [officer["id"] for officer in cfg["members"]])
                     self.assertEqual(bool(cfg["engineer"]), on)
+
+    def test_local_engineer_cannot_claim_ergo_service_names(self):
+        for account in ERGO_SERVICE_NAMES:
+            with self.subTest(account=account), self.assertRaisesRegex(Invalid, "reserved Ergo service name"):
+                enabled(LOCAL_IRC, account=account)
+        self.assertEqual(enabled(account="nickserv")["engineer"]["account"], "nickserv",
+                         "the local Ergo denylist does not choose names on remote IRC")
 
 
 class CredentialTests(unittest.TestCase):

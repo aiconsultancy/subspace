@@ -248,29 +248,35 @@ unit_enablement_links() {
     done
 }
 
-# The units systemd has loaded for the patterns given, as list-units prints them, then those with a queued job (a
-# start a trigger queued may still be waiting), as list-jobs prints them; each query's failure stops retirement.
+# Read jobs first: if a queued start disappears because it completed, list-units will see the resulting active unit.
 loaded_units() {
     local listing jobs
-    if ! listing=$(systemctl list-units --all --plain --no-legend -- "$@") ||
-        ! jobs=$(systemctl list-jobs --plain --no-legend -- "$@"); then
-        printf 'install: could not list the units systemd has loaded, so none was retired.\n' >&2
+    if ! jobs=$(systemctl list-jobs --plain --no-legend -- "$@"); then
+        printf 'subspace-fleet: could not list systemd jobs; retirement stopped before disabling or removing any unit.\n' >&2
+        return 1
+    fi
+    if ! listing=$(systemctl list-units --all --plain --no-legend -- "$@"); then
+        printf 'subspace-fleet: could not list the units systemd has loaded; retirement stopped before disabling or removing any unit.\n' >&2
         return 1
     fi
     # Not inactive (a not-found unit kept by a dangling link cannot be stopped), or with a job queued.
     { awk 'NF && $3 != "inactive" { print $1 }' <<< "$listing"; awk 'NF { print $2 }' <<< "$jobs"; } | LC_ALL=C sort -u
 }
 
+reload_unit_files() {
+    systemctl daemon-reload || return
+    rm -f -- "$state/pending-unit-reload"
+}
+
 # Retire by name, each phase in one batch: stop what systemd has loaded (a template's loaded instances with it),
 # sockets and timers first, then whatever else is loaded or queued once they are stopped, so a service a trigger
 # started meanwhile stops too; disable the units whose files are present; remove the dangling enablement links named
-# for the rest, which systemd may refuse to disable once their files are gone. Nothing changes unless systemd's units
-# were read. retired_on_disk says whether anything on disk went.
+# for the rest, which systemd may refuse to disable once their files are gone. No unit file or link changes until
+# systemd's jobs and units have been read. Record the reload obligation before the first change on disk.
 retire_unit_files() {
-    retired_on_disk=0
     (( $# )) || return 0
     local unit listing
-    local -a patterns=() loaded=() triggers=() services=() present=() links=()
+    local -a patterns=() loaded=() triggers=() services=() present=() links=() files=()
     if ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
         listing=$(loaded_units "${patterns[@]}") || return
@@ -292,16 +298,17 @@ retire_unit_files() {
                 mapfile -t -O "${#links[@]}" links < <(unit_enablement_links "$unit")
             fi
         done
-        if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
-        if (( ${#links[@]} )); then rm -f -- "${links[@]}"; fi
-        if (( ${#present[@]} + ${#links[@]} )); then retired_on_disk=1; fi
     fi
     for unit; do
         if [[ -e /etc/systemd/system/$unit || -L /etc/systemd/system/$unit ]]; then
-            rm -f -- "/etc/systemd/system/$unit"
-            retired_on_disk=1
+            files+=("/etc/systemd/system/$unit")
         fi
     done
+    (( ${#present[@]} + ${#links[@]} + ${#files[@]} )) || return 0
+    mkdir -p -- "$state" && touch "$state/pending-unit-reload" && sync -f -- "$state" || return
+    if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
+    rm -f -- "${links[@]}" "${files[@]}" || return
+    if ! "$no_systemd"; then reload_unit_files; fi
 }
 
 # The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
@@ -329,7 +336,7 @@ uninstall() {
     done
     retire_unit_files "${units[@]}"
     if ! "$no_systemd"; then
-        systemctl daemon-reload
+        if [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
         if /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
             /usr/sbin/nft delete table inet subspace_fleet
         fi
@@ -522,10 +529,8 @@ checkout_source() {
 }
 
 start_engineer() {
-    # Render grants and verifies the Engineer's sudo last, or has revoked it first. Before the fleet check, so the
-    # repair service runs, or is gone, whatever fails later: the rendered Engineer units are enabled and started, and
-    # every other one is retired, which finds one systemd still has loaded with nothing on disk. Reload only when
-    # retirement changed something on disk, or units are enabled with a pending change.
+    # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
+    # the rest of the fleet, so an unrelated failure cannot strand the repair service or leave retired units loaded.
     local unit
     local -a enableable=() retiring=()
     for unit in "${engineer_units[@]}"; do
@@ -537,8 +542,8 @@ start_engineer() {
     done
     retire_unit_files "${retiring[@]}"
     if "$no_systemd"; then return; fi
-    if (( retired_on_disk )) || { (( ${#enableable[@]} )) && [[ -e $state/pending ]]; }; then
-        systemctl daemon-reload
+    if [[ -e $state/pending-unit-reload ]] || { (( ${#enableable[@]} )) && [[ -e $state/pending ]]; }; then
+        reload_unit_files
     fi
     if (( ${#enableable[@]} )); then
         local activation=start
@@ -574,7 +579,7 @@ start_services() {
         is_engineer_unit "$unit" || removing+=("$unit")
     done
     retire_unit_files "${removing[@]}"
-    if [[ -e $state/pending ]] || (( retired_on_disk )); then systemctl daemon-reload; fi
+    if [[ -e $state/pending || -e $state/pending-unit-reload ]]; then reload_unit_files; fi
     if [[ -e $state/pending ]]; then
         systemctl enable "${units[@]}"
     else

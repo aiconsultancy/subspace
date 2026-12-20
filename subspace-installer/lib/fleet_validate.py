@@ -11,6 +11,9 @@ MEMBER_ID = re.compile(r"[a-z][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
 # The Engineer's dedicated IRC account: lower-case letters, digits and hyphens, beginning with a letter.
 IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
+ERGO_SERVICE_NAMES = frozenset({"nickserv", "chanserv", "hostserv", "histserv", "operserv", "memoserv", "botserv",
+                                "global", "ergo", "server", "services"})
+MAX_ALLOWED_IRC_ACCOUNTS = 50
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
 GIT_URL = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+")

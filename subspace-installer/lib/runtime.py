@@ -49,7 +49,8 @@ import screenshots
 import sessions
 import standard_channels
 import toolchains
-from fleet_validate import (COMMIT_SHA, GIT_URL, IRC_ACCOUNT, PROXY_PORT, Invalid, absolute, channel, checked_name,
+from fleet_validate import (COMMIT_SHA, ERGO_SERVICE_NAMES, GIT_URL, IRC_ACCOUNT, MAX_ALLOWED_IRC_ACCOUNTS, PROXY_PORT,
+                            Invalid, absolute, channel, checked_name,
                             fleet_member_id, fleet_slug, host, irc_account_name, mapping, port, remote_irc_password,
                             require, secret_text, string)
 import web
@@ -317,8 +318,8 @@ def installed_irc_claims(installed):
         if mode == "remote":
             return set()
         allowed = irc["allowedAccounts"]
-        # As irc_config() requires of the candidate roster: local IRC allows 1 to 50 accounts.
-        require(isinstance(allowed, list) and 0 < len(allowed) <= 50, "Expected 1 to 50 allowed IRC accounts.")
+        require(isinstance(allowed, list) and 0 < len(allowed) <= MAX_ALLOWED_IRC_ACCOUNTS,
+                f"Expected 1 to {MAX_ALLOWED_IRC_ACCOUNTS} allowed IRC accounts.")
         for account in allowed:
             irc_account_name(account, "installed allowed IRC account")
         pattern(irc["compose"]["operator"], ERGO_ACCOUNT, "installed IRC operator account")
@@ -721,8 +722,8 @@ def irc_config(value, slug, check_files, plain=False, *, signed_api=False):
                 "irc.permissionSource must be subspace with signed API enrolment.")
         require(mode == "remote", "Subspace IRC permissions require a registered remote IRC server.")
         require(not allowed, "Subspace IRC permissions cannot be combined with irc.allowedAccounts.")
-    require(isinstance(allowed, list) and (permissions_from_api or allowed) and len(allowed) <= 50,
-            "Specify 1 to 50 allowed IRC accounts for standalone permissions.")
+    require(isinstance(allowed, list) and (permissions_from_api or allowed) and len(allowed) <= MAX_ALLOWED_IRC_ACCOUNTS,
+            f"Specify 1 to {MAX_ALLOWED_IRC_ACCOUNTS} allowed IRC accounts for standalone permissions.")
     for account in allowed:
         irc_account_name(account, "allowed IRC account")
     require(len({name.lower() for name in allowed}) == len(allowed), "Allowed IRC accounts must be unique.")
@@ -1435,6 +1436,8 @@ def engineer_config(value, irc, agents, medical):
         return None
     require("account" in value, "engineer.account is required when the Chief Engineer is on.")
     account_name = dedicated_irc_account(value["account"], "engineer", IRC_ACCOUNT, irc, agents, medical)
+    require(irc["mode"] != "local" or account_name not in ERGO_SERVICE_NAMES,
+            "engineer.account cannot use a reserved Ergo service name on local IRC.")
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
     repository = value.get("deploymentRepository")
@@ -1496,6 +1499,8 @@ def officer_irc_account(person, naming):
     """An officer's IRC account by the fleet's naming: in a fleet with plain names its ID, which an account it names
     must equal; else the account its fleet.json gives."""
     if naming != "plain":
+        require("account" in person, f"Officer {person['id']} needs an IRC account (account), "
+                "or set officerNames to plain so that its account is its ID.")
         return person["account"]
     account = person.get("account", person["id"])
     require(account == person["id"],
@@ -1511,9 +1516,7 @@ def officer_names(officers, naming):
     account is its ID, so its IRC account and nick, its Subspace API agent name and its Stargate registration
     ID are one name; a fleet with fleet-prefixed names keeps the accounts its fleet.json gives."""
     for person in officers:
-        require(naming == "plain" or "account" in person, f"Officer {person['id']} needs an IRC account (account), "
-                "or set officerNames to plain so that its account is its ID.")
-        person.setdefault("account", officer_irc_account(person, naming))
+        person["account"] = officer_irc_account(person, naming)
 
 
 def require_usage_guard_source(cfg, installed_only=False):
@@ -4111,6 +4114,7 @@ def render_web(cfg, ports, seed, tokens, after):
     return [serve_unit("web", "Caddy web server for previews, OfficerCode and operator sites",
                        f"{APP}/bin/caddy run --config {adapted}", web.USER, after, user_paths=[layout.storage],
                        toolchain=False, service_options=capability if plan.privileged else ())]
+
 
 def agent_egress(values):
     require(isinstance(values, list) and all(isinstance(value, str) for value in values),

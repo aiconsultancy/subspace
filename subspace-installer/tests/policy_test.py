@@ -26,6 +26,7 @@ import fixture  # noqa: E402
 import fleet_records  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
+import installer_io
 from network import ip_address, rules
 import officer_code
 import payload
@@ -4300,7 +4301,7 @@ class PayloadInstallTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("unit_enablement_links", "loaded_units", "retire_unit_files",
+                            for name in ("unit_enablement_links", "loaded_units", "reload_unit_files", "retire_unit_files",
                                          "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
@@ -4322,22 +4323,33 @@ python3() {
         check) echo fleet-check; return 75 ;;
     esac
 }
+complete_queued_start() {
+    if [[ -e $SYSTEMD.complete && ! -e $SYSTEMD.fired ]]; then
+        mv -f -- "$SYSTEMD.complete" "$SYSTEMD.loaded"
+        : > "$SYSTEMD.jobs"
+    fi
+}
 systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files on disk.
     case $1 in
         list-units)
             [[ ! -e $SYSTEMD.fail ]] || { echo 'Failed to connect to bus' >&2; return 1; }
             shift 5
             for unit; do grep -m1 -- "^$unit " "$SYSTEMD.loaded" || true; done
+            complete_queued_start
             return 0 ;;
         list-jobs)
+            [[ ! -e $SYSTEMD.fail-jobs ]] || { echo 'Failed to connect to bus' >&2; return 1; }
             shift 4
             for unit; do grep -- " $unit " "$SYSTEMD.jobs" || true; done
+            complete_queued_start
             return 0 ;;
         stop)  # A trigger that fires before it stops changes what PID 1 has loaded and queued.
             if [[ $* == *.timer* && -e $SYSTEMD.fired ]]; then
                 mv -f -- "$SYSTEMD.fired" "$SYSTEMD.loaded"
                 mv -f -- "$SYSTEMD.fired-jobs" "$SYSTEMD.jobs"
             fi ;;
+        disable) [[ -f $state/pending-unit-reload ]] || return 33 ;;
+        daemon-reload) [[ ! -e $SYSTEMD.fail-reload ]] || { echo daemon-reload; return 42; } ;;
     esac
     printf '%s\n' "$*"
 }
@@ -4355,7 +4367,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
             "off, --no-systemd: only the files go": dict(
-                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], gone_after=units),
+                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], gone_after=units, marker=True),
             # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
@@ -4366,6 +4378,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 gone=units, loaded=[f"{service} not-found active running"],
                 expected=["render", f"stop -- {service}", "fleet-check"], gone_after=units),
             "off: a failed query retires nothing": dict(fail=True, loaded=active, expected=["render"], code=1),
+            "off: a failed job query retires nothing": dict(fail_jobs=True, loaded=active, expected=["render"], code=1),
             # The timer starts the daily check between the first query and its own stop, and a start of the service
             # is queued: the second query finds both.
             "off: a trigger fires during retirement": dict(
@@ -4374,6 +4387,17 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start",
                        f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
                 expected=["render", *retire_all, "fleet-check"], gone_after=units),
+            "off: a queued start completes between the second pair of reads": dict(
+                loaded=[f"{service} loaded inactive dead", f"{daily} loaded inactive dead",
+                        f"{timer} loaded active waiting"],
+                fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start",
+                       f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
+                complete=[f"{service} loaded active running", f"{daily} loaded activating start"],
+                expected=["render", *retire_all, "fleet-check"], gone_after=units),
+            "off: a failed reload leaves the obligation on disk": dict(
+                loaded=active, fail_reload=True, expected=["render", *retire_all], code=42, gone_after=units, marker=True),
+            "off retry: reloads before even a failing fleet check": dict(
+                gone=units, retry_reload=True, expected=["render", "daemon-reload", "fleet-check"], gone_after=units),
         }
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
@@ -4383,6 +4407,11 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 with self.subTest(name):
                     on, gone = scenario.get("on", False), scenario.get("gone", [])
                     (scratch / "pending").touch()
+                    marker = scratch / "pending-unit-reload"
+                    if scenario.get("retry_reload"):
+                        self.assertTrue(marker.exists(), "the failed reload left a persistent obligation")
+                    else:
+                        marker.unlink(missing_ok=True)
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
                         (systemd / unit).write_text(files[unit])
@@ -4395,14 +4424,17 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                         link.symlink_to(systemd / timer)
                     for suffix, rows in ((".loaded", scenario.get("loaded", [])), (".jobs", []),
                                          (".fired", scenario.get("fired")),
-                                         (".fired-jobs", scenario.get("fired_jobs"))):
+                                         (".fired-jobs", scenario.get("fired_jobs")),
+                                         (".complete", scenario.get("complete"))):
                         path = Path(f"{systemd}{suffix}")
                         path.unlink(missing_ok=True)
                         if rows is not None:
                             path.write_text("".join(f"{row} fixture\n" for row in rows))
-                    Path(f"{systemd}.fail").unlink(missing_ok=True)
-                    if scenario.get("fail"):
-                        Path(f"{systemd}.fail").touch()
+                    for flag in ("fail", "fail_jobs", "fail_reload"):
+                        path = Path(f"{systemd}.{flag.replace('_', '-')}")
+                        path.unlink(missing_ok=True)
+                        if scenario.get(flag):
+                            path.touch()
                     # An interrupted first render can leave files without an inventory; an off render does not list them.
                     (scratch / "units").write_text("subspace-fleet-web.service\n" + ("".join(
                         f"{unit}\n" for unit in units) if on else ""))
@@ -4416,18 +4448,22 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                     self.assertEqual(result.stdout.splitlines(), scenario["expected"], result.stderr)
                     self.assertEqual(result.returncode, scenario.get("code", 75), result.stderr)
                     if scenario.get("fail"):
-                        self.assertIn("could not list the units systemd has loaded", result.stderr)
+                        self.assertIn("subspace-fleet: could not list the units systemd has loaded; "
+                                      "retirement stopped before disabling or removing any unit.", result.stderr)
+                    if scenario.get("fail_jobs"):
+                        self.assertIn("subspace-fleet: could not list systemd jobs; retirement stopped", result.stderr)
                     gone_after = scenario.get("gone_after", gone)
                     self.assertEqual([(systemd / unit).exists() for unit in units],
                                      [unit not in gone_after for unit in units])
                     self.assertFalse(link.is_symlink())
+                    self.assertEqual(marker.exists(), scenario.get("marker", False), result.stderr)
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
-        self.assertIn(f"\nacquire_install_lock {runtime.installer_io.INSTALL_LOCK}\n", script)
+        self.assertIn(f"\nacquire_install_lock {installer_io.INSTALL_LOCK}\n", script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
                    + cleanup + "trap finish_install EXIT\n" + acquire + 'acquire_install_lock "$1"\nexit 75\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "lock").open("w") as lock:
