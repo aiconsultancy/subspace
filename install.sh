@@ -396,6 +396,7 @@ lock_routed_targets() {
 
 uses_saved_irc() {
     local option mode='' host='' port=''
+    if "$local_demo"; then return 1; fi
     # Test the explicit options against the fleet's installed endpoint, not the possibly unfinished server.
     set -- ${passthrough[@]+"${passthrough[@]}"}
     while [ $# -gt 0 ]; do

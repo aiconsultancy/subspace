@@ -653,6 +653,10 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
         # install.sh --local-demo against the fake VM, on a fake Mac with a running Lima VM: setup gets the demo's
         # network options as flags, and the desktop profile, its universe included, comes from this run's results.
         host_home, profile = self.work / "host-home", self.work / "profile"
+        state = self.home / "targets/demo"
+        state.mkdir()
+        (state / "irc-target").write_text("example\n")
+        (self.home / "targets/example/publishing").touch()
         (host_home / ".lima/demo").mkdir(parents=True)
         (host_home / ".lima/demo/ssh.config").write_text("")
         for name, body in (("limactl", "[ \"$1\" = list ] && echo Running"), ("sw_vers", "echo 14.0"),
@@ -673,7 +677,6 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
         run = subprocess.run(["bash", str(self.root / "install.sh"), "--local-demo", "--target", "demo"],
                              cwd=self.work, env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        state = self.home / "targets/demo"
         args = (self.work / "args").read_text().split()
         self.assertEqual(args[args.index("--demo-network-port"):][:4],
                          ["--demo-network-port", (state / "local-demo-port").read_text().strip(), "--demo-desktop-key",
@@ -682,6 +685,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
         self.assertEqual((profile / "owner-invite").read_text(), "fixture invite\n")
         self.assertEqual(json.loads((profile / "embedded-network.json").read_text())["api_address"], "100.64.0.1")
         self.assertIn("SUBSPACE_FLEET_UNIVERSE=movies\n", (state / "summary.env").read_text())
+        self.assertFalse((state / "irc-target").exists(), "the local demo no longer uses the saved remote IRC server")
         self.assertEqual(list((self.vm / "root").iterdir()), [], "the run's upload is removed")
 
     @receiver_tools
