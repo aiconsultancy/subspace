@@ -1,8 +1,9 @@
 """The Engineer's fleet-wide repairs, its locked installer reapply, timer jobs and refused IRC reports."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -301,6 +302,24 @@ class FleetWideTest(Fixture):
                 self.assertEqual(json.loads(verification)["repairError"], reason)
                 self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target='fleet'"), [(0,)])
 
+    def test_a_unit_systemctl_cannot_show_holds_the_pass_but_is_never_taken_as_shown(self):
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1", "fixture", Action.REAPPLY), [GATEWAY])
+        self.fleet.reapplies[unit_of(self.db, run.id)] = reapplier.UNREADABLE
+        self.passes(1000 + reapplier.LAUNCH_GRACE)
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)], "held")
+        self.assertIsNone(self.job.journal.status(keys.REAPPLY_SHOWN))
+        self.fleet.reapplies.clear()
+        self.passes(1060 + reapplier.LAUNCH_GRACE)
+        verification, = self.rows("SELECT verification FROM runs")[0]
+        self.assertEqual(json.loads(verification)["repairError"], reapplier.NEVER_SHOWN.reason)
+
+    def test_a_receipt_that_is_not_utf_8_settles_as_interrupted(self):
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
+        self.fleet.receipts[unit_of(self.db, run.id)] = b'{"started": true, "exit": 0, "note": "\xff"}'
+        self.passes(1000 + reapplier.LAUNCH_GRACE)
+        verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
+        self.assertEqual(json.loads(verification)["repairError"], reapplier.INTERRUPTED.reason)
+
     def test_a_gone_unit_is_settled_from_its_receipt(self):
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -510,9 +529,10 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.db.execute("DELETE FROM retry")
         self.db.commit()
         self.job.check()
-        self.assertEqual(list(self.vm.reapplies), [unit_of(self.db, 2)], "the leftover is unloaded")
-        self.assertEqual(self.rows("SELECT id, outcome FROM runs WHERE action='reapply'"),
-                         [(1, "unresolved"), (2, "started")])
+        self.assertEqual(list(self.vm.reapplies), [unit_of(self.db, 3)], "the leftover is unloaded")
+        self.assertEqual(self.rows("SELECT id, action, outcome FROM runs"),
+                         [(1, "reapply", "unresolved"), (2, "escalate", "observed"), (3, "reapply", "started")],
+                         "the escalation was committed with the settlement")
 
     def test_a_job_whose_installed_timer_is_disabled_and_unloaded_is_still_only_observed(self):
         timer, job = "example-maintenance.timer", "example-maintenance.service"
@@ -535,7 +555,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         self.vm.installer_locked = engineer.INSTALL_LOCK
         with self.job.fleet.lease() as held:
-            self.assertIs(held, engineer.LockState.HELD)
+            self.assertIs(held.lock, engineer.LockState.HELD)
+        self.assertTrue(held.released)
 
     def test_a_silent_lease_helper_stops_the_settlement_and_a_stuck_one_is_stopped(self):
         self.job.check()
@@ -561,6 +582,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         last = self.job.journal.status("lastPass")
         self.assertEqual((last["deferred"], last["installerLock"]), ("installer lock unavailable", "free"))
+        self.assertEqual(last["checks"][engineer.GATEWAY], True, "the settlement's scan is kept")
         self.vm.lease_unsignalled = False
         self.job.check()  # Supervision goes on.
 
@@ -772,6 +794,16 @@ class ReapplyUnitTest(unittest.TestCase):
         (self.installer / "install.sh").unlink()
         self.assertEqual(self.main(), model.UNSTAGED, "a missing file is not a mismatch")
         self.assertIsNone(self.receipt_record())
+
+    def test_the_exit_is_recorded_before_the_staging_copy_is_removed_and_staging_failures_are_unstaged(self):
+        with patch.object(reapply.tempfile, "mkdtemp", side_effect=OSError("no space")):
+            self.assertEqual(self.main(), model.UNSTAGED)
+        stderr = io.StringIO()
+        with patch.object(reapply, "run_install", return_value=0), redirect_stderr(stderr), \
+                patch.object(reapply.shutil, "rmtree", side_effect=OSError("busy")):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
+        self.assertIn("could not remove the staging copy", stderr.getvalue())
 
     def test_the_payload_must_match_file_for_file_including_optional_files(self):
         self.assertTrue(reapply.matches(self.installer))

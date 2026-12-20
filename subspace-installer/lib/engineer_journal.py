@@ -9,9 +9,11 @@ record, including every attempt count, backoff and due time.
     journal.pending(action)                       the started fleet-wide run of action, as a Run, or None
     journal.recover()                             the runs a crash left started, as Runs; unconfirmed sends become
                                                   uncertain
-    journal.settle(run_id, outcome, verification, report=None, climbs=(), clear=(), status=None)
+    journal.settle(run_id, outcome, verification, report=None, climbs=(), clear=(), status=None, then=())
                                                   end a run in one transaction: its report, ladder rows (Climb),
-                                                  each Clear target's other rows dropped, and status values
+                                                  each Clear target's other rows dropped, and status values; and, for
+                                                  each (fault, settlement) in then, a run for fault begun and ended
+                                                  with what settlement(that Run) gives, as these are
     journal.alert_once(slot, episode, fault, verification, report_for)
                                                   begin and settle an observed run for fault, and its report, once
                                                   per episode (kept in status slot), in one transaction
@@ -148,9 +150,12 @@ class Journal:
             "SELECT id, started, units, target, observed, cause, action FROM runs WHERE outcome=?",
             (Outcome.STARTED.value,))]
 
-    def settle(self, run_id, outcome: Outcome, verification, report=None, climbs=(), clear=(), status=None):
+    def settle(self, run_id, outcome: Outcome, verification, report=None, climbs=(), clear=(), status=None, then=()):
         with self.db:
             self.write_settlement(run_id, outcome, verification, report, climbs, clear, status)
+            for fault, settlement in then:
+                child = self.insert_run(fault, [fault.key])
+                self.write_settlement(child.id, *settlement(child))
 
     def write_settlement(self, run_id, outcome, verification, report=None, climbs=(), clear=(), status=None):
         self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",

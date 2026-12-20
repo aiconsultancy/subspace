@@ -155,14 +155,21 @@ class ScanResult:
         return key in self.units or key in self.endpoints or key in self.faults
 
 
+# Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).
+REAPPLY_RUNNING, LOCK_HELD, LOCK_UNAVAILABLE = ("installer reapply running", "installer lock held",
+                                                "installer lock unavailable")
+
+
 @dataclass(frozen=True)
 class PassResult:
     """How a pass ended: the lock its first check saw (checked), the lock it last confirmed (HELD only for another
-    installer), which alone moves the held time, what it scanned, and the reapply holding it."""
+    installer), which alone moves the held time, what it scanned, the reapply holding it, and why it stopped early,
+    if it did."""
     checked: LockState
     lock: LockState
     scan: ScanResult | None = None
     reapply_run: Run | None = None
+    stopped: str | None = None
 
     def to_status(self):
         """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
@@ -170,9 +177,7 @@ class PassResult:
         if self.scan is not None:
             status.update(checks=self.scan.checks(), faults=list(self.scan.faults))
         if self.reapply_run is not None:
-            status.update(deferred="installer reapply running", reapplyRun=self.reapply_run.id)
-        elif self.lock is LockState.HELD:
-            status["deferred"] = "installer lock held"
-        elif self.checked is LockState.UNKNOWN or self.lock is LockState.UNKNOWN and self.scan is None:
-            status["deferred"] = "installer lock unavailable"
+            status["reapplyRun"] = self.reapply_run.id
+        if self.stopped is not None:
+            status["deferred"] = self.stopped
         return status

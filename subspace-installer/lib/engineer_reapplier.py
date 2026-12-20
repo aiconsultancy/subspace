@@ -21,8 +21,8 @@ INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted")
 # The pending reapply holds the pass while it runs, or is to be settled with this Repair.
 Hold = namedtuple("Hold", "run")
 Settle = namedtuple("Settle", "run repair")
-# A reapply unit queued, running, or of which systemctl said nothing: assume it may still run.
-WAITING = "waiting"
+# A reapply unit queued or running; or one systemctl could not show (UNREADABLE): either may still run.
+WAITING, UNREADABLE = "waiting", "unreadable"
 
 
 def unit(run):
@@ -55,15 +55,17 @@ def exited(code):
 
 
 def unit_state(props, ok):
-    """What systemctl show's props, ok if it answered, say of a reapply unit: None if it is not loaded,
-    WAITING, or the Repair it made once finished. Result says how it ended: only a normal exit (ExecMainCode 1,
+    """What systemctl show's props, ok if it answered, say of a reapply unit: None if it is not loaded, WAITING,
+    UNREADABLE, or the Repair it made once finished. Result says how it ended: only a normal exit (ExecMainCode 1,
     CLD_EXITED) with an exit-code result is read for the unit's own status, so a signal, a failure to start or a
     mismatch between the two is never taken for one."""
     state, code, status = props.get("ActiveState"), props.get("ExecMainCode"), props.get("ExecMainStatus", "")
     job = props.get("Job", "0") not in {"", "0"}
     if props.get("LoadState") == "not-found" and not job:
         return None  # Said outright, even if systemctl also exits non-zero for it.
-    if not ok or state is None or job or state in {"activating", "deactivating", "reloading"}:
+    if not ok or state is None:
+        return UNREADABLE
+    if job or state in {"activating", "deactivating", "reloading"}:
         return WAITING
     if state == "inactive" and code in {None, "0"}:
         return None
@@ -73,10 +75,10 @@ def unit_state(props, ok):
     return exited(int(status) if normal else None)
 
 
-def receipt_repair(text):
-    """The Repair a receipt's text records: its exit status, or INTERRUPTED if it has none or cannot be read."""
+def receipt_repair(data):
+    """The Repair a receipt's bytes record: its exit status, or INTERRUPTED if it has none or cannot be decoded."""
     try:
-        receipt = json.loads(text)
+        receipt = json.loads(data)
     except ValueError:
         return INTERRUPTED
     return exited(receipt["exit"]) if isinstance(receipt, dict) and "exit" in receipt else INTERRUPTED
@@ -107,11 +109,12 @@ class Reapplier:
             return None
         name = unit(run)
         state = self.state(name)
-        if state is not None and self.journal.status(REAPPLY_SHOWN) != name:
+        shown = state is WAITING or isinstance(state, Repair)  # Only what systemctl showed, never its silence.
+        if shown and self.journal.status(REAPPLY_SHOWN) != name:
             self.journal.set_status(REAPPLY_SHOWN, name)
         if isinstance(state, Repair):
             return Settle(run, state)
-        if state is WAITING or self.journal.now() - run.started < LAUNCH_GRACE:
+        if state in (WAITING, UNREADABLE) or self.journal.now() - run.started < LAUNCH_GRACE:
             return Hold(run)
         try:
             return Settle(run, receipt_repair(self.fleet.read(receipt_path(self.state_dir, name))))

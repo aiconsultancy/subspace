@@ -20,13 +20,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import sys
 import tempfile
 
 from engineer_model import (BUSY, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH, REAPPLY, SETUP_LOCK, UNPROTECTED,
                             UNRECORDED, UNSTAGED)
-from payload import payload_entries  # The installed copy, beside this file: never the tree's.
+from payload import parse, payload_entries  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
@@ -87,7 +88,9 @@ def stage(installer, private):
     that does not parse or a source that leaves the checkout, or OSError."""
     staged = private / "subspace-installer"
     listed = read_checked(installer / LIST)
-    for source, _, _ in payload_entries(listed.decode(), base=installer):
+    for source, _, _, optional in parse(listed.decode()):
+        if optional and not os.path.lexists(installer / source):
+            continue  # A required file that is missing fails to copy (OSError).
         target = Path(os.path.normpath(staged / source))
         if not target.is_relative_to(private):
             raise ValueError("A payload source leaves the checkout")
@@ -153,25 +156,39 @@ def main(tree, config, receipt):
 
 
 def reapply(tree, install, config, receipt):
-    """With both locks held: stage tree's payload, check the copy, record the run and run it."""
-    STAGING.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(STAGING, 0o700)
-    with tempfile.TemporaryDirectory(prefix="reapply-", dir=STAGING) as private:
+    """With both locks held: stage tree's payload in a private directory, check the copy, record the run and run it.
+    The directory is removed last, after the exit is recorded; a failure to remove it is logged, not the run's."""
+    try:
+        STAGING.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(STAGING, 0o700)
+        private = Path(tempfile.mkdtemp(prefix="reapply-", dir=STAGING))
+    except OSError:
+        return UNSTAGED
+    try:
+        return run_staged(tree, private, install, config, receipt)
+    finally:
         try:
-            staged = stage(tree / "subspace-installer", Path(private))
-        except Untrusted:
-            return UNPROTECTED
-        except ValueError:
-            return MISMATCH
-        except OSError:  # a missing file, or no space to copy it
-            return UNSTAGED
-        if not matches(staged):
-            return MISMATCH
-        try:
-            write_receipt(receipt, {"started": True})
-        except (OSError, ValueError):
-            return UNRECORDED
-        code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
+            shutil.rmtree(private)
+        except OSError as error:
+            print(f"engineer_reapply: could not remove the staging copy: {error}", file=sys.stderr)
+
+
+def run_staged(tree, private, install, config, receipt):
+    try:
+        staged = stage(tree / "subspace-installer", private)
+    except Untrusted:
+        return UNPROTECTED
+    except ValueError:
+        return MISMATCH
+    except OSError:  # a missing file, or no space to copy it
+        return UNSTAGED
+    if not matches(staged):
+        return MISMATCH
+    try:
+        write_receipt(receipt, {"started": True})
+    except (OSError, ValueError):
+        return UNRECORDED
+    code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
     code = 1 if code < 0 or code == BUSY or code in ERRORS else code
     try:
         write_receipt(receipt, {"started": True, "exit": code})

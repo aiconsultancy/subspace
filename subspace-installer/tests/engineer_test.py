@@ -49,8 +49,8 @@ class FleetIntegrationTest(unittest.TestCase):
                                self.vm.spawn)
         self.job = engineer.Engineer(self.db, fleet, config, self.inbox.connect, lambda: self.now)
 
-    def rows(self, query):
-        return self.db.execute(query).fetchall()
+    def rows(self, query, params=()):
+        return self.db.execute(query, params).fetchall()
 
     def last_pass(self):
         return json.loads(self.rows("SELECT value FROM status WHERE key='lastPass'")[0][0])
@@ -126,6 +126,15 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertFalse(self.last_pass()["checks"]["officer request"])
         self.assertIn("installer reapply unresolved, 0/1 units restored", self.inbox.messages[0])
         self.assertIn("officer request", self.inbox.messages[0].split("impact: ")[1])
+        # The gateway's own verdict, not the officer request's fault, ends its ladder: its escalation is committed
+        # with the settlement, and its rows outlive the pass, though the gateway is no fault itself.
+        self.assertEqual(self.rows("SELECT id, target, action, outcome FROM runs WHERE action='escalate'"),
+                         [(2, engineer.GATEWAY, "escalate", "observed")])
+        self.assertEqual(self.rows("SELECT action, outcome FROM retry WHERE target=? ORDER BY action",
+                                   (engineer.GATEWAY,)), [("escalate", "observed"), ("reapply", "unresolved")])
+        self.assertIn("officer request failing", self.inbox.messages[1])
+        self.passes(1)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE action='escalate'"), [(1,)], "once per ladder")
 
     def test_transient_fault_uses_reset_and_restart(self):
         self.vm.gateway_setting_broken = False
@@ -213,7 +222,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.reapplies, self.vm.reapply_show_rc = {}, 1
         self.assertIsNone(self.job.reapplies.state(unit), "said outright, whatever the rc")
         self.vm.reapply_show_silent = True
-        self.assertIs(self.job.reapplies.state(unit), WAITING, "no answer stays fail-closed")
+        self.assertIs(self.job.reapplies.state(unit), reapplier.UNREADABLE, "no answer is its own state")
         self.assertEqual(self.job.fleet.repair(fault(action=Action.RELOAD)).status,
                          engineer.RepairStatus.APPLIED)
         # Python alone knows which actions take a unit: a reload resets none, a restart resets its own.
@@ -336,8 +345,8 @@ class EngineerTest(unittest.TestCase):
         self.novel = []
         self.job.novel_fault = self.novel.append
 
-    def rows(self, query):
-        return self.db.execute(query).fetchall()
+    def rows(self, query, params=()):
+        return self.db.execute(query, params).fetchall()
 
     def passes(self, *times):
         for self.now in times:

@@ -311,6 +311,8 @@ class FakeFleet:
             return {"LoadState": "not-found", "ActiveState": "inactive"}, True
         if repair is reapplier.WAITING:
             return {"LoadState": "loaded", "ActiveState": "activating", "Job": "42"}, True
+        if repair is reapplier.UNREADABLE:
+            return {}, False
         code = {RepairStatus.APPLIED: 0, RepairStatus.BUSY: 75}.get(repair.status, next(
             (code for code, reason in engineer_model.ERRORS.items() if reason == repair.reason), 1))
         return {"LoadState": "loaded", "ActiveState": "active" if code == 0 else "failed", "Job": "",
@@ -323,16 +325,17 @@ class FakeFleet:
     def read(self, path):
         if (receipt := self.receipts.get(Path(path).name.removesuffix(".json"))) is None:
             raise FileNotFoundError(path)
-        return json.dumps(receipt)
+        return receipt if isinstance(receipt, bytes) else json.dumps(receipt).encode()
 
     @contextmanager
     def lease(self):
         self.leased = not (self.busy or self.lease_refused or self.lease_unavailable)
+        lease = engineer.Lease(engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN
+                               if self.lease_unavailable else engineer.LockState.HELD)
         try:
-            yield (engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN if self.lease_unavailable
-                   else engineer.LockState.HELD)
+            yield lease
         finally:
-            self.leased = False
+            self.leased, lease.released = False, not self.abandoned
 
     def verify(self, fault, repair, units):
         self.verified_leased.append(self.leased)
