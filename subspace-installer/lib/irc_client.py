@@ -20,6 +20,10 @@ class IrcError(ValueError):
     """The server refused, did not confirm or could not carry a command."""
 
 
+class IrcRejected(IrcError):
+    """The server answered a command with an error: it was not carried out, so it can be sent again."""
+
+
 @dataclass(frozen=True)
 class IrcSettings:
     host: str
@@ -79,9 +83,10 @@ class IRC:
             elif expected(verb, args, sender):
                 self.sock.settimeout(TIMEOUT)
                 return
-            elif (verb == "ERROR" or verb in errors
-                  or rejected_cap and verb == "CAP" and args.split()[1:2] == ["NAK"]):
-                raise IrcError("IRC rejected the command.")
+            elif verb in errors or rejected_cap and verb == "CAP" and args.split()[1:2] == ["NAK"]:
+                raise IrcRejected("IRC rejected the command.")
+            elif verb == "ERROR":
+                raise IrcError("IRC closed the connection.")
         raise IrcError("IRC did not confirm the command.")
 
     def register(self, account, password, channel, realname):

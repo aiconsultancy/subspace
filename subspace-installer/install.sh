@@ -123,10 +123,15 @@ if "$dry_run"; then
 fi
 
 # Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
-# exit 75 when another fleet installer holds it.
+# exit 75 when another fleet installer holds it. The Chief Engineer's reapply (lib/engineer_reapply.py) checks this
+# tree with the lock held and hands it over on descriptor 9, so it is kept rather than dropped and taken again.
 acquire_install_lock() {
     local code
-    exec 9>"$1"
+    if [[ ${SUBSPACE_INSTALL_LOCK_FD:-} == 9 ]]; then
+        unset SUBSPACE_INSTALL_LOCK_FD
+    else
+        exec 9>"$1"
+    fi
     if "$wait_for_install_lock"; then
         flock 9
     elif flock -n -E 75 9; then

@@ -28,6 +28,8 @@ IRC_CHECK = "IRC"
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
+# The target of a fleet-wide run, whose one attempt and cooldown cover every unit it was run for.
+FLEET = "fleet"
 
 
 class Action(str, Enum):
@@ -48,6 +50,8 @@ LADDER = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.
              Action.REAPPLY: Action.ESCALATE}
 # Actions that only record and report: nothing is changed on the VM.
 OBSERVED = {Action.OBSERVE, Action.ESCALATE}
+# Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
+FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
 
 
 @dataclass(frozen=True)

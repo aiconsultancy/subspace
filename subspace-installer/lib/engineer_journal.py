@@ -5,15 +5,16 @@
     journal.attempts(target, action)              tries of action on target in its current ladder
     journal.blocked(target, shared=None)          target is backing off, or any target's shared action is
     journal.begin(fault)                          record a started run; returns the run ID
-    journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
+    journal.settle(run, fault, outcome, verification, report=None, *, retry_after, units=())
                                                   finish a run, set its ladder row's next try retry_after seconds
                                                   on (None for a deferred run, which leaves the ladder alone), and
-                                                  queue its report
+                                                  queue its report; a fleet-wide run also records its outcome for
+                                                  each (unit, outcome) in units, on each unit's own ladder
     journal.recover()                             runs a crash left started, as (run, Fault); unconfirmed sends
                                                   become uncertain, never resent
     journal.queue_report(run, message)            queue one report line
     journal.pending_reports(limit)                queued reports, oldest first, as (run, message)
-    journal.mark_report(run, state)               sending, sent or uncertain
+    journal.mark_report(run, state)               sending, sent, uncertain or queued again
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
 
@@ -68,7 +69,7 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"lastPass": None, "lastRun": None, "reports": {}}
+            return {"lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
         with cls.read_only(path) as journal:
             return journal.summary()
 
@@ -79,7 +80,7 @@ class Journal:
         run = dict(row) if row is not None else None
         if run is not None and run["verification"] is not None:
             run["verification"] = json.loads(run["verification"])
-        return {"lastPass": self.status("lastPass"), "lastRun": run,
+        return {"lastPass": self.status("lastPass"), "lastRun": run, "ircRejected": self.status("ircRejected"),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):
@@ -106,10 +107,10 @@ class Journal:
                                                                 fault.action.value, started)).lastrowid
         return run
 
-    def settle(self, run, fault, outcome: Outcome, verification, report=None, *, retry_after):
+    def settle(self, run, fault, outcome: Outcome, verification, report=None, *, retry_after, units=()):
         """Only a settled, non-deferred run charges an attempt; a deferred one changes only its run. A restored target
-        clears the rest of its ladder."""
-        target, action = fault.key, fault.action.value
+        clears the rest of its ladder. A fleet-wide run's cooldown is its own target's; each unit's row records only
+        how the run ended for it, due at once, so a unit seen healthy later starts a fresh ladder."""
         with self.db:
             self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
                             (outcome.value, json.dumps(verification), run))
@@ -117,13 +118,17 @@ class Journal:
                 self.queue_report(run, report)
             if outcome is Outcome.DEFERRED:
                 return
-            self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
-                            ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
-                            after=max(retry.after, excluded.after), outcome=excluded.outcome""",
-                            (target, action, self.attempts(target, action) + 1, self.now() + retry_after,
-                             outcome.value))
-            if outcome is Outcome.RESTORED:
-                self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, action))
+            self.climb(fault.key, fault.action.value, outcome, retry_after)
+            for unit, result in units:
+                self.climb(unit, fault.action.value, result, 0)
+
+    def climb(self, target, action, outcome, retry_after):
+        self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
+                        after=max(retry.after, excluded.after), outcome=excluded.outcome""",
+                        (target, action, self.attempts(target, action) + 1, self.now() + retry_after, outcome.value))
+        if outcome is Outcome.RESTORED:
+            self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, action))
 
     def recover(self):
         with self.db:

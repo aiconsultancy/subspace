@@ -55,6 +55,9 @@ def classify(name, props, now):
         return Fault(name, "unit unavailable", "systemd state unreadable or unit masked")
     if name.endswith(".timer"):
         return Fault(name, state, "timer stopped", Action.START) if state in {"failed", "inactive"} else None
+    if props.get("Type") == "oneshot" and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
+        # A timer's job is not a daemon: a restart would only run it once more. Its timer retries it.
+        return Fault(name, state, "timer job failed; its timer runs it again") if state == "failed" else None
     changed = number(props.get("StateChangeTimestampMonotonic"))
     timeout = start_timeout(props.get("TimeoutStartUSec"))
     stuck = props.get("Type") != "oneshot" and changed and timeout and now - changed / 1e6 >= timeout
