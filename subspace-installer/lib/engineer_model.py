@@ -1,7 +1,6 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
-The service (engineer.py), its probes, its journal and the installer's side (engineer_install.py) all use these, so
-none of them depends on another for them.
+The service, its probes, journal, installer and engineer_settlement all use these. Standard library only.
 """
 
 from dataclasses import dataclass, replace
@@ -112,6 +111,16 @@ class JobState(str, Enum):
 
 FINAL = frozenset({JobState.DONE, JobState.FAILED})
 OPEN = frozenset(JobState) - FINAL
+RETIRABLE = OPEN - {JobState.RUNNING}
+JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, Outcome.CLEARED: JobState.DONE,
+             Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
+
+
+def _text(value, limit) -> bool:
+    try:
+        return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -122,13 +131,8 @@ class Request:
     target: str | None = None
 
     def __post_init__(self):
-        for field, value, limit in (("caller", self.caller, None), ("ID", self.request_id, 128),
-                                    ("text", self.text, 2000)):
-            try:
-                encoded = value.encode() if isinstance(value, str) else b""
-            except UnicodeEncodeError:
-                encoded = b""
-            if not encoded or not value.strip() or b"\0" in encoded or (limit is not None and len(encoded) > limit):
+        for field, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
+            if not _text(value, limit):
                 raise ValueError(f"Invalid Engineer request {field}")
         if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
             raise ValueError("Invalid Engineer request target")
@@ -144,19 +148,21 @@ class Job:
     attempts: int
     started: int | None
     scan_failures: int
-    version: int = 0
+    version: int
 
 
 @dataclass(frozen=True)
 class Settlement:
-    """A settled job: its next state and delay, its run's outcome, what the run observed and why (cause), and a
-    request's answer, kept apart from the cause."""
-    state: JobState
+    """A model run's outcome and retry delay, observation, cause and optional answer."""
     delay: int
     outcome: Outcome
     observed: str
     cause: str
     answer: str | None = None
+
+    @property
+    def state(self):
+        return JOB_STATE[self.outcome]
 
 
 class RepairStatus(Enum):
@@ -216,6 +222,6 @@ class ScanResult:
         return key in self.units or key in self.endpoints or key in self.faults
 
     def restored(self, key):
-        """Whether key is restored: no fault, checked healthy, and none of its DEPENDENT_CHECKS failing."""
+        """Require health plus a pass for each applicable dependent check."""
         return (key not in self.faults and self.checks().get(key) is True
-                and all(self.endpoints.get(check) is not False for check in DEPENDENT_CHECKS.get(key, ())))
+                and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))

@@ -7,6 +7,7 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.blocked(target, shared=None)          target is backing off, or any target's shared action is
     journal.begin(fault) / journal.begin_escalation(fault)   record a started run; the second also queues the
                                                   fault's model job, in the same transaction
+    journal.recent(target)                        newest runs as (started, action, outcome); None selects untargeted runs
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
                                                   on (None for a run that charges no attempt, which leaves the
@@ -21,14 +22,15 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.repair_in_progress()                  a repair run is started and not yet settled
     journal.due_job() / journal.running_jobs() / journal.open_jobs()   the next due queued job; jobs with an
                                                   attempt under way; all non-final jobs
-    journal.claim(job)                            admit one attempt
-    journal.defer_job(job, delay, *, scan_failed=False)   reschedule a queued job
+    journal.claim(job)                            admit one due attempt if no model job or repair is running
+    journal.defer_job(job, delay)                  reschedule a due job without changing its scan failure streak
+    journal.defer_after_scan_failure(job, delay)   reschedule a due job and increment its scan failure streak
     journal.requeue_unstarted(job, delay)         undo a claim whose attempt never started, uncharged
-    journal.settle_job(job, settlement, verification, report=None)   store a running job's settlement and its
-                                                  model run, with report(run), if given
+    journal.settle_job(job, settlement, verification, report_for=None)   store a running job's settlement and its
+                                                  model run, with report_for(run), if given
     journal.retire_job(job, reason)               close an unchanged job without an attempt, giving reason
     journal.enqueue_request(request) / journal.request_result(caller, job_id)
-                                                  a caller's request, once per caller and ID, and its receipt
+                                                  a request, once per caller and ID, and its receipt without request text
     journal.job_counts()                          jobs per state
 Every write a worker races on says whether it won: claim returns the claimed Job or None, the rest a bool.
 
@@ -42,7 +44,9 @@ import json
 import sqlite3
 import time
 
-from engineer_model import FINAL, OBSERVED, OPEN, Action, Fault, Job, JobKind, JobState, Outcome, Request
+from engineer_model import FINAL, OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome, Request
+
+RECENT_RUN_LIMIT = 6
 
 # A model job's identity is (kind, caller, key): for a fault, no caller and its target; for a request, who asked and
 # their request ID. A run's target is NULL for a request that names no unit.
@@ -67,7 +71,6 @@ VERSION = 1
 
 
 def prepare(db, *, create=True):
-    """Create the schema in a new journal (version 0), once; refuse any version but VERSION."""
     db.execute("PRAGMA busy_timeout = 5000")
     version, = db.execute("PRAGMA user_version").fetchone()
     if create and version == 0:
@@ -140,7 +143,6 @@ class Journal:
             return self.start(fault.key, fault.observed, fault.cause, fault.action, self.now())
 
     def begin_escalation(self, fault):
-        """Record an escalation's run and queue its target's model job (once while one is open), atomically."""
         with self.db:
             run = self.start(fault.key, fault.observed, fault.cause, fault.action, self.now())
             self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, key, target) VALUES (?, ?, ?)",
@@ -157,8 +159,8 @@ class Journal:
                         (outcome.value, json.dumps(verification), run))
 
     def recent(self, target):
-        return self.db.execute("SELECT started, action, outcome FROM runs WHERE target=? ORDER BY id DESC LIMIT 6",
-                               (target,)).fetchall()
+        return self.db.execute("SELECT started, action, outcome FROM runs WHERE target IS ? ORDER BY id DESC LIMIT ?",
+                               (target, RECENT_RUN_LIMIT)).fetchall()
 
     def settle(self, run, fault, outcome: Outcome, verification, report=None, *, retry_after):
         """With retry_after=None, settle the run without charging an attempt or changing its ladder. A restored
@@ -218,12 +220,10 @@ class Journal:
                 self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))
 
     def repair_in_progress(self):
-        """Whether a repair (not an observation) is started and not yet settled."""
         return self.db.execute(f"SELECT 1 FROM runs WHERE outcome=? AND action NOT IN ({','.join('?' * len(OBSERVED))})"
                                " LIMIT 1", (Outcome.STARTED.value, *(a.value for a in OBSERVED))).fetchone() is not None
 
     def enqueue_request(self, request: Request):
-        """Queue a validated request idempotently; refuse a key reused with different text or target."""
         identity = (JobKind.REQUEST.value, request.caller, request.request_id)
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, caller, key, target, request) "
@@ -235,7 +235,6 @@ class Journal:
         return id_
 
     def request_result(self, caller, job_id):
-        """caller's own request job_id, as {id, state, attempts, due, answer, cause}, or None; never its text."""
         row = self.db.execute("SELECT id, state, attempts, due, answer, cause FROM model_jobs "
                               "WHERE id=? AND kind=? AND caller=?", (job_id, JobKind.REQUEST.value, caller)).fetchone()
         if row is None:
@@ -262,62 +261,50 @@ class Journal:
         return self.jobs("WHERE state=? AND due<=? ORDER BY due, id LIMIT 1", JobState.QUEUED.value,
                          self.now()).fetchone()
 
+    def _transition(self, job, allowed_states, assignments, *values, where=""):
+        states = tuple(state.value for state in allowed_states)
+        return self.db.execute(f"UPDATE model_jobs SET {assignments}, version=version+1 "
+                               f"WHERE {where}id=? AND version=? AND state IN ({','.join('?' * len(states))})",
+                               (*values, job.id, job.version, *states)).rowcount > 0
+
     def claim(self, job):
-        """The job, now running with one more attempt, if this caller won it; None if a job is running, a repair is in
-        progress or another writer got there first."""
-        if job.state is not JobState.QUEUED:
-            return None
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             if self.running_jobs() or self.repair_in_progress():
                 return None
             now = self.now()
-            won = self.db.execute("UPDATE model_jobs SET state=?, attempts=attempts+1, started=?, scan_failures=0, "
-                                  "version=version+1 WHERE id=? AND version=? AND due<=?",
-                                  (JobState.RUNNING.value, now, job.id, job.version, now)).rowcount
+            won = self._transition(job, (JobState.QUEUED,), "state=?, attempts=attempts+1, started=?, scan_failures=0",
+                                   JobState.RUNNING.value, now, now, where="due<=? AND ")
             return self.jobs("WHERE id=?", job.id).fetchone() if won else None
 
-    def defer_job(self, job, delay, *, scan_failed=False):
-        """Reschedule a queued job without recording a run or using a model attempt. Whether it won."""
-        if job.state is not JobState.QUEUED:
-            return False
+    def defer_job(self, job, delay):
+        return self._defer(job, delay, "due=?")
+
+    def defer_after_scan_failure(self, job, delay):
+        return self._defer(job, delay, "due=?, scan_failures=scan_failures+1")
+
+    def _defer(self, job, delay, assignments):
         with self.db:
             now = self.now()
-            return self.db.execute("UPDATE model_jobs SET due=?, scan_failures=CASE WHEN ? THEN scan_failures+1 ELSE 0 END, "
-                                   "version=version+1 WHERE id=? AND version=? AND due<=?",
-                                   (now + delay, scan_failed, job.id, job.version, now)).rowcount > 0
+            return self._transition(job, (JobState.QUEUED,), assignments, now + delay, now, where="due<=? AND ")
 
     def requeue_unstarted(self, job, delay):
-        """Undo this exact claim, without charging its attempt, after recovery finds no published attempt, and queue
-        the job again delay seconds on. Whether it won."""
-        if job.state is not JobState.RUNNING:
-            return False
         with self.db:
-            return self.db.execute("UPDATE model_jobs SET state=?, attempts=attempts-1, started=NULL, due=?, "
-                                   "version=version+1 WHERE id=? AND version=?",
-                                   (JobState.QUEUED.value, self.now() + delay, job.id, job.version)).rowcount > 0
+            return self._transition(job, (JobState.RUNNING,), "state=?, attempts=attempts-1, started=NULL, due=?",
+                                    JobState.QUEUED.value, self.now() + delay)
 
-    def settle_job(self, job, settlement, verification, report=None):
-        """Store settlement on a running job and its model run, started when the attempt began, with report(run) if
-        given, in one transaction. Whether it won."""
-        if job.state is not JobState.RUNNING:
-            return False
+    def settle_job(self, job, settlement, verification, report_for=None):
         with self.db:
-            won = self.db.execute("UPDATE model_jobs SET state=?, due=?, answer=?, cause=?, started=NULL, "
-                                  "version=version+1 WHERE id=? AND version=?",
-                                  (settlement.state.value, self.now() + settlement.delay, settlement.answer,
-                                   settlement.cause, job.id, job.version)).rowcount > 0
+            won = self._transition(job, (JobState.RUNNING,), "state=?, due=?, answer=?, cause=?, started=NULL",
+                                   settlement.state.value, self.now() + settlement.delay, settlement.answer, settlement.cause)
             if won:
                 run = self.start(job.target, settlement.observed, settlement.cause, Action.MODEL, job.started)
                 self.finish(run, settlement.outcome, verification)
-                if report is not None:
-                    self.queue_report(run, report(run))
+                if report_for is not None:
+                    self.queue_report(run, report_for(run))
         return won
 
     def retire_job(self, job, reason):
-        """Close job, unchanged since it was read, without an attempt; reason is its cause. Whether it won."""
-        if job.kind is not JobKind.FAULT or job.state not in OPEN or job.state is JobState.RUNNING:
-            return False
         with self.db:
-            return self.db.execute("UPDATE model_jobs SET state=?, cause=?, version=version+1 WHERE id=? AND version=?",
-                                   (JobState.DONE.value, reason, job.id, job.version)).rowcount > 0
+            return self._transition(job, RETIRABLE, "state=?, cause=?", JobState.DONE.value, reason, JobKind.FAULT.value,
+                                    where="kind=? AND ")

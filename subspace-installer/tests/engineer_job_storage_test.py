@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
-from engineer_journal import Journal  # noqa: E402
+from engineer_journal import RECENT_RUN_LIMIT, Journal  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
 from engineer_model import (GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, Action, Fault, Job,  # noqa: E402
                             JobKind, JobState, ModelStatus, Outcome, RepairStatus, Repair, Request, ScanResult)
@@ -26,7 +26,7 @@ UP = ScanResult({GATEWAY: True}, {GATEWAY_CHECK: True, OFFICER_CHECK: True}, Tru
 
 
 def job(kind=JobKind.FAULT, attempts=1, request=None, state=JobState.RUNNING):
-    return Job(1, kind, GATEWAY, request, state, attempts, 1000, 0)
+    return Job(1, kind, GATEWAY, request, state, attempts, 1000, 0, version=0)
 
 
 class SettlementTest(unittest.TestCase):
@@ -57,7 +57,7 @@ class SettlementTest(unittest.TestCase):
                                  + ("; fleet re-scan failed" if scan is None and kind is JobKind.FAULT else ""))
                 self.assertEqual(settlement.answer, VERIFIED.answer if settlement.outcome is Outcome.ANSWERED else None)
         self.assertFalse(ModelStatus.INTERRUPTED.retryable)
-        self.assertEqual([scan_retry_after(Job(1, JobKind.FAULT, GATEWAY, None, JobState.QUEUED, 0, None, n))
+        self.assertEqual([scan_retry_after(Job(1, JobKind.FAULT, GATEWAY, None, JobState.QUEUED, 0, None, n, version=0))
                           for n in (0, 1, 2, 7)], [300, 900, 3600, 3600])
 
     def test_retirement_table(self):
@@ -77,14 +77,15 @@ class SettlementTest(unittest.TestCase):
                 self.assertEqual(retirement(job(kind, state=state), scan), expected)
 
     def test_running_unit_with_failed_endpoint_is_not_restored(self):
+        self.assertTrue(ScanResult({PROXY: True}, {}, True, {}).restored(PROXY), "an absent check does not apply")
         for unit, check, ok, expected in ((GATEWAY, GATEWAY_CHECK, False, Outcome.HELD),
                                            (GATEWAY, OFFICER_CHECK, False, Outcome.HELD),
                                            (PROXY, PROXY_CHECK, False, Outcome.HELD),
-                                           (PROXY, PROXY_CHECK, None, Outcome.RESTORED)):
+                                           (PROXY, PROXY_CHECK, None, Outcome.HELD)):
             with self.subTest(unit=unit, check=check, ok=ok):
                 scan = ScanResult({unit: True}, {check: ok}, ok is not None, {})
                 self.assertEqual(scan.restored(unit), expected is Outcome.RESTORED)
-                self.assertIs(settle(Job(1, JobKind.FAULT, unit, None, JobState.RUNNING, 1, 1000, 0), VERIFIED, scan)
+                self.assertIs(settle(Job(1, JobKind.FAULT, unit, None, JobState.RUNNING, 1, 1000, 0, version=0), VERIFIED, scan)
                               .outcome, expected)
 
     def test_a_repair_verdict_and_the_job_policy_agree_on_an_activating_gateway(self):
@@ -168,20 +169,30 @@ class StorageTest(unittest.TestCase):
     def test_deferral_is_queued_only_and_an_unstarted_claim_is_uncharged(self):
         self.journal.enqueue_request(Request("fixture", "request-1", "Check this fixture"))
         queued = self.journal.due_job()
-        self.assertTrue(self.journal.defer_job(queued, 300, scan_failed=True))
-        self.assertFalse(self.second().defer_job(queued, 300, scan_failed=True))
+        self.assertTrue(self.journal.defer_after_scan_failure(queued, 300))
+        self.assertFalse(self.second().defer_after_scan_failure(queued, 300))
         self.assertIsNone(self.journal.due_job())
         self.now += 300
         journal = self.second()
         queued = journal.due_job()
         self.assertEqual((queued.attempts, queued.scan_failures), (0, 1))
+        repair_run = journal.begin(Fault(GATEWAY, "stopped", "fixture repair", Action.RESTART))
+        self.assertTrue(journal.repair_in_progress())
+        self.assertTrue(journal.defer_job(queued, 60))
+        self.assertIsNone(journal.due_job())
+        self.now += 60
+        queued = journal.due_job()
+        self.assertEqual(queued.scan_failures, 1)
+        journal.settle(repair_run, Fault(GATEWAY, "stopped", "fixture repair", Action.RESTART),
+                       Outcome.RESTORED, {}, retry_after=60)
         running = journal.claim(queued)
+        self.assertEqual(running.scan_failures, 0)
         self.assertIsNone(journal.due_job(), "due_job offers queued jobs only")
         self.assertFalse(journal.defer_job(running, 60), "a running job is not deferred")
         self.assertTrue(journal.requeue_unstarted(running, 60))
         self.assertFalse(journal.requeue_unstarted(running, 60), "only once")
         self.assertIsNone(journal.due_job())
-        self.assertIsNone(journal.summary()["lastRun"])
+        self.assertEqual(journal.recent(GATEWAY), [(1300, "restart", "restored")])
         self.assertEqual(journal.pending_reports(), [])
         self.now += 60
         again = journal.due_job()
@@ -198,7 +209,7 @@ class StorageTest(unittest.TestCase):
             self.journal.settle_job(claimed, settlement, {}, str)
         self.assertEqual(self.journal.running_jobs(), [claimed])
         self.db.execute("DROP TRIGGER reject_report")
-        self.assertTrue(self.journal.settle_job(claimed, settlement, {"job": claimed.id}, str))
+        self.assertTrue(self.journal.settle_job(claimed, settlement, {"job": claimed.id}, report_for=str))
         self.assertFalse(self.journal.settle_job(claimed, settlement, {}, str))
         self.assertEqual(self.journal.pending_reports(), [(2, "2")])
         run = self.journal.summary()["lastRun"]
@@ -226,6 +237,7 @@ class StorageTest(unittest.TestCase):
         self.journal.claim(stale)
         self.assertFalse(self.journal.retire_job(stale, reason), "the job changed since it was read")
         running, = self.journal.running_jobs()
+        self.assertFalse(self.journal.retire_job(running, reason), "a running job cannot be retired")
         self.journal.requeue_unstarted(running, 0)
         self.assertFalse(self.second().retire_job(stale, reason), "requeue must not restore the old version")
         fresh = next(job for job in self.journal.open_jobs() if job.kind is JobKind.FAULT)
@@ -255,6 +267,7 @@ class StorageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reused with different input"):
             journal.enqueue_request(Request("fixture", "request-1", "Different request"))
         for caller, key, body, target, field in (("", "request-1", text, None, "caller"),
+                                                   ("é" * 65, "request-1", text, None, "caller"),
                                                    ("fixture", "", text, None, "ID"),
                                                    ("fixture", "é" * 65, text, None, "ID"),
                                                    ("fixture", "request-2", 5, None, "text"),
@@ -286,6 +299,19 @@ class StorageTest(unittest.TestCase):
         self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]), ("failed", None, "model unverified"))
         self.assertEqual(self.journal.enqueue_request(request), id_, "a final request still reserves its key")
         self.assertIsNone(self.journal.due_job())
+
+    def test_recent_limits_and_orders_runs_for_a_unit_or_no_target(self):
+        for n in range(RECENT_RUN_LIMIT + 1):
+            self.now += 1
+            fault_run = self.journal.begin(ESCALATION)
+            self.journal.settle(fault_run, ESCALATION, Outcome.OBSERVED, {}, retry_after=None)
+            self.journal.enqueue_request(Request("fixture", f"request-{n}", "Check this fixture"))
+            running = self.journal.claim(self.journal.due_job())
+            self.assertIsNone(running.target)
+            self.assertTrue(self.journal.settle_job(running, settle(running, VERIFIED, None), {}))
+        for target, action, outcome in ((GATEWAY, "escalate", "observed"), (None, "model", "answered")):
+            self.assertEqual(self.journal.recent(target),
+                             [(self.now - i, action, outcome) for i in range(RECENT_RUN_LIMIT)])
 
 
 if __name__ == "__main__":

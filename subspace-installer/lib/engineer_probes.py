@@ -180,7 +180,7 @@ class Probes:
         # This health probe uses the key from root's proxy.json, not the Engineer's model settings.
         key = self.read(ETC / "proxy.json", proxy_credential, "proxy.json")
         ok = bool(key and self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
-                                                  header=f"Authorization: Bearer {key}\n", privileged=True))
+                                    header=f"Authorization: Bearer {key}\n", privileged=True))
         fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if not ok else None
         return Probe(PROXY_CHECK, ok, fault)
 

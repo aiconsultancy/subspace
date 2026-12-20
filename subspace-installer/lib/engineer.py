@@ -144,15 +144,20 @@ class Fleet:
             self.sleep(2)
         scan = self.scan()
         target = fault.key
-        if applied and scan.units.get(target) and target not in scan.faults and not self.stays_up(target):
-            scan = scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair",
-                                         fault.action))
+        if applied and target in scan.units and (scan.units[target] or target in DEPENDENT_CHECKS):
+            if self.stays_up(target):
+                if target in DEPENDENT_CHECKS:
+                    return self.scan()  # Its socket may have opened during the settle window.
+            elif scan.units[target]:
+                return scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair", fault.action))
         return scan
 
     def stays_up(self, unit):
         """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
         keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
         before = self.unit_properties(unit)
+        if before.get("ActiveState") != "active":
+            return False
         self.sleep(SETTLE_SECONDS)
         after = self.unit_properties(unit)
         return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
