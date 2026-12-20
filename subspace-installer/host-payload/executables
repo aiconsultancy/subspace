@@ -1,5 +1,5 @@
-# Payload files the VM runs directly by path: pack-payload.sh marks new ones executable where Git keeps no executable
-# bits (core.fileMode false), and install.ps1 restores them in a release archive, as Windows tar.exe loses them.
+# The payload files the VM runs directly by path. Only install.ps1 reads this, for a release archive: Windows tar.exe
+# keeps no executable bits, so it adds these again as executable. A Git checkout keeps the modes Git records.
 subspace-installer/install.sh
 subspace-installer/vm/setup.sh
 subspace-installer/vm/lockdown.sh

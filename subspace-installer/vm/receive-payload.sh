@@ -2,18 +2,14 @@
 # receive-payload.sh DEST RECORD: publish the payload archive on standard input at DEST, with RECORD, its Base64
 # source record, as DEST/source.json. Both host installers send this file, read from the archive they send.
 #
-# It holds subspace-setup's lock (/run/subspace-setup.lock) throughout, so setup, the Engineer's reapply and other
-# uploads never see a half-published tree. As setup_inputs.lock does, it creates the lock 0600, refuses one that
-# another account owns and narrows a wider mode in place; it also refuses a symbolic link, and checks that the open
-# descriptor is the lock itself. It unpacks into a fresh staging directory beside DEST and checks it; then a live DEST
-# is exchanged with it in one renameat2(RENAME_EXCHANGE), or a missing one is renamed into place: a kill at any point
-# leaves a complete tree at DEST. Before setup has installed python3 (an interrupted first install), the live tree is
-# renamed aside first and restored if the second rename fails, or by the next run if it was killed between them.
-# Modes are never widened.
-#
-# Not done: immutable generations behind a symlink pointer, with setup pinning one before its lock. The protected
-# tree checks refuse a symlinked bootstrap, the Engineer copies the bootstrap under the setup lock, and uploading
-# while running setup on the same VM is the operator's own conflict, which the lock already orders.
+# It holds subspace-setup's lock (/run/subspace-setup.lock) throughout. As setup_inputs.lock does, it creates the
+# lock 0600, refuses one that another account owns and narrows a wider mode in place; it also refuses a symbolic link,
+# and checks that the open descriptor is the lock itself. It unpacks into a fresh staging directory beside DEST and
+# checks it; then a live DEST is renamed aside, the staging directory renamed into place and the old tree removed, or
+# the old tree is put back if the second rename fails. A run killed between the two renames is repaired by the next,
+# which restores the aside tree first. Two renames are enough: the readers that matter, setup and the Engineer's
+# reapply, hold the same lock, so none of them can see DEST missing; an atomic exchange would only protect a
+# reader that skips the lock, which is out of scope. Modes are never widened.
 set -euo pipefail
 dest=$1
 die() { printf 'receive-payload: %s\n' "$*" >&2; exit 1; }
@@ -57,18 +53,10 @@ if [[ ! -e $dest && ! -L $dest ]]; then
     exit 0
 fi
 [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
-if command -v python3 >/dev/null; then
-    # Afterwards the staging path holds the old tree, which the exit trap removes.
-    python3 -c 'import ctypes, os, sys
-libc = ctypes.CDLL(None, use_errno=True)
-if libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 2):
-    sys.exit(f"renameat2: {os.strerror(ctypes.get_errno())}")' "$stage" "$dest" || die "could not exchange $dest."
-    exit 0
-fi
 old=$dest.old.$$
-mv -T -- "$dest" "$old" || die "python3 is not installed yet, and $dest could not be moved aside."
+mv -T -- "$dest" "$old" || die "could not move $dest aside."
 if ! mv -T -- "$stage" "$dest"; then
-    mv -T -- "$old" "$dest"
-    die "python3 is not installed yet, and the payload could not be moved to $dest; the previous one is back."
+    mv -T -- "$old" "$dest" || die "could not move the payload to $dest, nor put the previous one back from $old."
+    die "could not move the payload to $dest; the previous one is back."
 fi
 rm -rf -- "$old"
