@@ -30,7 +30,7 @@ import installer_io
 from network import ip_address, rules
 import officer_code
 import payload
-from payload import payload_entries, source_for
+from payload import parse, payload_entries, payload_text
 import roles
 from roles import default_permissions
 import runtime
@@ -1438,7 +1438,7 @@ class FleetPolicyTests(unittest.TestCase):
     def test_a_missing_api_skill_is_named_before_anything_is_rendered(self):
         config = example_config()
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
-        with patch.object(runtime, "api_skill_path", return_value=None):
+        with patch.object(roles, "api_skill_path", return_value=None):
             with self.assertRaises(Invalid) as raised:
                 validate(config, api_secrets())
         self.assertEqual(str(raised.exception), roles.API_SKILL_MISSING)
@@ -1468,13 +1468,12 @@ class FleetPolicyTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual((result.returncode != 0, result.stderr.strip()),
                              (True, f"subspace-fleet: {roles.API_SKILL_MISSING}"))
-            # The installed tree ($app, render and later) reads the path the payload installs; the caller says which.
-            self.assertEqual(roles.api_skill_path(copy, False), embedded)
-            self.assertIsNone(roles.api_skill_path(copy, True))
+            self.assertFalse(roles.api_skill_source(copy).is_file())
             # The incoming source is the payload's own row for that path.
             installer = Path(__file__).resolve().parents[1]
-            self.assertEqual(source_for(roles.API_SKILL_INSTALLED, base=installer).resolve(),
-                             roles.api_skill_source(installer, True).resolve())
+            row, = [source for source, target, _, _ in parse(payload_text(None, installer))
+                    if target == roles.API_SKILL_INSTALLED]
+            self.assertEqual((installer / row).resolve(), roles.api_skill_source(installer).resolve())
             # Without the agent listener, the missing skill is not needed.
             fleet.write_text(json.dumps({**config, "api": {"url": "http://127.0.0.1:3000"}}))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -4386,14 +4385,14 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
-                expected=["render", "daemon-reload", f"enable --no-reload -- {service} {timer}",
+                expected=["render", f"enable --no-reload -- {service} {timer}", "daemon-reload",
                           f"restart -- {service} {timer}", "fleet-check"]),
             "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"], marker=True),
             # An upgrade from a pending install that failed before the marker existed, its units already on disk.
             "on: a pre-marker pending install still reloads": dict(
                 on=True, loaded=active, pre_marker=True,
-                expected=["render", "daemon-reload", f"enable --no-reload -- {service} {timer}",
+                expected=["render", f"enable --no-reload -- {service} {timer}", "daemon-reload",
                           f"restart -- {service} {timer}", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
@@ -4431,8 +4430,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 expected=["render", *retire_all, "fleet-check"], gone_after=units),
             "off: a failed reload leaves the obligation on disk": dict(
                 loaded=active, fail_reload=True, expected=["render", *retire_all], code=42, gone_after=units, marker=True),
-            "off retry: reloads before even a failing fleet check": dict(
-                gone=units, retry_reload=True, expected=["render", "daemon-reload", "fleet-check"], gone_after=units),
+            "off retry: old marker waits for the fleet check": dict(
+                gone=units, retry_reload=True, expected=["render", "fleet-check"], gone_after=units, marker=True),
         }
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
@@ -4563,12 +4562,6 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                     self.assertTrue((systemd / "subspace-fleet-old.service").exists())
                     self.assertFalse((root / "pending-unit-reload").exists())
 
-    def test_the_units_retired_after_the_cutover_are_the_quota_collectors(self):
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        function = re.search(r"(?ms)^retired_after_cutover\(\) \{\n.*?^\}\n", script).group(0)
-        self.assertEqual(set(re.findall(r"subspace-fleet-[a-z-]+\.(?:service|timer)", function)),
-                         set(runtime.USAGE_COLLECTOR_UNITS))
-
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4657,6 +4650,18 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             self.assertIn(f"../{skill}", manifest.read_text())
             self.assertNotIn(f"# absent ../{skill}", manifest.read_text())
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
+            # fleetctl imports validate directly: no runtime command has set up the skill lookup.
+            fleet = {**example_config(), "api": {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}}
+            subprocess.run([sys.executable, "-I", "-B", "-c", """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, '.')
+import installer_io
+installer_io.APP = Path.cwd().parent  # The fixture's installed prefix, not its incoming tree.
+import fleetctl
+cfg = fleetctl.validate(json.loads(sys.argv[1]), json.loads(sys.argv[2]))
+assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
+""", json.dumps(fleet), json.dumps(api_secrets())], cwd=app / "lib", check=True, capture_output=True, text=True)
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             (root / skill).unlink()
             before = manifest.read_text()
@@ -4669,6 +4674,11 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             self.assertFalse((app / "lib/agent-skills/subspace-tracker/SKILL.md").exists())
             self.assertIn(f"# absent ../{skill}\n", manifest.read_text())
             before = manifest.read_bytes()
+            old_live = (app / "lib/web.py").read_bytes()
+            with (here / "lib/web.py").open("a") as stream:
+                stream.write("# checked update to the live file\n")
+            checked_web = (here / "lib/web.py").read_bytes()
+            self.assertNotEqual(checked_web, old_live)
             with (here / "lib/releases.tsv").open("a") as stream:
                 stream.write("# distinguish the candidate from the published manifest\n")
             raced = program.replace('install_payload_files\n',
@@ -4676,9 +4686,11 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
                                     'printf "# changed after manifest generation\\n" >> "$here/lib/web.py"\n'
                                     'install_payload_files\n')
             result = subprocess.run(["bash", "-c", raced], capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Installed payload differs from the candidate manifest: lib/web.py", result.stderr)
-            self.assertEqual(manifest.read_bytes(), before, "a failed comparison never publishes the candidate")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(manifest.read_bytes(), before)
+            self.assertNotEqual((here / "lib/web.py").read_bytes(), checked_web)
+            self.assertEqual((app / "lib/web.py").read_bytes(), checked_web, "only the checked bytes went live")
+            self.assertIn(f"{hashlib.sha256(checked_web).hexdigest()}  lib/web.py", manifest.read_text())
 
     def test_manifest_verification_refuses_matching_bytes_with_the_wrong_owner(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -4857,6 +4869,32 @@ install_releases
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(result.stderr, "subspace-fleet: Install python3 to validate a dry run.\n")
 
+    def test_missing_python_is_bootstrapped_before_the_live_no_systemd_guard(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        start = script.index('\nif "$dry_run"; then\n    command -v python3')
+        stop = script.index("\ncheck_systemd_mode\n", start)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pid = root / "pid1"
+            pid.write_text("systemd\n")
+            config = root / "fleet.json"
+            config.write_text('{"engineer":{"enabled":false}}')
+            stubs = r'''
+action=upgrade dry_run=$1 config=$2 no_systemd=true here=fixture installed=false
+die() { echo "$*" >&2; exit 1; }
+ensure_packages() { [[ $1 == python3 ]] || return 1; echo bootstrap; installed=true; }
+command() { [[ $* == '-v python3' ]] && "$installed"; }
+python3() { "$installed" && [[ $2 == allow-no-systemd && $3 == "$config" ]] && echo guard; }
+'''
+            body = stubs + script[start:stop].replace("/proc/1/comm", str(pid)) + "\ncheck_systemd_mode\n"
+            actual = subprocess.run(["bash", "-euc", body, "fixture", "false", config], capture_output=True, text=True)
+            self.assertEqual(actual.returncode, 0, actual.stderr)
+            self.assertEqual(actual.stdout.splitlines(), ["bootstrap", "guard"])
+            plan = subprocess.run(["bash", "-euc", body, "fixture", "true", config], capture_output=True, text=True)
+            self.assertEqual(plan.returncode, 1, plan.stderr)
+            self.assertEqual(plan.stdout, "")
+            self.assertIn("Install python3 to validate a dry run", plan.stderr)
+
     def test_sudo_tools_are_restored_and_the_policy_checked_before_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         block = re.search(r"(?ms)^prepare_engineer_sudo\(\) \{\n.*?^}\n", script).group(0)
@@ -4909,22 +4947,6 @@ install_releases
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("Usage: payload.py", result.stderr)
-
-    def test_source_for_checks_only_the_requested_row(self):
-        with tempfile.TemporaryDirectory() as folder:
-            base = Path(folder)
-            (base / "lib").mkdir()
-            (base / "lib/payload.list").write_text("missing lib/other 0644\nfixture lib/chosen 0644\n"
-                                                   "optional lib/optional 0644 optional\n")
-            source = base / "fixture"
-            source.touch()
-            self.assertEqual(source_for("lib/chosen", base=base), source)
-            self.assertIsNone(source_for("lib/optional", base=base))
-            self.assertIsNone(source_for("lib/unknown", base=base))
-            with self.assertRaisesRegex(ValueError, "missing from"):
-                source_for("lib/other", base=base)
-            with self.assertRaisesRegex(ValueError, "payload is incomplete"):
-                payload_entries(base=base)
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]

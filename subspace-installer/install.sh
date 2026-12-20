@@ -157,6 +157,28 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
+# apt and dpkg run from /, never from the caller's working directory.
+apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }
+package_installed() { [[ $(cd / && dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
+
+ensure_packages() {
+    local package
+    local -a missing=()
+    for package in "$@"; do
+        package_installed "$package" || missing+=("$package")
+    done
+    if (( ${#missing[@]} )); then
+        apt_get update -qq
+        apt_get install -y --no-install-recommends "${missing[@]}"
+    fi
+}
+
+if "$dry_run"; then
+    command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
+elif [[ $action == install || $action == upgrade ]] && ! command -v python3 >/dev/null; then
+    ensure_packages python3
+fi
+
 systemd_running() {
     grep -qxF systemd /proc/1/comm 2>/dev/null
 }
@@ -179,7 +201,6 @@ payload_snapshot() {
 }
 
 if "$dry_run"; then
-    command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
@@ -228,7 +249,7 @@ install_payload_files() {
         case $presence in
             present)
                 install -d -m 0755 "$(dirname -- "$app/$destination")"
-                install_file "$here/$file" "$app/$destination" "$mode"
+                install_file "$scratch/payload/subspace-installer/$file" "$app/$destination" "$mode"
                 ;;
             absent)
                 if [[ -e $app/$destination || -L $app/$destination ]]; then
@@ -309,17 +330,23 @@ reload_pending_units() {
     fi
 }
 
-# Finish reload and enablement before the cutover hook, which runs even with no unit to enable. Then start the units,
+# Enable, then reload definitions and new enablement links before the cutover hook. Then start the units,
 # or restart if the install is pending.
 activate_units() {
-    local before_start=$1 unit verb=start
+    local before_start=$1 unit verb=start before after enabled=0
     local -a enableable=()
     shift
     for unit; do
         if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
     done
+    if (( ${#enableable[@]} )); then
+        before=$(for unit in "${enableable[@]}"; do unit_enablement_links "$unit"; done) || return
+        systemctl enable --no-reload -- "${enableable[@]}" || enabled=$?
+        after=$(for unit in "${enableable[@]}"; do unit_enablement_links "$unit"; done) || return
+        if [[ $before != "$after" ]]; then touch "$state/pending-unit-reload" || return; fi
+        (( enabled == 0 )) || return "$enabled"
+    fi
     reload_pending_units || return
-    if (( ${#enableable[@]} )); then systemctl enable --no-reload -- "${enableable[@]}" || return; fi
     "$before_start" || return
     (( ${#enableable[@]} )) || return 0
     if [[ -e $state/pending ]]; then verb=restart; fi
@@ -353,10 +380,12 @@ validate_unit_names() {
 # For live retirement, stop loaded instances of sockets and timers first, then the other units and queued jobs
 # (including what a trigger started meanwhile). Do not change files until both reads and stops have succeeded. The
 # whole batch is validated first. In either mode, record the reload obligation before disabling or removing unit
-# files and their enablement links, and reload only for it: a retirement that changes nothing loads nothing early.
+# files and their enablement links. Before fleet activation, defer the reload so it also loads new enablement links;
+# otherwise reload only if this retirement changed something.
 retire_unit_files() {
-    local unit
+    local unit reload=true
     local -a patterns=() present=() links=() files=()
+    if [[ ${1:-} == --defer-reload ]]; then reload=false; shift; fi
     validate_unit_names "$@"
     if ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
@@ -374,8 +403,8 @@ retire_unit_files() {
         mkdir -p -- "$state" && touch "$state/pending-unit-reload" && sync -f -- "$state" || return
         if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
         rm -f -- "${links[@]}" "${files[@]}" || return
+        if "$reload" && ! "$no_systemd"; then reload_unit_files || return; fi
     fi
-    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
 }
 
 # The same inventory the incoming payload renders, including when the candidate turns the Engineer off.
@@ -418,22 +447,6 @@ if [[ $action == uninstall ]]; then
     uninstall
     exit
 fi
-
-# apt and dpkg run from /, never from the caller's working directory.
-apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }
-package_installed() { [[ $(cd / && dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
-
-ensure_packages() {
-    local package
-    local -a missing=()
-    for package in "$@"; do
-        package_installed "$package" || missing+=("$package")
-    done
-    if (( ${#missing[@]} )); then
-        apt_get update -qq
-        apt_get install -y --no-install-recommends "${missing[@]}"
-    fi
-}
 
 # Keep a retained conffile; if dpkg thinks a damaged sudo package is installed, restore its tools as well.
 # Called only with the installer lock held, before copying any fleet inputs.
@@ -599,7 +612,8 @@ checkout_source() {
 start_engineer() {
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
     # the rest of the fleet, so an unrelated failure cannot strand the repair service or leave retired units loaded.
-    # Only that work reloads systemd here; any other unit change waits for start_services, after the fleet check.
+    # Only the Engineer is activated here, though its reload loads every pending unit file. An old retirement
+    # marker alone does not trigger a reload when the Engineer is off; fleet activation will load it after check.
     if [[ ! -e $scratch/engineer-enabled ]]; then
         # Turned off: every Engineer unit retires, then the settings they read go.
         retire_unit_files "${engineer_unit_names[@]}"
@@ -616,25 +630,34 @@ is_engineer_unit() {
     return 1
 }
 
-activate_staged_proxy() {
+prepare_fleet_cutover() {
+    # Restore the table even if another firewall reload removed it while the unit stayed active.
+    if [[ ! -e $state/pending ]]; then systemctl reload-or-restart subspace-fleet-firewall.service || return; fi
     if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy; fi
 }
 
 # The quota collector (runtime.py USAGE_COLLECTOR_UNITS) keeps running on the old proxy key until activate-proxy
 # quiesces it at the cutover: when retired, its units go only after the cutover.
 retired_after_cutover() {
-    [[ $1 == subspace-fleet-usage-collect.service || $1 == subspace-fleet-usage-collect.timer ]]
+    local unit
+    for unit in "${collector_units[@]}"; do [[ $1 == "$unit" ]] && return 0; done
+    return 1
 }
 
 start_services() {
-    local unit
-    local -a units=() retired=() removing=() after_cutover=()
+    local unit listing
+    local -a units=() retired=() removing=() after_cutover=() collector_units=()
     if "$no_systemd"; then
         printf 'Service definitions installed. Activation skipped (--no-systemd).\n'
         return
     fi
     if [[ -f $etc/retired-units ]]; then
         mapfile -t retired < "$etc/retired-units"
+        validate_unit_names "${retired[@]}"
+        if (( ${#retired[@]} )); then
+            listing=$(python3 "$app/lib/runtime.py" collector-units) || return
+            mapfile -t collector_units <<< "$listing"
+        fi
     fi
     while IFS= read -r unit; do
         is_engineer_unit "$unit" || units+=("$unit")  # start_engineer already reconciled the Engineer's.
@@ -644,12 +667,7 @@ start_services() {
         if retired_after_cutover "$unit"; then after_cutover+=("$unit"); else removing+=("$unit"); fi
     done
     if (( ${#removing[@]} )); then
-        retire_unit_files "${removing[@]}"
-    fi
-    if [[ ! -e $state/pending ]]; then
-        # Restore the table even if another firewall reload removed it while the unit stayed active.
-        reload_pending_units
-        systemctl reload-or-restart subspace-fleet-firewall.service
+        retire_unit_files --defer-reload "${removing[@]}"
     fi
     local publisher
     publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
@@ -657,7 +675,7 @@ start_services() {
     # the units below, or here if activating them fails. A failure to share only warns: the next install tries again.
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
-    if ! activate_units activate_staged_proxy "${units[@]}"; then
+    if ! activate_units prepare_fleet_cutover "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
     fi
@@ -668,9 +686,6 @@ start_services() {
     rm -f -- "$etc/retired-units"
 }
 
-if ! command -v python3 >/dev/null; then
-    ensure_packages python3
-fi
 # Refuse an incomplete payload before prepare or any fleet write.
 payload_snapshot
 python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"

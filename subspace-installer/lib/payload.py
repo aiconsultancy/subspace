@@ -1,6 +1,7 @@
 """Read the fleet installer's payload list, snapshot its manifest and check the installed files."""
 
 import hashlib
+import os
 from pathlib import Path
 import stat
 import sys
@@ -45,19 +46,6 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
     return present_entries(parse(payload_text(text, base)), optional, base)
 
 
-def source_for(installed_path, *, base=PACKAGE) -> Path | None:
-    """The source the payload installs at installed_path, or None if it does not install that path."""
-    for source, target, _, optional in parse(payload_text(None, base)):
-        if target != installed_path:
-            continue
-        path = base / source
-        if path.is_file():
-            return path
-        if not optional:
-            raise ValueError(f"The installer payload is incomplete: {source} missing from {base}.")
-    return None
-
-
 def present_entries(entries, optional, base):
     missing = [source for source, _, _, maybe in entries if not maybe and not (base / source).is_file()]
     if missing:
@@ -66,7 +54,8 @@ def present_entries(entries, optional, base):
             if not maybe or optional and (base / source).is_file()]
 
 
-def snapshot(base=PACKAGE, releases=None):
+def snapshot(base=PACKAGE, releases=None, *, tree=None):
+    """Make the payload plan and manifest; when staging, copy the exact bytes hashed into the private tree."""
     listing = (base / "lib/payload.list").read_bytes()
     entries = parse(listing.decode())
     present = {source for source, _, _ in present_entries(entries, True, base)}
@@ -74,10 +63,19 @@ def snapshot(base=PACKAGE, releases=None):
         raise ValueError("The installer payload list must list itself.")
 
     def digest(source):
-        if source == "lib/payload.list":
-            return hashlib.sha256(listing).hexdigest()
         path = releases if releases is not None and source == "lib/releases.tsv" else base / source
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        if source == "lib/payload.list":
+            data = listing
+        else:
+            data = path.read_bytes()
+        if tree is not None:
+            # Keep the sibling agent-skills source in the snapshot without granting writes outside it.
+            staged = Path(os.path.abspath(tree / source))
+            if Path(source).is_absolute() or not staged.is_relative_to(tree.parent):
+                raise ValueError("Installer payload source leaves the snapshot tree.")
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
 
     manifest = MANIFEST_HEADER + "\n" + "".join(
         f"{digest(source)}  {source}\n" if source in present
@@ -156,8 +154,8 @@ def verify_installed(stage, destination):
 def main(argv):
     try:
         if len(argv) == 2 and argv[0] == "--snapshot":
-            stage = Path(argv[1])
-            rows, manifest = snapshot(releases=stage / "releases.tsv")
+            stage = Path(argv[1]).absolute()
+            rows, manifest = snapshot(releases=stage / "releases.tsv", tree=stage / "payload/subspace-installer")
             (stage / ROWS).write_text("".join(" ".join(row) + "\n" for row in rows))
             (stage / MANIFEST).write_text(manifest)
         elif len(argv) == 3 and argv[0] == "--check-destination":

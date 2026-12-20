@@ -10,6 +10,7 @@ from agent_files import MAX_BYTES, agent_directory, write_private
 import agentsview
 import crew_mapping
 from github_policy import officer_github_repositories
+from installer_io import APP
 import screenshots
 import mockups
 
@@ -21,8 +22,7 @@ API_SKILL = "subspace-tracker"
 API_SKILL_INSTALLED = f"lib/agent-skills/{API_SKILL}/SKILL.md"
 # Its source in an incoming tree, relative to subspace-installer/ (the same payload.list row).
 API_SKILL_SOURCE = f"../agent-skills/opencode/{API_SKILL}/SKILL.md"
-# The tree this module came from, read as an incoming one: the tree tests and a plan or prepare run from.
-SOURCE_TREE = (Path(__file__).resolve().parents[1], True)
+PACKAGE = Path(__file__).resolve().parents[1]
 SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL, agentsview.SKILL)
 
 
@@ -130,22 +130,22 @@ def add_request_guidance(documents, command):
     documents["claudePrompt"] += guidance
 
 
-def api_skill_source(root, incoming):
-    """Where the Subspace API skill is in the tree its caller names: root, subspace-installer/ of an incoming tree
-    ($here: plan and prepare), which has it beside it, never an embedded copy the payload plan removes, or the
-    installed application directory ($app: render and later), which has it where the payload installs it."""
-    return root / (API_SKILL_SOURCE if incoming else API_SKILL_INSTALLED)
+def api_skill_source(root):
+    """The skill beside an incoming installer, or its installed path under the application directory."""
+    return root / (API_SKILL_INSTALLED if root == APP else API_SKILL_SOURCE)
 
 
-def api_skill_path(root, incoming):
-    """Where the Subspace API skill officers get is, in that tree (api_skill_source), or None when absent."""
-    path = api_skill_source(root, incoming)
-    return path if path.is_file() else None
+API_SKILL_PATH = api_skill_source(PACKAGE)
 
 
-def api_skill(root, incoming):
+def api_skill_path():
+    """Where the Subspace API skill officers get is, or None when absent."""
+    return API_SKILL_PATH if API_SKILL_PATH.is_file() else None
+
+
+def api_skill():
     """The Subspace API skill's text, the same file a person's local OpenCode installs."""
-    path = api_skill_path(root, incoming)
+    path = api_skill_path()
     if path is None:
         raise ValueError(API_SKILL_MISSING)
     return path.read_text()
@@ -399,9 +399,8 @@ cannot support the required checks.""",
 }
 
 
-def role_documents(cfg, person, references, home, *, flint=False, pr_close=False, skill_tree=SOURCE_TREE):
-    """Instructions and skills for an officer, plus a system prompt per crew member it hosts. skill_tree, (root,
-    incoming), names the tree the Subspace API skill is read from (api_skill)."""
+def role_documents(cfg, person, references, home, *, flint=False, pr_close=False):
+    """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
     role = person["role"].replace("_", "-")
     api = cfg.get("api") or {}
     has_tracker = api.get("agentMcpUrl") or api.get("enrolment")
@@ -590,7 +589,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
                                         f"`{mockups.staging(Path(home))}`. Leave all source files in your worktree.\n")
     if has_tracker:
         # The officer reaches the API through its MCP server at the agent listener; its crew share the skill.
-        skills[API_SKILL] = api_skill(*skill_tree)
+        skills[API_SKILL] = api_skill()
     if mockups.enabled(cfg, person):
         skills[mockups.SKILL] = render("captain", "MOCKUP.md", {"staging": str(mockups.staging(Path(home)))})
         instructions += "\nUse the fleet-mockup skill when asked to build, show, revise or withdraw a live mockup.\n"

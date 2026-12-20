@@ -824,7 +824,7 @@ def api_config(value):
         parts = urlsplit(base)
         cfg["origin"] = f"{parts.scheme}://{parts.netloc.lower()}"
         cfg["enrolment"] = True
-        require(api_skill_path() is not None, API_SKILL_MISSING)
+        require(roles.api_skill_path() is not None, API_SKILL_MISSING)
     if "channelStatus" in value:
         require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
         status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet")
@@ -842,7 +842,7 @@ def api_config(value):
                 "api.agentUrl must be the agent listener on this VM's loopback.")
         cfg["agentMcpUrl"] = f"{agent_url.rstrip('/')}/mcp"
         # Officers then get the Subspace API skill: refuse the configuration now, naming the file, if it is missing.
-        require(api_skill_path() is not None, API_SKILL_MISSING)
+        require(roles.api_skill_path() is not None, API_SKILL_MISSING)
     if "fleetApiUrl" in value:
         # Where a desktop reaches Stargate's Fleet API, when not through the SSH tunnel's loopback end.
         try:
@@ -2263,16 +2263,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
 
 def json_text(data):
     return json.dumps(data, indent=2, ensure_ascii=True) + "\n"
-
-
-# The tree the Subspace API skill is read from (roles.api_skill_source), which main sets from its verb for its own
-# run: the incoming tree ($here) for plan and prepare, the installed one ($app) for render and every later verb.
-SKILL_TREE = ContextVar("skill_tree", default=roles.SOURCE_TREE)
-
-
-def api_skill_path():
-    """The Subspace API skill in SKILL_TREE, or None when absent."""
-    return roles.api_skill_path(*SKILL_TREE.get())
 
 
 def mark_install_pending():
@@ -5485,8 +5475,7 @@ def render_fleet(cfg, extra, prune, *, install):
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
-        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close,
-                                             skill_tree=SKILL_TREE.get())
+        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close)
         if enrolled(cfg):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(
@@ -5938,15 +5927,32 @@ def read_or_defer(verb, read, *args):
         return DEFERRED
 
 
+def engineer_preflight(cfg, verb, bootstrap, manifest):
+    if not cfg["engineer"] or verb not in {"plan", "prepare"}:
+        return
+    read_or_defer(verb, engineer_install.check_account, STATE)
+    if read_or_defer(verb, engineer_install.preflight) is False and verb == "plan":
+        print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
+              "read-only plan cannot.")
+    if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:
+        read_or_defer(verb, require_bootstrap, bootstrap, manifest)
+
+
+def engineer_notes(cfg, verb, stage):
+    if verb == "plan":
+        state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
+        print(f"Chief Engineer: {state}.")
+    if not cfg["engineer"]:
+        return
+    if engineer_install.needs_sudo():
+        if verb == "plan":
+            print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
+        print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
+    if stage is not None:
+        (stage / "engineer-enabled").touch()
+
+
 def main(args):
-    tree = SKILL_TREE.set(roles.SOURCE_TREE if args[:1] in (["plan"], ["prepare"]) else (APP, False))
-    try:
-        run_verb(args)
-    finally:
-        SKILL_TREE.reset(tree)
-
-
-def run_verb(args):
     verb, *tail = args
     manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
     if verb in {"plan", "prepare"}:
@@ -5972,13 +5978,7 @@ def run_verb(args):
         saved_config = None if installed is DEFERRED else installed
         # If the read was deferred, do not apply defaults meant for a first install.
         cfg = validate(config, private, installed={} if installed is DEFERRED else saved_config)
-        if cfg["engineer"] and verb in {"plan", "prepare"}:
-            read_or_defer(verb, engineer_install.check_account, STATE)
-            if read_or_defer(verb, engineer_install.preflight) is False and verb == "plan":
-                print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
-                      "read-only plan cannot.")
-            if verb != "plan" or read_or_defer(verb, bootstrap_readable, bootstrap) is not DEFERRED:
-                read_or_defer(verb, require_bootstrap, bootstrap, manifest)
+        engineer_preflight(cfg, verb, bootstrap, manifest)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
@@ -6047,15 +6047,9 @@ def run_verb(args):
         accounts = proxy_accounts()
         unserved = unserved_officers(cfg, accounts)
         require(not unserved, unserved_message(unserved, accounts))
-        if verb == "plan":
-            state = f"on — {engineer_install.USER} gets passwordless sudo (root-equivalent)" if cfg["engineer"] else "off"
-            print(f"Chief Engineer: {state}.")
-        if cfg["engineer"] and engineer_install.needs_sudo():
-            if verb == "plan":
-                print("The real run installs sudo and checks its policy before granting the Chief Engineer access.")
-            print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
-        if verb == "prepare":
-            stage = Path(tail[2])
+        stage = Path(tail[2]) if verb == "prepare" else None
+        engineer_notes(cfg, verb, stage)
+        if stage is not None:
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))
@@ -6080,9 +6074,6 @@ def run_verb(args):
                 (stage / web.SECRETS / name).write_bytes(contents)
             if not cfg["impeccable"] or len(cfg["members"]) == 1:
                 (stage / "skip-impeccable").touch()
-            if cfg["engineer"]:
-                # install.sh keeps the rule and installs sudo only if one of its tools is missing.
-                (stage / "engineer-enabled").touch()
             sources = [cfg["stargate"]["repo"], cfg["stargate"]["ref"], cfg["irc"]["mode"]]
             if cfg["irc"]["mode"] == "local":
                 sources.extend(cfg["irc"]["compose"][key] for key in ("repo", "ref"))
@@ -6222,6 +6213,8 @@ def run_verb(args):
     elif verb == "preview-publisher":
         # The publisher's unit, for install.sh to start it again if activation fails after share-previews.
         print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
+    elif verb == "collector-units":
+        print(*USAGE_COLLECTOR_UNITS, sep="\n")
     elif verb == "activate-proxy":
         activate_proxy()
     elif verb == "share-previews":
