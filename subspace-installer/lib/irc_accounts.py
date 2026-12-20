@@ -100,18 +100,19 @@ def nick():
 ACCOUNT_REQUIRED = ("The IRC server {host} lets only signed-in accounts connect, so the operator's connection must "
                     "sign in to an IRC account first: pass --irc-operator-account and "
                     "--irc-operator-account-password-file.")
+SASL_RESULT = ("903", "902", "904", "905", "906", "907", "908")
 
 
 def sign_in(connection, host, account, password):
     """Sign the connection in to an IRC account with SASL PLAIN, before registration completes."""
     connection.send("AUTHENTICATE PLAIN")
-    _, command, _ = connection.until("AUTHENTICATE", "904", "908")
+    _, command, _ = connection.until("AUTHENTICATE", *SASL_RESULT)
     if command != "AUTHENTICATE":
-        raise IrcError(f"The IRC server {host} does not accept SASL PLAIN for the account {account}.")
+        raise SignInRefused(f"The IRC server {host} does not accept SASL PLAIN for the account {account}.")
     connection.send("AUTHENTICATE " + base64.b64encode(f"\0{account}\0{password}".encode()).decode())
-    _, command, _ = connection.until("903", "902", "904", "905", "906")
+    _, command, _ = connection.until(*SASL_RESULT)
     if command != "903":
-        raise IrcError(f"The IRC server {host} refused the sign-in of the account {account}.")
+        raise SignInRefused(f"The IRC server {host} refused the sign-in of the account {account}.")
 
 
 def register(host, port, ca_file, operator, password, fingerprints, account=None, registered=(), created=None):
@@ -129,22 +130,7 @@ def register(host, port, ca_file, operator, password, fingerprints, account=None
     connection = Connection(host, port, ca_file)
     replies = {}
     try:
-        name = nick()
-        if account:
-            connection.send("CAP REQ :sasl")
-        connection.send(f"NICK {name}")
-        connection.send(f"USER {name} 0 * :subspace-setup")
-        if account:
-            _, _, params = connection.until("CAP")
-            if len(params) < 2 or params[1].upper() != "ACK":
-                raise IrcError(f"The IRC server {host} does not offer SASL.")
-            sign_in(connection, host, *account)
-            connection.send("CAP END")
-        _, command, params = connection.until("001", "FAIL")
-        if command == "FAIL":
-            if "ACCOUNT_REQUIRED" in params:
-                raise IrcError(ACCOUNT_REQUIRED.format(host=host))
-            raise IrcError(f"The IRC server {host} refused the connection: {params[-1] if params else ''}")
+        register_client(connection, host, None, account)
         connection.send(f"OPER {operator} {password}")
         _, command, _ = connection.until("381", "464", "491")
         if command != "381":
@@ -202,8 +188,9 @@ def nickserv_lines(connection, request):
             lines.append(params[-1])
 
 
-def register_client(connection, host, client_pem, account):
-    name = nick()
+def register_client(connection, host, client_pem, account, *, nickname=None):
+    """Register a client, requiring SASL success when credentials are supplied and the given nickname if any."""
+    name = nickname if nickname is not None else nick()
     if client_pem or account:
         connection.send("CAP REQ :sasl")
     connection.send(f"NICK {name}")
@@ -211,21 +198,26 @@ def register_client(connection, host, client_pem, account):
     if client_pem or account:
         _, _, params = connection.until("CAP")
         if len(params) < 2 or params[1].upper() != "ACK":
-            raise IrcError(f"The IRC server {host} does not offer SASL.")
+            raise SignInRefused(f"The IRC server {host} does not offer SASL.")
         if account:
             sign_in(connection, host, *account)
         else:
             connection.send("AUTHENTICATE EXTERNAL")
-            _, command, _ = connection.until("AUTHENTICATE", "904", "908")
+            _, command, _ = connection.until("AUTHENTICATE", *SASL_RESULT)
             if command == "AUTHENTICATE":
                 connection.send("AUTHENTICATE +")
-                connection.until("900", "902", "903", "904", "905", "906")
+                _, command, _ = connection.until(*SASL_RESULT)
+            if command != "903":
+                raise SignInRefused(f"The IRC server {host} refused the certificate's sign-in.")
         connection.send("CAP END")
-    _, command, params = connection.until("001", "FAIL")
+    _, command, params = connection.until("001", "FAIL", "432", "433", "436", "437")
     if command == "FAIL":
         if "ACCOUNT_REQUIRED" in params:
-            raise IrcError(ACCOUNT_REQUIRED.format(host=host))
+            raise SignInRefused(ACCOUNT_REQUIRED.format(host=host))
         raise IrcError(f"The IRC server {host} refused the connection: {params[-1] if params else ''}")
+    if command != "001" or nickname is not None and (not params or params[0].lower() != name.lower()):
+        role = "gateway" if nickname is not None else "client"
+        raise SignInRefused(f"The IRC server {host} did not accept the {role} nickname {name}.")
 
 
 def require_private_channel(host, port, ca_file, channel, client_pem=None, account=None):
@@ -245,42 +237,14 @@ def require_modes(connection, channel):
         raise IrcError(f"{channel} must exist and report invite-only and secret modes.")
 
 
-def signed_in(connection, host, client_pem, account, name):
-    """Register the connection signed in, by SASL PLAIN with account or EXTERNAL with client_pem: SignInRefused
-    unless the server confirms the sign-in."""
-    connection.send("CAP REQ :sasl")
-    connection.send(f"NICK {name}")
-    connection.send(f"USER {name} 0 * :subspace-setup")
-    _, _, params = connection.until("CAP")
-    if len(params) < 2 or params[1].upper() != "ACK":
-        raise SignInRefused(f"The IRC server {host} does not offer SASL.")
-    if account:
-        try:
-            sign_in(connection, host, *account)
-        except IrcError as error:
-            raise SignInRefused(str(error)) from None
-    else:
-        connection.send("AUTHENTICATE EXTERNAL")
-        _, command, _ = connection.until("AUTHENTICATE", "904", "908")
-        if command == "AUTHENTICATE":
-            connection.send("AUTHENTICATE +")
-            _, command, _ = connection.until("903", "902", "904", "905", "906")
-        if command != "903":
-            raise SignInRefused(f"The IRC server {host} refused the certificate's sign-in.")
-    connection.send("CAP END")
-    _, command, params = connection.until("001", "FAIL", "432", "433", "436", "437")
-    if command == "FAIL":
-        raise IrcError(f"The IRC server {host} refused the connection: {params[-1] if params else ''}")
-    if command != "001" or not params or params[0].lower() != name.lower():
-        raise SignInRefused(f"The IRC server {host} did not accept the gateway nickname {name}.")
-
-
 def require_channel_access(host, port, ca_file, channel, client_pem=None, account=None, *, nickname):
     """Prove an account can use the channel: sign in (SignInRefused if refused), read its invite-only and secret
     modes, then JOIN it (JoinRefused if refused) and PART at once, sending it no message."""
+    if not (client_pem or account):
+        raise SignInRefused("A gateway nickname requires an IRC sign-in.")
     connection = Connection(host, port, ca_file, client_pem)
     try:
-        signed_in(connection, host, client_pem, account, nickname)
+        register_client(connection, host, client_pem, account, nickname=nickname)
         require_modes(connection, channel)
         connection.send(f"JOIN {channel}")
         source, command, params = connection.until("JOIN", "403", "405", "471", "473", "474", "475", "477", "489")

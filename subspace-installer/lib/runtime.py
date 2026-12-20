@@ -24,6 +24,7 @@ import shutil
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
 import crew_mapping
+import dashboard as dashboard_proxy
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -1560,7 +1562,18 @@ def validate_api_credentials(api, options, private):
     return token, dispatch_token
 
 
-def validate(config, credentials, check_files=True, installed=None, checkout_rows=None, *, file_stage=None):
+def checkout_registry(*, allow_unreadable=False):
+    path = ETC / "fleet-checkouts.json"
+    if allow_unreadable and not os.access(path, os.R_OK):
+        return []
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return []
+    return read_json(path, private=True)
+
+
+def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
     cfg = fields(config, "fleet", "slug name officerNames rearAdmiral captains harness crew captainTools captainPeerMessages sharedBuildCapacity repositories fleetCheckout stakeholders usage usageGuard medical irc stargate dashboard proxy agentsview api agentDispatch incidentMonitoring agentEgress operatorUsers toolchains systemPackages screenshots mockupPreviews officerCode sites loopbackGateway impeccable maintenance githubPolicy memory", ["slug", "name", "rearAdmiral", "captains", "irc"])
     slug = fleet_slug(cfg["slug"], "fleet slug")
     # Fleets written before plain names leave it out, and keep their fleet-prefixed accounts and ship channels.
@@ -1606,8 +1619,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                              "shared build capacity policy")
     local_repositories = repository_config(cfg.get("repositories", []))
     if checkout_rows is None:
-        registry = ETC / "fleet-checkouts.json"
-        checkout_rows = read_json(registry, private=True) if os.access(registry, os.R_OK) else []
+        checkout_rows = checkout_registry(allow_unreadable=True)
     repositories = fleet_checkout.saved_registry(local_repositories, repository_config(checkout_rows))
     agents = []
     for index, (person, room) in enumerate(zip(officers, officer_rooms, strict=True)):
@@ -1705,14 +1717,13 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     if check_files and previews["enabled"] and mockups.cloudflare(previews):
         path = Path(previews["cloudflareCredentialsFile"])
         private = read_json(path, private=True)
-        owner = os.geteuid() if file_stage is not None and path == file_stage / RENDER_FILES / path.name else 0
-        require(path.stat().st_uid == owner and isinstance(private, dict)
+        require(isinstance(private, dict)
                 and set(private) == {"accountId", "worker", "apiToken", "accessAudience", "accessTeam"}
                 and all(isinstance(value, str) and value for value in private.values())
                 and re.fullmatch(r"[a-f0-9]{32}", private["accountId"])
                 and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", private["worker"])
                 and re.fullmatch(r"https://[a-z0-9-]+\.cloudflareaccess\.com", private["accessTeam"]),
-                "Expected a root-owned Cloudflare publisher JSON credentials file.")
+                "Expected a Cloudflare publisher JSON credentials file.")
     officer_web = officer_code.config(cfg.get("officerCode"), check_files)
     # Every fleet service's loopback port, on or off, by the service keys web.UPSTREAMS and the firewall use.
     history_port = port(view_options.get("historyPort", agentsview.READER_PORT), "agentsview.historyPort")
@@ -2624,16 +2635,11 @@ def read_blobs(source, files):
     return contents
 
 
-def stargate_features(source):
+def stargate_features(source, *, files=stargate_source_tools.tracked_files, read=read_blobs):
     """Feature evidence from the checkout's committed files only, never its working tree."""
-    paths = frozenset(stargate_source_tools.tracked_files(source))
-    named, read = feature_files(paths)
-    return scan_stargate_features(source, paths, named, read_blobs(source, read))
-
-
-def scan_stargate_features(source, paths, named, contents):
-    """paths: the tracked regular files; named and contents: feature_files' files for each feature path and the
-    text of those it reads."""
+    paths = frozenset(files(source))
+    named, needed = feature_files(paths)
+    contents = read(source, needed)
 
     def matches(path, marker, absent=None):
         for file in named[path]:
@@ -5885,10 +5891,12 @@ class PreparedInstall:
     plan: PlanResult
     generation: Path | None = None
     required_late: tuple[str, ...] = ()
+    checkout_rows: tuple[dict, ...] = ()
 
     def wire(self):
         return {"source": self.source.wire(), "plan": self.plan.wire(), "requiredLate": list(self.required_late),
-                "generation": None if self.generation is None else str(self.generation)}
+                "generation": None if self.generation is None else str(self.generation),
+                "checkoutRows": list(self.checkout_rows)}
 
     def config(self):
         return read_json(self.directory / "fleet.json", private=True)
@@ -5919,7 +5927,7 @@ class PreparedInstall:
         require(stat.S_ISDIR(owner.st_mode) and owner.st_uid == os.geteuid() and not owner.st_mode & 0o077,
                 "The prepared install must be in a private installer directory.")
         raw = read_json(directory / "prepared.json", private=True)
-        require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate"},
+        require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate", "checkoutRows"},
                 "Invalid prepared install record.")
         source = stargate_source_tools.PreparedStargate.parse(raw["source"])
         require(source.path == directory / "stargate" or cls.generation_of(source.pin(), source.path),
@@ -5930,8 +5938,10 @@ class PreparedInstall:
         required = raw["requiredLate"]
         require(isinstance(required, list) and all(isinstance(key, str) and key in LATE_VALUES for key in required),
                 "Invalid required late installer values.")
+        rows = raw["checkoutRows"]
+        require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "Invalid prepared checkout rows.")
         return cls(directory, source, PlanResult.parse(raw["plan"]),
-                   None if generation is None else Path(generation), tuple(required))
+                   None if generation is None else Path(generation), tuple(required), tuple(rows))
 
     def record(self):
         write_private(self.directory / "prepared.json", json_text(self.wire()).encode())
@@ -5953,17 +5963,38 @@ def irc_tls_paths(config):
                                         ("localApiIrcHook", compose)) if key in block}
 
 
+def cloudflare_preview_inputs(config):
+    previews = config.get("mockupPreviews")
+    return (isinstance(previews, dict) and previews.get("enabled", True) is True
+            and bool(config.get("captains", True))  # Validated config has already accounted for the roster.
+            and mockups.cloudflare(previews))
+
+
 def prepared_file_paths(config):
     """The external file fields and their snapshot locations, used at every rebase boundary."""
     for key, block in irc_tls_paths(config).items():
         yield key, block, Path(IRC_FILES) / key
-    for section, keys in (("officerCode", ("tlsCertificate", "tlsPrivateKey")),
-                          ("mockupPreviews", ("cloudflareCredentialsFile",))):
-        block = config.get(section, {})
-        if isinstance(block, dict):
-            for key in keys:
-                if key in block:
-                    yield key, block, Path(RENDER_FILES) / key
+    officer = config.get("officerCode")
+    if isinstance(officer, dict):
+        for key in ("tlsCertificate", "tlsPrivateKey"):
+            if key in officer:
+                yield key, officer, Path(RENDER_FILES) / key
+    if cloudflare_preview_inputs(config) and "cloudflareCredentialsFile" in config["mockupPreviews"]:
+        key = "cloudflareCredentialsFile"
+        yield key, config["mockupPreviews"], Path(RENDER_FILES) / key
+
+
+def rebase(config, root, *, unit_root=None):
+    """Point file inputs at root (or resolve their submitted names). Only systemd's credential outlives render."""
+    for key, block, relative in prepared_file_paths(config):
+        if unit_root is not None and key == "cloudflareCredentialsFile":
+            path = unit_root / relative
+        else:
+            path = root(key) if callable(root) else root / relative
+        block[key] = str(path)
+    if isinstance(previews := config.get("mockupPreviews"), dict) and not cloudflare_preview_inputs(config):
+        previews.pop("cloudflareCredentialsFile", None)
+    return config
 
 
 def snapshot_file_inputs(stage, config):
@@ -5980,10 +6011,10 @@ def snapshot_file_inputs(stage, config):
                 require(info.st_uid == 0 and info.st_mode & 0o077 == 0,
                         "The Cloudflare publisher credential must be root-owned and private (chmod 600).")
             write_private(snapshot, stream.read())
-        block[key] = str(snapshot)
+    rebase(config, stage)
 
 
-def prepare_stargate_install(stage, source, cfg, bun, bun_asset, required_late):
+def prepare_stargate_install(stage, source, cfg, bun, bun_asset, required_late, checkout_rows):
     """Build with the stage's own Bun, or pin the generation already built with those exact bytes."""
     staged_bun = stage / "bun"
     shutil.copyfile(bun, staged_bun)
@@ -5995,7 +6026,8 @@ def prepare_stargate_install(stage, source, cfg, bun, bun_asset, required_late):
         selected = stargate_source_tools.build_candidate(staged_bun, source, stage / "bun-cache", digest, bun_asset)
     else:
         stargate_source_tools.pin(APP, selected.path, stage)
-    handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late)
+    handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late,
+                              checkout_rows=tuple(checkout_rows))
     handoff.record()
     return handoff
 
@@ -6061,6 +6093,8 @@ def finalise_prepared(stage, late_path):
 def publish_prepared(directory, late=None):
     """Validate the late values, then select and record exactly the prepared generation and its own Bun."""
     handoff = PreparedInstall.parse(directory)
+    require(list(handoff.checkout_rows) == checkout_registry(),
+            "The fleet checkout registry changed after prepare. Re-run setup or the installer.")
     source = replace(handoff.source, path=handoff.generation) if handoff.generation else handoff.source
     finalise_prepared(directory, late)
     STATE.mkdir(parents=True, exist_ok=True)
@@ -6068,19 +6102,51 @@ def publish_prepared(directory, late=None):
                                                 reuse=source.path != directory / "stargate")
     stargate_source_tools.unpin(APP, source.path, directory)
     replace(handoff, generation=generation).record()
-    config = read_json(directory / "fleet.json", private=True)
-    for key, block, relative in prepared_file_paths(config):
-        block[key] = str(ETC / relative)
+    config = rebase(handoff.config(), ETC)
     write_private(directory / "installed-fleet.json", json_text(config).encode())
 
 
+def gateway_socket_ready(path, bun, timeout):
+    """The primary gateway's listening dashboard socket belongs to the unit's active generation, not a stale peer."""
+    connection = dashboard_proxy.UnixConnection(str(path), timeout=timeout)
+    try:
+        shown = subprocess.run(["systemctl", "show", "--property=ActiveState,MainPID", f"{PREFIX}gateway.service"],
+                               capture_output=True, text=True, check=True, timeout=timeout)
+        props = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+        pid = int(props.get("MainPID", "0"))
+        if props.get("ActiveState") != "active" or pid <= 0 or Path(f"/proc/{pid}/exe").readlink() != bun:
+            return False
+        connection.connect()
+        peer, _, _ = struct.unpack("3i", connection.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                                   struct.calcsize("3i")))
+        return peer == pid
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    finally:
+        connection.close()
+
+
+def wait_gateway_ready(generation, seconds=30):
+    settings = read_json(ETC / "stargate.json")
+    path = Path(settings["dataDirectory"]) / "dashboard.sock"
+    deadline = time.monotonic() + seconds
+    while (remaining := deadline - time.monotonic()) > 0:
+        if gateway_socket_ready(path, generation / stargate_source_tools.BUN, min(1, remaining / 2)):
+            return True
+        time.sleep(min(0.25, remaining / 2))
+    return False
+
+
 def activate_prepared(directory):
-    """Record the generation only after install.sh has successfully started the fleet, then prune its old peers."""
+    """Record and prune only after the new gateway is ready; a failed activation leaves the previous one intact."""
     handoff = PreparedInstall.parse(directory)
     require(handoff.generation is not None and applied_stargate() == handoff.generation,
             "The activated gateway does not match the prepared generation.")
-    write(STATE / "stargate-activated", f"{handoff.generation}\n", 0o600, pending=False, durable=True)
-    stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref, {handoff.generation})
+    require(wait_gateway_ready(handoff.generation), "The new Stargate gateway did not become ready. "
+            "Previous Stargate generations were kept; check the gateway and run the installer again.")
+    record = STATE / "stargate-activated"
+    write(record, f"{handoff.generation}\n", 0o600, pending=False, durable=True)
+    stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref, record)
 
 
 def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit):
@@ -6123,25 +6189,44 @@ def add_input_arguments(parser):
     parser.add_argument("--audit-identity", choices=AUDIT_IDENTITIES, default="supplied")
 
 
-def install_plan(options):
+class CheckedInstall(NamedTuple):
+    config: dict
+    private: dict
+    cfg: dict
+    saved: dict | None
+    source: stargate_source_tools.StagedStargate
+    features: StargateFeatures
+    inputs: InstallInputs
+    checkout_rows: list
+
+
+def checked_install(options, *, allow_unreadable_registry=False):
     config = read_json(options.config)
     private = read_json(options.secrets, private=True)
     installed = ETC / "fleet.json"
     saved, prior = installed_fleet_config(installed)
+    checkout_rows = checkout_registry(allow_unreadable=allow_unreadable_registry)
     snapshot_file_inputs(options.stage, config)
-    cfg = validate(config, private, installed=prior, file_stage=options.stage)
+    cfg = validate(config, private, installed=prior, checkout_rows=checkout_rows)
     checked_fleet_inputs(cfg, saved, installed)
     source, features, inputs = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
                                                directory=options.secrets_dir, saved=saved,
                                                prune=options.prune == "true", audit=options.audit_identity)
-    if options.verb == "plan":
-        print_plan(cfg, saved, inputs.bundles, features, not options.no_systemd)
-        if options.plan_result:
-            options.plan_result.write_text(json_text(plan_result(cfg).wire()))
-    else:
-        write_prepare_stage(options.stage, cfg, config, private, inputs)
-        prepare_stargate_install(options.stage, source, cfg, options.bun, options.bun_asset,
-                                 pending_late(private, inputs.extra))
+    return CheckedInstall(config, private, cfg, saved, source, features, inputs, checkout_rows)
+
+
+def install_plan(options):
+    checked = checked_install(options, allow_unreadable_registry=True)
+    print_plan(checked.cfg, checked.saved, checked.inputs.bundles, checked.features, not options.no_systemd)
+    if options.plan_result:
+        options.plan_result.write_text(json_text(plan_result(checked.cfg).wire()))
+
+
+def install_prepare(options):
+    checked = checked_install(options)
+    write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
+    prepare_stargate_install(options.stage, checked.source, checked.cfg, options.bun, options.bun_asset,
+                             pending_late(checked.private, checked.inputs.extra), checked.checkout_rows)
 
 
 def render_install(options):
@@ -6152,11 +6237,9 @@ def render_install(options):
     require(prepared.generation is not None, "The prepared install has not been published.")
     private, extra = prepared.secrets(), prepared.extra()
     require(not pending_late(private, extra), "The prepared install still contains placeholder credentials. Re-run setup.")
-    cfg = validate(prepared.config(), private, file_stage=stage,
+    cfg = validate(rebase(prepared.config(), stage), private, checkout_rows=list(prepared.checkout_rows),
                    installed=installed_fleet_config(ETC / "fleet.json")[1])
-    if "cloudflareCredentialsFile" in cfg["mockupPreviews"]:
-        # Render checked the snapshot; systemd loads the installed copy after the stage is removed.
-        cfg["mockupPreviews"]["cloudflareCredentialsFile"] = str(ETC / RENDER_FILES / "cloudflareCredentialsFile")
+    rebase(cfg, stage, unit_root=ETC)
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
@@ -6182,16 +6265,14 @@ def installer_actions():
     probe = parser("cached-bun", lambda options: cached_bun(options.asset))
     probe.add_argument("asset")
     actions = {"render": render_parser, "publish-stargate": publish, "activate-stargate": activate, "cached-bun": probe}
-    for verb in ("plan", "prepare"):
-        action = actions[verb] = parser(verb, install_plan)
-        action.set_defaults(verb=verb)
-        add_input_arguments(action)
-        if verb == "plan":
-            action.add_argument("--plan-result", type=Path)
-            action.add_argument("--no-systemd", action="store_true")
-        else:
-            action.add_argument("--bun", type=Path, required=True)
-            action.add_argument("--bun-asset", required=True)
+    plan = actions["plan"] = parser("plan", install_plan)
+    add_input_arguments(plan)
+    plan.add_argument("--plan-result", type=Path)
+    plan.add_argument("--no-systemd", action="store_true")
+    prepare = actions["prepare"] = parser("prepare", install_prepare)
+    add_input_arguments(prepare)
+    prepare.add_argument("--bun", type=Path, required=True)
+    prepare.add_argument("--bun-asset", required=True)
     return actions
 
 

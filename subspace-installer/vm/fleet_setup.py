@@ -2193,25 +2193,15 @@ def local_irc_tls(leaf=False, ca_dir=None):
 
 @dataclass(frozen=True)
 class Preflight:
-    """A real run's checked installation and the guided setup context that produced it."""
-    prepared: runtime.PreparedInstall
+    """Checked inputs and their plan; a real run also has a prepared installer handoff."""
+    prepared: runtime.PreparedInstall | None
+    plan: runtime.PlanResult
+    config: dict
+    private: dict
     file_paths: dict  # Paths submitted to prepare, under inputs or a path of the operator's.
     inputs: Path  # INPUTS when it was checked
     store: Secrets
     hook: dict
-
-    @property
-    def plan(self):
-        return self.prepared.plan
-
-    @property
-    def config(self):
-        return self.prepared.config()
-
-    @property
-    def private(self):
-        return self.prepared.secrets()
-
 
 def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
     with tempfile.TemporaryDirectory(prefix="subspace-plan-result-") as temporary:
@@ -2449,11 +2439,11 @@ def finished_inputs(checked, late):
         config, private, _ = runtime.completed_inputs(checked.prepared, late)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
-    for key, block, _ in runtime.prepared_file_paths(config):
+    def live_path(key):
         submitted = Path(checked.file_paths[key])
-        block[key] = str(INPUTS / submitted.relative_to(checked.inputs) if submitted.is_relative_to(checked.inputs)
-                         else submitted)
-    return config, private
+        return INPUTS / submitted.relative_to(checked.inputs) if submitted.is_relative_to(checked.inputs) else submitted
+
+    return runtime.rebase(config, live_path), private
 
 
 def registration_inputs(checked, late):
@@ -2479,8 +2469,7 @@ def late_values(api, private, token, dispatch_token="", enrolment=None):
 
 
 def select(answers, members, *, real, directory, renaming=False):
-    """Stage the selected source and build this run's inputs with it, as a dry run and a real run share them:
-    checked plan for a dry run, or a Preflight for a real run."""
+    """Stage the selected source, then plan or prepare this run's inputs against it."""
     stargate = stage_selected(answers["stargateRequest"], dispatch=bool(answers.get("agentDispatch")),
                               directory=directory)
     features = runtime.stargate_features(stargate.path)
@@ -2495,14 +2484,14 @@ def select(answers, members, *, real, directory, renaming=False):
                                          stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features),
                                          hook=hook)
     before, audit = ("the rename changes anything", "installed") if renaming else ("the API changes", None)
+    paths = {key: block[key] for key, block, _ in runtime.prepared_file_paths(config)}
     with preflight(config, private, before) as (config_path, secrets_path, secrets_dir):
         args = config_path, secrets_path, stargate
         options = dict(secrets_dir=secrets_dir, audit=audit, quiet=renaming)
-        if not real:
-            return installer_plan(*args, **options), config, private
-        prepared = installer_prepare(*args, directory.with_name("candidate"), **options)
-    paths = {key: block[key] for key, block, _ in runtime.prepared_file_paths(config)}
-    return Preflight(prepared, paths, INPUTS, store, hook)
+        if real:
+            prepared = installer_prepare(*args, directory.with_name("candidate"), **options)
+            return Preflight(prepared, prepared.plan, prepared.config(), prepared.secrets(), paths, INPUTS, store, hook)
+        return Preflight(None, installer_plan(*args, **options), config, private, paths, INPUTS, store, hook)
 
 
 def installed_features():
@@ -3107,10 +3096,6 @@ def local_api_block(answers, initiatives, listener):
     return block
 
 
-def api_settings(api):
-    return {key: value for key, value in (api or {}).items() if key != "initiatives"}
-
-
 def local_signed_api(config):
     api = config.get("api") or {}
     return bool(api.get("enrolment") and urlsplit(api["url"]).hostname == LOOPBACK)
@@ -3348,6 +3333,12 @@ def agent_listener_enabled():
     return environment.get("AGENT_PORT") == str(AGENT_API_PORT)
 
 
+def local_signing_enabled():
+    """The signed-access mode api_up wrote alongside the started API's settings."""
+    path = INPUTS / "api.env"
+    return path.is_file() and SIGNED_LOCAL_API in path.read_text().splitlines()
+
+
 def api_down():
     """Stop the API and PostgreSQL after a switch to --no-api, keeping their data."""
     if not (INPUTS / "api.env").is_file() or not shutil.which("docker"):
@@ -3372,7 +3363,7 @@ def irc_history_settings():
 
 
 def history_database(secret_store, agentsview=False):
-    """Give Ergo its own role and database in the API's PostgreSQL; return the IRC history settings."""
+    """Give Ergo its own role and database in the API's PostgreSQL."""
     password = secret_store.password("ergo-history")
     require(re.fullmatch(r"[0-9a-f]{48}", password), "Unexpected IRC history password format.")
     sql = "\n".join([
@@ -3418,7 +3409,6 @@ def history_database(secret_store, agentsview=False):
                 "-U", "subspace", "-d", "subspace", input_text=sql)
         say("AgentsView uses its own database (agentsview) in the same PostgreSQL")
     say("PostgreSQL holds the API's database and Ergo's history database (ergo_history)")
-    return irc_history_settings()
 
 
 def api_token(answers, email=None, existing_only=False):
@@ -4341,10 +4331,7 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None):
         if answers.get("localDemo") and not args.dry_run:
             local_demo_network_user()
         checked = select(answers, members, real=not args.dry_run, directory=scratch / "stargate")
-    if args.dry_run:
-        plan, planned_config, planned_private = checked
-    else:
-        plan = checked.plan
+    plan = checked.plan
     teams_user = plan.teams_user
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
@@ -4356,13 +4343,13 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None):
         save_answers_keeping_ingress(answers, saved)
     if external_database(answers):
         database_checks(answers, args.migrate)
-    write_fleet(config_path, planned_config)
-    write_json(secrets_path, planned_private)
-    if answers["agentDispatch"] and not planned_config["agentDispatch"]["enabled"]:
+    write_fleet(config_path, checked.config)
+    write_json(secrets_path, checked.private)
+    if answers["agentDispatch"] and not checked.config["agentDispatch"]["enabled"]:
         say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
-    ownership_check(answers, members, planned_config, adopt=bool(args.initiative))
+    ownership_check(answers, members, checked.config, adopt=bool(args.initiative))
     if answers["toolchains"] == "derive":
-        propose_safely(planned_config, read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
+        propose_safely(checked.config, read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
     say("dry run complete; nothing on this VM changed")
 
 
@@ -4425,11 +4412,9 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         if answers["api"]:
             run(HERE / "docker.sh")
             dev_auth = api_up(answers, secret_store, checked.hook, args.migrate)
-            if dev_auth:
-                api_block = local_api_block(answers, [], agent_listener_enabled())
-                if local_signing:
-                    api_block["enrolment"] = True
-            require(api_settings(api_block) == api_settings(checked.config.get("api")),
+            planned_api = checked.config.get("api") or {}
+            require((dev_auth, dev_auth and agent_listener_enabled(), dev_auth and local_signing_enabled())
+                    == (bool(planned_api), bool(planned_api.get("agentUrl")), local_signing),
                     "The API configuration changed after preflight; re-run setup.")
             if local_irc and not external_database(answers):
                 history_database(secret_store, managed_agentsview(answers))
@@ -4456,7 +4441,7 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
                 if initiative:
                     answers.update(initiativeId=initiative)
                     save_answers(answers)
-                api_block["initiatives"] = [initiative] if initiative else []
+                api_block = {**planned_api, "initiatives": [initiative] if initiative else []}
                 # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
                 # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
                 # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
@@ -4795,14 +4780,13 @@ def check_switch(answers, staged_path, *, dry_run, certificates=None):
             update_toolchains(args, switch)
             try:
                 checked = select(switch, members, real=not dry_run, directory=staged_path, renaming=True)
-                plan = checked[0] if dry_run else checked.plan
                 if not dry_run:
-                    check_teams_metadata_user(switch, plan.teams_user)
+                    check_teams_metadata_user(switch, checked.plan.teams_user)
             except SetupError as error:
                 raise SetupError(f"{error} The rename stops here. Nothing was changed.") from None
         finally:
             INPUTS = original
-    crews = plan.crew
+    crews = checked.plan.crew
     if not crews:
         return checked, []
     return checked, ["crew after the switch, by ship (name, ID, model family and slot):"] + [

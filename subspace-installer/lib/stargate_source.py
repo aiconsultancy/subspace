@@ -437,13 +437,12 @@ def pinned(app, generation):
     return False
 
 
-def prune(app, repo, ref, keep):
-    """Remove the generations of repo and ref that are no longer selected, unless kept (as the applied gateway's) or
-    a prepared stage still references one (pinned)."""
+def prune(app, repo, ref, activation_record):
+    """Remove generations other than the selected and last ready ones, and those pinned by prepared stages."""
     base = checkout_path(app, repo, ref)
-    selected = selected_checkout(app, repo, ref)
+    keep = {selected_checkout(app, repo, ref), Path(activation_record.read_text().strip())}
     for generation in base.parent.glob(base.name + "-*"):
-        if (generation != selected and generation not in keep and generation.is_dir() and not generation.is_symlink()
+        if (generation not in keep and generation.is_dir() and not generation.is_symlink()
                 and not pinned(app, generation)):
             shutil.rmtree(generation)
 
@@ -459,16 +458,15 @@ def publish(app, pending, source, *, reuse=False):
             shutil.rmtree(leftover)
     with tempfile.TemporaryDirectory(prefix=".stargate-", dir=base.parent) as stage:
         work = Path(stage)
-        if reuse:
-            destination = source.path
-            verify_bun(destination / BUN, source.bun_digest)
-        else:
-            candidate = work / "checkout"
+        candidate = source.path if reuse else work / "checkout"
+        if not reuse:
             copy_checkout(source.ref, source.path, candidate, prepared=True)
-            verified = verify_installed(source.repo, source.ref, candidate, bun_digest=source.bun_digest)
-            require((verified.release, verified.bun_asset, verified.lock_digest)
-                    == (source.release, source.bun_asset, source.lock_digest),
-                    "The Stargate build receipt changed after prepare.")
+        verified = verify_installed(source.repo, source.ref, candidate, bun_digest=source.bun_digest)
+        require((verified.release, verified.bun_asset, verified.lock_digest)
+                == (source.release, source.bun_asset, source.lock_digest),
+                "The Stargate build receipt changed after prepare.")
+        destination = candidate
+        if not reuse:
             subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
             destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
             candidate.rename(destination)

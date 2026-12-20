@@ -2529,6 +2529,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                     setup_stubs.host_commands(fleet_setup), patch.object(fleet_setup, "api_up", return_value=True), \
                     patch.object(fleet_setup, "history_database", return_value=None), \
                     patch.object(fleet_setup, "agent_listener_enabled", return_value=False), \
+                    patch.object(fleet_setup, "local_signing_enabled", return_value=True), \
                     patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
                     patch.object(fleet_setup, "api_call", side_effect=call), \
                     patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
@@ -2542,14 +2543,22 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         setup()
         installed = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")
         self.assertTrue(installed["api"]["enrolment"])
+        channel_status = {"intervalMinutes": 15, "fleet": "example-fleet"}
+        installed["api"]["channelStatus"] = channel_status
         installed.update(repositories=[{"id": "project", "url": "https://github.com/example/project.git"}],
                          fleetCheckout={"defaultRepository": "project", "calendar": "*-*-* 03:00:00 UTC"})
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", installed)
         tokens.clear()
-        checked = setup("--initiative", workspace)
+        fleet_api_url = "https://fleet.example.com"
+        checked = setup("--initiative", workspace, "--fleet-api-url", fleet_api_url)
         # The check and the install both validated fleetCheckout with the Fleet API and signed access.
         self.assertEqual([(cfg["fleetCheckout"]["defaultRepository"], cfg["api"]["enrolment"]) for cfg in checked],
                          [("project", True), ("project", True)])
+        self.assertEqual([(cfg["api"]["fleetApiUrl"], cfg["api"]["channelStatus"]) for cfg in checked],
+                         [(fleet_api_url, channel_status)] * 2)
+        saved_api = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")["api"]
+        self.assertEqual((saved_api["fleetApiUrl"], saved_api["channelStatus"], saved_api["initiatives"]),
+                         (fleet_api_url, channel_status, [workspace]))
         ours = api.fleet_by("example-fleet")["id"]
         self.assertEqual(api.initiatives[workspace]["fleetId"], ours)
         self.assertEqual(set(tokens), {"header.payload.signature"})
@@ -2582,6 +2591,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "api_up", return_value=True), \
                     patch.object(fleet_setup, "history_database", return_value=None), \
                     patch.object(fleet_setup, "agent_listener_enabled", return_value=False), \
+                    patch.object(fleet_setup, "local_signing_enabled", return_value=True), \
                     patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
                     patch.object(fleet_setup, "api_call", side_effect=call), \
                     patch.object(fleet_setup, "seed_demo") as seed, \
@@ -3889,8 +3899,11 @@ class FakeIrcServer:
             elif line == "AUTHENTICATE +":
                 account = next((name for name, prints in self.accounts.items() if fingerprint in prints), None)
                 state["account"] = account or state["account"]
-                send(f":irc.example.test 900 you you!u@h {account} :You are now logged in" if account else
-                     ":irc.example.test 904 you :SASL authentication failed")
+                if account:
+                    send(f":irc.example.test 900 you you!u@h {account} :You are now logged in")
+                    send(":irc.example.test 903 you :SASL authentication successful")
+                else:
+                    send(":irc.example.test 904 you :SASL authentication failed")
             elif command == "QUIT":
                 break
         connection.close()

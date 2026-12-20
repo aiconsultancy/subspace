@@ -546,13 +546,15 @@ prepare_bun() {
     chmod 0700 "$scratch/build-bun"
 }
 
+ensure_base_packages() {
+    # Source, Bun extraction and the certificate checks used by both prepare and apply.
+    ensure_packages python3 git ca-certificates curl unzip openssl
+}
+
 prepare_inputs() {
     local stage=$1 row member version asset checksum
     local -a options=()
-    if ! command -v python3 >/dev/null; then ensure_packages python3; fi
-    ensure_packages git ca-certificates curl unzip
-    # prepare checks the sites' certificates with openssl.
-    if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
+    ensure_base_packages
     row=$(release_row bun "$here/lib/bun-releases.tsv")
     read -r _ _ version _ asset checksum member <<< "$row"
     prepare_bun "$row" "$asset" "$checksum" "$version" "$member"
@@ -578,6 +580,7 @@ install_fleet() {
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
+    if [[ -n $prepared_install ]]; then ensure_base_packages; fi
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     mapfile -t source < "$inputs/sources"
     install_releases "$inputs"
@@ -601,7 +604,7 @@ install_fleet() {
         install_docker
     fi
     if [[ -d $inputs/github-apps ]]; then
-        ensure_packages gh openssl
+        ensure_packages gh
         install -d -m 0700 "$etc/github-apps"
         for key in "$inputs/github-apps/"*/github-app.pem; do
             member=${key%/github-app.pem}
@@ -614,7 +617,6 @@ install_fleet() {
     fi
     # Officers' IRC certificate bundles supplied in the secrets directory. The render gives each to the gateway
     # user that serves its officer, and generates any that are missing with openssl (runtime.py irc_certificates).
-    ensure_packages openssl
     install -d -m 0711 "$etc/irc-certs"
     if [[ -d $inputs/irc-certs ]]; then
         for bundle in "$inputs/irc-certs/"*.pem; do

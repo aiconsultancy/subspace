@@ -26,8 +26,8 @@ def tree_features(path):
             contents[relative] = file.read_text()
         except UnicodeError:
             pass
-    named, _ = runtime.feature_files(frozenset(files))
-    return runtime.scan_stargate_features(path, frozenset(files), named, contents)
+    return real_features(path, files=lambda _: files, read=lambda _, needed: {
+        relative: contents[relative] for relative in needed if relative in contents})
 
 
 def fixture_features(path):
@@ -175,7 +175,8 @@ def fake_install(fleet_setup, args, capture, inspect):
     if stage is not None:
         try:
             runtime.snapshot_file_inputs(stage, config)
-            cfg = runtime.validate(config, private, check_files=False)
+            rows = runtime.checkout_registry(allow_unreadable=True)
+            cfg = runtime.validate(config, private, check_files=False, checkout_rows=rows)
         except runtime.Invalid as error:
             raise fleet_setup.SetupError(str(error)) from None
         plan = runtime.PlanResult.parse(json.loads(result.read_text())) if result.exists() else runtime.plan_result(cfg)
@@ -190,7 +191,8 @@ def fake_install(fleet_setup, args, capture, inspect):
         candidate = stage / "stargate"
         shutil.copytree(checkout, candidate, symlinks=True)
         prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64, bun_asset="c" * 64)
-        runtime.PreparedInstall(stage, prepared, plan, required_late=runtime.pending_late(private, extra)).record()
+        runtime.PreparedInstall(stage, prepared, plan, required_late=runtime.pending_late(private, extra),
+                                checkout_rows=tuple(rows)).record()
     elif not result.exists():
         cfg = runtime.validate(config, private, check_files=False)
         result.write_text(json.dumps(runtime.plan_result(cfg).wire()))
