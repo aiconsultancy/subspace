@@ -137,30 +137,38 @@ class EffectiveConfigTests(unittest.TestCase):
         self.assertEqual(body["settings"]["proxy"]["key"], "[redacted]")
         self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
 
-    def test_effective_config_exports_only_classified_monitoring_fields(self):
+    def test_runtime_starts_without_the_effective_config_module(self):
+        # An interrupted upgrade can publish runtime.py before engineer_effective.py: every other command still runs.
+        code = "import sys, runtime; sys.exit('engineer_effective' in sys.modules)"
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(runtime.__file__).parent, check=True)
+
+    def test_effective_config_shows_monitoring_values_only_when_typed(self):
         # Credentials written into fleet.json itself, which the secrets file cannot name as values to redact: under
-        # unclassified keys, and under classified keys whose values validate() does not check.
+        # unlisted keys, and under listed keys whose values validate() does not check, in any shape.
         module_secret = "Server=db.example.com;Password=fixture-fleet-json-only"
         sentry_secret = "https://fixture-key@sentry.example.com/1"
         nested_secret = "postgres://app:fixture-nested-password@db.example.com/app"
+        label_secret = "0123456789abcdeffixture0123456789"  # shaped like any other label
         config, private = example_config(), officer_secrets()
         config["incidentMonitoring"] = [
             {"id": "custom", "mode": "observe", "service": "web", "environment": {"DATABASE_URL": nested_secret},
              "source": {"type": "module", "path": "/opt/example/monitor.ts",
                         "options": {"connectionString": module_secret}}},
-            {"id": "errors", "mode": "observe", "service": "web", "environment": "production",
+            {"id": "errors", "mode": "observe", "service": "web", "environment": label_secret,
+             "pollIntervalSeconds": 120,
              "source": {"type": "sentry", "organization": nested_secret, "project": "example-web",
                         "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN", "dsn": sentry_secret}}]
         private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SENTRY_TOKEN": "fixture-sentry-token"}
         completed = self.effective_config(config, private)
 
-        for secret in (module_secret, sentry_secret, "fixture-sentry-token", "fixture-nested-password"):
+        for secret in (module_secret, sentry_secret, "fixture-sentry-token", "fixture-nested-password", label_secret):
             self.assertNotIn(secret, completed.stdout)
+        present = "[present]"
         self.assertEqual(json.loads(completed.stdout)["settings"]["incidentMonitoring"], [
-            {"id": "custom", "mode": "observe", "service": "web",
-             "source": {"type": "module", "path": "/opt/example/monitor.ts"}},
-            {"id": "errors", "mode": "observe", "service": "web", "environment": "production",
-             "source": {"type": "sentry", "project": "example-web", "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN"}}])
+            {"id": present, "mode": "observe", "service": present, "environment": present,
+             "source": {"type": "module", "path": present}},
+            {"id": present, "mode": "observe", "service": present, "environment": present, "pollIntervalSeconds": 120,
+             "source": {"type": "sentry", "organization": present, "project": present, "tokenEnv": present}}])
 
 
 class CrewMappingPolicyTests(unittest.TestCase):
