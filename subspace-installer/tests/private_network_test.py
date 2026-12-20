@@ -932,6 +932,31 @@ parse() { touch "$state/apply-entered"; die 'fixture stops after the recovery ga
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 attempt(failure, Path(directory))
 
+    def test_boot_loads_confirmed_firewall_before_recovery_record_sync_can_fail(self):
+        source = (VM / "lockdown.sh").read_text()
+        helpers = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()
+                   for name in ("boot", "restore_pending")]
+        body = r'''
+state=$1; rules=$state/rules.nft; pending=$state/pending.nft; backup=$state/backup; isolation=$state/isolation
+recovering=$state/recovering; sshd_conf=$state/sshd.conf
+lock_state() { :; }; finish_confirmation() { :; }
+nft() { [[ $1 == -f && $2 == "$rules" ]] || exit 99; printf 'loaded confirmed rules\n' >> "$state/order"; }
+sync() { printf 'sync recovery record\n' >> "$state/order"; return 1; }
+die() { echo "$*" >&2; exit 1; }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, value in (("rules.nft", "confirmed rules"), ("pending.nft", "pending rules"),
+                                ("backup", "confirmed SSH settings"), ("sshd.conf", "pending SSH settings")):
+                (root / name).write_text(value)
+            boot = subprocess.run(["bash", "-euc", "\n".join([body, *helpers, "boot"]), "fixture", root],
+                                  capture_output=True, text=True, timeout=5)
+            self.assertEqual(boot.returncode, 1, boot.stderr)
+            self.assertIn("Could not durably record lockdown recovery", boot.stderr)
+            self.assertEqual((root / "order").read_text(), "loaded confirmed rules\nsync recovery record\n")
+            self.assertEqual((root / "sshd.conf").read_text(), "pending SSH settings")
+            self.assertTrue((root / "recovering").exists())
+
     def test_an_interrupted_rollback_retry_keeps_at_least_one_armed_timer(self):
         source = (VM / "lockdown.sh").read_text()
         functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group()

@@ -909,10 +909,15 @@ function Get-IrcEndpoint([string]$HostName, [string]$Port) {
     return [pscustomobject]@{ HostName = $name; Port = $digits }
 }
 
+function Get-SummaryIrcEndpoint($Summary) {
+    if ($Summary['SUBSPACE_IRC_MODE'] -ceq 'remote') {
+        Get-IrcEndpoint $Summary['SUBSPACE_IRC_HOST'] $Summary['SUBSPACE_IRC_PORT']
+    }
+}
+
 function Test-IrcEndpoint($Summary, $Route) {
     # Whether the summary names remote IRC at the route's endpoint, as setup reads both. install.sh's irc_endpoint_in.
-    if ($Summary['SUBSPACE_IRC_MODE'] -cne 'remote') { return $false }
-    $endpoint = Get-IrcEndpoint $Summary['SUBSPACE_IRC_HOST'] $Summary['SUBSPACE_IRC_PORT']
+    $endpoint = Get-SummaryIrcEndpoint $Summary
     return $null -ne $endpoint -and $endpoint.HostName -ceq $Route.HostName -and $endpoint.Port -ceq $Route.Port
 }
 
@@ -939,10 +944,8 @@ function Resolve-IrcRoute($Binding, [bool]$Installing) {
         if ($route.Legacy -or -not $Installing) { $fleet = Read-Env (Join-Path $State 'summary.env') }
         if ($route.Legacy) {
             # Main saved only the target's name. Recover its old endpoint from this fleet, not the named server.
-            $saved = Get-IrcEndpoint $fleet['SUBSPACE_IRC_HOST'] $fleet['SUBSPACE_IRC_PORT']
-            if ($fleet['SUBSPACE_IRC_MODE'] -cne 'remote' -or $null -eq $saved) {
-                Die 'The legacy IRC binding has no saved fleet endpoint; specify --irc-server.'
-            }
+            $saved = Get-SummaryIrcEndpoint $fleet
+            if ($null -eq $saved) { return $route }
             $route.HostName = $saved.HostName
             $route.Port = $saved.Port
         }
@@ -982,8 +985,23 @@ function Commit-IrcRoute($Route, [ValidateSet('install', 'desktop')][string]$Mod
     # Save or forget the resolved IRC binding (Assert-IrcRoute).
     $path = Join-Path $State 'irc-target'
     if ($Route.Used) {
-        if ($Mode -ceq 'install' -or $Route.Legacy) { Write-Private $path "$($Route.Name)`n$($Route.HostName)`n$($Route.Port)`n" }
+        if ($Mode -ceq 'install' -or $Route.Legacy) { Save-IrcBinding $Route.Name $Route.HostName $Route.Port }
     } elseif ($Mode -ceq 'install' -or $Route.Source -eq 'saved') { [IO.File]::Delete($path) }
+}
+
+function Save-IrcBinding($Name, $HostName, $Port) {
+    Write-Private (Join-Path $State 'irc-target') "$Name`n$HostName`n$Port`n"
+}
+
+function Freeze-LegacyIrcBinding {
+    # Keep the old meaning while follow-up work can still fail, as install.sh's freeze_legacy_irc_binding does.
+    $path = Join-Path $State 'irc-target'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    $lines = [IO.File]::ReadAllLines($path)
+    if ($lines.Count -ne 1 -or $lines[0] -cnotmatch '\A[a-z0-9][a-z0-9-]*\z') { return }
+    $saved = Get-SummaryIrcEndpoint (Read-Env (Join-Path $State 'summary.env'))
+    if ($null -ne $saved) { Save-IrcBinding $lines[0] $saved.HostName $saved.Port }
+    else { [IO.File]::Delete($path) }
 }
 
 function Write-DesktopConfig($Route) {
@@ -1251,6 +1269,7 @@ function Install-Locked([bool]$Hosted, [bool]$DryRun, [string]$ApiName, $Route) 
 
 function Complete-Install {
     param([string]$Results, [bool]$Hosted, [string]$ApiName, $Route)
+    Freeze-LegacyIrcBinding
     Publish-Summary $Results
     $s = Read-Env (Join-Path $State 'summary.env')
     Assert-IrcRoute $Route $s

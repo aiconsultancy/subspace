@@ -918,15 +918,13 @@ confirm_id() (
 
 boot() {
     lock_state
+    # The boot unit failing does not stop networking. Load the confirmed firewall even if the SSH recovery below
+    # cannot write its record or restore the backup.
+    if [[ -f $rules ]]; then nft -f "$rules"; fi
     finish_confirmation
     if [[ -f $isolation ]]; then nft -f "$isolation" || true; fi
-    if [[ -f $pending ]]; then
-        # Load the confirmed firewall even if the previous sshd settings cannot be restored.
-        if [[ ! -f $backup && -f $rules ]]; then nft -f "$rules"; fi
-        restore_pending
-    fi
-    if in_recovery; then finish_recovery
-    elif [[ -f $rules ]]; then nft -f "$rules"; fi
+    if [[ -f $pending ]]; then restore_pending; fi
+    finish_recovery
 }
 
 delete_table() {

@@ -477,7 +477,7 @@ resolve_irc_route() {
         if [ -z "$host" ]; then
             if "$local_demo"; then return 0; fi
             # Main saved only the target's name. Recover its old endpoint from this fleet, not the named server.
-            endpoint=$(summary_irc_endpoint "$state/summary.env") || die 'The legacy IRC binding has no saved fleet endpoint; specify --irc-server.'
+            endpoint=$(summary_irc_endpoint "$state/summary.env") || return 0
             host=${endpoint% *} port=${endpoint#* } legacy=true
         fi
         if "$installing"; then uses_saved_irc "$host" "$port" || return 0
@@ -515,10 +515,32 @@ commit_irc_route() {
     # commit_irc_route install|desktop: save or forget the resolved IRC binding (check_irc_route).
     if [ "${irc_route[irc_use]}" = used ]; then
         if [ "$1" = install ] || "${irc_route[irc_legacy]}"; then
-            write_private "$state/irc-target" 0600 printf '%s\n' "${irc_route[@]:0:3}" || die 'Could not save the IRC binding.'
+            save_irc_binding "${irc_route[@]:0:3}"
         fi
     elif [ "$1" = install ] || [ "${irc_route[irc_source]}" = saved ]; then
         rm -f -- "$state/irc-target" || die 'Could not forget the saved IRC binding.'
+    fi
+}
+
+save_irc_binding() {
+    write_private "$state/irc-target" 0600 printf '%s\n' "$@" || die 'Could not save the IRC binding.'
+}
+
+freeze_legacy_irc_binding() {
+    # A name-only file inherits the old summary's endpoint. Pin that meaning before replacing the summary, even
+    # for a superseded route: a later workstation failure must not make a retry interpret it as the new endpoint.
+    local name extra endpoint binding=$state/irc-target
+    [ -f "$binding" ] || return 0
+    {
+        IFS= read -r name || return 0
+        if IFS= read -r extra || [ -n "$extra" ]; then return 0; fi
+    } < "$binding" || die 'Could not read the saved IRC binding.'
+    [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || return 0
+    if endpoint=$(summary_irc_endpoint "$state/summary.env"); then
+        save_irc_binding "$name" "${endpoint% *}" "${endpoint#* }"
+    else
+        # It was already unused. Do not let the new summary give it an endpoint it never had.
+        rm -f -- "$binding" || die 'Could not forget the saved IRC binding.'
     fi
 }
 
@@ -675,7 +697,7 @@ vm_fresh_bounded() (
     scratch=$(mktemp -d) || return 124
     fresh_ssh_opts
     # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
-    ssh "${ssh_args[@]}" "$@" > "$scratch/output" &
+    (exec ssh "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-) > "$scratch/output" &
     child=$!
     (
         local nap=''
@@ -1437,6 +1459,7 @@ do_install() {
 
 finish_install() {
     local file
+    freeze_legacy_irc_binding
     publish_summary
     check_irc_route
     if "$local_demo"; then

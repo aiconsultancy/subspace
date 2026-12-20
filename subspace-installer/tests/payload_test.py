@@ -1,10 +1,12 @@
 """Host integration: target locking, SSH argument handling and setup completion."""
 
+from contextlib import suppress
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -366,15 +368,27 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
 
     def test_bash_fresh_ssh_timeout_ends_a_stalled_local_process(self):
         source = (Path(__file__).resolve().parents[2] / "install.sh").read_text()
+        ssh_wrapper = next(line for line in source.splitlines() if line.startswith("ssh() {"))
         wrapper = source[source.index("vm_fresh_bounded() ("):source.index("read_setup_receipt() {")]
         fake = self.tools / "ssh"
         fake.unlink()
-        fake.write_text("#!/bin/sh\nexec sleep 30\n")
+        fake.write_text('#!/bin/sh\nprintf "%s\\n" "$$" > "$FIXTURE_PID"\nexec sleep 30\n')
         fake.chmod(0o755)
-        body = 'fresh_ssh_opts() { ssh_args=(subspace-target); }\n' + wrapper.replace("sleep 35", "sleep .2")
-        result = subprocess.run(["bash", "-euc", body + "\nvm_fresh_bounded true"], capture_output=True, timeout=4,
-                                env={**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"]})
-        self.assertEqual(result.returncode, 124, result.stderr)
+        body = ssh_wrapper + '\nfresh_ssh_opts() { ssh_args=(subspace-target); }\n' + wrapper.replace("sleep 35", "sleep .2")
+        pid = self.work / "ssh.pid"
+        with subprocess.Popen(["bash", "-euc", body + "\nvm_fresh_bounded true"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                              env={**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
+                                   "FIXTURE_PID": str(pid)}) as run:
+            try:
+                _, stderr = run.communicate(timeout=4)
+                self.assertEqual(run.returncode, 124, stderr)
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pid.read_text()), 0)
+            finally:
+                # Contain the fixture even if a regression leaves the real SSH process running.
+                with suppress(ProcessLookupError):
+                    os.killpg(run.pid, signal.SIGKILL)
 
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_powershell_timeout_reaps_ssh_after_stopping_surviving_children(self):
@@ -719,6 +733,31 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 network, = json.loads((profile / "irc/config.json").read_text())["networks"]
                 self.assertEqual((network["id"], network["host"], network["port"]), ("example", "irc.example.com", 6697))
 
+    def test_a_legacy_binding_on_a_local_fleet_is_forgotten_by_install_and_desktop(self):
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for action in ("install", "desktop"):
+                with self.subTest(powershell=powershell, action=action):
+                    fleet, profile = self.irc_fleet()
+                    summary = (fleet / "summary.env").read_text().replace("IRC_MODE=remote", "IRC_MODE=local")
+                    (fleet / "summary.env").write_text(summary)
+                    binding = fleet / "irc-target"
+                    binding.write_text("example\n")
+                    (self.home / "targets/example/publishing").touch()  # An unused server need not be ready.
+                    self.results_bundle({"summary.env": summary, "irc.password": "fixture password\n",
+                                         "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                    command, env = self.archive_command(powershell=powershell)
+                    result = subprocess.run([*command[:-3], action, "--target", "fleet"], cwd=self.work,
+                                            env={**env, "SUBSPACE_DESKTOP_DIR": str(profile)},
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(binding.exists())
+                    network, = json.loads((profile / "irc/config.json").read_text())["networks"]
+                    self.assertEqual((network["id"], network["host"]), ("fleet", "127.0.0.1"))
+
     def test_bash_does_not_ignore_extra_or_unterminated_binding_lines(self):
         fleet, profile = self.irc_fleet()
         for text in ("example\nirc.example.com\n6697", "example\nirc.example.com\n6697\nextra", "example\nirc.example.com\n6697\n\n"):
@@ -760,6 +799,12 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                         self.assertEqual(parsed.irc, "local")
 
     def test_move_retry_uses_the_old_binding_not_the_already_published_summary(self):
+        self.assert_move_retry(legacy=False)
+
+    def test_move_retry_does_not_reinterpret_mains_name_only_binding(self):
+        self.assert_move_retry(legacy=True)
+
+    def assert_move_retry(self, *, legacy):
         for powershell in (False, True):
             if powershell and not (shutil.which("pwsh") and BSDTAR):
                 continue
@@ -768,6 +813,8 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                     self.powershell_host()
                 fleet, profile = self.irc_fleet()
                 binding = (fleet / "irc-target").read_text()
+                if legacy:
+                    (fleet / "irc-target").write_text("example\n")
                 (self.home / "targets/example/publishing").touch()
                 summary = (fleet / "summary.env").read_text().replace("irc.example.com", "new.example.com").replace(
                     "SUBSPACE_STARGATE_API=0", "SUBSPACE_STARGATE_API=1\nSUBSPACE_STARGATE_API_PORT=8484")
