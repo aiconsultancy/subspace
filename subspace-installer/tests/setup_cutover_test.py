@@ -334,12 +334,15 @@ class SetupCutoverTest(SourcePreflightCase):
                 f"grep() {{ command grep \"${{@:1:2}}\" {systemd}/\"${{3##*/}}\"; }}\n"
                 f"{functions}trap finish_install EXIT\nstart_services\n")
 
-    def test_cleanup_judges_by_evidence_and_counts_every_gateway_once_the_start_is_submitted(self):
+    def test_cleanup_judges_by_evidence_and_counts_every_gateway_once_a_restart_is_submitted(self):
         # A failure inside start_services before the start reaches systemd (here the staged proxy's activation)
         # asks runtime.py to stop only the gateways whose invocation changed since render (an automatic restart runs
-        # the candidate's settings); from the submission on, every recorded gateway counts (--all).
+        # the candidate's settings); from a restart submission on, every recorded gateway counts (--all).
         invocations = self.root / "invocations.json"
-        for failing, every in (("activate-proxy", False), ("enable", False), ("start -- subspace-fleet-gateway", True)):
+        for failing, every in (("activate-proxy", False), ("enable", False), ("start -- subspace-fleet-gateway", False),
+                               ("restart -- subspace-fleet-gateway", True)):
+            if every:
+                (self.root / "state/pending").touch()
             with self.subTest(failing=failing):
                 result = subprocess.run(["bash", "-euc", self.services_program(failing=failing)],
                                         capture_output=True, text=True)
@@ -556,7 +559,7 @@ class SetupCutoverTest(SourcePreflightCase):
 
     def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
         # install.sh: with no invocations recorded (a failure before render), nothing is stopped. After, the
-        # installer asks runtime.py to stop the gateways by evidence (--all once the start was submitted), and exits
+        # installer asks runtime.py to stop the gateways by evidence (--all once a restart was submitted), and exits
         # 77 unless each is confirmed stopped; a child's own 77 is an ordinary failure.
         finish, _ = self.finish_install()
         calls, invocations = self.root / "calls", self.root / "invocations.json"
@@ -574,7 +577,7 @@ class SetupCutoverTest(SourcePreflightCase):
                 self.assertEqual(calls.read_text().split() if calls.exists() else None, called)
         # runtime.py stop-gateways, by evidence: the primary restarted after render (between render and the start's
         # submission, say, before a proxy failure) runs the candidate's settings, so it is stopped and confirmed;
-        # the unchanged live secondary and the new one that never ran are left alone. Once the start was submitted,
+        # the unchanged live secondary and the new one that never ran are left alone. Once a restart was submitted,
         # each counts.
         primary, healthy, new = (f"{runtime.PREFIX}gateway{suffix}.service"
                                  for suffix in ("", "-opencode", "-agent-ouzel"))

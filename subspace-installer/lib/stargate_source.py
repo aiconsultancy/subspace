@@ -517,6 +517,7 @@ def normalise_generation(checkout):
 
 def build_candidate(bun, source, cache, bun_digest, bun_asset):
     verify_staged(source.repo, source.ref, source.path)
+    inspect_generation(source.path)  # Reject escaping source links before Bun reads the checkout.
     lock = lockfile(source.path)
     digest = file_digest(lock)
     install_dependencies(bun, source.path, cache)

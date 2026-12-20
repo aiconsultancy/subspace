@@ -33,7 +33,10 @@ import setup_stubs  # noqa: E402
 
 
 def setUpModule():
-    # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
+    # The tag lookup happens before staging a pinned checkout, even without the Fleet API.
+    release = patch.object(fleet_setup.stargate_source, "lookup_release", return_value="")
+    release.start()
+    unittest.addModuleCleanup(release.stop)
     setup_stubs.install(fleet_setup, "latest_stargate")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
@@ -1644,6 +1647,8 @@ class SetupRecordTests(unittest.TestCase):
 
         def run(*command, **_options):
             order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
+            if order[-1] == "lockdown.sh apply":
+                raise fleet_setup.SetupError("stop here")
             return ""
 
         installed = self.inputs.parent / "installed"
@@ -1662,7 +1667,9 @@ class SetupRecordTests(unittest.TestCase):
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
                 patch.object(fleet_setup, "installed_features"), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
+                patch.object(fleet_setup, "summary", return_value={"SUBSPACE_CHANNELS": "#base #command",
+                                                                   "SUBSPACE_FLEET_NAME": "Example Fleet",
+                                                                   "SUBSPACE_FLEET_SLUG": "example", "SUBSPACE_PORTS": ""}), \
                 patch.object(runtime, "provision_selected_accounts"), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):

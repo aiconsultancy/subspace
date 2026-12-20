@@ -247,6 +247,12 @@ class SourceTest(SourcePreflightCase):
         self.git(self.repo, "add", ".")
         self.git(self.repo, "commit", "--quiet", "-m", "Add an external symlink")
         self.assertFalse(runtime.stargate_features(self.repo).has("assignment_requests"))
+        self.remotes[FORK] = self.repo
+        source = stage_stargate(FORK, self.git(self.repo, "rev-parse", "HEAD"), self.root / "fork")
+        with patch.object(source_tools, "install_dependencies") as install:
+            with self.assertRaisesRegex(runtime.Invalid, "link .* leaves the generation"):
+                source_tools.build_candidate(self.root / "bun", source, self.root / "cache", BUN_DIGEST, BUN_ASSET)
+            install.assert_not_called()
 
     @unittest.skipUnless(shutil.which("bun"), "needs the pinned Bun to bundle the gateway")
     def test_the_build_check_refuses_a_gateway_that_imports_a_missing_module(self):

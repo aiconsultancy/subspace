@@ -7,7 +7,7 @@ scratch=
 impeccable_stage=
 installer_lock_busy=false
 activated=false
-# The gateways' InvocationIDs recorded before render (runtime.py record-invocations), and whether the start has been
+# The gateways' InvocationIDs recorded before render (runtime.py record-invocations), and whether a restart has been
 # submitted to systemd since (submit_services).
 invocations=
 services_submitted=false
@@ -34,7 +34,7 @@ finish_install() {
     esac
     # Before the commit point, a failure after render may have started the candidate's settings: runtime.py
     # stop-gateways stops, and confirms stopped, each gateway whose invocation changed since the record (each one
-    # once the start was submitted), leaving the unchanged live ones running.
+    # once a restart was submitted), leaving the unchanged live ones running.
     if (( code != 0 )) && [[ -n $invocations ]] && ! "$activated"; then
         if "$services_submitted"; then every=(--all); fi
         python3 "$app/lib/runtime.py" stop-gateways "$invocations" "${every[@]}" || cleanup_incomplete=true
@@ -1035,7 +1035,8 @@ submit_services() {
     local activation=start
     if [[ -e $state/pending ]]; then activation=restart; fi
     if (( ${#service_units[@]} )); then
-        services_submitted=true
+        # A plain start leaves already-running units alone. Only a restart targets every invocation.
+        if [[ $activation == restart ]]; then services_submitted=true; fi
         if ! systemctl "$activation" -- "${service_units[@]}"; then
             systemctl start "$service_publisher" || true
             return 1
