@@ -570,7 +570,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
 
     def test_status_still_shows_local_intake_when_the_summary_fails(self):
         self.database.write_bytes(b"not a journal")
-        config = SimpleNamespace(skipped_units=[], database=self.database)
+        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         self.granted("engineer-requests.json", {0: "root"})
         with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
                 redirect_stdout(StringIO()) as output:
@@ -582,7 +582,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
 
     def test_status_shows_local_intake_whatever_the_config_path_or_summary_raises(self):
         self.granted("engineer-requests.json", {0: "root"})
-        config = SimpleNamespace(skipped_units=[], database=self.database)
+        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         looping = Mock()
         looping.resolve.side_effect = RuntimeError("Symlink loop")
         for args, summary in ((SimpleNamespace(config=looping), None),
@@ -598,7 +598,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
 
     def test_status_preserves_local_intake_when_the_summary_cannot_be_serialised(self):
         self.granted("engineer-requests.json", {0: "root"})
-        config = SimpleNamespace(skipped_units=[], database=self.database)
+        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         with patch.object(engineer, "load_config", return_value=config), \
                 patch.object(engineer.jobs, "summary_at", return_value={"lastRun": object()}), \
                 patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
@@ -626,7 +626,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         server = self.start_server()
         listener = server.server
         path = self.grant_file
-        config = SimpleNamespace(skipped_units=[], database=self.database)
+        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         with patch.object(intake, "SOCKET", self.socket), \
                 patch.object(engineer, "load_config", return_value=config):
             for bad in (b"[" * 2000, b"\xff", None):
