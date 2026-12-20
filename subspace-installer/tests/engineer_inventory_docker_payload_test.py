@@ -1,0 +1,209 @@
+"""Offline tests: Docker and installed payload evidence."""
+
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+import engineer_git as git_reader  # noqa: E402
+import engineer_inventory as inv  # noqa: E402
+import engineer_observe as observe  # noqa: E402
+from engineer_model import GATEWAY  # noqa: E402
+from engineer_inventory_fixture import Runner, SourceInventoryTestCase, inventory, url  # noqa: E402
+
+
+class DockerPayloadEvidenceTests(SourceInventoryTestCase):
+    def test_docker_is_asked_of_the_local_daemon_and_any_other_shape_is_unavailable(self):
+        calls, answers = [], iter([{"Name": "/ergo", "State": "running", "Image": "sha256:" + "a" * 64},
+                                   {"Name": "/ergo", "State": {"Status": "running"}, "Image": "sha256:" + "a" * 64},
+                                   {"Config": "labels"}])
+
+        def runner(args, env=None, **_):
+            calls.append((args, env))
+            return git_reader.Result(0, json.dumps(next(answers)) + "\n")
+        with patch.dict(os.environ, {"DOCKER_HOST": "tcp://docker.example.com:2376", "DOCKER_CONTEXT": "remote"}):
+            evidence = []
+            refused = observe.observe_containers("irc", ["ergo"], runner, evidence)
+            unlabelled = observe.observe_containers("irc", ["ergo"], runner, evidence)
+        self.assertEqual(refused.unavailable, ["container ergo could not be inspected"], "a State that is no object")
+        self.assertEqual([seen.commit for seen in unlabelled.observations], [None], "a Config that is no object")
+        for args, env in calls:
+            self.assertEqual(args[:3], [observe.DOCKER, "--host", observe.DOCKER_HOST])
+            self.assertFalse({"DOCKER_HOST", "DOCKER_CONTEXT"} & env.keys(), "never the caller's daemon or context")
+
+
+    def test_docker_answers_count_only_in_the_shapes_docker_gives(self):
+        image = "sha256:" + "c" * 64
+        named = {"Name": "/ergo"}
+        for answers, state in (([{**named, "State": {"Status": "zombie"}, "Image": image}], None),
+                               ([{**named, "State": {"Status": ["running"]}, "Image": image}], None),
+                               ([{**named, "State": {"Status": {"running": 1}}, "Image": image}], None),
+                               ([{**named, "State": {"Status": "running"}, "Image": "sha256:abc"}], None),
+                               # Inspect also matches an ID or its prefix: an answer for another name is no answer.
+                               ([{"Name": "/ergo-old", "State": {"Status": "running"}, "Image": image}], None),
+                               ([{"State": {"Status": "exited"}, "Image": image}], None),
+                               ([{**named, "State": {"Status": "running"}, "Image": image}], ("running", image)),
+                               ([{**named, "State": {"Status": "exited"}, "Image": image}], ("exited", image))):
+            with self.subTest(answers=answers):
+                docker = observe.Docker(lambda *_, answers=iter(answers), **__: git_reader.Result(
+                    0, json.dumps(next(answers))))
+                self.assertEqual(docker.container("ergo"), state)
+        labelled = {"Config": {"Labels": {observe.REVISION_LABEL: self.fx.u1}}}
+        for answer, revision in (({"Id": image, **labelled}, self.fx.u1),
+                                 ({"Id": "sha256:" + "d" * 64, **labelled}, None), (labelled, None)):
+            with self.subTest(answer=answer):
+                docker = observe.Docker(lambda *_, answer=answer, **__: git_reader.Result(0, json.dumps(answer)))
+                self.assertEqual(docker.revision(image), revision, "only an answer about that very image counts")
+
+
+    def test_a_container_answer_docker_never_gives_is_unavailable_and_other_components_are_reported(self):
+        fx = self.fx
+        answer = git_reader.Result(0, json.dumps({"State": {"Status": ["running"]}, "Image": "sha256:" + "c" * 64}))
+        runner = Runner(self.fx.started({GATEWAY: self.launcher(fx.st2)}), containers={"ergo": answer})
+        config = fx.config({"irc": {"containers": ["ergo"]}}, units=list(runner.units),
+                           fleet=fx.fleet({"stargate": {"ref": fx.st2}, "irc": fx.local_irc(fx.u1)}))
+        report = inventory(config, runner, fetch_upstream=False)["components"]
+        self.assertEqual(report["irc"]["status"], "unknown")
+        self.assertEqual(report["stargate"]["status"], "match")
+        self.assertIn("subspace", report)
+
+
+    def test_the_installed_payload_record_is_deployed_evidence(self):
+        fx = self.fx
+        clean = {"repo": url(fx.subspace_oss), "commit": fx.u2, "localChanges": False}
+        config = fx.config({"subspace": {"ref": fx.u2}})
+        for record, status in ((clean, "match"), ({**clean, "commit": fx.u1}, "drift"),
+                               ({**clean, "repo": "https://github.com/example-org/subspace.git"}, "drift"),
+                               ({**clean, "repo": None}, "unknown"),
+                               ({**clean, "localChanges": True}, "drift"), ({**clean, "localChanges": None}, "unknown"),
+                               ({**clean, "commit": None, "localChanges": None}, "unknown"), ("{", "unknown"),
+                               ({"commit": fx.u2}, "unknown"), ({**clean, "localChanges": 1}, "unknown"),
+                               (None, "unknown")):
+            with self.subTest(record=record):
+                payload = self.payload(record, inv.BOOTSTRAP_CHECKOUT)
+                subspace = inventory(config, Runner(), fetch_upstream=False)["components"]["subspace"]
+                self.assertEqual(subspace["status"], status)
+                deployed = subspace["deployedSource"]
+                self.assertEqual(deployed["path"], str(payload / "source.json"))
+                self.assertEqual(subspace["observations"], [], "deployed evidence is not a live observation")
+                self.assertIsNone(subspace["runningRevision"])
+                if record is None:
+                    self.assertEqual(deployed["state"], "absent")
+                    self.assertIn("unknown: nothing was observed running or deployed", subspace["evidence"])
+                elif isinstance(record, dict) and len(record) == 3 and record["repo"] is None:
+                    self.assertIn("unknown: installed payload: repository identity unknown", subspace["evidence"])
+                elif isinstance(record, dict) and len(record) == 3 and type(record["localChanges"]) is not int:
+                    self.assertEqual((deployed["state"], deployed["commit"]), ("read", record["commit"]))
+                else:
+                    self.assertEqual(deployed["state"], "unavailable")
+                if isinstance(record, dict) and record.get("commit") == fx.u1:
+                    self.assertIn(f"drift: installed payload revision is {fx.u1[:12]}, desired {fx.u2[:12]}",
+                                  subspace["evidence"], "a deployed record never says it runs")
+        # The reapply tree engineer.json names is not the installed payload: its record is never read.
+        self.payload(clean, inv.BOOTSTRAP_CHECKOUT)
+        reapply = self.payload({**clean, "commit": fx.u1})
+        config = fx.config({"subspace": {"checkout": str(reapply), "ref": fx.u2}})
+        subspace = inventory(config, Runner(), fetch_upstream=False)["components"]["subspace"]
+        self.assertEqual((subspace["status"], subspace["deployedSource"]["commit"]), ("match", fx.u2))
+        # Local changes in the deployed payload are drift even when nothing can decide the pin.
+        self.payload({**clean, "localChanges": True}, inv.BOOTSTRAP_CHECKOUT)
+        config = fx.config({"subspace": {"ref": None, "repo": url(fx.subspace_oss)}})
+        subspace = inventory(config, Runner(), fetch_upstream=False)["components"]["subspace"]
+        self.assertEqual((subspace["status"], subspace["desiredPin"]), ("drift", None))
+
+
+    def test_the_revision_is_the_images_label_not_the_containers(self):
+        fx = self.fx
+        config = fx.config({"irc": {"containers": ["irc"]}},
+                           fleet=fx.fleet({"irc": fx.local_irc(fx.u1)}))
+        for images, revision in (({"sha256:def": fx.u1}, fx.u1), ({}, None), ({"sha256:def": ""}, None)):
+            with self.subTest(images=images):
+                runner = Runner(containers={"irc": f"running|sha256:def|{fx.u2}"}, images=images)
+                irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+                self.assertEqual(irc["runningRevision"]["commit"], revision, "the container's own label is ignored")
+                self.assertEqual(irc["status"], "match" if revision else "unknown")
+
+
+    def test_a_paused_container_runs_its_image_and_one_in_transition_is_unavailable(self):
+        fx = self.fx
+        config = fx.config({"irc": {"containers": ["irc"]}}, fleet=fx.fleet({"irc": fx.local_irc(fx.u1)}))
+        for state, status, commit in (("paused", "match", fx.u1), ("restarting", "unknown", None),
+                                      ("removing", "unknown", None)):
+            with self.subTest(state=state):
+                irc = inventory(config, Runner(containers={"irc": f"{state}|sha256:def|{fx.u1}"}),
+                                fetch_upstream=False)["components"]["irc"]
+                self.assertEqual((irc["status"], (irc["runningRevision"] or {}).get("commit")), (status, commit))
+                if commit is None:
+                    self.assertIn(f"unknown: container irc (irc) is {state}, so what it runs is not settled",
+                                  irc["evidence"])
+
+
+    def test_irc_observes_only_container_images_even_during_unit_start(self):
+        fx = self.fx
+        checkout = fx.checkout("irc", fx.subspace_oss, fx.u1)
+        unit = "subspace-fleet-irc.service"
+        compose = f"docker compose --project-directory {checkout}/subspace-irc up --detach --wait --wait-timeout 240 --build"
+        fleet = fx.fleet({"irc": fx.local_irc(fx.u1)})
+        config = fx.config({"irc": {"containers": ["irc"]}}, units=[unit], fleet=fleet)
+        runner = Runner(self.fx.started({unit: ("activating", compose)}),
+                        containers={"irc": f"running|sha256:def|{fx.u1}"})
+        irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+        self.assertEqual((irc["status"], irc["runningRevision"]["observedBy"]), ("match", ["container irc"]))
+
+
+    def test_installed_remote_irc_expects_its_local_containers_absent(self):
+        fx = self.fx
+        fleet = fx.fleet({"irc": fx.remote_irc()})
+        # Nothing configured to inspect, or a container that has stopped: IRC is not deployed here, as declared.
+        runner = Runner(containers={"irc": f"exited|sha256:def|{fx.u1}"})
+        self.assertNotIn("irc", inventory(fx.config(fleet=fleet), runner)["components"])
+        self.assertFalse(any(call[:1] == [observe.DOCKER] for call in runner.calls))
+        config = fx.config({"irc": {"containers": ["irc"]}}, fleet=fleet)
+        self.answers({})
+        self.assertNotIn("irc", inventory(config, runner)["components"])
+        self.answers({"irc": None})
+        irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+        self.assertEqual((irc["status"], irc["observations"]), ("unknown", []))
+        self.assertIn("unknown: setup answers irc pin for irc refused: irc must be local or remote", irc["evidence"])
+        # A local setup answer deploys IRC even without choosing a commit.
+        self.answers({"irc": "local"})
+        irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+        self.assertEqual((irc["status"], irc["desiredPin"], irc["observations"]), ("drift", None, []))
+        self.assertIn("drift: setup answers irc declares it deployed, but installed fleet.json says it is not deployed here",
+                      irc["evidence"])
+        # A conflicting lower pin remains drift even when nothing runs.
+        (fx.inputs / "fleet.json").write_text(json.dumps(fx.document({"irc": fx.local_irc(fx.u1)})))
+        irc = inventory(config, runner, fetch_upstream=False)["components"]["irc"]
+        self.assertEqual((irc["status"], irc["observations"]), ("drift", []))
+        self.assertIn("drift: setup inputs fleet.json pins it, but installed fleet.json says it is not deployed here",
+                      irc["evidence"])
+        # A running local container adds drift; an unreadable one adds uncertainty without hiding the conflict.
+        irc = inventory(config, Runner(containers={"irc": f"running|sha256:def|{fx.u1}"}),
+                        fetch_upstream=False)["components"]["irc"]
+        self.assertEqual(irc["status"], "drift")
+        self.assertIn("drift: container irc is running, but installed fleet.json says it is not deployed here",
+                      irc["evidence"])
+        irc = inventory(config, Runner(containers={"irc": git_reader.Result(1, "", "Cannot connect")}),
+                        fetch_upstream=False)["components"]["irc"]
+        self.assertEqual(irc["status"], "drift")
+        self.assertIn("unknown: container irc could not be inspected", irc["evidence"])
+
+
+    def test_deployed_and_running_revisions_that_disagree_are_drift_without_a_pin(self):
+        fx = self.fx
+        self.payload({"repo": url(fx.subspace_oss), "commit": fx.u1, "localChanges": False}, inv.BOOTSTRAP_CHECKOUT)
+        config = fx.config({"subspace": {"containers": ["api"]}})
+        subspace = inventory(config, Runner(containers={"api": f"running|sha256:a|{fx.u2}"}),
+                             fetch_upstream=False)["components"]["subspace"]
+        self.assertEqual((subspace["status"], subspace["desiredPin"]), ("drift", None))
+        self.assertEqual(subspace["runningRevision"]["commit"], fx.u2, "what runs, never what was deployed")
+        self.assertIn("drift: observed 2 different revisions running or deployed", subspace["evidence"])
+
+
+
+if __name__ == "__main__":
+    unittest.main()

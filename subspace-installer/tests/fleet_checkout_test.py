@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -169,8 +170,10 @@ class FleetCheckoutTests(unittest.TestCase):
             token.write_text("fixture")
             for name in ("engine-example-admiral.json", "extra-secrets.json"):
                 (root / name).write_text("{}")
+            (root / "extra-secrets.json").chmod(0o600)  # The protected credential cache, as the real reader wants it.
             lookup = SimpleNamespace(returncode=0, stdout=json.dumps({"repositories": ["example/site"]}))
             with (patch.multiple(runtime, APP=root, ETC=root, STATE=root),
+                  patch.object(runtime.installer_io, "ROOT_UID", os.getuid()),
                   patch.object(runtime, "validate", validate), patch.object(runtime, "write", write),
                   patch.object(runtime, "read_json", lambda path, **_: json.loads(path.read_text())),
                   patch.object(runtime, "subspace_request", return_value=[]),

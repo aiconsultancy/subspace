@@ -32,6 +32,7 @@ import base64
 import contextlib
 import functools
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import hashlib
 from ipaddress import ip_address
 import json
@@ -57,7 +58,12 @@ PAYLOAD = HERE.parents[1]
 INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
+import engineer_install  # noqa: E402
+from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
+from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
 import fleet_records  # noqa: E402
+import fleet_sections  # noqa: E402
+import fleet_validate  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
 import mockups  # noqa: E402
@@ -84,26 +90,20 @@ API_IRC_HOOK_SETTINGS = {"IRC_AUTH_ORGANISATION", "IRC_AUTH_SERVERS", "IRC_AUTH_
 # sign-in or administrator route, so unlike API_PORT the agents' Linux users may reach it.
 AGENT_API_PORT = runtime.SUBSPACE_AGENT_API_PORT
 SIGNED_LOCAL_API = "# subspace-setup: signed local officer access selected"
-STARGATE_API_PORT = runtime.STARGATE_API_PORT
-STARGATE_REPO = "https://github.com/aiconsultancy/stargate.git"
+STARGATE_API_PORT = fleet_sections.STARGATE_API_PORT
 OUTBOUND_TIMEOUT = 8
-OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
-                 "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
-                 "the VM's network security group, firewall or proxy settings, then run setup again.")
 LOOPBACK = "127.0.0.1"
 IRC_PLAIN = 6667
 IRC_TLS = 6697
 DASHBOARD = 8070
 AGENTSVIEW = 8080
 OPERATOR_ACCOUNT = "ircop"
-RESERVED = {"nickserv", "chanserv", "hostserv", "histserv", "operserv", "memoserv", "global", "ergo",
-            "root", "admin", "operator", "ircop", "server", "services"}
+RESERVED = ERGO_SERVICE_NAMES | {"root", "admin", "operator", "ircop"}
 NAME_ID = re.compile(r"[a-z][a-z0-9-]{0,15}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,23}")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 ORG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
-SHA = re.compile(r"[0-9a-f]{40}")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
@@ -374,8 +374,10 @@ def parse_args(argv):
     parser.add_argument("--fleet-api-url", help="the HTTPS address at which a desktop reaches Stargate's Fleet API, "
                         "such as a Tailscale or Cloudflare name, recorded in the Subspace API; 'tunnel' (the default) "
                         "records the SSH tunnel's end on the desktop, http://127.0.0.1:8484")
-    parser.add_argument("--stargate-ref", help="'latest' (the default: Stargate's newest release, looked up on "
-                        "every run) or a full commit SHA to pin")
+    parser.add_argument("--stargate-repo", metavar="URL",
+                        help="Stargate HTTPS Git repository (keeps the installed repository; defaults to public Stargate)")
+    parser.add_argument("--stargate-ref", help="a full commit SHA to pin, or 'latest' for the public repository "
+                        "(the default on a fresh public install; reruns keep the installed pin)")
     parser.add_argument("--captain-peer-messages", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable cross-ship messages between pinned crew-hosting captains.")
     parser.add_argument("--agent-dispatch", dest="agent_dispatch", action="store_true", default=None,
@@ -754,9 +756,9 @@ def gather(args, saved):
         # Off unless asked: an unattended run never switches it on.
         answers["agentDispatch"] = yes_no(f"Switch on agent dispatch? ({DISPATCH_SUMMARY[0].upper()}"
                                           f"{DISPATCH_SUMMARY[1:]}.)", False, interactive)
-    installed = read_json(INPUTS / "fleet.json", {}) or {}
+    inputs_fleet = read_json(INPUTS / "fleet.json", {}) or {}
     selected = args.incident_monitoring_config
-    if selected is None and "incidentMonitoring" not in answers and "incidentMonitoring" not in installed:
+    if selected is None and "incidentMonitoring" not in answers and "incidentMonitoring" not in inputs_fleet:
         if yes_no("Set up Sentry, Application Insights, Supabase, Datadog or a custom monitoring provider?", False, interactive):
             selected = prompt("Path to the monitoring watches JSON file on this VM", interactive=interactive)
             require(selected, "Supply the monitoring JSON file with --incident-monitoring-config.")
@@ -770,8 +772,8 @@ def gather(args, saved):
         except (OSError, ValueError):
             raise SetupError("Cannot read the incident monitoring JSON file.") from None
         require(isinstance(answers["incidentMonitoring"], list), "The monitoring JSON file must contain an array of watches.")
-    elif "incidentMonitoring" not in answers and "incidentMonitoring" in installed:
-        answers["incidentMonitoring"] = installed["incidentMonitoring"]
+    elif "incidentMonitoring" not in answers and "incidentMonitoring" in inputs_fleet:
+        answers["incidentMonitoring"] = inputs_fleet["incidentMonitoring"]
     if args.incident_monitoring_secrets:
         answers["incidentMonitoringSecrets"] = args.incident_monitoring_secrets
     elif selected and selected != "off" and interactive and not answers.get("incidentMonitoringSecrets"):
@@ -779,10 +781,10 @@ def gather(args, saved):
             answers["incidentMonitoringSecrets"] = path
     if args.fleet_audit is not None:
         answers["fleetAudit"] = args.fleet_audit
-    elif answers.get("fleetAudit") is True and answers["irc"] == "remote" and not same_remote_irc(answers, saved, installed):
+    elif answers.get("fleetAudit") is True and answers["irc"] == "remote" and not same_remote_irc(answers, saved, inputs_fleet):
         answers.pop("fleetAudit")
         say("Fleet Audit is off on the new IRC server. Provision its private channel before enabling it.")
-    installed_dispatch = installed.get("agentDispatch")
+    installed_dispatch = inputs_fleet.get("agentDispatch")
     for key, flag in (("assignmentRequests", args.assignment_requests),
                       ("commentReplyWake", args.comment_reply_wake),
                       ("readyOffers", args.ready_for_agents_offers)):
@@ -790,7 +792,7 @@ def gather(args, saved):
             answers[key] = flag
         elif isinstance(installed_dispatch, dict) and key in installed_dispatch:
             answers[key] = installed_dispatch[key]
-    installed_view = installed.get("agentsview", {})
+    installed_view = inputs_fleet.get("agentsview", {})
     if args.agentsview is not None:
         answers["agentsview"] = args.agentsview
     elif "enabled" in installed_view:
@@ -804,7 +806,7 @@ def gather(args, saved):
         answers["agentsviewDatabaseUrlFile"] = args.agentsview_database_url_file
     if args.agentsview_reader_url_file is not None:
         answers["agentsviewReaderUrlFile"] = args.agentsview_reader_url_file
-    preview = {**installed.get("mockupPreviews", {}), **answers.get("mockupPreviews", {})}
+    preview = {**inputs_fleet.get("mockupPreviews", {}), **answers.get("mockupPreviews", {})}
     if args.mockup_previews is not None:
         preview["enabled"] = args.mockup_previews
     if args.preview_backend is not None:
@@ -822,7 +824,7 @@ def gather(args, saved):
     if args.impeccable is not None:
         answers["impeccable"] = args.impeccable
     elif "impeccable" not in answers:
-        answers["impeccable"] = installed.get("impeccable", True)
+        answers["impeccable"] = inputs_fleet.get("impeccable", True)
     previous_dms = installed_dispatch.get("decisionOutcomeDms") if isinstance(installed_dispatch, dict) else None
     if args.decision_outcome_dms is not None:
         answers["decisionOutcomeMode"] = "on" if args.decision_outcome_dms else "off"
@@ -833,7 +835,7 @@ def gather(args, saved):
             "on" if previous_dms is True else "auto" if fresh else "off"
         )
     if (args.decision_outcome_dms is None and answers["decisionOutcomeMode"] == "on"
-            and answers["irc"] == "remote" and not same_remote_irc(answers, saved, installed)):
+            and answers["irc"] == "remote" and not same_remote_irc(answers, saved, inputs_fleet)):
         answers["decisionOutcomeMode"] = "off"
         say("Decision outcome DMs are off on the new IRC connection. Confirm it supports delivery, then "
             "run setup with --decision-outcome-dms to opt in.")
@@ -843,10 +845,12 @@ def gather(args, saved):
         answers.pop("fleetApiUrl", None)
     elif args.fleet_api_url is not None:
         answers["fleetApiUrl"] = args.fleet_api_url
-    if args.stargate_ref == "latest":
-        answers.pop("stargateRef", None)
-    elif args.stargate_ref is not None:
-        answers["stargateRef"] = args.stargate_ref
+    # The installed fleet definition is authoritative for Stargate: keep the pin that is running.
+    prior_fleet = prefer_installed_fleet(inputs_fleet)
+    _, saved_source = fleet_sections.answers_stargate_prior(answers)
+    answers.pop("stargateRef", None)
+    prior_source = prior_fleet.get("stargate", {}) if prior_fleet else saved_source
+    answers["stargate"] = select_stargate_source(args.stargate_repo, args.stargate_ref, prior_source)
     answers["operator"] = args.operator or answers.get("operator") or os.environ.get("SUDO_USER") or ""
     answers["access"] = args.access or answers.get("access", "ssh")
     if args.ssh_from is not None:
@@ -1053,7 +1057,7 @@ def check_answers(answers):
             "Your IRC account must differ from the agents' names and accounts.")
     for agent in ids:
         # With plain names an officer's ID is its IRC account and API username, which these may not be.
-        require(not plain or agent not in RESERVED | {"botserv", "guest"} and not agent.startswith("guest-"),
+        require(not plain or agent not in RESERVED | {"guest"} and not agent.startswith("guest-"),
                 f"{agent} is a name the IRC server, the Subspace API or the installer keeps for itself. Choose "
                 "another name for that officer.")
         require(len(officer_account(answers, agent)) <= standard_channels.MAX_ACCOUNT,
@@ -1072,8 +1076,6 @@ def check_answers(answers):
     require(ORG.fullmatch(answers["organisation"]), "The organisation must be lower-case letters, digits or hyphens.")
     check_crew_counts(answers["crew"])
     check_repositories(answers.get("repositories", []))
-    if answers.get("stargateRef"):
-        require(SHA.fullmatch(answers["stargateRef"]), "--stargate-ref must be a full 40-character commit SHA.")
     if answers.get("fleetApiUrl"):
         try:
             answers["fleetApiUrl"] = fleet_records.fleet_api_url(answers["fleetApiUrl"], "--fleet-api-url")
@@ -1281,7 +1283,7 @@ def roster(answers, rear, captains):
 
 
 def save_answers(answers):
-    # Repositories and GitHub policy live in fleet.json. The listener setting lives in api.env.
+    # Officer repositories and GitHub policy live in fleet.json. The listener setting lives in api.env.
     write_json(INPUTS / "answers.json", {key: value for key, value in answers.items()
                                         if key not in {"repositories", "captainMergeRepositories", "workflowRepositories",
                                                        "agentListener", "decisionOutcomeDms"}})
@@ -1346,7 +1348,7 @@ def docker_ready():
 
 
 def outbound_targets(answers):
-    """What the install downloads from, as (label, URL, proxy): GitHub (Stargate and the pinned releases),
+    """What the install downloads from, as (label, URL, proxy): GitHub (public Stargate and pinned tool releases),
     Docker's repository when the VM runs containers and has no Docker yet, the npm registry when it builds the
     API image with the web app, and the package mirrors, probed through apt's own proxy as apt reaches them."""
     targets = [("GitHub", "https://github.com", None)]
@@ -1382,27 +1384,29 @@ def check_outbound(answers):
     missing = [f"{label} ({urlsplit(url).hostname}{' through apt' + chr(39) + 's proxy' if proxy else ''})"
                for (label, url, proxy), ok in zip(targets, results) if not ok]
     require(not missing, "This VM has no outbound access to " + ", ".join(missing) + ", which the install "
-            "downloads from. " + OUTBOUND_HELP)
+            "downloads from. " + runtime.OUTBOUND_HELP)
 
 
 def latest_stargate():
-    """Stargate's newest release (highest vX.Y.Z tag) as (tag, commit), so every run installs the latest."""
+    """Public Stargate's newest release (highest vX.Y.Z tag) as (tag, commit)."""
     try:
-        output = run("git", "ls-remote", "--tags", STARGATE_REPO, "refs/tags/v*", capture=True, timeout=60)
+        output = run("git", "ls-remote", "--tags", fleet_sections.STARGATE_REPO, "refs/tags/v*", capture=True,
+                     timeout=60)
     except SetupError:
         output = ""
     releases = {}
     for line in output.splitlines():
         sha, _, ref = line.partition("\t")
         match = re.fullmatch(r"refs/tags/(v(\d+)\.(\d+)\.(\d+))(\^\{\})?", ref)
-        if match and SHA.fullmatch(sha):
+        if match and fleet_validate.COMMIT_SHA.fullmatch(sha):
             tag, peeled = match.group(1), match.group(5)
             version = tuple(int(part) for part in match.group(2, 3, 4))
             # An annotated tag's peeled line (^{}) names the commit; prefer it.
             if peeled or tag not in releases:
                 releases[tag] = (version, sha)
-    require(releases, f"Could not look up Stargate's latest release at {STARGATE_REPO}: the VM has no outbound "
-            "access to GitHub, or it is too slow. " + OUTBOUND_HELP + " Or pin a release with --stargate-ref <full SHA>.")
+    require(releases, f"Could not look up Stargate's latest release at {fleet_sections.STARGATE_REPO}: the VM has no outbound "
+            "access to GitHub, or it is too slow. " + runtime.OUTBOUND_HELP
+            + " Or pin a release with --stargate-ref <full SHA>.")
     tag = max(releases, key=lambda name: releases[name][0])
     return tag, releases[tag][1]
 
@@ -1411,7 +1415,7 @@ def usage_guard_answers(args, answers):
     try:
         installed = read_json(INPUTS / "fleet.json", {}) or {}
         saved = installed.get("usageGuard", answers.get("usageGuard", {}))
-        guard = dict(runtime.fields(saved, "usageGuard", "enabled claude codex"))
+        guard = dict(fleet_validate.fields(saved, "usageGuard", "enabled claude codex"))
         if args.usage_guard is not None:
             guard["enabled"] = args.usage_guard
         for key in ("warning", "cutoff"):
@@ -1422,14 +1426,37 @@ def usage_guard_answers(args, answers):
                 require((not provider or provider in runtime.PROVIDERS) and re.fullmatch(r"[0-9]{1,2}", number),
                         f"--usage-guard-{key} expects [claude=|codex=]PERCENT from 0 to 99.")
                 for name in (provider,) if provider else runtime.PROVIDERS:
-                    provider_limits = runtime.fields(guard.get(name, {}), f"usageGuard.{name}", "warning cutoff")
+                    provider_limits = fleet_validate.fields(guard.get(name, {}), f"usageGuard.{name}", "warning cutoff")
                     guard[name] = {**provider_limits, key: int(number)}
         return runtime.usage_guard_config(guard)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
 
-def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, stargate_ref=None, history=None):
+@dataclass(frozen=True)
+class StargateSource:
+    repo: str
+    ref: str
+    tag: str | None = None  # The release used to select the commit, if not pinned explicitly.
+
+    @property
+    def pinned(self):
+        return self.tag is None
+
+    def describe(self):
+        title = "compatible commit" if self.ref == runtime.SHARED_FLEET_DISPATCH_REF else self.tag
+        return f"Stargate {title} ({self.ref[:12]})" if title else f"Stargate {self.ref[:12]}"
+
+    def pin(self):
+        return {"repo": self.repo, "ref": self.ref}
+
+
+def prefer_installed_fleet(inputs):
+    path = FLEET_ETC / "fleet.json"
+    return read_json(path, inputs) if os.access(path, os.R_OK) else inputs
+
+
+def fleet_config(answers, members, irc_ref, stargate: StargateSource, api_block=None, stargate_api=False, history=None):
     # The fleet installer names Starbase, the command channel and the ship channels itself (standard_channels).
     slug = answers["slug"]
     extra_channels = demo_channels() if answers["demo"] else []
@@ -1469,9 +1496,8 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     if "fleetAudit" in answers:
         config["irc"]["fleetAudit"] = answers["fleetAudit"]
     previous = read_json(INPUTS / "fleet.json", {})
-    installed_path = FLEET_ETC / "fleet.json"
-    installed = read_json(installed_path, {}) if os.access(installed_path, os.R_OK) else {}
-    installed_irc = (installed or previous).get("irc", {})
+    installed = prefer_installed_fleet(previous)
+    installed_irc = installed.get("irc", {})
     if isinstance(installed_irc, dict) and "permissionSource" in installed_irc:
         if config["irc"]["mode"] != "remote":
             raise SetupError("The fleet uses API-backed IRC permissions. Change the permission source explicitly before switching to local IRC.")
@@ -1600,14 +1626,9 @@ def fleet_config(answers, members, irc_ref, api_block=None, stargate_api=False, 
     operators = previous.get("operatorUsers", [])
     config["operatorUsers"] = list(dict.fromkeys([answers["operator"], *operators]))
     config["usageGuard"] = runtime.usage_guard_config(answers.get("usageGuard", {}))
-    stargate = {}
-    ref = stargate_ref or answers.get("stargateRef")
-    if ref:
-        stargate["ref"] = ref
+    config["stargate"] = stargate.pin()
     if stargate_api:
-        stargate["api"] = {"port": STARGATE_API_PORT}
-    if stargate:
-        config["stargate"] = stargate
+        config["stargate"]["api"] = {"port": STARGATE_API_PORT}
     if api_block:
         config["api"] = dict(api_block)
         # An address the operator gave; without one, the installer records the SSH tunnel's end.
@@ -2092,7 +2113,7 @@ def irc_source():
         run("git", "-C", work, "add", "-A")
         run("git", "-C", work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "subspace-irc from setup payload", env=env)
         ref = run("git", "-C", work, "rev-parse", "HEAD", capture=True)
-        destination = FLEET_APP / "src" / f"irc-{ref}"
+        destination = fleet_sections.source_checkout(FLEET_APP, "irc", ref)
         if not destination.is_dir():
             (FLEET_APP / "src").mkdir(mode=0o755, parents=True, exist_ok=True)
             run("chmod", "-R", "a+rX", work)
@@ -2229,7 +2250,7 @@ def install_copy(folder):
     return folder / FLEET_CONFIG
 
 
-def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, bootstrap_preview=None):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
     args = [INSTALLER / "install.sh", "--config", config_path]
@@ -2237,14 +2258,45 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
         args += ["--secrets-dir", secrets_dir]
     if dry_run:
         args.append("--dry-run")
+    if bootstrap_preview is not None:
+        args += ["--bootstrap-preview", bootstrap_preview]
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
     run(*args, capture=quiet)
 
 
+def installer_lock():
+    """The fleet installer's lock, saying so while setup waits for it."""
+    return setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer"))
+
+
+def guard_engineer_grant():
+    """Under the installer lock, keep a grant only for this fleet's verified Engineer."""
+    try:
+        # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
+        with installer_lock():
+            engineer_install.guard_existing(runtime.STATE)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
+def prove_sudo_inclusion(cfg):
+    """For an enabled Engineer, prove under the installer lock that sudo's policy includes its drop-in directory,
+    with the installed rule or a comment-only probe, before a real run publishes inputs, applies isolation or
+    migrates the API. The installer takes that lock itself when it supplies missing tools."""
+    if not cfg["engineer"]:
+        return
+    try:
+        if engineer_install.needs_sudo():
+            run(INSTALLER / "install.sh", "prepare-engineer-sudo")
+        else:
+            with installer_lock():
+                engineer_install.check_sudo()
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
 def preflight(config, private, before="the API changes", quiet=False):
-    """Check the fleet's inputs as the installer will (configuration, credentials, the secrets directory and
-    pinned sessions), before setup changes the API or its database. A run the installer would refuse then
-    migrates nothing and restarts nothing."""
+    """Check the fleet's inputs as the installer will, without changing the fleet."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
         config_path = Path(scratch) / "fleet.json"
         write_json(config_path, config)
@@ -2276,12 +2328,23 @@ def planned_secrets(config, scratch):
     return planned
 
 
-def stargate_release(answers):
+def select_stargate_source(repo_override, ref_override, prior_source):
+    try:
+        return fleet_sections.select_stargate_source(repo_override, ref_override, prior_source)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
+def stargate_release(answers) -> StargateSource:
     """Select the explicit pin or the latest source compatible with this fleet."""
-    if answers.get("stargateRef"):
-        return "pinned", answers["stargateRef"]
+    pin = answers["stargate"]
+    repo, ref = pin["repo"], pin["ref"]
+    if ref is not None:
+        return StargateSource(repo, ref)
     tag, ref = latest_stargate()
-    return tag, runtime.shared_fleet_dispatch_ref(tag, ref) if answers.get("agentDispatch") else ref
+    if answers.get("agentDispatch"):
+        ref = runtime.shared_fleet_dispatch_ref(tag, ref)
+    return StargateSource(repo, ref, tag)
 
 
 def dispatch_uses_api(answers):
@@ -2303,7 +2366,7 @@ def same_remote_irc(answers, saved, installed):
             and previous_auth == answers.get("ircAuth"))
 
 
-def configure_decision_outcome_dms(answers, rear, ref):
+def configure_decision_outcome_dms(answers, rear, stargate: StargateSource):
     """Resolve the saved preference against local API and Stargate capabilities before any writes."""
     mode = answers["decisionOutcomeMode"]
     answers.pop("decisionOutcomeDms", None)
@@ -2321,7 +2384,7 @@ def configure_decision_outcome_dms(answers, rear, ref):
                 "Decision outcome DMs need an OpenCode rear admiral. Pass --no-decision-outcome-dms to opt out.")
         return
     try:
-        runtime.require_decision_dm_source(STARGATE_REPO, ref)
+        runtime.require_decision_dm_source(stargate.repo, stargate.ref)
     except runtime.Invalid as error:
         if mode == "on" or isinstance(error, runtime.StargateSourceUnavailable):
             raise SetupError(str(error)) from None
@@ -2339,24 +2402,25 @@ def rear_harness_type(rear):
     return (officer.get("harness") or {}).get("type", role_type) if officer.get("id") == rear else role_type
 
 
-def check_usage_guard_source(answers, rear, ref):
+def check_usage_guard_source(answers, rear, stargate: StargateSource):
     previous = read_json(INPUTS / "fleet.json", {})
+    source = stargate.pin()
     try:
         runtime.require_peer_message_source({
             "captainPeerMessages": answers.get("captainPeerMessages", previous.get("captainPeerMessages")),
-            "stargate": {"repo": STARGATE_REPO, "ref": ref},
+            "stargate": source,
         })
         if rear_harness_type(rear) == "opencode":
             runtime.require_usage_guard_source({
-                "usageGuard": answers["usageGuard"], "stargate": {"repo": STARGATE_REPO, "ref": ref},
+                "usageGuard": answers["usageGuard"], "stargate": source,
             })
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
 
-def check_officer_tool_source(answers, members, ref):
+def check_officer_tool_source(answers, members, stargate: StargateSource):
     # Build the same capabilities as the actual fleet using only public settings.
-    planned = fleet_config(answers, members, '0' * 40, planned_api_block(answers), stargate_ref=ref)
+    planned = fleet_config(answers, members, '0' * 40, stargate, planned_api_block(answers))
     try:
         dispatch = planned.get("agentDispatch", {})
         requested_dispatch = {**dispatch, "enabled": answers.get("agentDispatch", False)}
@@ -2365,17 +2429,20 @@ def check_officer_tool_source(answers, members, ref):
             channels = runtime.standard_channels.standard(
                 slug, [captain["id"] for captain in planned["captains"]], planned.get("officerNames") == "plain",
             )
-            _, installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            try:
+                installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            except Deferred:
+                installed = {}  # The installer plan reports the deferred read; the real install requires it.
             audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, installed)
             runtime.require_reply_dispatch(requested_dispatch, audit)
         if dispatch.get("enabled") and (answers.get("apiUrl") or dispatch.get("readyOffers") is False
                                         or dispatch.get("assignmentRequests") is False):
-            runtime.require_assignment_requests_source(ref, STARGATE_REPO)
+            runtime.require_assignment_requests_source(stargate.ref, stargate.repo)
         api = dict(planned.get("api") or {})
         if api.get("agentUrl"):
             api["agentMcpUrl"] = api["agentUrl"]
         runtime.require_officer_tool_sources({
-            **planned, "stargate": {**planned["stargate"], "repo": STARGATE_REPO},
+            **planned,
             "agentDispatch": requested_dispatch,
             "repositories": runtime.repository_config(planned["repositories"]),
             "integrations": runtime.integrations_config(planned),
@@ -2401,10 +2468,10 @@ def monitoring_credentials(answers, watches):
     return runtime.incident_monitoring_environment(watches, values)
 
 
-def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=None, stargate_api=False, token="",
+def run_inputs(answers, members, secret_store, stargate: StargateSource, irc_ref, api_block=None, stargate_api=False, token="",
                history=None, dispatch_token=""):
     """The fleet installer's inputs, fleet.json and its secrets, as a run writes them."""
-    config = fleet_config(answers, members, irc_ref, api_block, stargate_api, stargate_ref, history)
+    config = fleet_config(answers, members, irc_ref, stargate, api_block, stargate_api, history)
     admin_token = "" if local_signed_api(config) else token
     private = fleet_secrets(secret_store, members, answers["admin"], admin_token, answers["irc"] == "local",
                             certificates=answers.get("ircAuth") == "certificate",
@@ -2421,14 +2488,14 @@ def run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block=
     return config, private
 
 
-def planned_run_inputs(answers, members, secret_store, stargate_ref, *, stargate_api):
+def planned_run_inputs(answers, members, secret_store, stargate: StargateSource, *, stargate_api):
     """The inputs a real run writes, as far as is known before the API runs, for the installer's check: the
     API settings it will have (planned_api_block) and its Fleet API choice, with stand-ins for the tokens it will
     get."""
     block = planned_api_block(answers)
     legacy_dispatch = block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
     dispatch = PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
-    return run_inputs(answers, members, secret_store, stargate_ref, hashlib.sha1(b"dry-run").hexdigest(), block,
+    return run_inputs(answers, members, secret_store, stargate, hashlib.sha1(b"dry-run").hexdigest(), block,
                       stargate_api, PLANNED_TOKENS["apiToken"] if block else "", dispatch_token=dispatch)
 
 
@@ -2436,7 +2503,7 @@ def installed_stargate_source():
     """The Stargate checkout (runtime.stargate_checkout) the installed gateway runs, from its entrypoint."""
     settings = read_json(FLEET_ETC / "gateway.json", {}) if os.access(FLEET_ETC / "gateway.json", os.R_OK) else {}
     entry = settings.get("entrypoint", "")
-    return Path(entry).parents[len(Path(runtime.STARGATE_MAIN).parts) - 1] if entry else None
+    return Path(entry).parents[len(Path(fleet_sections.STARGATE_MAIN).parts) - 1] if entry else None
 
 
 # Stargate's Fleet API server moved between the releases the installer supports: src/api/v1 in v0.40 to v0.43,
@@ -2466,23 +2533,22 @@ def checkout_files(source):
     return {str(path.relative_to(source)) for path in source.glob(FLEET_API_GLOB)} if source else set()
 
 
-def fleet_api_choice(answers, tag, ref):
+def fleet_api_choice(setting, stargate: StargateSource):
     """Whether this run gives Stargate its Fleet API: never with --stargate-api off; otherwise when the chosen
     source has it (a release from v0.40.0, or a pinned commit with its server). --stargate-api on with a source
     that lacks it stops setup before anything is planned."""
-    setting = answers["stargateApi"]
     if setting == "off":
         return False
-    if tag != "pinned":
-        found = "v0.40.0 or later" if tuple(int(part) for part in tag[1:].split(".")) >= (0, 40, 0) else None
+    label = stargate.describe()
+    if stargate.pinned:
+        found = fleet_api_server(stargate_files(stargate.repo, stargate.ref))
     else:
-        found = fleet_api_server(stargate_files(ref))
-    source = f"Stargate {tag} ({ref[:12]})" if tag != "pinned" else f"Stargate {ref[:12]}"
-    require(found or setting != "on", f"--stargate-api on, but {source} has no Fleet API (looked for "
+        found = "v0.40.0 or later" if tuple(int(part) for part in stargate.tag[1:].split(".")) >= (0, 40, 0) else None
+    require(found or setting != "on", f"--stargate-api on, but {label} has no Fleet API (looked for "
             f"{FLEET_API_LOOKED}). Pass --stargate-api off, or a --stargate-ref that has it (v0.40.0 or later).")
-    if tag == "pinned":
-        say(f"{source} has its Fleet API in {found}; it is on" if found else
-            f"NOTE: {source} has no Fleet API (looked for {FLEET_API_LOOKED}), so it stays off: " + FLEET_API_OFF)
+    if stargate.pinned:
+        say(f"{label} has its Fleet API in {found}; it is on" if found else
+            f"NOTE: {label} has no Fleet API (looked for {FLEET_API_LOOKED}), so it stays off: " + FLEET_API_OFF)
     return bool(found)
 
 
@@ -2822,14 +2888,14 @@ def require_names(problems):
             "there, then run setup again. Nothing was changed.")
 
 
-def stargate_agents(ref):
-    """Whether Stargate at ref has the subspaceAgents section a hosted API needs: runtime.SUBSPACE_AGENTS_FILE."""
-    return runtime.SUBSPACE_AGENTS_FILE in stargate_files(ref)
+def stargate_agents(stargate: StargateSource):
+    """Whether the Stargate source has the subspaceAgents section a hosted API needs."""
+    return runtime.SUBSPACE_AGENTS_FILE in stargate_files(stargate.repo, stargate.ref)
 
 
 @functools.cache
-def stargate_files(ref):
-    """The file names in Stargate's commit ref, once per run for each commit: from the installed checkout of it
+def stargate_files(repo, ref):
+    """The file names in Stargate's commit ref, once per run for each source: from the installed checkout of it
     when it has the commit, else fetch that one commit, without history, and list its tree."""
     installed = runtime.stargate_checkout(ref)
     if (installed / ".git").exists():
@@ -2840,12 +2906,12 @@ def stargate_files(ref):
     with tempfile.TemporaryDirectory(prefix="subspace-setup-stargate-") as work:
         try:
             run("git", "init", "--quiet", "--bare", work, capture=True, timeout=30)
-            run("git", "-C", work, "fetch", "--quiet", "--depth", "1", STARGATE_REPO, ref, capture=True, timeout=120)
+            run("git", "-C", work, "fetch", "--quiet", "--depth", "1", repo, ref, capture=True, timeout=120)
             return frozenset(run("git", "-C", work, "ls-tree", "-r", "--name-only", "FETCH_HEAD", capture=True,
                                  timeout=30).splitlines())
         except SetupError:
-            raise SetupError(f"Could not fetch Stargate {ref[:12]} from {STARGATE_REPO} to check it. "
-                             + OUTBOUND_HELP) from None
+            raise SetupError(f"Could not fetch Stargate {ref[:12]} from {repo} to check it. "
+                             + runtime.stargate_fetch_hint(repo)) from None
 
 
 def external_database(answers):
@@ -2900,7 +2966,7 @@ def database_url(path):
     except ValueError:
         raise SetupError(f"The database URL in {path} is not a valid URL.") from None
     require(parts.scheme in ("postgres", "postgresql"), f"The database URL in {path} must start with postgresql://.")
-    require(hosts and not {host.lower() for host in hosts} & runtime.LOOPBACK_HOSTS,
+    require(hosts and not {host.lower() for host in hosts} & fleet_validate.LOOPBACK_HOSTS,
             f"The database URL in {path} must name the PostgreSQL server's host. Loopback is the API container "
             "itself, not this VM.")
     require(parts.path.strip("/") or parse_qs(parts.query).get("dbname"),
@@ -3618,7 +3684,8 @@ def agent_reader(answers, members, config):
         def get(path):
             try:
                 # Bun keeps no transpiler cache for this read, so a dry run writes nothing.
-                result = subprocess.run([FLEET_APP / "bin/bun", source / "src/main.ts", "subspace", "request", "--socket",
+                result = subprocess.run([FLEET_APP / fleet_sections.GATEWAY_BUN, source / fleet_sections.STARGATE_MAIN,
+                                         "subspace", "request", "--socket",
                                          socket, f"/api/v1{path}"], capture_output=True, text=True, timeout=30,
                                         check=False, stdin=subprocess.DEVNULL,
                                         env={**os.environ, "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"})
@@ -3855,15 +3922,14 @@ def register_fleet(registration):
             fields["fleetApiUrl"] = fleet_records.fleet_api_url(registration["fleetApiUrl"])
         except fleet_records.Refused as error:
             raise SetupError(f"The registration has an invalid fleetApiUrl. {error}") from None
-        require(urlsplit(fields["fleetApiUrl"]).hostname not in runtime.LOOPBACK_HOSTS,
+        require(urlsplit(fields["fleetApiUrl"]).hostname not in fleet_validate.LOOPBACK_HOSTS,
                 "A further fleet's Fleet API address cannot be on the desktop's loopback, which the first fleet's "
                 "SSH tunnel uses. Give that fleet an HTTPS address with --fleet-api-url, or 'tunnel' to leave it out.")
     elif "fleetApiUrl" in registration:
         fields["fleetApiUrl"] = None
     token = api_token(answers)
     try:
-        fleet = fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records,
-                                       say=say)
+        fleet_records.register(lambda method, path, body: api_call(token, method, path, body), fields, records, say=say)
     except fleet_records.Refused as error:
         raise SetupError(str(error)) from None
     registered = answers.setdefault("registeredFleets", {}).setdefault(slug, {})
@@ -4173,7 +4239,7 @@ def gateway_cutover(revocations=None):
         yield
     except BaseException:
         try:
-            run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
+            run("systemctl", "stop", fleet_sections.gateway_unit(), check=False)
         except OSError as error:
             say(f"could not stop the gateway after cutover failed: {error}")
         if revocations is not None:
@@ -4207,7 +4273,7 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
     for path in (FLEET_ETC / "fleet.json", INPUTS / "fleet.json"):
         api = read_json(path, {}).get("api") or {}
-        if urlsplit(api.get("url", "")).hostname in runtime.LOOPBACK_HOSTS:
+        if urlsplit(api.get("url", "")).hostname in fleet_validate.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
                       "tools, signed enrolment and dispatch) until setup supports SSO fleet registration.")
             require(accept_officer_tracker_access_loss,
@@ -4234,6 +4300,8 @@ def setup(args):
 
 def configure(args, staging):
     global INPUTS, GUARD
+    if not args.dry_run:
+        guard_engineer_grant()
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
     saved = read_json(INPUTS / "answers.json", {})
@@ -4261,36 +4329,38 @@ def configure(args, staging):
             "This VM's API already keeps its tracker in its own PostgreSQL, which setup does not move. To use an "
             "existing PostgreSQL, restore a dump of that database there and set up a fresh VM with "
             "--database-url-file (installer README, 'An existing PostgreSQL').")
-    stargate_tag, stargate_ref = stargate_release(answers)
-    title = "compatible commit" if stargate_ref == runtime.SHARED_FLEET_DISPATCH_REF else stargate_tag
-    say(f"installing Stargate {title} ({stargate_ref[:12]})")
-    check_usage_guard_source(answers, rear, stargate_ref)
+    stargate = stargate_release(answers)
+    say(f"installing {stargate.describe()} from {stargate.repo}")
+    if stargate.pinned:
+        # Inspect the explicit pin's tree even when optional feature checks are off.
+        stargate_files(stargate.repo, stargate.ref)
+    check_usage_guard_source(answers, rear, stargate)
     members = roster(answers, rear, captains)
-    check_officer_tool_source(answers, members, stargate_ref)
-    configure_decision_outcome_dms(answers, rear, stargate_ref)
+    check_officer_tool_source(answers, members, stargate)
+    configure_decision_outcome_dms(answers, rear, stargate)
     if answers.get("incidentMonitoring"):
         try:
-            planned = fleet_config(answers, members, "0" * 40, planned_api_block(answers), stargate_ref=stargate_ref)
+            planned = fleet_config(answers, members, "0" * 40, stargate, planned_api_block(answers))
             watches = runtime.incident_monitoring_config(answers["incidentMonitoring"], planned.get("api"),
                                                         planned.get("agentDispatch"), rear_harness_type(rear))
             monitoring_credentials(answers, watches)
-            runtime.require_incident_monitoring_source(STARGATE_REPO, stargate_ref)
+            runtime.require_incident_monitoring_source(stargate.repo, stargate.ref)
         except runtime.Invalid as error:
             raise SetupError(str(error)) from None
     enrolment = None
     if answers.get("apiUrl"):
         # Every check of the hosted API comes before setup saves anything, so a refused run, a switch from an
         # API on this VM included, leaves the fleet's answers and secrets exactly as they were.
-        require(stargate_agents(stargate_ref),
+        require(stargate_agents(stargate),
                 f"A hosted API (--api-url) needs a Stargate with its subspaceAgents section, from commit "
-                f"{runtime.SUBSPACE_AGENTS_COMMIT[:12]} on, and Stargate {stargate_tag} ({stargate_ref[:12]}) has not "
-                "got it: pass --stargate-ref with that commit or a later one.")
-        say(f"Stargate {stargate_ref[:12]} has subspaceAgents ({runtime.SUBSPACE_AGENTS_FILE})")
+                f"{runtime.SUBSPACE_AGENTS_COMMIT[:12]} on. {stargate.describe()} lacks that section: pass "
+                "--stargate-ref with that commit or a later one.")
+        say(f"{stargate.describe()} has subspaceAgents ({runtime.SUBSPACE_AGENTS_FILE})")
         enrolment = enrolment_token(args, saved)
         hosted_checks(answers, enrolment)
     # The plan, its check and the install all give Stargate its Fleet API or none, so a site naming it is checked
     # as it is installed.
-    stargate_api = fleet_api_choice(answers, stargate_tag, stargate_ref)
+    stargate_api = fleet_api_choice(answers["stargateApi"], stargate)
     if ingress:
         save_answers(answers)
     else:
@@ -4310,7 +4380,7 @@ def configure(args, staging):
     dispatch_token = ""
 
     def inputs(irc_ref, api_block=None, stargate_api=False, token="", history=None, dispatch=None):
-        return run_inputs(answers, members, secret_store, stargate_ref, irc_ref, api_block, stargate_api, token,
+        return run_inputs(answers, members, secret_store, stargate, irc_ref, api_block, stargate_api, token,
                           history, dispatch_token if dispatch is None else dispatch)
 
     def write_inputs(*args):
@@ -4354,7 +4424,7 @@ def configure(args, staging):
         problems += local_name_problems(answers, members, api_reader(answers))
     require_names(problems)
     planned_config, planned_private = planned_run_inputs(
-        answers, members, secret_store, stargate_ref, stargate_api=stargate_api,
+        answers, members, secret_store, stargate, stargate_api=stargate_api,
     )
     try:
         fleet = runtime.validate(planned_config, planned_private, check_files=False)
@@ -4369,7 +4439,8 @@ def configure(args, staging):
         if answers["agentDispatch"] and not planned_config["agentDispatch"]["enabled"]:
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
         with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)))
+            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)),
+                      bootstrap_preview=PAYLOAD)
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
@@ -4380,6 +4451,7 @@ def configure(args, staging):
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
     preflight(planned_config, planned_private)
+    prove_sudo_inclusion(fleet)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4739,6 +4811,14 @@ def installed_plan(answers):
     return plan
 
 
+def staged_bundles(plan, certificate, *, generate):
+    """{officer ID: its new account's staged certificate bundle} for a rename plan, generated only when generate is
+    set (after sudo is proved); none without certificates."""
+    if not certificate:
+        return {}
+    return {person["id"]: staged_bundle(person["id"], new, generate) for person, _, new, *_ in plan}
+
+
 def staged_bundle(agent_id, account, generate):
     """The new IRC certificate for an officer's new account, made once and kept for re-runs, or None."""
     path = INPUTS / "rename" / agent_id / runtime.IRC_CLIENT_PEM
@@ -4776,8 +4856,7 @@ def check_switch(answers):
     crew names with the crew's kept IDs. They are read and checked as setup reads and checks them, and the
     fleet.json and secrets setup then hands the fleet installer are checked by the fleet installer's validation,
     then by its own dry run (crew names across the fleet, pinned sessions, a new captain's crew, repositories). It
-    works on a private copy of the fleet's inputs, as setup's dry run does, so nothing it writes stays. Returns
-    lines that show each ship's crew as the switch installs them."""
+    works on a private copy of the fleet's inputs, so nothing it writes stays. Return the validated configuration."""
     global INPUTS
     original = INPUTS
     with tempfile.TemporaryDirectory(prefix="subspace-setup-rename-check-") as scratch:
@@ -4788,10 +4867,10 @@ def check_switch(answers):
             switch = gather(parse_args(["--non-interactive"]), json.loads(json.dumps(answers)))
             rear, captains = check_answers(switch)
             members = roster(switch, rear, captains)
-            tag, ref = stargate_release(switch)
-            configure_decision_outcome_dms(switch, rear, ref)
-            config, private = planned_run_inputs(switch, members, Secrets(switch["slug"], None), ref,
-                                                 stargate_api=fleet_api_choice(switch, tag, ref))
+            stargate = stargate_release(switch)
+            configure_decision_outcome_dms(switch, rear, stargate)
+            config, private = planned_run_inputs(switch, members, Secrets(switch["slug"], None), stargate,
+                                                 stargate_api=fleet_api_choice(switch["stargateApi"], stargate))
             try:
                 cfg = runtime.validate(config, private, check_files=False)
             except runtime.Invalid as error:
@@ -4802,6 +4881,10 @@ def check_switch(answers):
             preflight(config, private, "the rename changes anything", quiet=True)
         finally:
             INPUTS = original
+    return cfg
+
+
+def switch_crew_lines(cfg):
     crews = [person for person in cfg["members"][1:] if person["crew"]]
     if not crews:
         return []
@@ -4828,6 +4911,8 @@ def rename_officers(argv):
 
 def rename(args):
     """rename-officers, with the setup lock held."""
+    if not args.dry_run:
+        guard_engineer_grant()
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}
@@ -4868,9 +4953,9 @@ def rename(args):
     elif pending:
         say(f"fleet {answers['slug']}'s officers have their plain names on IRC and in the API, but setup has not yet "
             "finished a run with them: this run does that, then checks the installed certificates")
-    # Read-only checks first, the switch's own before any other: what the switch (step 4) hands the fleet
-    # installer, checked as it will be, so that neither the dry run nor this check passes what the switch refuses.
-    for line in check_switch(plain):
+    # Check what the switch hands the installer before renaming any account or writing any input.
+    cfg = check_switch(plain)
+    for line in switch_crew_lines(cfg):
         say(line)
     if officers:
         admin = bearer_token_file(args.api_admin_token_file, "--api-admin-token-file", "API administrator token") \
@@ -4880,8 +4965,7 @@ def rename(args):
                 "administrator may rename: pass --api-admin-token-file with a token of an administrator of that API. "
                 "Nothing was changed.")
         operator = irc_operator(args)
-        staged = {person["id"]: staged_bundle(person["id"], new, not args.dry_run) for person, _, new, *_ in plan
-                  if certificate}
+        staged = staged_bundles(plan, certificate, generate=False)
         # Every new name must be free on the IRC server and in the API, or this fleet's own.
         current = [INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM for person, *_ in plan]
         problems = irc_name_problems(plain, members, None, operator, staged, current)
@@ -4921,6 +5005,9 @@ def rename(args):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
+    prove_sudo_inclusion(cfg)
+    if officers:
+        staged = staged_bundles(plan, certificate, generate=True)
     if crew:
         for key in ("crewNames", "crewIds"):
             answers.setdefault(key, {}).update(crew[key])

@@ -1,6 +1,6 @@
 """Model settlement and retirement. Retirement leaves the retry row: another escalation waits for expiry on a healthy pass."""
 
-from engineer_model import RETIRABLE, JobKind, JobState, ModelStatus, Outcome, Settlement
+from engineer_model import RETIRABLE, JobKind, JobState, ModelStatus, Outcome, ModelSettlement
 
 
 BACKOFF = (300, 900, 3600)
@@ -19,17 +19,17 @@ def settlement_for(job, result, scan):
         observed, terminal = "operator request", Outcome.FAILED
         if verified:
             if result.answer is not None:
-                return Settlement(0, Outcome.ANSWERED, observed, cause, result.answer)
+                return ModelSettlement(0, Outcome.ANSWERED, observed, cause, result.answer)
             cause += "; no answer"
     else:
         observed, terminal = "model repair", Outcome.HELD
         if scan is None:
             cause += "; fleet re-scan failed"
         elif scan.restored(job.target):
-            return Settlement(0, Outcome.RESTORED if verified else Outcome.CLEARED, observed, cause)
+            return ModelSettlement(0, Outcome.RESTORED if verified else Outcome.CLEARED, observed, cause)
     if result.status.retryable and job.attempts <= len(BACKOFF):
-        return Settlement(BACKOFF[job.attempts - 1], Outcome.BACKOFF, observed, cause)
-    return Settlement(0, terminal, observed, cause)
+        return ModelSettlement(BACKOFF[job.attempts - 1], Outcome.BACKOFF, observed, cause)
+    return ModelSettlement(0, terminal, observed, cause)
 
 
 def retirement(job, scan):
@@ -37,7 +37,7 @@ def retirement(job, scan):
     attempts are never retired."""
     if job.kind is not JobKind.FAULT or job.state not in RETIRABLE:
         return None
-    if scan.config_ok is True and not scan.covers(job.target):
+    if scan.config_ok is True and scan.gone(job.target):
         return "target no longer watched"
     if scan.restored(job.target):
         return "cleared" if job.state is JobState.HELD else "cleared before launch"

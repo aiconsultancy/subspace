@@ -1,0 +1,269 @@
+"""The Engineer's own installer reapply, the one owner of its transient unit (name, launch, state), its receipt and
+staging sweep, and the Lease its settlement holds: it says whether the pending reapply holds the pass or is to be settled,
+with which Repair (poll), and engineer.py carries the settlement out. The Fleet gives it only generic primitives:
+show, read and root."""
+
+from array import array
+from collections import namedtuple
+import json
+import os
+import socket
+import subprocess
+
+from engineer_journal import REAPPLY_SHOWN
+from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED, PROPERTIES,
+                            REAPPLY, REAPPLY_UNIT, SUDO, Action, LockState, Repair, RepairStatus,
+                            receipt_path)
+from systemd_show import main_exit, queued_job
+
+# An absent reapply without a receipt can still appear during this grace: longer than systemd-run's own timeout (30)
+# and D-Bus's (25).
+LAUNCH_GRACE = 60
+INCOMPLETE_RUN = "installer reapply did not complete"
+INCOMPLETE = Repair(RepairStatus.FAILED, INCOMPLETE_RUN, may_have_changed=True)
+# The receipt is the one rule for whether the installer ran: the helper writes it just before install.sh starts. With
+# none, nothing changed: a unit gone after LAUNCH_GRACE was never shown or was lost (UNCONFIRMED), and one that ended
+# stopped before the installer ran. A start-only receipt is conservative: absent proof otherwise, the installer may
+# have started and been interrupted, as by a reboot.
+NEVER_SHOWN = Repair(RepairStatus.UNCONFIRMED, "systemd never showed the unit")
+LOST = Repair(RepairStatus.UNCONFIRMED, "systemd showed the unit, which then went before the installer started")
+NOT_STARTED = Repair(RepairStatus.FAILED, "stopped before the installer ran")
+SPAWN_FAILED = Repair(RepairStatus.FAILED, "installer did not start")
+INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted", may_have_changed=True)
+# The pending reapply holds the pass while it runs, with why if it is not simply running and how long it has run on
+# the boot it launched from (elapsed seconds, None from another boot or without a launch clock); or it is to be
+# settled with this Repair.
+Hold = namedtuple("Hold", "run reason elapsed", defaults=(None, None))
+Settle = namedtuple("Settle", "run repair")
+# A reapply unit queued or running; or one systemctl could not show (UNREADABLE): either may still run. One ENDED
+# without a normal exit of its helper, as when it was killed while cleaning up: its receipt may still say how
+# install.sh ended.
+WAITING, UNREADABLE, ENDED = "waiting", "unreadable", "ended"
+MISSING, RECEIPT_STARTED = "missing", "started"
+RECEIPT_UNREADABLE = "installer reapply receipt unreadable"
+
+
+def unit(run):
+    """A run's reapply unit, named for its ID and start, so no leftover from an earlier journal shares the name."""
+    return f"{REAPPLY}-{run.id}-{run.started}.service"
+
+
+def launch_argv(name):
+    """systemd-run's command for the reapply unit name: a oneshot with no start deadline, so a slow installer is
+    never stopped mid-write, which RemainAfterExit keeps loaded with its result, logging to the fleet's root-only
+    journal namespace, never a report. The helper loads installed paths itself under the locks."""
+    if not REAPPLY_UNIT.fullmatch(name):
+        raise ValueError("Invalid reapply unit name.")
+    return ("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + name, "--service-type=oneshot",
+            "--property=RemainAfterExit=yes", "--property=LogNamespace=subspace-fleet",
+            "--property=StandardOutput=journal", "--property=StandardError=journal", "/usr/bin/python3", "-B",
+            APP / "lib/engineer_reapply_unit.py", name)
+
+
+def exited(code):
+    """The Repair reported by the helper's unit exit code: BUSY for 75."""
+    if code == 0:
+        return Repair(RepairStatus.APPLIED)
+    if code == BUSY:
+        return Repair(RepairStatus.BUSY, BUSY_REASON)
+    # The helper reserves ERRORS for refusals before it runs install.sh. Otherwise, even a nonzero exit can have
+    # started services, and an abnormal exit without a completed receipt cannot prove the installer did not run.
+    refusal = ERRORS.get(code)
+    return Repair(RepairStatus.FAILED, refusal) if refusal else INCOMPLETE
+
+
+def unit_state(props, ok):
+    """What systemctl show's props, ok if it answered, say of a reapply unit: None if it is not loaded, WAITING,
+    UNREADABLE, ENDED, or the Repair it made once finished. Only the terminal states of a RemainAfterExit oneshot are
+    read for the helper's own status, each with a normal exit (ExecMainCode 1, CLD_EXITED): active/exited with
+    success and status 0, or failed with an exit-code result and a nonzero status. Anything else, such as a signal, a
+    failure to start or samples that disagree, is ENDED, which the receipt then settles."""
+    state = props.get("ActiveState")
+    job = queued_job(props)
+    if props.get("LoadState") == "not-found" and not job:
+        return None  # Said outright, even if systemctl also exits non-zero for it.
+    if not ok or state is None:
+        return UNREADABLE
+    if job or state in {"activating", "deactivating", "reloading"}:
+        return WAITING
+    result, status = props.get("Result"), main_exit(props)
+    if state == "active" and props.get("SubState") == "exited" and result == "success" and status == 0:
+        return exited(0)
+    if state == "failed" and result == "exit-code" and status:
+        return exited(status)
+    return ENDED
+
+
+def decode_receipt(data):
+    """The Repair a completed receipt records, RECEIPT_STARTED for a start-only record, or RECEIPT_UNREADABLE.
+    A recorded refusal to spawn means no installer ran. Otherwise the exit is install.sh's, not the helper's:
+    0 is APPLIED, anything else FAILED, even a reserved code."""
+    try:
+        receipt = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return RECEIPT_UNREADABLE
+    if isinstance(receipt, dict) and receipt.get("started") is False and receipt.keys() == {"started"}:
+        return SPAWN_FAILED
+    if not isinstance(receipt, dict) or receipt.get("started") is not True:
+        return RECEIPT_UNREADABLE
+    if "exit" not in receipt:
+        return RECEIPT_STARTED
+    code = receipt["exit"]
+    if type(code) is not int:
+        return RECEIPT_UNREADABLE
+    return Repair(RepairStatus.APPLIED) if code == 0 else INCOMPLETE
+
+
+def refused(repair):
+    """Whether a unit's own Repair says its helper stopped before install.sh: BUSY or a refusal, which explain a
+    missing receipt."""
+    return repair.status is RepairStatus.BUSY or repair.status is RepairStatus.FAILED and not repair.may_have_changed
+
+
+HELPER = APP / "lib/engineer_reapply_unit.py"
+# Bound the root descriptor broker's handshake and cleanup, not the settlement using the transferred locks.
+LEASE_TIMEOUT = 10
+# Why a lease was not taken when no installer was seen holding a lock (Lease.why), as status shows it.
+LEASE_UNAVAILABLE = "installer lock lease unavailable"
+
+
+class Lease:
+    """Own both locked file descriptions through the commit. The root broker (engineer_reapply_unit.py --lease)
+    transfers them and can exit. lock is FREE once both arrived, HELD when the broker found an installer holding one,
+    else UNKNOWN, with why."""
+
+    def __init__(self, spawn):
+        self.spawn, self.lock, self.released, self.why = spawn, LockState.UNKNOWN, False, None
+        self.descriptors = array("i")
+
+    def __enter__(self):
+        try:
+            self.acquire()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        for descriptor in self.descriptors:
+            os.close(descriptor)
+        del self.descriptors[:]
+
+    def acquire(self):
+        holder = None
+        try:
+            owner, broker = socket.socketpair()
+            with owner, broker:
+                # Only standard descriptors survive sudo. Use stdin as the private descriptor channel.
+                holder = self.spawn([*SUDO, "/usr/bin/python3", "-B", str(HELPER), "--lease"], stdin=broker,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                broker.close()
+                owner.settimeout(LEASE_TIMEOUT)
+                size = self.descriptors.itemsize
+                message, ancillary, msg_flags, _ = owner.recvmsg(
+                    1, socket.CMSG_SPACE(LEASE_DESCRIPTORS * size), socket.MSG_CMSG_CLOEXEC)
+                for level, kind, data in ancillary:
+                    if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                        self.descriptors.frombytes(data[:len(data) // size * size])
+                truncated = bool(msg_flags & socket.MSG_CTRUNC)
+                if message == LEASE_GRANTED and len(self.descriptors) == LEASE_DESCRIPTORS and not truncated:
+                    self.lock = LockState.FREE
+                else:
+                    had_descriptors = bool(self.descriptors)
+                    self.__exit__()
+                    if message == LEASE_REFUSED and not had_descriptors and not truncated:
+                        self.lock = LockState.HELD
+                    else:
+                        self.why = f"{LEASE_UNAVAILABLE}: the broker sent no usable descriptors"
+        except OSError as error:
+            self.why = f"{LEASE_UNAVAILABLE}: {error.strerror or type(error).__name__}"
+        finally:
+            self.released = holder is None or end_lease(holder)
+
+
+def end_lease(holder):
+    """Reap the descriptor broker, with bounded waits. Its exit does not release transferred locks."""
+    try:
+        for stop in (lambda: None, holder.terminate, holder.kill):
+            stop()
+            try:
+                holder.wait(timeout=LEASE_TIMEOUT)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+    except (PermissionError, ProcessLookupError):
+        pass
+    return False
+
+
+class Reapplier:
+    def __init__(self, fleet, journal, state_dir):
+        self.fleet, self.journal = fleet, journal
+        self.state_dir = state_dir
+
+    def state(self, name):
+        return unit_state(*self.fleet.show(name, PROPERTIES))
+
+    def launch(self, fault, units):
+        """Record the run and its units, then queue its unit, named from the run as stored, and return the run: the
+        pass is held while it runs. Whether systemd took it is read from the unit, not this call, which can time out
+        after the job was queued."""
+        run = self.journal.begin(fault, units, launch_at=self.fleet.boot_clock())
+        self.fleet.root(*launch_argv(unit(run)), timeout=30)
+        return run
+
+    def receipt(self, name):
+        """The completed Repair, a recorded RECEIPT_STARTED, MISSING, or RECEIPT_UNREADABLE."""
+        try:
+            data = self.fleet.read(receipt_path(self.state_dir, name))
+        except FileNotFoundError:
+            return MISSING
+        except OSError:
+            return RECEIPT_UNREADABLE
+        return decode_receipt(data)
+
+    def poll(self):
+        """None with no reapply pending, else resolve() for it. The first poll only says whether to try settlement:
+        under the lease, the settlement resolves the run again and commits what is true then."""
+        run = self.journal.pending(Action.REAPPLY)
+        return None if run is None else self.resolve(run)
+
+    def resolve(self, run):
+        """Hold while run's unit waits or cannot be shown; otherwise use the receipt.
+        A unit absent without a receipt can still appear during LAUNCH_GRACE on the boot it launched from.
+        An unreadable receipt leaves the run pending for another pass; a completed receipt settles it, whatever the
+        unit's exit. The unit's exit only interprets a missing or start-only receipt: with
+        none, a BUSY or refusing helper stopped before install.sh (its own Repair), any other finished unit stopped
+        before the installer ran (NOT_STARTED), and one gone is LOST if systemd showed it before (recorded against the
+        run), else NEVER_SHOWN. With a recorded start, a normal zero exit proves success; otherwise the run is
+        INCOMPLETE for a unit that finished or INTERRUPTED for one gone."""
+        name = unit(run)
+        checked_at = self.fleet.boot_clock()
+        launch = run.launch_at
+        elapsed = checked_at.seconds - launch.seconds if launch and launch.boot_id == checked_at.boot_id else None
+        state = self.state(name)
+        shown = state in (WAITING, ENDED) or isinstance(state, Repair)  # What systemctl showed, never its silence.
+        if shown and self.journal.status(REAPPLY_SHOWN) != name:
+            self.journal.set_status(REAPPLY_SHOWN, name)
+        if state in (WAITING, UNREADABLE):
+            return Hold(run, elapsed=elapsed)
+        found = self.receipt(name)
+        if found == RECEIPT_UNREADABLE:
+            return Hold(run, RECEIPT_UNREADABLE, elapsed)
+        if found == MISSING:
+            if state is None:
+                if elapsed is not None and elapsed < LAUNCH_GRACE:
+                    return Hold(run, elapsed=elapsed)
+                return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
+            return Settle(run, state if isinstance(state, Repair) and refused(state) else NOT_STARTED)
+        if found != RECEIPT_STARTED:
+            return Settle(run, found)
+        if isinstance(state, Repair) and state.status is RepairStatus.APPLIED:
+            return Settle(run, state)
+        return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
+
+    def sweep(self):
+        """The root helper discovers, unloads and cleans up old reapply units. Keep the pending run's full name."""
+        pending = self.journal.pending(Action.REAPPLY)
+        keep = (unit(pending),) if pending else ()
+        return self.fleet.root("/usr/bin/python3", "-B", HELPER, "--sweep", *keep).returncode
