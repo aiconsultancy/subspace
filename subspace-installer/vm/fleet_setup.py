@@ -32,7 +32,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import contextlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import hashlib
 from ipaddress import ip_address
 import json
@@ -846,7 +846,10 @@ def gather(args, saved):
     prior_fleet = prefer_installed_fleet(inputs_fleet)
     legacy_ref = answers.pop("stargateRef", None)
     prior_source = prior_fleet.get("stargate", {}) if prior_fleet else answers.get("stargate", {"ref": legacy_ref})
-    answers["stargate"] = stargate_request(args.stargate_repo, args.stargate_ref, prior_source)
+    # The request (which may name the latest release) is this run's alone; "stargate" keeps what is saved: the request
+    # until a real run resolves it, then the resolved pin.
+    answers["stargateRequest"] = stargate_request(args.stargate_repo, args.stargate_ref, prior_source)
+    answers["stargate"] = answers["stargateRequest"].saved()
     answers["operator"] = args.operator or answers.get("operator") or os.environ.get("SUDO_USER") or ""
     answers["access"] = args.access or answers.get("access", "ssh")
     if args.ssh_from is not None:
@@ -1282,9 +1285,7 @@ def save_answers(answers):
     # Officer repositories and GitHub policy live in fleet.json. The listener setting lives in api.env.
     serial = {key: value for key, value in answers.items()
                                         if key not in {"repositories", "captainMergeRepositories", "workflowRepositories",
-                                                       "agentListener", "decisionOutcomeDms", "_ircHook"}}
-    if isinstance(serial.get("stargate"), stargate_source.StargateRequest):
-        serial["stargate"] = serial["stargate"].saved()
+                                                       "agentListener", "decisionOutcomeDms", "stargateRequest"}}
     write_json(INPUTS / "answers.json", serial)
 
 
@@ -1421,7 +1422,7 @@ def prefer_installed_fleet(inputs):
     return read_json(path, inputs) if os.access(path, os.R_OK) else inputs
 
 
-def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, stargate_api=False, history=None):
+def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, stargate_api=False, history=None, *, hook):
     # The fleet installer names Starbase, the command channel and the ship channels itself (standard_channels).
     slug = answers["slug"]
     extra_channels = demo_channels() if answers["demo"] else []
@@ -1442,9 +1443,6 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
     }
     if history:
         config["irc"]["compose"]["history"] = history
-    hook = answers.get("_ircHook")
-    if hook is None:
-        hook = planned_irc_hook(answers)
     if answers["irc"] == "local" and hook.get("IRC_AUTH_HOOK_TOKEN_FILE") == f"{API_IRC_MOUNT}/hook-token":
         config["irc"]["compose"]["localApiIrcHook"] = str(INPUTS / "api-irc-auth" / "hook-token")
     if answers["irc"] == "local" and answers.get("ircAuth") == "certificate":
@@ -2212,14 +2210,15 @@ def install_copy(folder):
 
 @dataclass(frozen=True)
 class Preflight:
+    """A real run's checked and prepared installation: built in checked_selection only."""
     plan: runtime.PlanResult
     source: stargate_source.PreparedStargate
     directory: Path
-    features: runtime.StargateFeatures
     config: dict
     private: dict
-    store: Secrets | None = None
-    hook: dict | None = None
+    inputs: Path  # INPUTS when it was checked: the root of the paths config names
+    store: Secrets
+    hook: dict
 
 
 @dataclass(frozen=True)
@@ -2227,61 +2226,74 @@ class DryRun:
     plan: runtime.PlanResult
 
 
-def installer_plan(config, staged, *, secrets_dir=None, quiet=False):
+def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
     with tempfile.TemporaryDirectory(prefix="subspace-plan-result-") as temporary:
         result = Path(temporary) / "plan.json"
-        args = ["--dry-run", "--config", config, "--stargate-checkout", staged.path, "--plan-result", result]
+        args = ["--dry-run", "--config", config, "--secrets", secrets, "--stargate-checkout", staged.path,
+                "--plan-result", result]
         if secrets_dir:
             args += ["--secrets-dir", secrets_dir]
+        if audit:
+            args += ["--audit-identity", audit]
         say("running the fleet installer (dry run)")
         run(INSTALLER / "install.sh", *args, capture=quiet)
         return DryRun(runtime.PlanResult.parse(json.loads(result.read_text())))
 
 
-def installer_prepare(config, staged, output, *, secrets_dir=None, quiet=False):
+def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False):
+    """Prepare the run with explicit inputs; returns the prepared install and the fleet.json and secrets it checked."""
+    args = ["prepare-stargate", staged.path, output, "--config", config, "--secrets", secrets]
     if secrets_dir:
-        (config.parent / SECRETS_DIR).symlink_to(secrets_dir, target_is_directory=True)
+        args += ["--secrets-dir", secrets_dir]
+    if audit:
+        args += ["--audit-identity", audit]
     say("preparing the fleet installer inputs and Stargate generation")
-    run(INSTALLER / "install.sh", "prepare-stargate", staged.path, output, capture=quiet, cwd=config.parent)
+    run(INSTALLER / "install.sh", *args, capture=quiet)
     handoff = runtime.PreparedInstall.parse(output)
     require(handoff.source.pin() == staged.pin(), "The prepared Stargate pin differs from the checked source.")
     checked = runtime.read_json(output / FLEET_CONFIG, private=True)
-    return Preflight(handoff.plan, handoff.source, handoff.directory, handoff.features, checked,
-                     runtime.read_json(output / "secrets.json", private=True))
+    # The stage names its snapshots of the IRC files; setup's own inputs keep naming the files setup made.
+    submitted = runtime.irc_tls_paths(runtime.read_json(config, private=True))
+    for key, block in runtime.irc_tls_paths(checked).items():
+        block[key] = submitted[key][key]
+    return handoff, checked, runtime.read_json(output / "secrets.json", private=True)
 
 
-def installer_apply(config, prepared: stargate_source.PreparedStargate, *, directory, enrolment=None):
+def installer_apply(prepared: stargate_source.PreparedStargate, *, directory, late):
+    """Apply the prepared install, giving it only the values the local API produced after prepare."""
     require(prepared.path.is_dir(), "The prepared Stargate generation is missing.")
-    for name in (FLEET_CONFIG, FLEET_SECRETS):
-        runtime.write_private(directory / f"final-{name}", (config.parent / name).read_bytes())
     args = ["apply-prepared", directory]
-    if enrolment:
-        args.append(enrolment)
+    if late:
+        runtime.write_private(directory / "late.json", json.dumps(late).encode())
+        args.append(directory / "late.json")
     say("applying the prepared fleet installation")
     run(INSTALLER / "install.sh", *args)
 
 
-def preflight(config, private, before="the API changes", quiet=False, *, stargate, prepare=None):
+def preflight(config, private, before="the API changes", quiet=False, *, stargate, prepare=None, audit=None):
     """Check the fleet's inputs as the installer will (configuration, credentials, the secrets directory and
     pinned sessions), before setup changes the API or its database. A run the installer would refuse then
-    migrates nothing and restarts nothing."""
+    migrates nothing and restarts nothing. A dry run returns its plan; a real run prepares the install."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
-        config_path = Path(scratch) / "fleet.json"
+        config_path = Path(scratch) / FLEET_CONFIG
+        secrets_path = Path(scratch) / FLEET_SECRETS
         write_json(config_path, config)
-        write_json(Path(scratch) / "fleet.secrets.json", private)
+        write_json(secrets_path, private)
         secrets_dir = planned_secrets(config, Path(scratch))
         say(f"checking the fleet's configuration before {before}")
         try:
             if prepare is None:
-                return installer_plan(config_path, stargate, secrets_dir=secrets_dir, quiet=quiet)
-            return installer_prepare(config_path, stargate, prepare, secrets_dir=secrets_dir, quiet=quiet)
+                return installer_plan(config_path, secrets_path, stargate, secrets_dir=secrets_dir, audit=audit,
+                                      quiet=quiet)
+            return installer_prepare(config_path, secrets_path, stargate, prepare, secrets_dir=secrets_dir,
+                                     audit=audit, quiet=quiet)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise SetupError(f"The fleet installer did not produce a valid plan and Stargate handoff: {error}") from None
 
 
-def recheck_prepared(checked):
+def recheck_prepared(handoff):
     try:
-        runtime.recheck_prepared(checked.directory)
+        runtime.recheck_prepared(handoff.directory)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
@@ -2311,8 +2323,6 @@ def planned_secrets(config, scratch):
 def stargate_request(repo_override, ref_override, prior_source):
     try:
         if repo_override is None:
-            if isinstance(prior_source, stargate_source.StargateRequest):
-                prior_source = prior_source.saved()
             require(isinstance(prior_source, dict), "The Stargate source settings must be an object.")
             label = "Stargate source"
             repo = prior_source.get("repo", runtime.STARGATE_REPO)
@@ -2430,9 +2440,9 @@ def monitoring_credentials(answers, watches):
 
 
 def run_inputs(answers, members, secret_store, stargate: stargate_source.StagedStargate, irc_ref, api_block=None,
-               stargate_api=False, token="", history=None, dispatch_token=""):
+               stargate_api=False, token="", history=None, dispatch_token="", *, hook):
     """The fleet installer's inputs, fleet.json and its secrets, as a run writes them."""
-    config = fleet_config(answers, members, irc_ref, stargate.pin(), api_block, stargate_api, history)
+    config = fleet_config(answers, members, irc_ref, stargate.pin(), api_block, stargate_api, history, hook=hook)
     admin_token = "" if local_signed_api(config) else token
     private = fleet_secrets(secret_store, members, answers["admin"], admin_token, answers["irc"] == "local",
                             certificates=answers.get("ircAuth") == "certificate",
@@ -2450,7 +2460,7 @@ def run_inputs(answers, members, secret_store, stargate: stargate_source.StagedS
 
 
 def planned_run_inputs(answers, members, secret_store, stargate: stargate_source.StagedStargate, *, stargate_api,
-                       irc_ref=None, real=False):
+                       hook, irc_ref=None, real=False):
     """The inputs a real run writes, as far as is known before the API runs, for the installer's check: the
     API settings it will have (planned_api_block) and its Fleet API choice, with stand-ins for the tokens it will
     get."""
@@ -2460,7 +2470,8 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
     history = (irc_history_settings() if real and answers["api"] and answers["irc"] == "local"
                and not external_database(answers) else None)
     return run_inputs(answers, members, secret_store, stargate, irc_ref or hashlib.sha1(b"dry-run").hexdigest(), block,
-                      stargate_api, PLANNED_TOKENS["apiToken"] if block else "", history=history, dispatch_token=dispatch)
+                      stargate_api, PLANNED_TOKENS["apiToken"] if block else "", history=history,
+                      dispatch_token=dispatch, hook=hook)
 
 
 def finished_inputs(checked, api, token, dispatch_token):
@@ -2469,35 +2480,57 @@ def finished_inputs(checked, api, token, dispatch_token):
     if api is not None:
         require(config.get("api"), "The local API differs from the checked plan.")
         config["api"]["initiatives"] = api["initiatives"]
+    # The files setup made under the inputs it checked are the live inputs' now.
     for key, block in runtime.irc_tls_paths(config).items():
         path = Path(block[key])
-        if path.parent.name in {"irc-tls", "api-irc-auth"}:
-            block[key] = str(INPUTS / path.parent.name / path.name)
+        if path.is_relative_to(checked.inputs):
+            block[key] = str(INPUTS / path.relative_to(checked.inputs))
     for key, value in (("apiToken", token), ("rearAdmiralApiToken", dispatch_token)):
         if key in private and value:
             private[key] = value
     return config, private
 
 
+def late_values(copy, api, private, token, dispatch_token):
+    """What the local API produced after prepare, for the prepared run: its initiatives, tokens and enrolment grant,
+    read from the verified copy of the inputs. Nothing else crosses into the prepared install."""
+    if api is None:
+        return {}
+    late = {"initiatives": api["initiatives"]}
+    late.update((key, value) for key, value in (("apiToken", token), ("rearAdmiralApiToken", dispatch_token))
+                if value and key in private)
+    if api.get("enrolment"):
+        late["enrolmentToken"] = (copy / SECRETS_DIR / runtime.ENROLMENT_TOKEN).read_text().strip()
+    return late
+
+
 def checked_selection(answers, members, *, dry_run, directory, renaming=False):
-    stargate = stage_selected(answers["stargate"], dispatch=bool(answers.get("agentDispatch")), directory=directory)
+    """Stage the selected source and check this run's inputs with it. A dry run returns its plan; a real run returns
+    the complete Preflight. Guided rename has the installer audit with the installed identity, as the new accounts
+    are bound only later."""
+    stargate = stage_selected(answers["stargateRequest"], dispatch=bool(answers.get("agentDispatch")),
+                              directory=directory)
     features = runtime.stargate_features(stargate.path)
-    answers["stargate"] = stargate.pin()
     say(f"installing {stargate.describe()} from {stargate.repo}")
     configure_decision_outcome_dms(answers, members[0]["id"], features)
     store = Secrets(answers["slug"], None if dry_run else answers.get("keyVault"), defer=True)
-    hook = answers["_ircHook"] = planned_irc_hook(answers)
+    hook = planned_irc_hook(answers)
     if hook:
-        api_irc_hook(answers, {}, store)
+        api_irc_hook(answers, {}, store, hook)
     irc_ref = irc_source() if not dry_run and answers["irc"] == "local" else None
     config, private = planned_run_inputs(answers, members, store, stargate, irc_ref=irc_ref, real=not dry_run,
-                                         stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features))
-    checked = preflight(config, private, before="the rename changes anything" if renaming else "the API changes",
-                        quiet=renaming, stargate=stargate, prepare=None if dry_run else directory.with_name("candidate"))
-    if not dry_run:
-        recheck_prepared(checked)
-        checked = replace(checked, store=store, hook=hook)
-    return checked, config, private
+                                         stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features),
+                                         hook=hook)
+    before = "the rename changes anything" if renaming else "the API changes"
+    audit = "installed" if renaming else None
+    if dry_run:
+        plan = preflight(config, private, before=before, quiet=renaming, stargate=stargate, audit=audit)
+        return plan, config, private
+    handoff, checked, checked_private = preflight(config, private, before=before, quiet=renaming, stargate=stargate,
+                                                  prepare=directory.with_name("candidate"), audit=audit)
+    recheck_prepared(handoff)
+    return Preflight(handoff.plan, handoff.source, handoff.directory, checked, checked_private, INPUTS, store,
+                     hook), config, private
 
 
 def installed_features():
@@ -3141,7 +3174,7 @@ def replace_tree(source, target, *ignored):
     staging.rename(target)
 
 
-def api_up(answers, secret_store, migrate=False):
+def api_up(answers, secret_store, hook, migrate=False):
     source = PAYLOAD / "subspace-api"
     require((source / "compose.yaml").is_file(), "The payload has no subspace-api/compose.yaml.")
     web = PAYLOAD / "subspace-web"
@@ -3163,7 +3196,7 @@ def api_up(answers, secret_store, migrate=False):
         "DEV_IRC_PORT": irc_endpoint(answers)[1],
     }
     merged, listener = api_environment(answers, environment, external=bool(external))
-    irc_volumes = api_irc_hook(answers, merged, secret_store)
+    irc_volumes = api_irc_hook(answers, merged, secret_store, hook)
     signing_marker = SIGNED_LOCAL_API + "\n" if signed_local_access(answers, merged, listener) else ""
     write_private(INPUTS / "api.env", signing_marker + "".join(
         f"{key}={value}\n" for key, value in merged.items()))
@@ -3235,11 +3268,8 @@ def planned_irc_hook(answers):
     return desired_irc_hook(answers, environment)
 
 
-def api_irc_hook(answers, environment, secret_store):
+def api_irc_hook(answers, environment, secret_store, desired):
     """Materialise the hook files and apply the checked environment decision."""
-    desired = answers.get("_ircHook")
-    if desired is None:
-        desired = desired_irc_hook(answers, environment)
     for key in API_IRC_HOOK_SETTINGS:
         environment.pop(key, None)
     environment.update(desired)
@@ -4340,7 +4370,7 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None):
     teams_user = checked.plan.teams_user
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
-        answers["stargate"] = checked.source.pin()
+        answers["stargate"] = checked.source.pin()  # The resolved pin is saved; the request was this run's.
         return configure(args, staging, checked, answers, saved, members, ingress, certificates, operator, record)
     if ingress:
         save_answers(answers)
@@ -4365,11 +4395,10 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
     local_irc = answers["irc"] == "local"
     stargate_api = "api" in checked.config["stargate"]
     answers["decisionOutcomeDms"] = bool((checked.config.get("agentDispatch") or {}).get("decisionOutcomeDms"))
-    answers["_ircHook"] = checked.hook
     secret_store = checked.store
     write_json(secret_store.path, secret_store.values)
     if checked.hook:
-        api_irc_hook(answers, {}, secret_store)
+        api_irc_hook(answers, {}, secret_store, checked.hook)
     if not local_irc and (not certificates or answers.get("managedSharedIrc")):
         irc_bundle(answers, members, secret_store, certificates)
     if ingress:
@@ -4417,7 +4446,7 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         api_block, token = None, ""
         if answers["api"]:
             run(HERE / "docker.sh")
-            dev_auth = api_up(answers, secret_store, args.migrate)
+            dev_auth = api_up(answers, secret_store, checked.hook, args.migrate)
             if local_irc and not external_database(answers):
                 history_database(secret_store, managed_agentsview(answers))
             elif local_irc:
@@ -4488,9 +4517,8 @@ def configure(args, staging, checked: Preflight, answers, saved, members, ingres
         config_path = install_copy(staging.scratch.parent / "install")
         GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
         GUARD = None
-        enrolment_path = config_path.parent / "fleet.secrets" / runtime.ENROLMENT_TOKEN
-        installer_apply(config_path, checked.source, directory=checked.directory,
-                        enrolment=enrolment_path if api_block and api_block.get("enrolment") else None)
+        installer_apply(checked.source, directory=checked.directory,
+                        late=late_values(config_path.parent, api_block, checked.private, token, dispatch_token))
         # What was installed, which every later step goes by.
         installed = read_json(config_path, {}) or {}
         if not answers["api"]:
@@ -4951,7 +4979,7 @@ def rename(args, checkout):
                 destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 write_private(destination, prepared_bundle.read_text())
             staged[officer] = destination
-    if checked is not None and checked.store is not None:
+    if checked is not None:
         checked.store.flush()
         write_json(checked.store.path, checked.store.values)
     if crew:
@@ -4966,6 +4994,7 @@ def rename(args, checkout):
             rename_irc_certificates(answers, plan, staged, operator)
         elif answers.get("irc") == "remote":
             rename_irc_passwords(answers, members, checked.store if checked else None)
+        require_audit_access(answers, checked, plan, staged)
         # 2. The API's agent records, in place, and the ships' channels.
         renames = [{"old": old, "name": new_api, "nick": new, "channel": channel}
                    for _, old, new, _, new_api, channel in plan]
@@ -5072,6 +5101,42 @@ def rename_irc_certificates(answers, plan, staged, operator):
     raise SetupError("The new IRC accounts are not registered yet. Send the lines above (or run rename-officers "
                      "again with --irc-operator), then run 'sudo subspace-setup rename-officers' again. The officers "
                      "keep signing in to their old accounts; nothing else was changed.")
+
+
+def require_audit_access(answers, checked, plan, staged):
+    """Once the new accounts are bound, and before the API records or the gateway change: the rear admiral's new
+    identity signs in and can read the remote Fleet Audit channel. A missing grant is reported apart from a failed
+    sign-in."""
+    if answers.get("irc") != "remote" or checked is None:
+        return
+    _, prior = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+    try:
+        cfg = runtime.validate(checked.config, checked.private, check_files=False, installed=prior)
+        audit = cfg["irc"]["auditChannel"]
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+    if not audit:
+        return
+    person, _, new, *_ = plan[0]
+    host, port, ca = answers["ircHost"], answers["ircPort"], answers.get("ircCa")
+    unchanged = "Nothing in the API or the gateway was changed; run 'sudo subspace-setup rename-officers' again."
+    try:
+        if answers.get("ircAuth") == "certificate":
+            identity = {"client_pem": str(staged[person["id"]])}
+            signed = (irc_accounts.check_login(host, port, ca, identity["client_pem"]) or "").lower() == new.lower()
+        else:
+            identity = {"account": (new, checked.private["ircPasswords"][new])}
+            signed = irc_accounts.check_password(host, port, ca, *identity["account"])
+        require(signed, f"{new} does not sign in to {host}, so it cannot be checked against the Fleet Audit channel "
+                f"{audit}. {unchanged}")
+        try:
+            irc_accounts.require_private_channel(host, port, ca, audit, **identity)
+        except irc_accounts.IrcError as error:
+            raise SetupError(f"{new} signs in to {host} but cannot read the Fleet Audit channel {audit} ({error}). "
+                             f"Grant the new account access to it there. {unchanged}") from None
+    except irc_accounts.IrcError as error:
+        raise SetupError(f"{error} {unchanged}") from None
+    say(f"{new} signs in and can read the Fleet Audit channel {audit}")
 
 
 def rename_irc_passwords(answers, members, store=None):

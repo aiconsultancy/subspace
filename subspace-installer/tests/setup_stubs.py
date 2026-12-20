@@ -15,11 +15,22 @@ from stargate_source import PreparedStargate, StagedStargate, checkout_path, sel
 real_features = runtime.stargate_features
 
 
+def tree_features(path):
+    """Feature evidence from a plain fixture tree: every file counts as tracked."""
+    files = {file.relative_to(path): file for file in path.rglob("*") if file.is_file() and not file.is_symlink()}
+    contents = {}
+    for relative, file in files.items():
+        try:
+            contents[relative] = file.read_text()
+        except UnicodeError:
+            pass
+    return runtime.scan_stargate_features(path, frozenset(files), contents)
+
+
 def fixture_features(path):
     if (path / ".git/HEAD").is_file():
         return real_features(path)
-    return runtime.scan_stargate_features(path, (file.relative_to(path) for file in path.rglob("*") if file.is_file()),
-                                          read=Path.read_text)
+    return tree_features(path)
 
 
 def staged_files(runtime, files=()):
@@ -46,8 +57,24 @@ def installed_source(cfg, **_):
     return StagedStargate(repo, ref, selected_checkout(runtime.APP, repo, ref))
 
 
+def prepared_stage(cfg, directory):
+    """A prepared install's record for the fixture generation of cfg's pin, as render requires one."""
+    source = installed_source(cfg)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_asset="a" * 64, lock_digest="b" * 64)
+    record = runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), {})
+    runtime.write_private(directory / "prepared.json", runtime.json_text(record.wire()).encode())
+    return directory
+
+
 def applied_source():
-    return Path(runtime.read_json(runtime.ETC / "gateway.json")["entrypoint"]).parent.parent
+    """The rendered gateway's checkout, or before a render the fixture generation of the installed pin."""
+    settings = runtime.ETC / "gateway.json"
+    if settings.exists():
+        return Path(runtime.read_json(settings)["entrypoint"]).parent.parent
+    pin = runtime.read_json(runtime.ETC / "fleet.json", private=True).get("stargate", {})
+    return installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
+                                          "ref": pin.get("ref", runtime.STARGATE_REF)}}).path
 
 
 def write_empty_plan(*_, result=None, **_options):
@@ -63,7 +90,6 @@ class OfflineStargateTest(unittest.TestCase):
             return staged_files(runtime)(selected.repo, selected.ref, directory, selected.release)
 
         with patch.object(runtime.stargate_source_tools, "stage_stargate", stage), \
-             patch.object(runtime, "selected_stargate", installed_source), \
              patch.object(runtime, "applied_stargate", applied_source), \
              patch.object(runtime, "stargate_features", fixture_features), \
              patch.object(runtime, "require_stargate_capabilities", lambda *_: None):
@@ -90,26 +116,35 @@ def install(fleet_setup, *names):
         pin = fleet_setup.resolve_stargate(request, dispatch=dispatch)
         return fleet_setup.stage_source(pin.repo, pin.ref, directory, release=pin.release)
 
-    def plan(config, staged, *, secrets_dir=None, quiet=False):
+    def plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
         with tempfile.TemporaryDirectory() as temporary:
             result = Path(temporary) / "plan.json"
-            fleet_setup.installer(config, stargate=staged, dry_run=True, secrets_dir=secrets_dir, quiet=quiet, result=result)
+            fleet_setup.installer(config, stargate=staged, dry_run=True, secrets_dir=secrets_dir, quiet=quiet,
+                                  result=result, audit=audit)
             return fleet_setup.DryRun(runtime.PlanResult.parse(json.loads(result.read_text())))
 
-    def prepare(config, staged, output, *, secrets_dir=None, quiet=False):
+    def prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False):
         output.mkdir(exist_ok=True)
         result = output / "plan.json"
         fleet_setup.installer(config, stargate=staged, dry_run=False, secrets_dir=secrets_dir,
-                              quiet=quiet, prepare=output, result=result)
+                              quiet=quiet, prepare=output, result=result, audit=audit)
         prepared = PreparedStargate(**staged.pin(), path=staged.path, release=staged.release,
                                     bun_asset="a" * 64, lock_digest="b" * 64)
-        raw = json.loads(config.read_text())
-        private = json.loads(config.with_name("fleet.secrets.json").read_text())
-        return fleet_setup.Preflight(runtime.PlanResult.parse(json.loads(result.read_text())), prepared, output,
-                                    fixture_features(staged.path), raw, private)
+        handoff = runtime.PreparedInstall(output, prepared, runtime.PlanResult.parse(json.loads(result.read_text())), {})
+        for source, name in ((config, "fleet.json"), (secrets, "secrets.json")):
+            runtime.write_private(output / name, source.read_bytes())
+        runtime.write_private(output / "extra-secrets.json", b'{"tokens": {}}')
+        return handoff, json.loads(config.read_text()), json.loads(secrets.read_text())
 
-    def apply(config, prepared, *, directory, enrolment=None):
-        fleet_setup.installer(config, stargate=prepared, dry_run=False)
+    def apply(prepared, *, directory, late):
+        """The prepared inputs with the late values, as a stand-in installer's fleet.json and fleet.secrets.json."""
+        if late:
+            runtime.write_private(directory / "late.json", json.dumps(late).encode())
+            runtime.finalise_prepared(directory, directory / "late.json")
+        runtime.write_private(directory / "fleet.secrets.json", (directory / "secrets.json").read_bytes())
+        secrets_dir = fleet_setup.INPUTS / fleet_setup.SECRETS_DIR
+        fleet_setup.installer(directory / "fleet.json", stargate=prepared, dry_run=False, late=late,
+                              secrets_dir=secrets_dir if secrets_dir.is_dir() else None)
 
     for module, attribute, value in ((fleet_setup, "stage_source", staged_files(runtime)),
                                      (fleet_setup, "stage_selected", select),

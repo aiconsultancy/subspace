@@ -34,7 +34,8 @@ stargate_path=
 plan_result=
 stargate_output=
 prepared_install=
-late_enrolment=
+late_values=
+audit_identity=
 
 usage() {
     cat <<'USAGE'
@@ -47,7 +48,9 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 --stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
-Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT; apply-prepared DIR [ENROLMENT].
+Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT --config FILE --secrets FILE
+[--secrets-dir DIR] [--audit-identity installed]; apply-prepared DIR [LATE]. --audit-identity
+installed checks a remote Fleet Audit channel as the installed rear admiral (dry run or prepare).
 USAGE
 }
 
@@ -55,19 +58,26 @@ die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 
 case ${1:-} in
     prepare-stargate)
-        (( $# == 3 )) || die 'prepare-stargate needs CHECKOUT and OUTPUT.'
+        (( $# >= 3 )) && [[ $2 != -* && $3 != -* ]] ||
+            die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
         action=$1
-        stargate_path=$(realpath -- "${2:?missing staged checkout}")
-        stargate_output=$(realpath -m -- "${3:?missing prepare directory}")
-        config=$PWD/fleet.json
-        shift "$#" ;;
+        stargate_path=$(realpath -- "$2")
+        stargate_output=$(realpath -m -- "$3")
+        shift 3
+        for argument in "$@"; do
+            case $argument in
+                --dry-run|--no-systemd|--verify-toolchains|--prune-secrets|--plan-result|--stargate-checkout| \
+                    install|upgrade|uninstall)
+                    die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.' ;;
+            esac
+        done ;;
     apply-prepared)
-        (( $# == 2 || $# == 3 )) || die 'apply-prepared needs DIR and, optionally, ENROLMENT.'
+        (( $# == 2 || $# == 3 )) || die 'apply-prepared needs DIR and, optionally, LATE.'
         action=$1
         prepared_install=$(realpath -- "$2")
-        if (( $# == 3 )); then late_enrolment=$(realpath -- "$3"); fi
-        config=$prepared_install/final-fleet.json
-        secrets=$prepared_install/final-secrets.json
+        if (( $# == 3 )); then late_values=$(realpath -- "$3"); fi
+        config=$prepared_install/fleet.json
+        secrets=$prepared_install/secrets.json
         shift "$#" ;;
 esac
 while (( $# )); do
@@ -87,14 +97,23 @@ while (( $# )); do
         --plan-result)
             [[ -z $plan_result ]] || die 'Specify only one plan result.'
             plan_result=$(realpath -m -- "${2:?missing plan result}"); shift 2 ;;
+        --audit-identity)
+            [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
+            audit_identity=$2; shift 2 ;;
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
 done
 [[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
+[[ -z $audit_identity || $dry_run == true || $action == prepare-stargate ]] ||
+    die 'An audit identity is for a dry run or prepare-stargate.'
+if [[ $action == prepare-stargate ]]; then
+    [[ -n $config && -n $secrets ]] || die 'prepare-stargate needs CHECKOUT, OUTPUT, --config and --secrets.'
+fi
 stargate_options=()
 if [[ -n $stargate_path ]]; then stargate_options+=(--stargate-checkout "$stargate_path"); fi
 if [[ -n $plan_result ]]; then stargate_options+=(--plan-result "$plan_result"); fi
+if [[ -n $audit_identity ]]; then stargate_options+=(--audit-identity "$audit_identity"); fi
 
 if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && ${#stargate_options[@]} == 0 ]] ||
@@ -104,6 +123,8 @@ else
     [[ -f $config ]] || die 'Supply a fleet config with --config.'
     if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
         secrets=${secrets:-$etc/secrets.json}
+    elif [[ $action == prepare-stargate || $action == apply-prepared ]]; then
+        : # Explicit inputs: nothing is found beside the configuration.
     else
         if [[ -z $secrets ]]; then
             secrets=${config%.json}.secrets.json
@@ -146,7 +167,8 @@ dry_plan() {
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
         scratch=$(mktemp -d)
-        plan=(plan "${stargate_options[@]}" --stage "$scratch" "$config" "$secrets" "$app_secrets" "$prune_secrets")
+        plan=(plan "${stargate_options[@]}" --stage "$scratch" "$config" "$secrets" "$prune_secrets")
+        if [[ -n $app_secrets ]]; then plan+=(--secrets-dir "$app_secrets"); fi
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(--no-systemd); fi
         python3 "$runtime" "${plan[@]}"
@@ -372,7 +394,7 @@ install_releases() {
     local inputs=$1 row tool target_arch version _repo asset checksum member record previous archive
     while IFS= read -r row; do
         read -r tool target_arch version _repo asset checksum member <<< "$row"
-        [[ $target_arch == "$arch" ]] || continue
+        [[ $target_arch == "$arch" && $tool != bun ]] || continue
         [[ $tool != agentsview || ! -e $inputs/skip-agentsview ]] || continue
         [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
         record="$app/bin/.$tool"
@@ -380,16 +402,27 @@ install_releases() {
             read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
             continue
         fi
-        if [[ $tool == bun ]]; then
-            archive=$inputs/bun.archive
-        else
-            archive=$(fetch_release_archive "$row")
-        fi
+        archive=$(fetch_release_archive "$row")
         extract_release "$archive" "$member" "$scratch/$tool" "$asset"
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
     done < "$here/lib/releases.tsv"
+}
+
+install_prepared_bun() {
+    # The prepared run owns its Bun: the binary prepare extracted from the archive publish-stargate verified, even if
+    # the installed Bun or this installer's pin changed since.
+    local inputs=$1 checksum previous
+    checksum=$(sha256sum < "$inputs/bun.archive")
+    checksum=${checksum%% *}
+    if [[ -x $app/bin/bun && -f $app/bin/.bun ]] && read -r previous < "$app/bin/.bun" &&
+        [[ $previous == "$checksum" ]]; then
+        return
+    fi
+    install_file "$inputs/bun" "$app/bin/bun" 0755
+    printf '%s\n' "$checksum" > "$app/bin/.bun"
+    printf 'Installed the prepared Bun\n'
 }
 
 install_impeccable() {
@@ -502,30 +535,22 @@ start_services() {
     rm -f -- "$etc/retired-units"
 }
 
-bun_current() {
-    local previous
-    [[ -x $app/bin/bun && -f $app/bin/.bun ]] && read -r previous < "$app/bin/.bun" && [[ $previous == "$1" ]]
-}
-
 prepare_inputs() {
-    local stage=$1 row archive member checksum bun version
-    local -a bun_options=()
+    local stage=$1 row archive member checksum version
+    local -a options=()
     if ! command -v python3 >/dev/null; then ensure_packages python3; fi
     ensure_packages git ca-certificates curl unzip
     # prepare checks the sites' certificates with openssl.
     if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
     row=$(release_row bun)
     read -r _ _ version _ _ checksum member <<< "$row"
-    bun=$app/bin/bun
-    if ! bun_current "$checksum"; then
-        archive=$(fetch_release_archive "$row" "bun-v$version")
-        bun=$scratch/build-bun
-        extract_release "$archive" "$member" "$bun"
-        chmod 0700 "$bun"
-        bun_options=(--bun-archive "$archive")
-    fi
-    python3 "$runtime" prepare "${stargate_options[@]}" --stage "$stage" --bun "$bun" --bun-asset "$checksum" \
-        "${bun_options[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets"
+    # The stage keeps the verified archive and the Bun it builds with, which apply installs.
+    archive=$(fetch_release_archive "$row" "bun-v$version")
+    extract_release "$archive" "$member" "$stage/bun"
+    chmod 0700 "$stage/bun"
+    if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
+    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --bun "$stage/bun" \
+        --bun-asset "$checksum" --bun-archive "$archive" "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
@@ -534,27 +559,20 @@ prepare_stargate() {
 }
 
 install_fleet() {
-    local inputs row rows checksum file member key bundle commissioned
+    local inputs rows file member key bundle commissioned
     local -a publish_options=() source system_packages screenshot_packages summary
     require_systemd
     if [[ -n $prepared_install ]]; then
         inputs=$prepared_install
-        publish_options=(--config "$config" --secrets "$secrets")
-        if [[ -n $late_enrolment ]]; then publish_options+=(--enrolment "$late_enrolment"); fi
+        if [[ -n $late_values ]]; then publish_options=(--late "$late_values"); fi
     else
         prepare_inputs "$scratch"
         inputs=$scratch
     fi
-    row=$(release_row bun)
-    read -r _ _ _ _ _ checksum _ <<< "$row"
-    if ! bun_current "$checksum"; then
-        if [[ ! -f $inputs/bun.archive ]] || ! printf '%s  %s\n' "$checksum" "$inputs/bun.archive" | sha256sum --check --status; then
-            die 'The prepared Bun archive is missing or changed. Prepare the install again.'
-        fi
-    fi
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-    python3 "$runtime" publish-stargate "$inputs" "$checksum" "${publish_options[@]}"
+    python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
     mapfile -t source < "$inputs/sources"
+    install_prepared_bun "$inputs"
     install_releases "$inputs"
     install -d -m 0711 "$etc"
     # Copy and use the validated snapshots so startup never reads a changed input file.
@@ -595,6 +613,16 @@ install_fleet() {
     if [[ -d $inputs/irc-certs ]]; then
         for bundle in "$inputs/irc-certs/"*.pem; do
             install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
+        done
+    fi
+    # The IRC files render reads, as prepare snapshotted them: this directory holds exactly them.
+    install -d -m 0700 "$etc/irc-files"
+    for file in "$etc/irc-files/"*; do
+        if [[ -f $file && ! -f $inputs/irc-files/${file##*/} ]]; then rm -f -- "$file"; fi
+    done
+    if [[ -d $inputs/irc-files ]]; then
+        for file in "$inputs/irc-files/"*; do
+            install_file "$file" "$etc/irc-files/${file##*/}" 0600
         done
     fi
     # The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.

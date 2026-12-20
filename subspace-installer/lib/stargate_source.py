@@ -85,17 +85,11 @@ def selected_checkout(app, repo, ref):
 
 
 def applied_checkout(app, entry):
-    """Locate the gateway's actual generation, including pre-receipt installations."""
+    """Locate the gateway's actual generation, including pre-receipt installations. Prepare and publish verified it;
+    commission and maintenance only look it up."""
     path = entry.parent.parent
-    require(entry == path / ENTRYPOINT and path.parent == app / "src" and not path.is_symlink(),
-            "Invalid installed Stargate gateway entrypoint.")
-    legacy = re.fullmatch(r"stargate-([0-9a-f]{40})", path.name)
-    if legacy:
-        require(git(path, "rev-parse", "HEAD") == legacy[1], "The old Stargate checkout has the wrong revision.")
-        require_entrypoint(path)
-    else:
-        source = read_checkout(path)
-        verify_installed(source.repo, source.ref, path)
+    require(entry == path / ENTRYPOINT and path.parent == app / "src" and path.name.startswith("stargate-")
+            and not path.is_symlink() and path.is_dir(), "Invalid installed Stargate gateway entrypoint.")
     return path
 
 
@@ -333,6 +327,18 @@ console.log(JSON.stringify({lock: Bun.JSONC.parse(await Bun.file('bun.lock').tex
                                      cwd=checkout, capture_output=True, text=True, timeout=30, check=True).stdout)
 
 
+def check_bundle(bun, checkout, scratch):
+    """Prove the gateway loads: pinned Bun bundles its whole import graph offline into scratch, with macros off, so
+    no repository code runs."""
+    with tempfile.TemporaryDirectory(prefix=".stargate-bundle-", dir=scratch) as output:
+        result = subprocess.run([bun, "--config=/dev/null", "--no-env-file", "--no-macros", "--no-install", "build",
+                                 ENTRYPOINT, "--target=bun", "--outdir", output],
+                                cwd=checkout, capture_output=True, text=True, timeout=120)
+    errors = [line.strip() for line in result.stderr.splitlines() if line.strip().startswith("error:")]
+    require(result.returncode == 0, f"Stargate's gateway does not load with its locked dependencies: "
+            f"{errors[0] if errors else 'bun build failed'}.")
+
+
 def locked_packages(checkout, observation):
     """Walk production edges in Bun's hoisted lock layout, including applicable optional packages."""
     lock, cpu = observation["lock"], observation["cpu"]
@@ -387,6 +393,7 @@ def build_candidate(bun, source, cache, bun_asset):
     digest = lock_digest(source.path)
     install_dependencies(bun, source.path, cache)
     require(lock_digest(source.path) == digest, "The Stargate lockfile changed during the frozen install.")
+    check_bundle(bun, source.path, cache.parent)
     packages = locked_packages(source.path, inspect_build(bun, source.path))
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
         "bunAsset": bun_asset, "lockDigest": digest, "packages": packages,

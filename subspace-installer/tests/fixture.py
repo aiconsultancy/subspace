@@ -54,11 +54,9 @@ def stargate_path(cfg=None):
 
 
 def stargate_features(cfg=None):
-    import runtime
+    import setup_stubs
 
-    path = stargate_path(cfg)
-    return runtime.scan_stargate_features(path, (file.relative_to(path) for file in path.rglob("*") if file.is_file()),
-                                          read=Path.read_text)
+    return setup_stubs.tree_features(stargate_path(cfg))
 
 
 def feature(name, value):
@@ -70,15 +68,15 @@ def feature(name, value):
 
 def require_feature(cfg, source, *names):
     import runtime
+    import setup_stubs
 
     if isinstance(source, runtime.StargateFeatures):
         features = source
-    elif (source / ".git/HEAD").is_file():
-        features = runtime.stargate_features(source)
     else:
-        features = runtime.scan_stargate_features(source, (path.relative_to(source) for path in source.rglob("*")),
-                                                  read=Path.read_text)
-    runtime.require_stargate_features(cfg, features, only=names)
+        features = setup_stubs.fixture_features(source)
+    for enabled, feature, message, remedy in runtime.stargate_requirements(cfg):
+        if enabled and feature in names:
+            runtime.require(features.has(feature), f"{message} {remedy}")
 
 
 def run_plan(args):
@@ -855,6 +853,23 @@ def check_cloud():
             assert subprocess.run(["runuser", "-u", f"ss-{other}", "--", "test", "-r", str(file)]).returncode != 0
 
 
+def installed_stage():
+    """A prepared install's record for the installed Stargate generation, which render requires."""
+    import runtime
+    import stargate_source
+
+    checkout = runtime.applied_stargate()
+    source = stargate_source.read_checkout(checkout)
+    build = json.loads((checkout / stargate_source.BUILD_RECEIPT).read_text())
+    prepared = stargate_source.PreparedStargate(source.repo, source.ref, checkout, source.release,
+                                                bun_asset=build["bunAsset"], lock_digest=build["lockDigest"])
+    stage = WORK / "installed-stage"
+    stage.mkdir(mode=0o700, exist_ok=True)
+    record = runtime.PreparedInstall(stage, prepared, runtime.PlanResult(None, (), False, False, False), {})
+    runtime.write_private(stage / "prepared.json", runtime.json_text(record.wire()).encode())
+    return stage
+
+
 def local():
     config = json.loads((WORK / "fleet.json").read_text())
     config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
@@ -872,9 +887,8 @@ def local():
     path = WORK / "local-fixture-secrets.json"
     path.write_text(json.dumps(source))
     path.chmod(0o600)
-    subprocess.run(
-        ["/opt/subspace-fleet/lib/runtime.py", "render", str(config_path), str(path)], check=True,
-    )
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--prepared-stage", str(installed_stage()),
+                    str(config_path), str(path), "false"], check=True)
     subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
     expected = sorted([COMMAND, "#example-fleet-lark", "#example-fleet-ouzel", "#example-fleet-starbase", "#initiative"])

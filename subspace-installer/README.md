@@ -111,6 +111,10 @@ Dry runs install no packages. Install any prerequisites they report before
 retrying. Real runs install the required packages, including Git and the system
 CA bundle. Guided setup also prepares Stargate and installs its dependencies in a
 private candidate before changing the fleet's inputs, ingress or API.
+Each run copies the IRC files it reads (`irc.caFile` and the local server's
+certificate, key and API hook token) into `/etc/subspace-fleet/irc-files/`
+when it checks them, and the installed `fleet.json` names those copies. With
+`stargate.api` set, the selected Stargate must have its Fleet API.
 
 ### Model provider sign-in
 

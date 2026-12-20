@@ -109,11 +109,13 @@ class SourcePreflightTest(unittest.TestCase):
 
     def build(self, source, asset=BUN_ASSET):
         with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
+             patch.object(source_tools, "check_bundle"), \
              patch.object(source_tools, "inspect_build", return_value=self.lock_fixture()):
             return source_tools.build_candidate(self.root / "bun", source, self.root / "bun-cache", asset)
 
     def prepare_runtime(self, args):
         with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
+             patch.object(source_tools, "check_bundle"), \
              patch.object(source_tools, "inspect_build", return_value=self.lock_fixture()):
             runtime.main(["prepare", "--bun", str(self.root / "bun"), "--bun-asset", BUN_ASSET,
                           "--bun-archive", str(self.archive), *args])
@@ -127,12 +129,13 @@ class SourcePreflightTest(unittest.TestCase):
         answers = setup.gather(args, {"slug": "example-fleet", "officerNames": "prefixed"})
         members = setup.roster(answers, "atlas", ["ouzel"])
         config = setup.fleet_config(answers, members, "a" * 40, source_tools.StagedStargate(
-            **answers["stargate"].saved(), path=self.root / "unused").pin())
+            **answers["stargate"], path=self.root / "unused").pin(), hook={})
         tls = self.inputs / "irc-tls"
         tls.mkdir(exist_ok=True)
         for name in ("cert.pem", "key.pem"):
             (tls / name).touch()
-        (self.inputs / "answers.json").write_text(json.dumps(answers, default=lambda request: request.saved()))
+        (self.inputs / "answers.json").write_text(json.dumps({key: value for key, value in answers.items()
+                                                              if key != "stargateRequest"}))
         for root in (self.inputs, self.etc):
             (root / "fleet.json").write_text(json.dumps(config))
             (root / "fleet.json").chmod(0o600)
@@ -193,8 +196,10 @@ class SourcePreflightTest(unittest.TestCase):
             path.write_text(json.dumps(runtime.PlanResult(None, (), False, False, False).wire()))
 
         with patch.object(setup, "run", side_effect=result) as command:
-            run_plan(self.inputs / "fleet.json", source)
-        self.assertEqual(command.call_args.args[4:6], ("--stargate-checkout", source.path))
+            run_plan(self.inputs / "fleet.json", self.inputs / "fleet.secrets.json", source)
+        self.assertEqual(command.call_args.args[1:8], ("--dry-run", "--config", self.inputs / "fleet.json", "--secrets",
+                                                       self.inputs / "fleet.secrets.json", "--stargate-checkout",
+                                                       source.path))
         self.assertEqual(self.fetches, [REPO])
 
     def test_missing_prerequisites_are_reported_without_fetching(self):
@@ -274,7 +279,7 @@ class SourcePreflightTest(unittest.TestCase):
                 stage.mkdir()
                 with patch.object(runtime, "STARGATE_REF", ref):
                     stage.chmod(0o700)
-                    self.prepare_runtime([str(config), str(secrets), "--stage", str(stage), "", "false"])
+                    self.prepare_runtime([str(config), str(secrets), "--stage", str(stage), "false"])
                 staged = source_tools.read_checkout(stage / "stargate")
                 self.assertEqual((stage / "bun.archive").read_bytes(), BUN_BYTES)
                 self.assertEqual(staged.pin(), {"repo": runtime.STARGATE_REPO, "ref": ref})
@@ -290,7 +295,7 @@ class SourcePreflightTest(unittest.TestCase):
             with patch.object(runtime, "STARGATE_REF", newer):
                 receipt.chmod(0o700)
                 self.prepare_runtime(["--stargate-checkout", str(checked_out), str(config), str(secrets),
-                                      "--stage", str(receipt), "", "false"])
+                                      "--stage", str(receipt), "false"])
             self.assertEqual(source_tools.read_checkout(receipt / "stargate").ref, newer)
             self.assertEqual(len(self.fetches), count)
 
@@ -311,14 +316,16 @@ class SourcePreflightTest(unittest.TestCase):
              patch.dict(runtime.STARGATE_FEATURES, fleet_api=runtime.Feature("fixture")), \
              patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
              patch.object(runtime, "unreadable_repositories", return_value=[]), patch.object(runtime, "proxy_accounts", return_value=[]):
-            runtime.main(["prepare", "--stage", str(stage), "--bun", str(self.root / "bun"),
-                          "--bun-asset", BUN_ASSET, str(scratch / "fleet.json"), str(scratch / "secrets.json"), "", "false"])
+            runtime.main(["prepare", "--stage", str(stage), "--bun", str(self.root / "bun"), "--bun-asset", BUN_ASSET,
+                          "--bun-archive", str(self.archive), str(scratch / "fleet.json"), str(scratch / "secrets.json"),
+                          "false"])
             self.assertTrue(runtime.stargate_features(applied).has("fleet_api"))
         with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
             prepared = runtime.PreparedInstall.parse(stage)
             self.assertEqual(prepared.source.path, applied)
-            self.assertTrue(prepared.features.has("fleet_api"))
-            self.assertFalse((stage / "bun.archive").exists())
+            self.assertNotIn("features", json.loads((stage / "prepared.json").read_text()))
+            # A warm VM's prepared run still owns its Bun.
+            self.assertEqual((stage / "bun.archive").read_bytes(), BUN_BYTES)
 
     def test_recheck_refuses_a_repository_that_became_unavailable(self):
         prepared = SimpleNamespace(repositories={"project": {"private": False, "url": "https://git.example.com/team/project.git"}})
@@ -327,24 +334,55 @@ class SourcePreflightTest(unittest.TestCase):
              self.assertRaisesRegex(runtime.Invalid, "Git cannot read project without credentials"):
             runtime.recheck_prepared(self.root / "prepared")
 
-    def test_late_enrolment_uses_prepared_inputs_and_rejects_an_unchecked_repository(self):
+    def test_only_late_local_api_values_cross_into_the_prepared_run(self):
         stage = self.root / "inputs"
         config = {"irc": {"mode": "remote"}, "api": {"url": "http://127.0.0.1:3000", "enrolment": True},
                   "repositories": [{"id": "project", "url": "https://git.example.com/team/project.git"}]}
-        f, s = self.root / "final-fleet.json", self.root / "final-secrets.json"
         extra = stage / "extra-secrets.json"
-        enrolment = self.root / "enrolment"
+        late = self.root / "late.json"
         token = "senr1." + "A" * 64
-        for path, content in ((stage / "fleet.json", config), (stage / "secrets.json", {}), (s, {}),
-                              (extra, {"tokens": {runtime.ENROLMENT_TOKEN: "prepared"}}), (f, config)):
+        initiative = "0b8f6f4e-3a3f-4b8e-9d55-6c1f0a3a1e11"
+        for path, content in ((stage / "fleet.json", config), (stage / "secrets.json", {"rearAdmiralApiToken": "old"}),
+                              (extra, {"tokens": {runtime.ENROLMENT_TOKEN: "prepared"}})):
             runtime.write_private(path, json.dumps(content).encode())
-        runtime.write_private(enrolment, token.encode())
-        handoff = SimpleNamespace(directory=stage, tls_files={})
-        runtime.finalise_prepared(handoff, f, s, enrolment)
+        runtime.write_private(late, json.dumps({"initiatives": [initiative], "rearAdmiralApiToken": "new",
+                                                "enrolmentToken": token}).encode())
+        runtime.finalise_prepared(stage, late)
         self.assertEqual(runtime.read_json(extra, private=True)["tokens"][runtime.ENROLMENT_TOKEN], token)
-        runtime.write_private(f, json.dumps({**config, "repositories": []}).encode())
-        with self.assertRaisesRegex(runtime.Invalid, "inputs changed after preflight"):
-            runtime.finalise_prepared(handoff, f, s, enrolment)
+        self.assertEqual(runtime.read_json(stage / "fleet.json", private=True),
+                         {**config, "api": {**config["api"], "initiatives": [initiative]}})
+        self.assertEqual(runtime.read_json(stage / "secrets.json", private=True), {"rearAdmiralApiToken": "new"})
+        for values, message in (({"repositories": []}, "Invalid late installer values"),
+                                ({"apiToken": "x" * 20}, "no apiToken to replace"),
+                                ({"initiatives": ["not-a-uuid"]}, "Invalid local API initiatives")):
+            runtime.write_private(late, json.dumps(values).encode())
+            with self.subTest(values=values), self.assertRaisesRegex(runtime.Invalid, message):
+                runtime.finalise_prepared(stage, late)
+        runtime.write_private(stage / "fleet.json", json.dumps({**config, "api": {"url": "https://api.example.com"}}).encode())
+        runtime.write_private(late, json.dumps({"initiatives": [initiative]}).encode())
+        with self.assertRaisesRegex(runtime.Invalid, "Only a local API"):
+            runtime.finalise_prepared(stage, late)
+
+    def test_the_prepared_run_installs_its_own_bun_after_a_pin_change(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        source = source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", "", bun_asset=BUN_ASSET,
+                                               lock_digest="b" * 64)
+        record = runtime.PreparedInstall(stage, source, runtime.PlanResult(None, (), False, False, False), {})
+        runtime.write_private(stage / "prepared.json", runtime.json_text(record.wire()).encode())
+        shutil.copyfile(self.archive, stage / "bun.archive")
+        with patch.object(source_tools, "publish") as publish, \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            # Whatever this installer's releases.tsv pins now, apply publishes with the Bun prepare verified.
+            runtime.main(["publish-stargate", str(stage)])
+            publish.assert_called_once()
+            self.assertEqual(publish.call_args.args[2].bun_asset, BUN_ASSET)
+            (stage / "bun.archive").write_bytes(b"another Bun\n")
+            with self.assertRaisesRegex(runtime.Invalid, "prepared Bun archive is missing or changed"):
+                runtime.main(["publish-stargate", str(stage)])
+        script = (Path(setup.INSTALLER) / "install.sh").read_text()
+        self.assertIn('install_file "$inputs/bun" "$app/bin/bun" 0755', script)
+        self.assertNotIn("bun_current", script)
 
     def test_plan_result_requires_teams_user_and_validates_every_section(self):
         result = runtime.PlanResult("ss-atlas", (), False, True, False)
@@ -382,9 +420,117 @@ class SourcePreflightTest(unittest.TestCase):
         observed = source_tools.inspect_build(Path(shutil.which("bun")), self.repo)
         self.assertEqual(source_tools.locked_packages(self.repo, observed), [])
 
+    @unittest.skipUnless(shutil.which("bun"), "needs the pinned Bun to bundle the gateway")
+    def test_the_build_check_refuses_a_gateway_that_imports_a_missing_module(self):
+        marker = self.root / "macro-ran"
+        (self.repo / "src/macro.ts").write_text(
+            f"export function run() {{ require('fs').writeFileSync({str(marker)!r}, 'x'); return 1; }}\n")
+        bun = Path(shutil.which("bun"))
+        # The lockfile is valid and complete: only the import graph is broken.
+        (self.repo / "bun.lock").write_text('{ "lockfileVersion": 1, "workspaces": {"": {}}, "packages": {}, }\n')
+        self.assertEqual(source_tools.locked_packages(self.repo, source_tools.inspect_build(bun, self.repo)), [])
+        for main, refusal in (("import { run } from './macro.ts' with { type: 'macro' };\nconsole.log(run());\n",
+                               "Macros are disabled"),
+                              ("import './missing.ts';\n", 'Could not resolve: "./missing.ts"'),
+                              ("import './macro.ts';\nexport {};\n", None)):
+            (self.repo / "src/main.ts").write_text(main)
+            with self.subTest(main=main):
+                if refusal is None:
+                    source_tools.check_bundle(bun, self.repo, self.root)
+                else:
+                    with self.assertRaisesRegex(runtime.Invalid, f"does not load .*{refusal}"):
+                        source_tools.check_bundle(bun, self.repo, self.root)
+        self.assertFalse(marker.exists(), "the build check ran repository code")
+        self.assertFalse(list(self.root.glob(".stargate-bundle-*")))
+        self.assertFalse((self.repo / "dist").exists())
+
+    def test_feature_evidence_is_read_from_committed_blobs_in_one_batch(self):
+        for name, content in ((runtime.COMPOSITION, runtime.ASSIGNMENT_REQUESTS_MARKER), (runtime.MORNING_APP, "x"),
+                              ("src/fleet/api/v1/server.ts", "")):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Add feature files")
+        (self.repo / runtime.COMPOSITION).unlink()
+        run = subprocess.run
+        with patch.object(runtime.subprocess, "run", side_effect=run) as calls:
+            features = runtime.stargate_features(self.repo)
+        self.assertTrue(features.has("assignment_requests") and features.has("fleet_api"))
+        batches = [call for call in calls.call_args_list if "cat-file" in call.args[0]]
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(runtime.feature_pattern("src/**/api/v1/server.ts").fullmatch("src/api/v1/server.ts") is not None,
+                         True)
+        self.assertIsNone(runtime.feature_pattern("src/*/x.ts").fullmatch("src/a/b/x.ts"))
+
+    def test_a_direct_install_with_the_fleet_api_needs_it_in_the_pin(self):
+        config = {**example_config(), "usageGuard": {"enabled": False}}
+        cfg = runtime.validate({**config, "stargate": {"api": {}}}, officer_secrets(), check_files=False)
+        features = runtime.stargate_features(self.repo)
+        with self.assertRaisesRegex(runtime.Invalid, "stargate.api needs a Stargate with its Fleet API"):
+            runtime.require_stargate_features(cfg, features)
+        runtime.require_stargate_features(runtime.validate(config, officer_secrets(), check_files=False), features)
+        self.assertTrue(all(type(row.enabled) is bool for row in runtime.stargate_requirements(cfg)))
+
+    def test_prepare_snapshots_every_irc_file_render_reads(self):
+        ca = self.root / "remote-ca.pem"
+        ca.write_text("fixture CA\n")
+        config = example_config()
+        config["irc"]["caFile"] = str(ca)
+        cfg = runtime.validate(config, officer_secrets(), check_files=False)
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime.screenshots, "packages", return_value=[]):
+            runtime.write_prepare_stage(stage, cfg, config, officer_secrets(),
+                                        runtime.InstallInputs({}, {"tokens": {}}, {}, {}))
+        self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
+        self.assertEqual(runtime.read_json(stage / "fleet.json", private=True)["irc"]["caFile"],
+                         str(self.etc / "irc-files/caFile"))
+        ca.write_text("changed after prepare\n")
+        self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
+        script = (Path(setup.INSTALLER) / "install.sh").read_text()
+        self.assertIn('install_file "$file" "$etc/irc-files/${file##*/}" 0600', script)
+
+    def test_rename_checks_the_new_identity_reads_the_audit_channel_before_the_api_changes(self):
+        answers = {"irc": "remote", "ircHost": "irc.example.com", "ircPort": 6697, "ircAuth": "certificate"}
+        checked = SimpleNamespace(config={}, private={})
+        plan = [({"id": "atlas"}, "example-atlas", "atlas")]
+        staged = {"atlas": self.root / "atlas.pem"}
+        audits = []
+
+        def channel(*endpoint, **identity):
+            audits.append((endpoint, identity))
+            if grant is False:
+                raise setup.irc_accounts.IrcError("#example-fleet-audit must exist and report invite-only and secret modes.")
+
+        with patch.object(runtime, "validate", return_value={"irc": {"auditChannel": "#example-fleet-audit"}}), \
+                patch.object(setup.irc_accounts, "require_private_channel", side_effect=channel):
+            for login, grant, refusal in (("atlas", True, None), (None, True, "does not sign in"),
+                                          ("atlas", False, "signs in to irc.example.com but cannot read the Fleet Audit")):
+                with self.subTest(login=login, grant=grant), \
+                        patch.object(setup.irc_accounts, "check_login", return_value=login):
+                    audits.clear()
+                    if refusal is None:
+                        setup.require_audit_access(answers, checked, plan, staged)
+                        self.assertEqual(audits, [(("irc.example.com", 6697, None, "#example-fleet-audit"),
+                                                   {"client_pem": str(staged["atlas"])})])
+                    else:
+                        with self.assertRaisesRegex(setup.SetupError, f"{refusal}.*Nothing in the API or the gateway"):
+                            setup.require_audit_access(answers, checked, plan, staged)
+                        self.assertEqual(len(audits), 0 if login is None else 1)
+            password = {**answers, "ircAuth": "password"}
+            checked.private = {"ircPasswords": {"atlas": "fixture-password"}}
+            grant = True
+            with patch.object(setup.irc_accounts, "check_password", return_value=True):
+                audits.clear()
+                setup.require_audit_access(password, checked, plan, staged)
+            self.assertEqual(audits[0][1], {"account": ("atlas", "fixture-password")})
+
     def test_prepare_cli_does_not_accept_apply_or_dry_run_flags(self):
         script = Path(setup.INSTALLER) / "install.sh"
         for args in (["prepare-stargate", str(self.repo), str(self.root / "prepared"), "--dry-run"],
+                     ["prepare-stargate", str(self.repo), str(self.root / "prepared")],
+                     ["prepare-stargate", str(self.repo), str(self.root / "prepared"), "--config", str(self.root)],
                      ["apply-prepared"], ["apply-prepared", str(self.root), "--dry-run", "--no-systemd"]):
             with self.subTest(args=args):
                 failed = subprocess.run(["bash", script, *args], capture_output=True, text=True, timeout=5)
@@ -408,6 +554,7 @@ class SourcePreflightTest(unittest.TestCase):
         before = self.snapshot()
 
         def installer(path, *, stargate, **kwargs):
+            self.assertEqual(kwargs["audit"], "installed", "rename chooses the identity the preflight audits with")
             config = json.loads(path.read_text())
             private = json.loads(path.with_suffix(".secrets.json").read_text())
             checked = runtime.validate(config, private, check_files=False)
@@ -490,7 +637,7 @@ class SourcePreflightTest(unittest.TestCase):
              patch.object(runtime, "SESSIONS", self.root / "sessions"), \
              self.assertRaisesRegex(runtime.Invalid, "needs a Stargate revision with assignment requests"):
             runtime.main(["plan", "--stage", str(self.root / "plan"), "--stargate-checkout", str(stage.path),
-                          str(config), str(secrets), "", "false"])
+                          str(config), str(secrets), "false"])
 
     def test_interrupted_dependency_install_does_not_change_the_active_checkout(self):
         fork = self.root / "fork"
@@ -580,7 +727,7 @@ class SourcePreflightTest(unittest.TestCase):
         with patch.object(Path, "replace", interrupted), self.assertRaises(InterruptedError):
             self.publish(second)
         with patch.object(runtime, "ETC", self.etc):
-            self.assertNotEqual(runtime.selected_stargate({"stargate": first.pin()}).path, applied)
+            self.assertNotEqual(source_tools.selected_checkout(runtime.APP, first.repo, first.ref), applied)
             self.assertEqual(runtime.applied_stargate(), applied)
         self.assertTrue(self.pending.exists())
 

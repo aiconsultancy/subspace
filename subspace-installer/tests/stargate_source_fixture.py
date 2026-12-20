@@ -19,7 +19,7 @@ runtime.unreadable_repositories = lambda cfg: []
 runtime.proxy_accounts = lambda: []
 def unexpected_fetch(*args):
     raise AssertionError("installer tried to fetch instead of using the handoff")
-runtime.stage_stargate = unexpected_fetch
+runtime.stargate_source_tools.stage_stargate = unexpected_fetch
 runtime.main(sys.argv[1:])
 ''')
     return copied

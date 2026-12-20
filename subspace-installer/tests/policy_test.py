@@ -50,7 +50,8 @@ def officer_tools(cfg):
 def selection_args(verb, work):
     stage = work / f"stage-{verb}"
     stage.mkdir(exist_ok=True)
-    return ["--stage", str(stage)] + (["--bun", str(work / "bun"), "--bun-asset", "a" * 64]
+    return ["--stage", str(stage)] + (["--bun", str(work / "bun"), "--bun-asset", "a" * 64,
+                                                                    "--bun-archive", str(work / "bun.archive")]
                                       if verb == "prepare" else [])
 
 
@@ -3129,7 +3130,7 @@ class OfficerSlackTests(unittest.TestCase):
                     patch.object(runtime, "STATE", Path(self.root.name) / "state"), \
                     patch.object(runtime, "SESSIONS", Path(self.root.name) / "etc/sessions"), \
                     patch.object(runtime, "require_officer_tool_sources"), patch.object(sys, "stdout", output), patch.object(sys, "stderr", io.StringIO()):
-                fixture.run_plan([str(config_path), str(secrets_path), str(self.directory), "false"])
+                fixture.run_plan([str(config_path), str(secrets_path), "false", "--secrets-dir", str(self.directory)])
             return output.getvalue()
 
         self.tokens()
@@ -3453,7 +3454,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
-                    runtime.main([verb, *selection_args(verb, work), *map(str, paths), "", "false"])
+                    runtime.main([verb, *selection_args(verb, work), *map(str, paths), "false"])
         cfg = validate(self.config, self.secrets)
         # A captain installed with repositories keeps its crew as they are; a fleet installed with fleet-prefixed
         # names keeps its slot names.
@@ -3491,7 +3492,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
                             runtime.STARGATE_REPO, ref, work / "staged")), \
                         patch.object(runtime, "require_stargate_capabilities", side_effect=lambda cfg, source:
                                      fixture.require_feature(cfg, source, "crew_names_free")), contextlib.redirect_stdout(io.StringIO()):
-                    fixture.run_plan([*map(str, paths), "", "false"])
+                    fixture.run_plan([*map(str, paths), "false"])
 
             team = work / "staged/src/coordination/crew/team.ts"
             team.parent.mkdir(parents=True)
@@ -3615,7 +3616,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
             runtime.main([verb, *selection_args(verb, self.work), str(self.work / "fleet.json"),
-                          str(self.work / "fleet.secrets.json"), "", "false"])
+                          str(self.work / "fleet.secrets.json"), "false"])
         return output.getvalue(), [call.args[0] for call in check.call_args_list]
 
     def test_the_dry_run_and_the_real_run_both_stop_before_cloning_and_say_how_to_go_on(self):
@@ -4006,7 +4007,7 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     contextlib.redirect_stdout(output):
                 runtime.main([verb, *selection_args(verb, work), str(work / "fleet.json"),
-                              str(work / "fleet.secrets.json"), "", "false"])
+                              str(work / "fleet.secrets.json"), "false"])
             return output.getvalue()
 
         # Before the first sign-in nothing is checked: the install comes first, then the sign-in.
@@ -4033,10 +4034,10 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
 
 
 class IrcCertificateTests(setup_stubs.OfflineStargateTest):
-    def test_a_remote_audit_probe_uses_the_installed_certificate_before_rename(self):
-        cfg = {"irc": {"mode": "remote", "auth": "certificate", "host": "irc.example.com", "port": 6697,
-                       "auditChannel": "#fixture-audit"}, "members": [{"id": "atlas", "account": "atlas"}]}
-        prior = {"irc": cfg["irc"], "rearAdmiral": {"id": "atlas", "account": "fixture-atlas"}}
+    def test_the_remote_audit_identity_is_the_supplied_bundle_unless_rename_chooses_the_installed_one(self):
+        irc = {"mode": "remote", "auth": "certificate", "host": "irc.example.com", "port": 6697,
+               "auditChannel": "#fixture-audit"}
+        cfg = {"irc": irc, "members": [{"id": "atlas", "account": "atlas"}]}
         checked = []
 
         def probe(*endpoint, client_pem):
@@ -4045,9 +4046,28 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
 
         with patch.object(runtime, "read_irc_bundle", return_value="current fixture certificate"), \
                 patch.object(runtime.irc_accounts, "require_private_channel", side_effect=probe):
-            runtime.check_remote_audit(cfg, {"atlas": "prepared fixture certificate"}, prior)
             runtime.check_remote_audit(cfg, {"atlas": "prepared fixture certificate"})
-        self.assertEqual(checked, ["current fixture certificate", "prepared fixture certificate"])
+            runtime.check_remote_audit(cfg, {})
+            with patch.object(runtime, "installed_identity", return_value=cfg) as installed:
+                runtime.check_remote_audit(cfg, {"atlas": "prepared fixture certificate"}, "installed")
+            installed.assert_called_once_with(cfg)
+        self.assertEqual(checked, ["prepared fixture certificate", "current fixture certificate",
+                                   "current fixture certificate"])
+
+    def test_the_installed_audit_identity_needs_the_same_validated_server_and_officer(self):
+        validated = runtime.validate(self.config, self.SECRETS, check_files=False)
+        for change, accepted in ((lambda c: None, True), (lambda c: c["irc"].update(host="IRC.Example.com."), True),
+                                 (lambda c: c["irc"].update(port=7000), False),
+                                 (lambda c: c["rearAdmiral"].update(id="other"), False)):
+            installed = json.loads(json.dumps(self.config))
+            change(installed)
+            with self.subTest(installed=installed), \
+                    patch.object(runtime, "read_json", side_effect=[installed, self.SECRETS]):
+                if accepted:
+                    self.assertEqual(runtime.installed_identity(validated)["irc"]["host"], validated["irc"]["host"])
+                else:
+                    with self.assertRaisesRegex(Invalid, "another IRC server or as another officer"):
+                        runtime.installed_identity(validated)
 
     """Officers sign in to a remote IRC server with a certificate each (SASL EXTERNAL) unless told otherwise."""
 
@@ -4228,7 +4248,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
             secrets.chmod(0o600)
             output = io.StringIO()
             with patch.object(runtime, "IRC_CERTS", self.work / "installed"), contextlib.redirect_stdout(output):
-                fixture.run_plan([str(config), str(secrets), str(self.work / "fleet.secrets"), "false"])
+                fixture.run_plan([str(config), str(secrets), "false", "--secrets-dir", str(self.work / "fleet.secrets")])
             return output.getvalue()
         # An installed remote fleet's secrets still hold the officers' passwords: even the dry run is refused.
         secrets.write_text(json.dumps({**self.SECRETS, "ircPasswords": {
@@ -4253,7 +4273,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         secrets.chmod(0o600)
         output = io.StringIO()
         with patch.object(runtime, "IRC_CERTS", self.work / "installed"), contextlib.redirect_stdout(output):
-            fixture.run_plan([str(config), str(secrets), str(self.work / "fleet.secrets"), "false"])
+            fixture.run_plan([str(config), str(secrets), "false", "--secrets-dir", str(self.work / "fleet.secrets")])
         text = output.getvalue()
         fingerprint = self.fingerprint(supplied)
         self.assertRegex(fingerprint, r"\A[0-9a-f]{64}\Z")

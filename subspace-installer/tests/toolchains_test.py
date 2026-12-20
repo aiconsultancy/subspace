@@ -1163,7 +1163,7 @@ class ScreenshotTests(unittest.TestCase):
                     patch.object(runtime, "prepare_stargate_install"), \
                     contextlib.redirect_stdout(io.StringIO()):
                 runtime.main(["prepare", "--bun", "fixture-bun", "--bun-asset", "a" * 64, "--bun-archive", "fixture.zip",
-                              "--stage", str(stage), str(work / "fleet.json"), str(work / "fleet.secrets.json"), "",
+                              "--stage", str(stage), str(work / "fleet.json"), str(work / "fleet.secrets.json"),
                               "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
 

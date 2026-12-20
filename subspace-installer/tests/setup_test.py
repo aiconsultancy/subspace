@@ -103,7 +103,10 @@ def fixture_preflight(config, private, *_args, stargate, prepare=None, **_):
         return fleet_setup.DryRun(plan)
     source = stargate_source.PreparedStargate(**stargate.pin(), path=stargate.path, release=stargate.release,
                                              bun_asset="a" * 64, lock_digest="b" * 64)
-    return fleet_setup.Preflight(plan, source, prepare, setup_stubs.fixture_features(source.path), config, private)
+    prepare.mkdir(mode=0o700, exist_ok=True)
+    for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", {"tokens": {}})):
+        runtime.write_private(prepare / name, json.dumps(value).encode())
+    return runtime.PreparedInstall(prepare, source, plan, {}), config, private
 
 
 def finalising_installer():
@@ -116,14 +119,10 @@ def finalising_installer():
             shutil.copyfile(path.with_name("fleet.secrets.json"), prepare / "secrets.json")
             for name in ("fleet.json", "secrets.json"):
                 (prepare / name).chmod(0o600)
-            config = runtime.read_json(prepare / "fleet.json", private=True)
-            irc_files = {key: runtime.file_digest(block[key]) for key, block in runtime.irc_tls_paths(config).items()}
-            fleet_setup.write_json(prepare / "file-digests.json", irc_files)
 
-    def apply(path, _source, *, directory, enrolment=None):
-        digests = fleet_setup.read_json(directory / "file-digests.json")
-        handoff = runtime.PreparedInstall(directory, _source, None, None, digests, {})
-        runtime.finalise_prepared(handoff, path, path.with_name("fleet.secrets.json"), enrolment)
+    def apply(_source, *, directory, late):
+        runtime.write_private(directory / "late.json", json.dumps(late).encode())
+        runtime.finalise_prepared(directory, directory / "late.json")
 
     return (patch.object(fleet_setup, "installer", side_effect=installer),
             patch.object(fleet_setup, "installer_apply", side_effect=apply))
@@ -153,8 +152,8 @@ def fleet_installer(root, output=None):
                 fixture.feature("crew_names_free", True), contextlib.redirect_stdout(text):
             try:
                 args = ["--plan-result", str(result)] if result else []
-                fixture.run_plan([*args, str(config_path), str(Path(config_path).with_name("fleet.secrets.json")),
-                              str(secrets_dir or ""), "false"])
+                args += ["--secrets-dir", str(secrets_dir)] if secrets_dir else []
+                fixture.run_plan([*args, str(config_path), str(Path(config_path).with_name("fleet.secrets.json")), "false"])
             except runtime.Invalid as error:
                 raise fleet_setup.SetupError(f"subspace-fleet: {error}") from None
         if output is not None:
@@ -829,7 +828,8 @@ class StargateRepositoryTests(setup_stubs.OfflineStargateTest):
 
     def test_public_repo_is_the_default_and_still_selects_latest(self):
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), {})
-        self.assertEqual(answers["stargate"], stargate_source.StargateRequest(runtime.STARGATE_REPO, None))
+        self.assertEqual(answers["stargateRequest"], stargate_source.StargateRequest(runtime.STARGATE_REPO, None))
+        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "latest"})
         self.latest.assert_not_called()
         self.assertEqual(select(None, None, answers["stargate"]).release, "v0.60.0")
 
@@ -888,40 +888,40 @@ class StargateRepositoryTests(setup_stubs.OfflineStargateTest):
         saved = {"stargateRef": "a" * 40}
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": source}))
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), saved)
-        self.assertEqual(answers["stargate"].saved(), source)
+        self.assertEqual(answers["stargate"], source)
         self.latest.assert_not_called()
 
     def test_rerun_keeps_the_inputs_pair_without_an_installed_copy(self):
         source = {"repo": PRIVATE_STARGATE, "ref": "c" * 40}
         (self.inputs / "fleet.json").write_text(json.dumps({"stargate": source}))
-        self.assertEqual(fleet_setup.gather(fleet_setup.parse_args(self.argv), {})["stargate"].saved(), source)
+        self.assertEqual(fleet_setup.gather(fleet_setup.parse_args(self.argv), {})["stargate"], source)
 
     def test_switching_repositories_discards_the_old_pin_unless_given_a_new_one(self):
         source = {"repo": PRIVATE_STARGATE, "ref": "c" * 40}
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": source}))
         public = fleet_setup.parse_args([*self.argv, "--stargate-repo", runtime.STARGATE_REPO])
-        self.assertEqual(fleet_setup.gather(public, {})["stargate"].saved(), {"repo": runtime.STARGATE_REPO, "ref": "latest"})
+        self.assertEqual(fleet_setup.gather(public, {})["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "latest"})
         another = "https://other.example.com/team/stargate.git"
         private = fleet_setup.parse_args([*self.argv, "--stargate-repo", another, "--stargate-ref", "d" * 40])
-        self.assertEqual(fleet_setup.gather(private, {})["stargate"].saved(), {"repo": another, "ref": "d" * 40})
+        self.assertEqual(fleet_setup.gather(private, {})["stargate"], {"repo": another, "ref": "d" * 40})
 
     def test_rerun_keeps_an_installed_public_pin_after_a_manual_switch(self):
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": {"ref": "d" * 40}}))
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv),
                                      {"stargate": {"repo": PRIVATE_STARGATE, "ref": "c" * 40}})
-        self.assertEqual(answers["stargate"].saved(), {"repo": runtime.STARGATE_REPO, "ref": "d" * 40})
+        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "d" * 40})
         self.latest.assert_not_called()
 
     def test_migrates_the_legacy_public_pin_without_an_installed_definition(self):
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), {"stargateRef": "c" * 40})
-        self.assertEqual(answers["stargate"].saved(), public_stargate("c" * 40).pin())
+        self.assertEqual(answers["stargate"], public_stargate("c" * 40).pin())
         self.assertNotIn("stargateRef", answers)
 
     def test_removing_the_installed_source_does_not_restore_an_old_private_pair(self):
         (self.installed / "fleet.json").write_text(json.dumps({"slug": "example-fleet"}))
         saved = {"stargate": {"repo": PRIVATE_STARGATE, "ref": "c" * 40}}
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), saved)
-        self.assertEqual(answers["stargate"].saved(), {"repo": runtime.STARGATE_REPO, "ref": "latest"})
+        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "latest"})
 
     def test_public_url_variants_share_the_installed_pin_and_allow_explicit_latest(self):
         source = {"repo": runtime.STARGATE_REPO, "ref": "d" * 40}
@@ -930,9 +930,9 @@ class StargateRepositoryTests(setup_stubs.OfflineStargateTest):
             with self.subTest(repo=repo):
                 self.assertTrue(runtime.is_public_stargate(repo))
                 args = [*self.argv, "--stargate-repo", repo]
-                self.assertEqual(fleet_setup.gather(fleet_setup.parse_args(args), {})["stargate"].saved(), source)
+                self.assertEqual(fleet_setup.gather(fleet_setup.parse_args(args), {})["stargate"], source)
                 latest = fleet_setup.parse_args([*args, "--stargate-ref", "latest"])
-                self.assertEqual(fleet_setup.gather(latest, {})["stargate"].saved(), {**source, "ref": "latest"})
+                self.assertEqual(fleet_setup.gather(latest, {})["stargate"], {**source, "ref": "latest"})
 
     def test_private_url_host_and_scheme_case_do_not_reset_the_pin(self):
         prior = {"repo": PRIVATE_STARGATE, "ref": "c" * 40}
@@ -1004,28 +1004,28 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         config["irc"].pop("allowedAccounts")
         config["irc"]["permissionSource"] = "subspace"
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
-        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api, hook={})
         self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
         self.assertNotIn("allowedAccounts", rebuilt["irc"])
         with self.assertRaisesRegex(fleet_setup.SetupError, "permission source explicitly"):
-            fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40, public_stargate().pin())
+            fleet_setup.fleet_config({**answers, "irc": "local"}, members, "a" * 40, public_stargate().pin(), hook={})
         teams_route = {"projectChatAccess": {"routes": [{"conversation": "enrolled-conversation"}]}}
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
             **config, "stakeholders": {"teams": {"users": ["legacy-user"]}}})
         fleet_setup.write_json(installed_path / "fleet.json", {**config, "stakeholders": {"teams": teams_route}})
-        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api, hook={})
         self.assertEqual(rebuilt["irc"]["permissionSource"], "subspace")
         self.assertNotIn("allowedAccounts", rebuilt["irc"])
         self.assertEqual(rebuilt["stakeholders"]["teams"], teams_route)
         edited = {"projectChatAccess": {"routes": [{"conversation": "updated-conversation"}]}}
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {**config, "stakeholders": {"teams": edited}})
-        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api, hook={})
         self.assertEqual(rebuilt["stakeholders"]["teams"], edited)
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {**config, "stakeholders": {"teams": None}})
-        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api, hook={})
         self.assertNotIn("teams", rebuilt["stakeholders"])
         fleet_setup.write_json(installed_path / "fleet.json", {**config, "irc": {"allowedAccounts": ["operator"]}})
-        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api)
+        rebuilt = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api, hook={})
         self.assertNotIn("permissionSource", rebuilt["irc"])
 
     def test_monitoring_reuses_private_credentials_for_an_installed_watch(self):
@@ -1040,7 +1040,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         store = fleet_setup.Secrets(answers["slug"], None)
         members = fleet_setup.roster(answers, rear, captains)
         local = answers["irc"] == "local"
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), api_block, stargate_api)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), api_block, stargate_api,
+                                          hook=fleet_setup.planned_irc_hook(answers))
         token = "header.payload.signature" if api_block else ""
         secrets = fleet_setup.fleet_secrets(store, members, answers["admin"], token, local,
                                             certificates=answers.get("ircAuth") == "certificate")
@@ -1051,7 +1052,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         answers, _, _ = answers_for(args)
         store = fleet_setup.Secrets(answers["slug"], None)
         environment, _ = fleet_setup.api_environment(answers, {})
-        volumes = fleet_setup.api_irc_hook(answers, environment, store)
+        volumes = fleet_setup.api_irc_hook(answers, environment, store, fleet_setup.desired_irc_hook(answers, environment))
         self.assertEqual(environment["IRC_AUTH_SERVERS"], "127.0.0.1:6667,127.0.0.1:6697")
         self.assertEqual(environment["IRC_AUTH_ORGANISATION"], f"dev:{answers['organisation']}")
         self.assertEqual(len(volumes), 2)
@@ -1063,34 +1064,34 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         api_env.write_text("".join(f"{k}={v}\n" for k, v in environment.items()))
         _, _, config, _, _ = self.generate(args)
         self.assertEqual(config["irc"]["compose"]["localApiIrcHook"], str(directory / "hook-token"))
-        self.assertEqual(fleet_setup.api_irc_hook(answers, environment, store), volumes)
+        self.assertEqual(fleet_setup.api_irc_hook(answers, environment, store, fleet_setup.desired_irc_hook(answers, environment)), volumes)
         self.assertEqual((directory / "hook-token").read_text(), token)
         api_env.write_text(api_env.read_text().replace(
             "IRC_AUTH_SERVERS=127.0.0.1:6667,127.0.0.1:6697",
             "IRC_AUTH_SERVERS=irc.example.com:6697"))
         configured, _ = fleet_setup.api_environment(answers, {})
-        self.assertEqual(fleet_setup.api_irc_hook(answers, configured, store), volumes)
+        self.assertEqual(fleet_setup.api_irc_hook(answers, configured, store, fleet_setup.desired_irc_hook(answers, configured)), volumes)
         self.assertEqual(configured["IRC_AUTH_SERVERS"], "irc.example.com:6697")
         remote = {**answers, "irc": "remote"}
-        self.assertEqual(fleet_setup.api_irc_hook(remote, configured, store), volumes)
+        self.assertEqual(fleet_setup.api_irc_hook(remote, configured, store, fleet_setup.desired_irc_hook(remote, configured)), volumes)
         self.assertEqual(configured["IRC_AUTH_SERVERS"], "irc.example.com:6697")
         unchanged = environment.copy()
-        self.assertEqual(fleet_setup.api_irc_hook(remote, unchanged, store), [])
+        self.assertEqual(fleet_setup.api_irc_hook(remote, unchanged, store, fleet_setup.desired_irc_hook(remote, unchanged)), [])
         self.assertNotIn("IRC_AUTH_SERVERS", unchanged)
         inline = configured.copy()
         inline.pop("IRC_CREDENTIAL_SECRET_FILE")
         inline["IRC_CREDENTIAL_SECRET"] = "a" * 48
-        self.assertEqual(fleet_setup.api_irc_hook(answers, inline, store), volumes[1:])
+        self.assertEqual(fleet_setup.api_irc_hook(answers, inline, store, fleet_setup.desired_irc_hook(answers, inline)), volumes[1:])
         self.assertNotIn("IRC_CREDENTIAL_SECRET_FILE", inline)
         api_env.write_text(api_env.read_text().replace(
             f"IRC_AUTH_HOOK_TOKEN_FILE={fleet_setup.API_IRC_MOUNT}/hook-token",
             "IRC_AUTH_HOOK_TOKEN_FILE=/example/operator-hook"))
         partial_override, _ = fleet_setup.api_environment(answers, {})
-        self.assertEqual(fleet_setup.api_irc_hook(answers, partial_override, store), volumes[:1])
+        self.assertEqual(fleet_setup.api_irc_hook(answers, partial_override, store, fleet_setup.desired_irc_hook(answers, partial_override)), volumes[:1])
         self.assertEqual(partial_override["IRC_AUTH_HOOK_TOKEN_FILE"], "/example/operator-hook")
         api_env.write_text("IRC_AUTH_HOOK_TOKEN_FILE=/example/operator-hook\n")
         operator_env, _ = fleet_setup.api_environment(answers, {})
-        self.assertEqual(fleet_setup.api_irc_hook(answers, operator_env, store), [])
+        self.assertEqual(fleet_setup.api_irc_hook(answers, operator_env, store, fleet_setup.desired_irc_hook(answers, operator_env)), [])
         self.assertEqual(operator_env["IRC_AUTH_HOOK_TOKEN_FILE"], "/example/operator-hook")
 
     def test_switching_from_development_to_sso_removes_the_hook_before_finalisation(self):
@@ -1104,10 +1105,10 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 answers, rear, captains = answers_for(argv)
                 store = fleet_setup.Secrets(answers["slug"], None)
                 development = dict(fleet_setup.DEV_AUTH)
-                fleet_setup.api_irc_hook(answers, development, store)
-                answers["_ircHook"] = fleet_setup.desired_irc_hook(answers, development)
+                hook = fleet_setup.desired_irc_hook(answers, development)
+                fleet_setup.api_irc_hook(answers, development, store, hook)
                 members = fleet_setup.roster(answers, rear, captains)
-                previous = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin())
+                previous = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook=hook)
                 self.assertIn("localApiIrcHook", previous["irc"]["compose"])
                 fleet_setup.write_fleet(fleet_setup.INPUTS / "fleet.json", previous)
                 development.update(AUTH_PROVIDERS=provider, ENABLE_DEV_AUTH="false")
@@ -1205,12 +1206,12 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         answers, members, config, secrets, _ = self.generate(base)
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
             **config, "sites": [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}]})
-        demo = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40, public_stargate().pin())
+        demo = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(demo["sites"], [{"name": "kept"}, fleet_setup.LOCAL_DEMO_SITE])
         [site] = validate({**demo, "sites": [fleet_setup.LOCAL_DEMO_SITE]}, secrets, check_files=False)["sites"]
         self.assertEqual((site["address"], site["port"], site["upstream"], site["target"]),
                          ("127.0.0.1", 18444, "api", 3000))
-        self.assertEqual(fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin())["sites"],
+        self.assertEqual(fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={})["sites"],
                          [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}])
         isolation = {"operator": "operator", "api": True, "agentDispatch": False, "metadataUsers": []}
         for sites, expected in (([], False), ([{"upstream": "agentsview"}], False), ([site], True)):
@@ -1222,7 +1223,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
     def test_a_fresh_local_demo_dry_run_plans_its_certificate_and_names_the_missing_account(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo"]
         answers, members, _, _, _ = self.generate(base)
-        config = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40, public_stargate().pin())
+        config = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40, public_stargate().pin(), hook={})
         # Nothing exists yet: the dry run checks a planned copy of the secrets directory with the certificate.
         source = fleet_setup.INPUTS / "fleet.secrets"
         shutil.rmtree(source, ignore_errors=True)
@@ -1384,7 +1385,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator"])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             kept = fleet_setup.gather(args, answers)
-        config = fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin())
+        config = fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(config["memory"], {"captain": {"max": "24G", "high": "15G"}, "rearAdmiral": {"max": "none"},
                                             "swap": "8G", "tasksMax": 2048, "localApi": True})
         # auto returns to the installer's own sizing, changing only what the option sets: a role's hard cap is
@@ -1393,7 +1394,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                                        "--rear-admiral-memory", "", "--swap", "auto"])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             reset = fleet_setup.gather(args, kept)
-        self.assertEqual(fleet_setup.fleet_config(reset, members, "a" * 40, public_stargate().pin())["memory"],
+        self.assertEqual(fleet_setup.fleet_config(reset, members, "a" * 40, public_stargate().pin(), hook={})["memory"],
                          {"captain": {"max": "auto", "high": "15G"}, "rearAdmiral": {"max": "auto"}, "tasksMax": 2048,
                           "localApi": True})
         # A fleet-wide cap set by hand reaches neither role, whose auto is the sizing for this VM, while an
@@ -1401,7 +1402,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
             **config, "memory": {"max": "16G", "captain": {"max": "12G"}},
             "captains": [{**config["captains"][0], "memory": {"max": "28G"}}, *config["captains"][1:]]})
-        auto = fleet_setup.fleet_config(reset, members, "a" * 40, public_stargate().pin())
+        auto = fleet_setup.fleet_config(reset, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(auto["memory"], {"max": "16G", "captain": {"max": "auto"}, "rearAdmiral": {"max": "auto"},
                                           "localApi": True})
         result = runtime.memory_plan(validate(auto, secrets, check_files=False), 64154)
@@ -1432,7 +1433,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         members = fleet_setup.roster(answers, rear, captains)
         history = {"database": "postgresql", "host": "postgres", "port": 5432, "user": "ergo", "name": "ergo_history",
                    "network": "subspace-api_default"}
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), history=history)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), history=history, hook={})
         secrets = fleet_setup.fleet_secrets(store, members, answers["admin"], certificates=True)
         with self.assertRaises(Exception):
             validate(config, secrets, check_files=False)
@@ -1462,10 +1463,10 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator"])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             again = fleet_setup.gather(args, fleet_setup.read_json(fleet_setup.INPUTS / "answers.json"))
-        self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())["crew"], config["crew"])
+        self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})["crew"], config["crew"])
         # An empty model option selects the new default even when the fleet has saved a different model.
         answers, rear, captains = answers_for([*base, "--crew-codex-model", ""])
-        rebuilt = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["crew"], {"claude": {"count": 2, "model": "claude-opus-5-5"},
                                           "codex": {"count": 2, "model": "gpt-6.2-sol"}})
         with self.assertRaisesRegex(fleet_setup.SetupError, "--crew-codex-model must be a model ID"):
@@ -1492,7 +1493,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
 
         config["agentsview"] = {"port": 8081}
         off = self.rerun(answers, config, "--no-agentsview")
-        disabled = fleet_setup.fleet_config(off, members, "a" * 40, public_stargate().pin())
+        disabled = fleet_setup.fleet_config(off, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(disabled["agentsview"], {"port": 8081, "enabled": False})
         # The installed choice also wins if an operator edits fleet.json directly between setup runs.
         self.assertIs(self.rerun(answers, disabled)["agentsview"], False)
@@ -1501,7 +1502,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("8081", summary["SUBSPACE_PORTS"].split())
 
         on = self.rerun(off, disabled, "--agentsview")
-        enabled = fleet_setup.fleet_config(on, members, "a" * 40, public_stargate().pin())
+        enabled = fleet_setup.fleet_config(on, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(enabled["agentsview"], {"port": 8081, "enabled": True})
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", enabled)
         summary = fleet_setup.summary(on, members, False, installed_fleet())
@@ -1526,10 +1527,10 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                              [("claude", "claude-opus-5-5")] * 2 + [("codex", "gpt-6.2-sol")] * 2)
         rerun = self.rerun(answers, config)
         self.assertEqual(rerun["captains"], captains)
-        self.assertEqual(fleet_setup.fleet_config(rerun, members, "a" * 40, public_stargate().pin())["crew"], config["crew"])
+        self.assertEqual(fleet_setup.fleet_config(rerun, members, "a" * 40, public_stargate().pin(), hook={})["crew"], config["crew"])
         config["crew"]["codex"]["model"] = "gpt-5.4"
         rerun = self.rerun(answers, config)
-        self.assertEqual(fleet_setup.fleet_config(rerun, members, "a" * 40, public_stargate().pin())["crew"], config["crew"])
+        self.assertEqual(fleet_setup.fleet_config(rerun, members, "a" * 40, public_stargate().pin(), hook={})["crew"], config["crew"])
 
     def test_default_captain_names_distinguish_long_fleet_slugs_with_the_same_prefix(self):
         argv = ["--rear-admiral", "Atlas", "--no-demo"]
@@ -1544,7 +1545,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         config["crew"] = {"claude": {"count": 2}, "codex": {"count": 2}}
         upgraded = self.rerun(answers, config)
         self.assertEqual(upgraded["captains"], ["Pavo"])
-        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40, public_stargate().pin())["crew"], config["crew"])
+        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40, public_stargate().pin(), hook={})["crew"], config["crew"])
 
     def test_upgrade_preserves_shared_build_capacity(self):
         argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Pavo", "--no-demo"]
@@ -1552,7 +1553,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("sharedBuildCapacity", config)
         config["sharedBuildCapacity"] = "flock"
         upgraded = self.rerun(answers, config)
-        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40, public_stargate().pin())["sharedBuildCapacity"], "flock")
+        self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40, public_stargate().pin(), hook={})["sharedBuildCapacity"], "flock")
 
     def test_captain_delegate_policy_grants_pull_requests_and_leaves_coding_to_crew(self):
         args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
@@ -1570,7 +1571,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "deny", command)
         self.assertEqual(fixture.opencode_decision(rules, "edit", ["src/main.ts"]), "deny")
         again = self.rerun(answers, config)
-        self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())["captainTools"], "delegate")
+        self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})["captainTools"], "delegate")
 
     def test_a_new_fleet_delegates_and_an_existing_one_keeps_its_captain_tools(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
@@ -1585,17 +1586,17 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertFalse(captain.get("delegatesCoding"))
         self.assertEqual(captain["harness"]["permissions"], roles.default_permissions("captain", None))
         # A rerun keeps the answer, and --captain-tools changes it.
-        self.assertEqual(fleet_setup.fleet_config(self.rerun(answers, config), members, "a" * 40, public_stargate().pin())["captainTools"],
+        self.assertEqual(fleet_setup.fleet_config(self.rerun(answers, config), members, "a" * 40, public_stargate().pin(), hook={})["captainTools"],
                          "delegate")
         again = self.rerun(answers, config, "--captain-tools", "standard")
-        self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())["captainTools"], "standard")
+        self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})["captainTools"], "standard")
         # A fleet set up before captainTools existed has neither the answer nor the key, and gets neither: a
         # fleet.json without captainTools means standard, as its captains were installed to code.
         legacy = {key: value for key, value in answers.items() if key != "captainTools"}
         config.pop("captainTools")
         again = self.rerun(legacy, config)
         self.assertNotIn("captainTools", again)
-        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertNotIn("captainTools", rebuilt)
         self.assertEqual(validate(rebuilt, secrets, check_files=False)["captainTools"], "standard")
         # So does a fleet the fleet installer set up alone, which setup has no answers or inputs for.
@@ -1614,9 +1615,9 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         answers, members, config, _, _ = self.generate(argv)
         self.assertTrue(config["captainPeerMessages"])
         kept = self.rerun(answers, config)
-        self.assertTrue(fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin())["captainPeerMessages"])
+        self.assertTrue(fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin(), hook={})["captainPeerMessages"])
         off = self.rerun(kept, config, "--no-captain-peer-messages")
-        self.assertNotIn("captainPeerMessages", fleet_setup.fleet_config(off, members, "a" * 40, public_stargate().pin()))
+        self.assertNotIn("captainPeerMessages", fleet_setup.fleet_config(off, members, "a" * 40, public_stargate().pin(), hook={}))
 
     def test_captain_merge_selection_survives_setup_and_can_be_cleared(self):
         argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
@@ -1627,9 +1628,9 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         config["githubPolicy"]["protectedBranches"] = ["main"]
         kept = self.rerun(answers, config)
         self.assertNotIn("captainMergeRepositories", kept)
-        self.assertEqual(fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin())["githubPolicy"], config["githubPolicy"])
+        self.assertEqual(fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin(), hook={})["githubPolicy"], config["githubPolicy"])
         cleared = self.rerun(kept, config, "--captain-merge-repositories", "none")
-        self.assertEqual(fleet_setup.fleet_config(cleared, members, "a" * 40, public_stargate().pin())["githubPolicy"],
+        self.assertEqual(fleet_setup.fleet_config(cleared, members, "a" * 40, public_stargate().pin(), hook={})["githubPolicy"],
                          {"protectedBranches": ["main"], "captainMergeRepositories": []})
 
     def test_workflow_repository_selection_survives_setup_and_can_be_cleared(self):
@@ -1641,9 +1642,9 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         config["githubPolicy"]["captainMergeRepositories"] = ["example/project"]
         kept = self.rerun(answers, config)
         self.assertNotIn("workflowRepositories", kept)
-        self.assertEqual(fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin())["githubPolicy"], config["githubPolicy"])
+        self.assertEqual(fleet_setup.fleet_config(kept, members, "a" * 40, public_stargate().pin(), hook={})["githubPolicy"], config["githubPolicy"])
         cleared = self.rerun(kept, config, "--workflow-repositories", "none")
-        self.assertEqual(fleet_setup.fleet_config(cleared, members, "a" * 40, public_stargate().pin())["githubPolicy"],
+        self.assertEqual(fleet_setup.fleet_config(cleared, members, "a" * 40, public_stargate().pin(), hook={})["githubPolicy"],
                          {"workflowRepositories": [], "captainMergeRepositories": ["example/project"]})
 
     def test_extra_permissions_written_by_hand_are_kept_on_a_rerun(self):
@@ -1655,7 +1656,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         config["captains"][0]["harness"] = {"extraPermissions": [rule]}
         # A rerun that also changes the captains' model keeps every level's rules.
         again = self.rerun(answers, config, "--captain-model", "gpt-6.2-sol")
-        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["harness"]["extraPermissions"], [rule])
         self.assertEqual(rebuilt["harness"]["captain"], {"extraPermissions": [rule], "model": "gpt-6.2-sol",
                                                          "family": "codex"})
@@ -1672,17 +1673,17 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         # A rerun without the options keeps them, with what else fleet.json's harness holds.
         config["harness"]["type"] = "opencode"
         again = self.rerun(answers, config)
-        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["harness"], config["harness"])
         # A new model starts at its provider's default effort unless the run names one.
         again = self.rerun(again, rebuilt, "--captain-model", "claude-sonnet-5-5")
-        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["harness"]["captain"], {"model": "claude-sonnet-5-5", "family": "claude"})
         self.assertEqual(self.officers(rebuilt, secrets)[1], ("claude", "claude-sonnet-5-5", None))
         # '' returns to the default, even over a model set in fleet.json by hand.
         rebuilt["harness"]["rearAdmiral"]["model"] = "claude-opus-5-5"
         again = self.rerun(again, rebuilt, "--captain-model", "", "--rear-admiral-model", "")
-        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["harness"], {"type": "opencode"})
         self.assertEqual(self.officers(rebuilt, secrets), [("claude", "claude-fable-5-2", "high"),
                                                            ("claude", "claude-opus-5-5", "xhigh")])
@@ -1705,7 +1706,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             again = self.rerun(answers, config, "--captain-model", "")
-            rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+            rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         # The captains return to their default; the rear admiral and the crew keep what they ran.
         self.assertEqual(self.officers(rebuilt, secrets), [("codex", "gpt-6.2-sol", None),
                                                            ("claude", "claude-opus-5-5", "xhigh")])
@@ -1717,13 +1718,13 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         # Nothing moves again on a later run.
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            fleet_setup.fleet_config(self.rerun(again, rebuilt), members, "a" * 40, public_stargate().pin())
+            fleet_setup.fleet_config(self.rerun(again, rebuilt), members, "a" * 40, public_stargate().pin(), hook={})
         self.assertNotIn("fleet-wide", output.getvalue())
         # An effort alone: the rear admiral keeps the model at its default effort, and the captains keep both.
         config["harness"] = {"model": "claude-fable-5-2", "effort": "max"}
         again = self.rerun(answers, config, "--rear-admiral-effort", "")
         with contextlib.redirect_stdout(io.StringIO()):
-            rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+            rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(self.officers(rebuilt, secrets), [("claude", "claude-fable-5-2", "high"),
                                                            ("claude", "claude-fable-5-2", "max")])
 
@@ -1736,7 +1737,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             again = self.rerun(answers, config)
         self.assertIn("officers defaulted to gpt-5.4, so they keep it", output.getvalue())
         self.assertIn("subspace-setup --captain-model '' --rear-admiral-model ''", output.getvalue())
-        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(self.officers(rebuilt, secrets), [("codex", "gpt-5.4", None), ("codex", "gpt-5.4", None)])
         # Its later runs keep it quietly, and the documented command moves it to the defaults.
         output = io.StringIO()
@@ -1749,13 +1750,13 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         with contextlib.redirect_stdout(output):
             direct = self.rerun(answers, config, "--captain-model", "", "--rear-admiral-model", "")
         self.assertEqual((output.getvalue(), direct["officerModels"]), ("", moved["officerModels"]))
-        self.assertEqual(self.officers(fleet_setup.fleet_config(moved, members, "a" * 40, public_stargate().pin()), secrets),
+        self.assertEqual(self.officers(fleet_setup.fleet_config(moved, members, "a" * 40, public_stargate().pin(), hook={}), secrets),
                          [("claude", "claude-fable-5-2", "high"), ("claude", "claude-opus-5-5", "xhigh")])
         # A fleet whose fleet.json already names the officers' model keeps that instead.
         config["harness"] = {"type": "opencode", "family": "codex", "model": "gpt-6.2-sol"}
         again = self.rerun(answers, config)
         self.assertEqual(again["officerModels"], {"captain": {}, "rearAdmiral": {}})
-        self.assertEqual(self.officers(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin()), secrets),
+        self.assertEqual(self.officers(fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={}), secrets),
                          [("codex", "gpt-6.2-sol", None), ("codex", "gpt-6.2-sol", None)])
 
     def test_repositories_answer_fills_the_fleet_list_and_gives_captains_crew(self):
@@ -1776,17 +1777,17 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         config["repositories"][1]["private"] = True
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
         answers, rear, captains = answers_for(argv[:9])
-        kept = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin())
+        kept = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(kept["repositories"], config["repositories"])
         # A new answer replaces the list; a repository that stays keeps its ID and visibility.
         answers, rear, captains = answers_for([*argv[:9], "--repositories", "https://github.com/example/lib.git"])
-        replaced = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin())
+        replaced = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(replaced["repositories"], [config["repositories"][1]])
         fleet_setup.save_answers(answers)
         self.assertNotIn("repositories", fleet_setup.read_json(fleet_setup.INPUTS / "answers.json"))
         # An explicit ID=URL answer renames a known repository and keeps its visibility.
         answers, rear, captains = answers_for([*argv[:9], "--repositories", "shared=https://github.com/example/lib.git"])
-        renamed = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin())
+        renamed = fleet_setup.fleet_config(answers, fleet_setup.roster(answers, rear, captains), "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(renamed["repositories"], [{"id": "shared", "url": "https://github.com/example/lib.git",
                                                     "private": True}])
 
@@ -1810,7 +1811,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator"])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             again = fleet_setup.gather(args, fleet_setup.read_json(fleet_setup.INPUTS / "answers.json"))
-        rerun = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin())
+        rerun = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rerun["repositories"], config["repositories"])
         self.assertEqual([person.get("githubApp") for person in [rerun["rearAdmiral"], *rerun["captains"]]],
                          [apps["atlas"], apps["ouzel"], apps["vireo"]])
@@ -1864,7 +1865,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             again = self.rerun(answers, config, *argv)
             with patch.object(fleet_setup.pwd, "getpwnam"):
                 rear, captains = fleet_setup.check_answers(again)
-            return again, fleet_setup.fleet_config(again, fleet_setup.roster(again, rear, captains), "a" * 40, public_stargate().pin())
+            return again, fleet_setup.fleet_config(again, fleet_setup.roster(again, rear, captains), "a" * 40, public_stargate().pin(), hook={})
         # A captain taken out of the roster takes its crew's names along, so later runs still pass.
         again, fewer = rebuilt("--captains", "Ouzel")
         self.assertEqual(set(again["crewNames"]), {"ouzel"})
@@ -1946,7 +1947,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
-            self.assertFalse(fleet_setup.api_up(answers, store))
+            self.assertFalse(fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers)))
         written = api_env.read_text()
         self.assertIn("AUTH_PROVIDERS=workos\n", written)
         self.assertIn("ENABLE_DEV_AUTH=false\n", written)
@@ -1964,7 +1965,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         def up():
             with patch.object(fleet_setup, "PAYLOAD", payload), patch.object(fleet_setup, "API_DIR", api_dir), \
                     patch.object(fleet_setup, "compose") as compose:
-                fleet_setup.api_up(answers, store)
+                fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers))
             return compose
 
         # A payload without the web app stops before anything is built.
@@ -2006,7 +2007,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             with patch.object(fleet_setup, "PAYLOAD", payload), \
                     patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                     patch.object(fleet_setup, "compose"):
-                return fleet_setup.api_up(answers, store)
+                return fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers))
 
         def env():
             return dict(line.partition("=")[::2] for line in api_env.read_text().splitlines()
@@ -2098,7 +2099,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", payload), \
                 patch.object(fleet_setup, "API_DIR", Path(self.directory.name) / "api"), \
                 patch.object(fleet_setup, "compose"):
-            fleet_setup.api_up(answers, fleet_setup.Secrets(answers["slug"], None))
+            fleet_setup.api_up(answers, fleet_setup.Secrets(answers["slug"], None), fleet_setup.planned_irc_hook(answers))
         config, cfg = dry_run()
         self.assertEqual(config["api"]["initiatives"], [answers["initiativeId"]])
         store = fleet_setup.Secrets(answers["slug"], None)
@@ -2106,7 +2107,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         members = fleet_setup.roster(answers, rear, captains)
         actual = fleet_setup.planned_api_block(answers)
         real = runtime.validate(*fleet_setup.run_inputs(answers, members, store, public_stargate("c" * 40), "a" * 40,
-                                                         actual, token="header.payload.signature"),
+                                                         actual, token="header.payload.signature",
+                                                         hook=fleet_setup.planned_irc_hook(answers)),
                                 check_files=False)
         for planned, person in zip(cfg["members"], real["members"]):
             self.assertEqual(runtime.harness_permissions(cfg, fixture.stargate_features(cfg), planned), runtime.harness_permissions(real, fixture.stargate_features(real), person))
@@ -2484,7 +2486,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 guard = setup_inputs.Guard(fleet_setup.INPUTS, fleet_setup.INSTALL_INPUTS,
                                            setup_inputs.tree(fleet_setup.INPUTS))
                 with patch.object(fleet_setup, "GUARD", guard):
-                    fleet_setup.api_irc_hook(answers, dict(environment), store)
+                    fleet_setup.api_irc_hook(answers, dict(environment), store, fleet_setup.desired_irc_hook(answers, dict(environment)))
                 guard.check()
                 self.assertEqual(stat.S_IMODE((folder / "hook-token").stat().st_mode), 0o444)
                 self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
@@ -2859,7 +2861,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
     def config(self, argv, api_block):
         answers, rear, captains = answers_for(argv)
         members = fleet_setup.roster(answers, rear, captains)
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), api_block)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), api_block, hook={})
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], "header.payload.admin", True,
                                             "header.payload.rear" if api_block else "", certificates=True)
@@ -2940,7 +2942,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         argv = [*self.argv, "--agent-dispatch", "--comment-reply-wake"]
         answers, rear, captains = answers_for(argv)
         members = fleet_setup.roster(answers, rear, captains)
-        inputs = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), self.api)
+        inputs = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), self.api, hook={})
         self.assertNotIn("fleetAudit", inputs["irc"])
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", inputs)
         installed_dir = fleet_setup.INPUTS / "installed"
@@ -2951,7 +2953,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
             fixture_local_irc_tls()
             source = public_stargate("b" * 40)
             cfg, private = fleet_setup.planned_run_inputs(answers, members, fleet_setup.Secrets(answers["slug"], None),
-                                                         source, stargate_api=False)
+                                                         source, stargate_api=False, hook={})
             checked = runtime.validate(cfg, private, installed=inputs, check_files=False)
         self.assertIs(checked["agentDispatch"]["commentReplyWake"], True)
 
@@ -2980,12 +2982,12 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         for settings in ({}, {"intervalMinutes": 90}):
             previous = {"api": {**self.api, "enrolment": True, "channelStatus": settings}}
             fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", previous)
-            local = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), {**self.api, "enrolment": True})
+            local = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), {**self.api, "enrolment": True}, hook={})
             self.assertEqual(local["api"]["channelStatus"], settings)
             hosted = fleet_setup.fleet_config({**answers, "apiUrl": "https://api.example.com", "api": False},
-                                               members, "a" * 40, public_stargate().pin())
+                                               members, "a" * 40, public_stargate().pin(), hook={})
             self.assertEqual(hosted["api"]["channelStatus"], settings)
-            unsigned = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), self.api)
+            unsigned = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), self.api, hook={})
             self.assertNotIn("channelStatus", unsigned["api"])
 
     def test_decision_dms_default_for_new_compatible_signed_fleets(self):
@@ -3108,7 +3110,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
             stargate_api = fleet_setup.fleet_api_choice(answers["stargateApi"], stargate, runtime.stargate_features(stargate.path))
         self.assertIs(stargate_api, True)
         config, secrets = fleet_setup.planned_run_inputs(
-            answers, members, store, stargate, stargate_api=stargate_api,
+            answers, members, store, stargate, stargate_api=stargate_api, hook={},
         )
         self.assertEqual(validate(config, secrets, check_files=False)["fleetCheckout"], checkout)
 
@@ -3119,7 +3121,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         store = fleet_setup.Secrets(answers["slug"], None)
         with patch.object(fleet_setup, "planned_api_block", return_value={**self.api, "enrolment": True}):
             config, secrets = fleet_setup.planned_run_inputs(answers, members, store, public_stargate("b" * 40),
-                                                             stargate_api=False)
+                                                             stargate_api=False, hook={})
         self.assertNotIn("rearAdmiralApiToken", secrets)
         cfg = validate(config, secrets, check_files=False)
         with fixture.feature("assignment_requests", True):
@@ -3147,7 +3149,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         answers["decisionOutcomeDms"] = True
         members = fleet_setup.roster(answers, rear, captains)
         signed = {**self.api, "enrolment": True}
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), signed)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate("b" * 40).pin(), signed, hook={})
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None),
                                             members, answers["admin"], "", True, certificates=True)
         self.assertEqual(config["agentDispatch"], {"enabled": False, "decisionOutcomeDms": True})
@@ -3170,7 +3172,7 @@ class AgentDispatchSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(irc["decisionOutcomeSender"], rear["account"])
         answers.pop("decisionOutcomeDms")
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
-        downgrade = fleet_setup.fleet_config(answers, members, "b" * 40, public_stargate("b" * 40).pin(), signed)
+        downgrade = fleet_setup.fleet_config(answers, members, "b" * 40, public_stargate("b" * 40).pin(), signed, hook={})
         self.assertNotIn("decisionOutcomeDms", downgrade["agentDispatch"])
 
     def test_the_rear_admiral_signs_in_as_its_own_agent_record(self):
@@ -3342,7 +3344,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup, "PAYLOAD", self.payload), \
                 patch.object(fleet_setup, "API_DIR", self.root / "opt" / "api"), \
                 patch.object(fleet_setup, "compose", side_effect=compose):
-            fleet_setup.api_up(answers, store, migrate)
+            fleet_setup.api_up(answers, store, fleet_setup.planned_irc_hook(answers), migrate)
         return calls
 
     def test_the_url_file_is_root_only_and_holds_one_server_url(self):
@@ -3613,7 +3615,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
                 patch.object(runtime, "directory"), patch.object(runtime, "account"), \
                 patch.object(fleet_setup, "installer", side_effect=accepted), \
                 patch.object(fleet_setup, "run", side_effect=lambda *a, **k: order.append(Path(str(a[0])).name)), \
-                patch.object(fleet_setup, "api_up", side_effect=lambda *a: order.append(("api", a[2])) or False), \
+                patch.object(fleet_setup, "api_up", side_effect=lambda *a: order.append(("api", a[3])) or False), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
@@ -3700,7 +3702,7 @@ class ExternalDatabaseTests(setup_stubs.OfflineStargateTest):
         api = {"url": f"http://{fleet_setup.LOOPBACK}:{fleet_setup.API_PORT}",
                "initiatives": ["00000000-0000-4000-8000-000000000001"],
                "agentUrl": f"http://{fleet_setup.LOOPBACK}:{fleet_setup.AGENT_API_PORT}"}
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api, hook={})
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], "header.payload.signature", certificates=True)
         cfg = validate(config, secrets, check_files=False)
@@ -3962,7 +3964,7 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         answers, _ = self.answers()
         self.assertEqual(answers["ircAuth"], "certificate")
         members = fleet_setup.roster(answers, "atlas", ["ouzel"])
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin())
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={})
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], local_irc=False, certificates=True)
         self.assertEqual(config["irc"]["auth"], "certificate")
@@ -4031,7 +4033,7 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
             self.assertIn(f"/NS CERT ADD {person['account']} {fingerprint}", lines)
         self.assertNotIn("PRIVATE", lines)
         # The fleet installer takes them from there as supplied bundles.
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin())
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={})
         cfg = validate(config, {"proxyKey": "fixture-model-proxy-key"}, check_files=False)
         self.assertEqual(set(runtime.irc_bundles(cfg, fleet_setup.INPUTS / "fleet.secrets")), {"atlas", "ouzel"})
 
@@ -4103,7 +4105,7 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         self.assertEqual([person["account"] for person in members], ["example-fleet-atlas", "example-fleet-ouzel"])
         certificates = fleet_setup.officer_certificates(members, generate=True)
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin())
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(config["officerNames"], "prefixed")
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
         fleet_setup.save_answers(answers)
@@ -4262,7 +4264,7 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
             fleet_setup.check_answers(answers)
         members = fleet_setup.roster(answers, "atlas", ["global"])
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json",
-                               fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin()))
+                               fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={}))
         fleet_setup.save_answers({**answers, "api": False})
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         with patch.object(fleet_setup, "say"), patch.object(fleet_setup.pwd, "getpwnam"), \
@@ -4579,7 +4581,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
             # While the installer runs: a hand edit and a new secret in the live inputs.
             edit()
             seen.append((config_path, json.loads(Path(config_path).read_text()),
-                         sorted(path.name for path in (Path(config_path).parent / "fleet.secrets").iterdir()),
+                         sorted(path.name for path in Path(config_path).parent.rglob("*")),
                          (Path(config_path).parent / "fleet.secrets.json").is_file(),
                          stat.S_IMODE(Path(config_path).parent.stat().st_mode)))
         error, _ = self.hosted_rerun(installer=installing)
@@ -4978,7 +4980,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
                                   saved={"slug": "example-fleet"})
         self.assertEqual(answers["officerNames"], "prefixed")
         members = fleet_setup.roster(answers, "atlas", ["ouzel"])
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate(runtime.SUBSPACE_AGENTS_COMMIT).pin())
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate(runtime.SUBSPACE_AGENTS_COMMIT).pin(), hook={})
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
         fleet_setup.save_answers(answers)
         fleet_setup.store_enrolment_token(HostedApi.token)
@@ -5084,7 +5086,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(answers["officerNames"], "prefixed")
         members = fleet_setup.roster(answers, "atlas", self.CAPTAINS)
         config = fleet_setup.fleet_config(answers, members, "a" * 40, stargate_source.StagedStargate(
-            **answers["stargate"].saved(), path=self.root / "unused").pin())
+            **answers["stargate"], path=self.root / "unused").pin(), hook={})
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
         fleet_setup.save_answers(answers)
         fleet_setup.store_enrolment_token(HostedApi.token)
@@ -5318,7 +5320,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         answers, _ = self.answers("--api-url", "https://subspace.example.com", "--irc", "remote",
                                   "--irc-host", "irc.example.com")
         members = fleet_setup.roster(answers, "atlas", ["ouzel"])
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate(runtime.SUBSPACE_AGENTS_COMMIT).pin())
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate(runtime.SUBSPACE_AGENTS_COMMIT).pin(), hook={})
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], local_irc=False, certificates=True)
         self.assertEqual(config["api"], {"url": "https://subspace.example.com", "enrolment": True})
@@ -5524,7 +5526,7 @@ class FirstFleetTests(setup_stubs.OfflineStargateTest):
                                                            "--vm-host", "user@host"]), answers)
         members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         api_block = {"url": "http://127.0.0.1:3000", "initiatives": [], "vmHost": answers["vmHost"]}
-        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api_block, stargate_api=True)
+        config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), api_block, stargate_api=True, hook={})
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], "header.payload.signature", certificates=True)
         fields = runtime.fleet_records.fleet_fields(validate(config, secrets, check_files=False))
