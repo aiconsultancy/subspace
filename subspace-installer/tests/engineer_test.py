@@ -6,6 +6,9 @@ from io import StringIO
 import json
 from pathlib import Path
 import socket
+import os
+import io
+from contextlib import redirect_stdout
 import sqlite3
 import subprocess
 from subprocess import check_output
@@ -423,6 +426,61 @@ class FleetIntegrationTest(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(Invalid, "full lowercase commit SHA"):
                     engineer.load_config(config_path)
+
+    def test_run_takes_local_requests_and_check_does_not(self):
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        for verb, started in (("run", True), ("check", False)):
+            with self.subTest(verb=verb), patch.object(engineer, "ENGINEER_CONFIG", config_path), patch.object(engineer.intake, "start") as start, \
+                    patch.object(engineer, "run_passes") as passes, patch.object(engineer.os, "umask"):
+                engineer.main([verb, "--config", str(config_path)])
+            self.assertEqual(start.called, started)
+            if started:
+                start.assert_called_once_with(self.path / "engineer.sqlite3")
+            self.assertEqual(passes.call_args.kwargs.get("once", False), verb == "check")
+
+    def test_the_engineer_takes_only_its_service_verbs_and_sets_its_umask_once(self):
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        for argv in (["--config", str(config_path), "check"], ["check", "--config", str(config_path)]):
+            with self.subTest(argv=argv), patch.object(engineer, "ENGINEER_CONFIG", config_path), patch.object(engineer, "run_passes") as passes, \
+                    patch.object(engineer.os, "umask") as umask:
+                engineer.main(argv)
+            self.assertEqual(passes.call_args.args[0].config.state_dir, self.path)
+            umask.assert_called_once_with(0o077)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            engineer.main(["request", "text"])  # The client is engineer_requests.py.
+
+    def test_status_shows_a_dead_listener_as_stopped(self):
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        absent = self.path / "absent" / "request.sock"  # systemd removed the runtime directory
+        grant = self.path / "engineer-requests.json"
+        grant.write_text('{"0": "root"}')
+        with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out, \
+                patch.object(engineer.intake.engineer_grant, "PATH", grant), \
+                patch.object(engineer.intake.engineer_grant, "OWNER", os.getuid()):
+            engineer.main(["status", "--config", str(config_path)])
+        self.assertEqual(json.loads(out.getvalue())["localIntake"],
+                         {"grant": {"0": "root"}, "listener": "stopped", "publicationGuard": False,
+                          "lockHealth": "missing"})
+
+    def test_status_reports_intake_without_valid_settings(self):
+        socket_path = self.path / "request.sock"
+        path = self.path / "engineer.json"
+        path.unlink()
+        for data in (None, "not JSON"):
+            with self.subTest(data=data), \
+                    patch.object(engineer.intake.engineer_grant, "PATH", self.path / "engineer-requests.json"), \
+                    patch.object(engineer.intake, "SOCKET", socket_path), redirect_stdout(io.StringIO()) as out:
+                if data is not None:
+                    path.write_text(data)
+                engineer.main(["status", "--config", str(path)])
+                result = json.loads(out.getvalue())
+                self.assertIn("configError", result)
+                self.assertIn("summaryError", result)
+                self.assertEqual(result["localIntake"], {"grant": None, "listener": "retrying", "publicationGuard": False,
+                                                         "lockHealth": "missing"})
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
@@ -994,15 +1052,15 @@ class LoadConfigTest(unittest.TestCase):
                     with self.assertRaisesRegex(Invalid, message):
                         engineer.load_config(path)
             path.write_text(json.dumps({**self.config(), "irc": {**self.config()["irc"], "host": ""}}))
-            result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],
+            result = subprocess.run([sys.executable, "-B", engineer.__file__, "check", "--config", path],
                                     capture_output=True, text=True)
-            self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
+            self.assertIn("Engineer repairs require the installed configuration", result.stderr)
             self.assertNotIn("synthetic-password", result.stderr)
             path.write_text("{not json")
             result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],
                                     capture_output=True, text=True)
-            self.assertEqual(result.stderr.strip(), f"Engineer configuration: {path} is unreadable: not JSON.",
-                             "named once")
+            self.assertIn("configError", json.loads(result.stdout))
+            self.assertNotIn("synthetic-password", result.stdout)
 
 
 if __name__ == "__main__":

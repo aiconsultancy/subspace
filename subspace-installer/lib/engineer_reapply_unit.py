@@ -468,7 +468,7 @@ def run_staged(tree, private, install, config, receipt):
         write_receipt(receipt, {"started": True}, prune=True)
     except (OSError, ValueError):
         return UNRECORDED
-    code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
+    code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--reapply", "--no-wait", "--config", config], install)
     try:
         write_receipt(receipt, {"started": False} if code is None else {"started": True, "exit": code})
     except (OSError, ValueError):

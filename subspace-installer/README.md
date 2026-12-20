@@ -3155,10 +3155,74 @@ requests once IRC intake is available. It is empty by default. It cannot
 name an officer, the medical ship, the Engineer or the local IRC operator.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
-On the VM, the local intake will let root and `operatorUsers` submit requests
+On the VM, only root can submit local requests by default. To opt in another
+existing Linux user, list its account in `engineer.requestUsers` and apply the
+installer configuration; an account whose UID belongs to a fleet service is
+refused, whatever its name. `operatorUsers` does not grant request access:
+these requests can direct a model that has root-equivalent sudo. Requests go
 through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
 creates the directory when the service starts. Only the Engineer can create
-its socket there, and it will check the caller's Linux user on each connection.
+its socket there, and it checks the caller's Linux user on each connection:
+its UID, and the account name that UID has now, against the grant in
+`/etc/subspace-fleet/engineer-requests.json`, which it reads for every
+connection and which only an install writes (root's, mode 0644: UIDs and names
+are not secret; checkout and session updates leave it as it is). The kernel
+reports only a UID, so accounts that share one cannot be told apart: the
+installer refuses a requester whose name is not its UID's own account name.
+To revoke an account, drop it from `engineer.requestUsers` and apply the
+installer configuration. The installer's first step under its lock, before
+it installs anything or checks the rest of the configuration, reads only
+`engineer.enabled` and `engineer.requestUsers` and removes revoked names from
+the grant, by name alone; prepare then checks the host's accounts before
+packages, checkouts or services change. The next connection is refused without
+a restart, even if a later step fails or the configuration has another error.
+New identities are admitted only after the configuration checks, service
+activation and commissioning succeed, when the installer resolves the
+prepared requesters and their service-account exclusions again. Render and
+commissioning use the private installation snapshot. Publication checks the
+service accounts recorded by render and refuses to publish if a binding has
+changed. While the installer publishes the grant and clears the pending markers,
+`engineer-requests.json.publishing` keeps admission root-only. If that
+publication fails, the guard stays. If writing the guard during publication
+fails, the installer deletes the grant rather than publishing it unguarded.
+If the installer cannot narrow the grant, it first raises the guard, then
+waits briefly for any in-flight requests. It keeps the old grant so root
+access remains available. Uninstall deletes the grant only after shutdown,
+and removes the guard only after syncing that deletion. A successful operator
+install can admit non-root requesters again. `--no-systemd` leaves only the
+narrowed grant on install.
+`engineer.py status` reports `publicationGuard`: `true` means non-root requests
+are paused until a managed install successfully publishes the grant and durably
+clears the pending markers.
+The listener rechecks authorisation under `engineer-requests.json.lock`, a
+root-owned file with mode `0640` and the Engineer's group. If the lock is
+busy, the caller retries; if it is missing or unsafe, the listener reports
+that the request is unavailable. `engineer.py status` shows `lockHealth`.
+Revoke before removing an account so a later account with the
+same UID is not granted. `engineer.py status` shows the grant in effect and
+the observed listener (`stopped` without its runtime directory, `listening`
+with a socket, otherwise `retrying`), even if the grant is missing (`null`) or
+cannot be read (`grantError`). A missing or malformed grant refuses every
+request. As root or an `engineer.requestUsers`
+account, without IRC, Stargate or the Subspace API:
+
+```sh
+/opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'
+/opt/subspace-fleet/lib/engineer_requests.py request-status 1
+```
+
+A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
+starts with `-`. If admission is unconfirmed, retry with the same text and the
+printed `--request-id`, which returns the same number. Options go before `--`:
+`engineer_requests.py request --request-id UUID -- '-leading text'`.
+`request-status` shows the sanitised answer, or why there is none; everyone,
+root included, sees only their own requests. Do not include credentials in a
+request. The client reads no configuration.
+
+The intake answers one caller at a time. It checks the caller's Linux user
+before reading anything, so only root and users in `engineer.requestUsers`
+can hold it, each for at most one read deadline and the journal's bounded
+wait; a caller that times out retries with the same request ID.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
@@ -3688,7 +3752,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
-| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts` and `deploymentRepository`. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts`, `requestUsers` (local Linux accounts, empty by default) and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |

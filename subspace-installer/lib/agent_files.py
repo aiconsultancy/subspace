@@ -2,21 +2,41 @@
 
 import base64
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import re
 import stat
 import tempfile
 
+from fleet_validate import Invalid, require
 
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
-MAX_BYTES = 1024 * 1024
 
 
-def private_file(path, optional=False, dir_fd=None):
+class InputBudgetInvalid(ValueError):
+    """lib/staged-input.bytes does not hold the byte budget install.sh would accept."""
+
+
+def input_budget(source=Path(__file__).with_name("staged-input.bytes")):
+    """The staged input budget, shared with install.sh's snapshot; read its first line as the shell does."""
+    line, newline, _ = source.read_text(encoding="ascii").partition("\n")
+    if not newline or not re.fullmatch(r"[1-9][0-9]{0,9}", line):
+        raise InputBudgetInvalid(f"{source} must start with a positive byte count")
+    return int(line)
+
+
+MAX_BYTES = input_budget()
+
+
+def private_file(path, optional=False, dir_fd=None, *, owner=None):
+    return bounded_file(path, optional, dir_fd, owner=owner, private=True)
+
+
+def bounded_file(path, optional=False, dir_fd=None, *, owner=None, private=False):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if private else 0), dir_fd=dir_fd)
     except FileNotFoundError:
         if optional:
             return None
@@ -25,12 +45,27 @@ def private_file(path, optional=False, dir_fd=None):
         raise ValueError(f"Cannot open private file: {path}.") from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+        if not stat.S_ISREG(info.st_mode) or (private and info.st_mode & 0o077) or (owner is not None and info.st_uid != owner):
             raise ValueError(f"Expected a regular, owner-only file: {path}.")
         contents = stream.read(MAX_BYTES + 1)
         if not 0 < len(contents) <= MAX_BYTES:
             raise ValueError(f"Private file is empty or too large: {path}.")
         return contents
+
+
+def read_staged_json(path, *, owner=0, private=True):
+    """Decode a bounded JSON input. A read-only plan may read the original (unstaged) config."""
+    try:
+        return json.loads(bounded_file(path, owner=owner, private=private).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise Invalid(f"Cannot read bounded JSON from {path} (limit {MAX_BYTES} bytes).") from None
+
+
+def staged_json_text(name, data):
+    """Encode a staged document within the same byte limit as the reader."""
+    text = json.dumps(data, indent=2, ensure_ascii=True) + "\n"
+    require(len(text.encode("utf-8")) <= MAX_BYTES, f"The staged {name} exceeds {MAX_BYTES} bytes.")
+    return text
 
 
 @contextmanager

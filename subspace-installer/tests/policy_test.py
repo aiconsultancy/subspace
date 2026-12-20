@@ -23,7 +23,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
-from fixture import example_config, officer_secrets  # noqa: E402
+import people
+from fixture import example_config, firewall_names, firewall_users, passwd  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_sections  # noqa: E402
 import github_app
@@ -252,16 +253,20 @@ class SiteTests(unittest.TestCase):
         for entry in cfg["sites"]:
             entry.setdefault("target", 8080)
         uids = {runtime.VIEW: 701, "ss-example": 703, runtime.GATEWAY: 704, runtime.web.USER: 705,
-                "example-router": 706, "other-router": 707}
+                "example-router": 706, "other-router": 707, runtime.PROXY: 708}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "identity").mkdir()
-            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                runtime.render_firewall(cfg, {"example": 4096}, runtime.operator_uids(cfg))
+                collector = firewall_users(cfg, collector=True)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(collector)})
+                hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
+                operators = people.operator_uids(cfg["operators"], people.Accounts())
+                runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, firewall_users(cfg))
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, runtime.operator_uids(cfg))
+                without_web = {**cfg, "sites": []}
+                runtime.render_firewall(without_web, {"example": 4096}, hosts, operators, firewall_users(without_web))
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -276,8 +281,9 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, runtime.operator_uids(cfg))
-                runtime.render_firewall(cfg, {"example": 4096}, runtime.operator_uids(cfg), collector_uid=708)
+                    with_web = {**cfg, "sites": managed}
+                    runtime.render_firewall(with_web, {"example": 4096}, hosts, operators, firewall_users(with_web))
+                runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, collector)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -323,7 +329,8 @@ class SiteTests(unittest.TestCase):
     def test_a_management_site_turns_on_the_cliproxy_panel_with_only_the_keys_hash_and_a_writable_panel(self):
         cfg = {"proxy": {"port": 8317, "key": "fixture", "requestRetries": 2},
                "sites": [{**self.site, "upstream": "cliproxy", "management": {}}]}
-        with patch.object(runtime, "account", return_value=Path("/fixture")), \
+        with patch.object(runtime, "account", return_value=SimpleNamespace(pw_uid=1700)), \
+                patch.object(runtime, "STATE", Path("/fixture")), \
                 patch.object(runtime.web, "management_hash", return_value="$2a$10$fixture") as hashed, \
                 tempfile.TemporaryDirectory() as etc, patch.object(runtime, "ETC", Path(etc)), \
                 patch.object(runtime, "save_settings") as save, patch.object(runtime, "serve_unit") as unit:
@@ -337,8 +344,8 @@ class SiteTests(unittest.TestCase):
             cache.write_text("digest hash\n")
             self.assertNotIn("fixture-management-key", json.dumps(save.call_args.args[1]))
             # CLIProxyAPI downloads its panel into its own writable home, not beside the read-only config.
-            self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/static"})
-            self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture")])
+            self.assertEqual(unit.call_args.kwargs["env"], {"MANAGEMENT_STATIC_PATH": "/fixture/proxy/static"})
+            self.assertEqual(unit.call_args.kwargs["user_paths"], [Path("/fixture/proxy")])
             cfg["sites"] = []
             runtime.render_proxy(cfg, "fixture-management-key")
             self.assertTrue(save.call_args.args[1]["management"]["disable-control-panel"])
@@ -472,11 +479,13 @@ class AgentEgressTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "identity").mkdir()
-            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                runtime.render_firewall(cfg, {}, runtime.operator_uids(cfg))
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
+                hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
+                runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"], people.Accounts()), users)
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -638,19 +647,23 @@ class FleetPolicyTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "ETC", root), \
                     patch.object(runtime, "SYSTEMD", root), \
                     patch.object(runtime, "write", side_effect=lambda path, content, *_: path.write_text(content)), \
-                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.operator_uids(cfg))
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
+                hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
+                operators = people.operator_uids(cfg["operators"], people.Accounts())
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts, operators, users)
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), runtime.operator_uids(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts, operators, users)
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
@@ -1057,12 +1070,14 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, headers, _ = runtime.render_engine(
-                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, None)
+                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, None,
+                ownership=ENGINE_OWNERSHIP)
             engine = saved["opencode-ouzel"]
             self.assertNotIn("plugins", engine)
             self.assertNotIn("sessionID", backend)
             _, backend, _, _ = runtime.render_engine(
-                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture")
+                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
+                ownership=ENGINE_OWNERSHIP)
         engine = saved["opencode-ouzel"]
         self.assertEqual(engine["default_agent"], "build")
         self.assertEqual(set(engine["providers"]), {"claude-proxy", "openai-proxy"})
@@ -1109,7 +1124,7 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
                 patch.object(runtime, "serve_unit"):
             runtime.render_engine(cfg, captain, home, workspace, 4097, b"seed", documents, "ses_fixture",
-                                  fleet_tools=True)
+                                  fleet_tools=True, ownership=ENGINE_OWNERSHIP)
         saved = {call.args[0]: call.args[1] for call in save.call_args_list}
         source = runtime.stargate_checkout(cfg["stargate"]["ref"])
         self.assertEqual(saved["opencode-ouzel"]["plugins"], [
@@ -1154,7 +1169,8 @@ class FleetPolicyTests(unittest.TestCase):
             with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                     patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
                 _, backend, _, _ = runtime.render_engine(
-                    cfg, person, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture")
+                    cfg, person, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
+                    ownership=ENGINE_OWNERSHIP)
             engine = saved[f"opencode-{person['id']}"]
             # The officer, and crew sessions on its server, act as the officer's agent record, with no token.
             self.assertEqual(engine["mcp"]["servers"]["subspace"], {
@@ -1411,7 +1427,7 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
             _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace", 4097, b"seed",
-                                                     documents, "ses_fixture")
+                                                     documents, "ses_fixture", ownership=ENGINE_OWNERSHIP)
         engine = saved["opencode-ouzel"]
         self.assertEqual(engine["mcp"]["servers"], {"flint": {
             "type": "local", "command": [str(runtime.screenshots.FLINT_MCP)],
@@ -1694,6 +1710,8 @@ def captain_fleet(tools=None, **changes):
 # or group's commands are listed; a command substitution's commands follow the command that holds them; `cd` to a
 # literal directory is no resource (only an external_directory check); and each resource is the command's text
 # from its first word, variable assignments included, to its last, quoted as typed.
+# render() passes the provisioned officer and the agentsview group; these tests patch directory().
+ENGINE_OWNERSHIP = ("root", 0)
 DELEGATE_ALLOWED = (
     ("pwd", ["pwd"]),
     ("head -n 40 README.md", ["head -n 40 README.md"]),
@@ -2753,7 +2771,8 @@ class AgentDispatchTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace/project", 4097, b"seed",
-                                                     documents, "ses_captain", fleet_tools=True)
+                                                     documents, "ses_captain", fleet_tools=True,
+                                                     ownership=ENGINE_OWNERSHIP)
             crew_plugin, fleet_plugin = saved["opencode-ouzel"]["plugins"]
             self.assertEqual(fleet_plugin, {
                 "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
@@ -2764,7 +2783,7 @@ class AgentDispatchTests(unittest.TestCase):
             _, backend, _, _ = runtime.render_engine(cfg, rear, Path("/var/lib/subspace-fleet/agents/atlas"),
                                                      Path("/references/atlas/project"), 4096, b"seed",
                                                      roles.role_documents(cfg, rear, Path("/references/atlas"), home),
-                                                     "ses_rear")
+                                                     "ses_rear", ownership=ENGINE_OWNERSHIP)
             self.assertEqual(backend["sessionID"], "ses_rear")
             self.assertNotIn("plugins", saved["opencode-atlas"])
             self.assertNotIn("repo_refresh", saved["opencode-ouzel"].get("mcp", {}).get("servers", {}))
@@ -3037,13 +3056,14 @@ class OfficerSlackTests(unittest.TestCase):
         account = type("User", (), {"pw_uid": 901, "pw_name": "fixture-participant"})()
         with patch.object(runtime.pwd, "getpwnam", return_value=account), patch.object(runtime.pwd, "getpwuid", return_value=account):
             cfg = validate(self.config, self.secrets)
-            uids = runtime.slack_model_proxy_uids(cfg["members"], cfg["operators"])
+            hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=False, accounts=people.Accounts())
+            uids = set(hosts.identities.proxies.values())
             self.assertEqual(uids, {901})
             rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
-            with self.assertRaisesRegex(Invalid, "dedicated service account"):
-                runtime.slack_model_proxy_uids(cfg["members"], ["fixture-participant"])
+            with self.assertRaisesRegex(Invalid, "cannot be operators"):
+                runtime.resolve_hosts({**cfg, "operators": ["fixture-participant"]}, accounts=people.Accounts(), strict=False)
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -3460,6 +3480,7 @@ class PlainNamesTests(unittest.TestCase):
             for verb, tail in (("plan", []), ("prepare", [str(work / "stage")])):
                 with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
+                        patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *map(str, paths), *tail, "", "false"])
@@ -3616,6 +3637,7 @@ class RepositoryAccessTests(unittest.TestCase):
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"},
                                   {"id": "library", "url": "https://github.com/example/library.git"}]
         (self.work / "fleet.json").write_text(json.dumps(config))
+        (self.work / "fleet.json").chmod(0o600)
         (self.work / "fleet.secrets.json").write_text(json.dumps(officer_secrets()))
         (self.work / "fleet.secrets.json").chmod(0o600)
 
@@ -3624,6 +3646,7 @@ class RepositoryAccessTests(unittest.TestCase):
         (self.work / "stage").mkdir(exist_ok=True)
         tail = [str(self.work / "stage")] if verb == "prepare" else []
         with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
+                patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
             runtime.main([verb, str(self.work / "fleet.json"), str(self.work / "fleet.secrets.json"), *tail, "", "false"])
@@ -4043,6 +4066,7 @@ class OfficerModelTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         work = Path(temporary.name)
         (work / "fleet.json").write_text(json.dumps(self.config()))
+        (work / "fleet.json").chmod(0o600)
         (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets("example-vireo")))
         (work / "fleet.secrets.json").chmod(0o600)
         auth = work / "state/proxy/auth"
@@ -4052,6 +4076,7 @@ class OfficerModelTests(unittest.TestCase):
             (work / "stage").mkdir(exist_ok=True)
             tail = [str(work / "stage")] if verb == "prepare" else []
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                     contextlib.redirect_stdout(output):
                 runtime.main([verb, str(work / "fleet.json"), str(work / "fleet.secrets.json"), *tail, "", "false"])
             return output.getvalue()
@@ -4199,19 +4224,14 @@ class IrcCertificateTests(unittest.TestCase):
         self.config["captains"][0].update(harness={"type": "claude-sdk", "family": "claude"},
                                           crew={"claude": {"count": 0}, "codex": {"count": 0}})
         cfg = validate(self.config, self.SECRETS)
-        owners = []
         me = pwd.getpwuid(os.getuid())
-
-        def lookup(name):
-            owners.append(name)
-            return me
+        owners = {runtime.GATEWAY: me, "ss-ouzel": me}
 
         certs = self.work / "irc-certs"
         with patch.object(runtime, "IRC_CERTS", certs), patch.object(runtime, "STATE", self.work), \
                 patch.object(runtime, "directory", lambda path, mode, *_: path.mkdir(mode=mode, exist_ok=True)), \
-                patch.object(runtime.pwd, "getpwnam", lookup):
-            runtime.irc_certificates(cfg)
-            self.assertEqual(owners, [runtime.GATEWAY, "ss-ouzel"])
+                patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("certificate ownership looked up passwd")):
+            runtime.irc_certificates(cfg, owners)
             first = {path.name: path.read_text() for path in certs.iterdir()}
             self.assertEqual(set(first), {"atlas.pem", "ouzel.pem"})
             for name, bundle in first.items():
@@ -4222,13 +4242,13 @@ class IrcCertificateTests(unittest.TestCase):
                 self.assertNotIn("ENCRYPTED", bundle)
             # An upgrade keeps each officer's certificate, so its bound fingerprint stays valid.
             (self.work / "pending").unlink()
-            runtime.irc_certificates(cfg)
+            runtime.irc_certificates(cfg, owners)
             self.assertEqual({path.name: path.read_text() for path in certs.iterdir()}, first)
             self.assertFalse((self.work / "pending").exists())
             # A bundle that is not a certificate and its key stops the render rather than reaching Stargate.
             (certs / "atlas.pem").write_text(self.split(first["ouzel.pem"])[0])
             with self.assertRaisesRegex(Invalid, "certificate and its unencrypted private key"):
-                runtime.irc_certificates(cfg)
+                runtime.irc_certificates(cfg, owners)
 
     def test_an_operator_can_bring_existing_bundles(self):
         cfg = validate(self.config, self.SECRETS)
@@ -4608,10 +4628,53 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                     self.assertTrue((systemd / "subspace-fleet-old.service").exists())
                     self.assertFalse((root / "pending-unit-reload").exists())
 
+    def test_missing_config_is_a_usage_error_before_the_lock_only_in_a_dry_run(self):
+        script = Path(__file__).resolve().parents[1] / "install.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(["bash", script, "upgrade", "--dry-run", "--config", Path(folder) / "missing.json"],
+                                    capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Supply an existing fleet config with --config", result.stderr)
+
+    def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
+        import fcntl
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        start = script.index("\nacquire_install_lock() {")
+        lock_and_load = script[start:script.index("\nresolve_inputs() {", start)]
+        program = ('here=$1 etc=$1 config=$1/source.json action=install dry_run=false wait_for_install_lock=false\n'
+                   'export TMPDIR=$1\n'
+                   'request_grant=$etc/engineer-requests.json\n'
+                   'request_guard=$etc/engineer-requests.json.publishing\n'
+                   'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+                   + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
+                   + '\nprepare_request_grant || exit\necho unexpected >&2; exit 9\n')
+        with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
+            lib = Path(folder) / "lib"
+            lib.mkdir()
+            shutil.copyfile(Path(runtime.__file__).with_name("staged-input.bytes"), lib / "staged-input.bytes")
+            (Path(folder) / "source.json").write_text("{}\n")
+            grant = Path(folder) / "engineer-requests.json"
+            guard = runtime.engineer_grant.guard_path(grant)
+            old = '{"0":"root","1700":"maintainer"}\n'
+            grant.write_text(old)
+            run = ["bash", "-euc", program, "installer-test", folder]
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            busy = subprocess.run(run, capture_output=True, text=True, timeout=5)
+            self.assertEqual(busy.returncode, 75, busy.stderr)
+            self.assertEqual(grant.read_text(), old)
+            self.assertFalse(guard.exists())
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            failed = subprocess.run(run, capture_output=True, text=True, timeout=5)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn("non-root requests are closed", failed.stderr)
+            self.assertEqual(grant.read_text(), old)
+            self.assertTrue(guard.exists())
+
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        cleanup = re.search(r"(?ms)^finish_install\(\) \{\n.*?^}\n", script).group(0)
+        cleanup = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^}}\n", script).group(0)
+                          for name in ("clean_scratch", "finish_install"))
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^}\n", script).group(0)
         self.assertIn(f'\nif ! "$dry_run"; then acquire_install_lock {installer_io.INSTALL_LOCK}; fi\n', script)
         program = ('scratch= impeccable_stage= installer_lock_busy=false wait_for_install_lock=false\n'
@@ -4767,7 +4830,7 @@ assert cfg['api']['agentMcpUrl'] == 'http://127.0.0.1:3001/mcp'
             # prepare is the staged runtime's validation of the candidate; the skill appears in the checkout after
             # the snapshot, as a racing update would add it.
             program = functions + RUN_PAYLOAD + r'''
-here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false
+here=$1 app=$2 etc=$3 state=$4 scratch=$5 config=$6 secrets=$7 skill=$8 app_secrets= prune_secrets=false reapply=false
 installer_lib=
 die() { printf '%s\n' "$*" >&2; exit 1; }
 ensure_packages() { :; }
@@ -5147,6 +5210,9 @@ test -z "$(find "$PYTHONPYCACHEPREFIX" -type f -print -quit)"
             # The installer normally pins PATH; substitute only that line to emulate a minimal host.
             fixture = root / "install.sh"
             fixture.write_text(re.sub(r"^export PATH=.*$", "export PATH", script, count=1, flags=re.M))
+            (root / "lib").mkdir()
+            for name in ("engineer-admission.guard", "staged-input.bytes"):
+                shutil.copyfile(Path(runtime.__file__).with_name(name), root / "lib" / name)
             config = root / "fleet.json"
             config.write_text("{}")
             result = subprocess.run([shutil.which("bash"), fixture, "--config", config, "--dry-run"],
@@ -5170,12 +5236,13 @@ die() { echo "$*" >&2; exit 1; }
 ensure_packages() { [[ $1 == python3 ]] || return 1; echo bootstrap; installed=true; }
 command() { [[ $* == '-v python3' ]] && "$installed"; }
 python3() { "$installed" && [[ $2 == allow-no-systemd && $3 == "$config" ]] && echo guard; }
-snapshot_inputs() { "$installed" && echo snapshot; }  # Python's copy of the candidate, once Python is there.
+snapshot_inputs() { echo snapshot; }
+prepare_request_grant() { echo narrow; }
 '''
             body = stubs + script[start:stop].replace("/proc/1/comm", str(pid)) + "\ncheck_systemd_mode\n"
             actual = subprocess.run(["bash", "-euc", body, "fixture", "false", config], capture_output=True, text=True)
             self.assertEqual(actual.returncode, 0, actual.stderr)
-            self.assertEqual(actual.stdout.splitlines(), ["bootstrap", "snapshot", "guard"])
+            self.assertEqual(actual.stdout.splitlines(), ["snapshot", "narrow", "bootstrap", "guard"])
             plan = subprocess.run(["bash", "-euc", body, "fixture", "true", config], capture_output=True, text=True)
             self.assertEqual(plan.returncode, 1, plan.stderr)
             self.assertEqual(plan.stdout, "")

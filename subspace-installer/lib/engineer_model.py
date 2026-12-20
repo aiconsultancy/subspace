@@ -32,6 +32,12 @@ REAPPLY_UNIT = re.compile(rf"{REAPPLY}-[1-9][0-9]*-[0-9]+\.service")
 ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
 DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
+STATE = Path("/var/lib/subspace-fleet")
+ENGINEER_RUNTIME = "subspace-fleet-engineer"
+REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every intake admits it
+ATTEMPT_RECEIPT_BYTES = 4096
+ANSWER_BYTES = (ATTEMPT_RECEIPT_BYTES - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
+CAUSE_BYTES = 256  # A model job's stored cause, so that any valid receipt fits one local request frame.
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 BAD_INPUT = (KeyError, TypeError, ValueError)
 UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER)
@@ -122,6 +128,11 @@ def runs(unit):
 def unit_of(target):
     """The unit a target names: itself, or the timer job whose runs it is."""
     return target.removesuffix(RUNS)
+
+
+def clip(text, limit):
+    """text cut to at most limit UTF-8 bytes, never mid-character; None stays None."""
+    return None if text is None else text.encode()[:limit].decode("utf-8", errors="ignore")
 
 
 class Action(str, Enum):
@@ -758,7 +769,8 @@ JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, O
              Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
 
 
-def _text(value, limit) -> bool:
+def valid_text(value, limit) -> bool:
+    """Whether value is non-blank UTF-8 text (no lone surrogate), without NUL, of at most limit bytes."""
     try:
         return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
     except UnicodeEncodeError:
@@ -773,8 +785,8 @@ class Request:
     target: str | None = None
 
     def __post_init__(self):
-        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
-            if not _text(value, limit):
+        for label, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, REQUEST_TEXT_LIMIT)):
+            if not valid_text(value, limit):
                 raise ValueError(f"Invalid Engineer request {label}")
         if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
             raise ValueError("Invalid Engineer request target")
@@ -793,14 +805,26 @@ class Job:
     version: int
 
 
+def valid_request_number(value):
+    return type(value) is int and 1 <= value < 2**63
+
+
 @dataclass(frozen=True)
 class Receipt:
+    """A request's state as its caller sees it: the one rule for the journal's receipts and the client's."""
     id: int
     state: JobState
     attempts: int
     due: int | None
     answer: str | None
     cause: str | None
+
+    def __post_init__(self):
+        if not (valid_request_number(self.id) and isinstance(self.state, JobState)
+                and type(self.attempts) is int and self.attempts >= 0
+                and (self.due is None or type(self.due) is int and self.due >= 0)
+                and all(value is None or isinstance(value, str) for value in (self.answer, self.cause))):
+            raise ValueError("Invalid Engineer request receipt")
 
 
 @dataclass(frozen=True)

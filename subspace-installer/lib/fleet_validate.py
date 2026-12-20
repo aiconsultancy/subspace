@@ -36,7 +36,10 @@ ERGO_SERVICE_NAMES = frozenset({"nickserv", "chanserv", "hostserv", "histserv", 
                                 "global", "ergo", "server", "services"})
 MAX_ALLOWED_IRC_ACCOUNTS = 50
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
-UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
+LINUX_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")  # A Linux account name, as the fleet's inputs accept one.
+UNIT_STEM_LIMIT = 156
+UNIT_NAME_LIMIT = UNIT_STEM_LIMIT + len(".service")
+UNIT = re.compile(rf"[a-zA-Z0-9][a-zA-Z0-9_.@-]{{0,{UNIT_STEM_LIMIT - 1}}}\.(?:service|timer)")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
 PROXY_PORT = 8317
 # A Git source as the installer accepts it: an HTTPS Git URL, and a full commit SHA.
@@ -63,6 +66,13 @@ def require(condition, message="Invalid input."):
 def boolean(value):
     require(type(value) is bool, "Expected true or false.")
     return value
+
+
+def linux_users(value, label):
+    require(isinstance(value, list), f"{label} must be an array.")
+    users = [checked_name(user, LINUX_USER, f"{label} Linux username") for user in value]
+    require(all(not user.startswith("ss-") for user in users), f"{label} cannot name fleet service users.")
+    return users
 
 
 def secret_text(contents, label):

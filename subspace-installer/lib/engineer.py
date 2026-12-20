@@ -3,7 +3,8 @@
 
 import argparse
 from collections import namedtuple
-from contextlib import closing
+from contextlib import closing, contextmanager
+import engineer_requests as intake
 from dataclasses import dataclass, replace
 import fcntl
 import json
@@ -59,7 +60,6 @@ REFUSAL_WINDOW = 24 * 3600
 HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
-
 
 def boot_time():
     """The elapsed clock, including suspend, and the boot that clock belongs to."""
@@ -885,29 +885,65 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval)
 
 
+@contextmanager
+def opened(path):
+    """What run, check and model-worker share: the configuration at the resolved path and its journal."""
+    config = load_config(path)
+    config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(config.database)) as db:
+        yield config, db
+
+
+def status(args):
+    """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
+    intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
+    result = {"localIntake": intake.describe()}
+    try:
+        config = load_config(args.config.resolve())
+    except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
+        result.update(configError=f"Engineer configuration unavailable ({type(error).__name__})",
+                      summaryError="Engineer journal summary unavailable without a valid configuration")
+    else:
+        result["skippedUnits"] = list(config.skipped_units)
+        try:
+            summary = jobs.summary_at(config.database)
+            json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
+            result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
+        else:
+            result.update(summary)
+    print(json.dumps(result))
+
+
+def passes(args, once):
+    """Run repair passes under the check lock. Only the long-running service starts local request intake."""
+    with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
+        if not once:
+            intake.start(config.database)
+        run_passes(Engineer(db, Fleet(config), config), lock, once=once)
+
+
+def model_worker(args):
+    path = args.config.resolve()
+    with opened(path) as (config, db):
+        check_model_settings(path)  # Only the worker needs the model settings.
+        jobs.ModelWorker(Journal(db), Fleet(config), config, path).loop()
+
+
+VERBS = {"run": lambda args: passes(args, once=False), "check": lambda args: passes(args, once=True),
+         "status": status, "model-worker": model_worker}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("verb", choices=("run", "check", "status", "model-worker"))
+    parser.add_argument("verb", choices=VERBS)
     parser.add_argument("--config", type=Path, default=ENGINEER_CONFIG)
     args = parser.parse_args(argv)
     os.umask(0o077)
     if args.verb != "status":
         require(args.config == ENGINEER_CONFIG and not ENGINEER_CONFIG.is_symlink(),
                 f"Engineer repairs require the installed configuration at {ENGINEER_CONFIG}")
-    config = load_config(args.config)
-    directory = config.state_dir
-    database = directory / "engineer.sqlite3"
-    if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(database)}))
-        return
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.verb == "model-worker":
-        check_model_settings(args.config)
-        with closing(sqlite3.connect(database)) as db:
-            jobs.ModelWorker(Journal(db), Fleet(config), config, args.config).loop()
-        return
-    with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
+    VERBS[args.verb](args)
 
 
 if __name__ == "__main__":

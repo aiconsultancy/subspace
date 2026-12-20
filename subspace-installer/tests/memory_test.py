@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -294,7 +295,7 @@ class ReportTests(unittest.TestCase):
                 patch.object(memory, "total_memory", return_value=VMS[64]), \
                 patch.object(memory, "swap_state", return_value=state()), \
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false", "no-systemd"])
+            runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false", "--no-systemd"])
         self.assertEqual([line for line in output.getvalue().splitlines() if line.startswith("Swap")],
                          ["Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is."])
         # The install summary reads the installed fleet: the swap it has now.
@@ -313,13 +314,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Swap: this VM has swap: /subspace-fleet.swap (the installer's), 8 GiB with none in use. The "
                       "kernel's vm.swappiness is 10, the installer's setting", output.getvalue())
         # An install with --no-systemd leaves swap alone, and says so.
-        output = io.StringIO()
-        with patch.object(runtime, "ETC", etc), patch.object(memory, "total_memory", return_value=VMS[64]), \
-                patch.object(memory, "swap_state", return_value=state()), \
-                patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["memory-summary", "no-systemd"])
-        self.assertEqual(output.getvalue().splitlines()[-1],
-                         "Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is.")
+        for flag in ("--no-systemd", "no-systemd"):  # The previous installer used the bare argument.
+            output = io.StringIO()
+            with patch.object(runtime, "ETC", etc), patch.object(memory, "total_memory", return_value=VMS[64]), \
+                    patch.object(memory, "swap_state", return_value=state()), \
+                    patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
+                runtime.main(["memory-summary", flag])
+            self.assertEqual(output.getvalue().splitlines()[-1],
+                             "Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is.")
 
     def test_the_gateway_line_says_which_gateway_takes_the_rear_admirals_limits(self):
         def plan(config):
@@ -367,13 +369,17 @@ class ReportTests(unittest.TestCase):
             script = script.replace(old, new)
         (installer / "install.sh").write_text(script)
         (installer / "lib/runtime.py").write_text("import sys\nprint(' '.join(sys.argv[1:]))\n")
+        (installer / "lib/payload.py").touch()  # The dry run checks the payload before invoking plan.
+        for name in ("engineer-admission.guard", "staged-input.bytes"):  # The payload's shared constants.
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "lib" / name, installer / "lib" / name)
         (root / "fleet.json").write_text(EXAMPLE.read_text())
-        for flags, last in (([], "false"), (["--no-systemd"], "no-systemd")):
+        for flags, last in (([], "false"), (["--no-systemd"], "--no-systemd")):
             with self.subTest(flags):
                 result = subprocess.run(["bash", str(installer / "install.sh"), "--config", str(root / "fleet.json"),
                                          "--dry-run", *flags], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                plan = result.stdout.splitlines()[0].split()
+                # A non-root run on a systemd host can report a deferred sudoers check before the plan.
+                plan, = [line.split() for line in result.stdout.splitlines() if line.startswith("plan ")]
                 self.assertEqual((plan[0], plan[-1]), ("plan", last))
 
     def test_which_unit_each_officer_runs_in(self):
