@@ -3,6 +3,7 @@
 
 from contextlib import redirect_stderr
 from io import StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -211,10 +212,19 @@ class LauncherTest(unittest.TestCase):
         text = f"API key; token expired. password={self.secret}"
         self.assertEqual(launcher.sanitise(text, self.secret), "API key; token expired. password=[redacted]")
 
+    def test_quoted_json_credentials_and_receipt_fifo(self):
+        diagnostic = json.dumps({"password": "fixture-value", "token": "another-value"})
+        self.assertNotIn("value", launcher.sanitise(diagnostic, self.secret))
+        private = launcher.attempt_path(self.state, 4)
+        private.mkdir(parents=True)
+        os.mkfifo(private / "result.json")
+        self.assertEqual(launcher.read_receipt(private).status, ModelStatus.UNVERIFIED)
+
     def test_oversized_receipt_is_not_accepted(self):
         self.run_model()
         path = launcher.attempt_path(self.state, 4) / "result.json"
         path.write_text(json.dumps({"status": "verified", "answer": "x" * launcher.RECEIPT_LIMIT}))
+        (path.parent / launcher.ATTEMPT_STARTED).write_bytes(hashlib.sha256(path.read_bytes()).digest())
         self.assertEqual(self.run_model().status, ModelStatus.UNVERIFIED)
         self.assertEqual(len(self.transients), 1)
 
@@ -225,6 +235,7 @@ class LauncherTest(unittest.TestCase):
         for status, answer in ((ModelStatus.VERIFIED, 42), (ModelStatus.SYSTEMD_FAILED, "fixture")):
             with self.subTest(status=status, answer=answer):
                 receipt.write_text(json.dumps({"status": status, "answer": answer}))
+                (private / launcher.ATTEMPT_STARTED).write_bytes(hashlib.sha256(receipt.read_bytes()).digest())
                 self.assertEqual(launcher.read_receipt(private), launcher.ModelResult(ModelStatus.UNVERIFIED))
 
     def test_non_ascii_answer_uses_same_byte_limit_for_write_and_read(self):
@@ -276,6 +287,15 @@ class LauncherTest(unittest.TestCase):
             launcher.main(private, self.settings)
         inference.assert_not_called()
         self.assertEqual(launcher.read_receipt(private), result)
+
+    def test_uncommitted_receipt_cannot_supply_an_answer_or_trigger_a_retry(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.mkdir(parents=True)
+        self.assertTrue(launcher.claim(private))
+        for status in ("verified", "systemd_failed"):
+            answer = "stray answer" if status == "verified" else None
+            (private / "result.json").write_text(json.dumps({"status": status, "answer": answer}))
+            self.assertEqual(launcher.recover(private), launcher.ModelResult(ModelStatus.UNVERIFIED))
 
     def test_accidental_result_file_in_the_model_home_does_not_replace_the_receipt(self):
         result = self.run_model("home-result")

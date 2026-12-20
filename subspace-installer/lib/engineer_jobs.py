@@ -8,7 +8,8 @@ import time
 from engineer_journal import Journal
 from engineer_launcher import RUNTIME_SECONDS, active_attempt, discard_attempt, model_run, recover_attempt
 from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus
-from engineer_report import report
+from engineer_report import report_line
+from engineer_model import REPORT_NEXT_STEP
 from engineer_settlement import PRELAUNCH_DELAY, Defer, Launch, Retired, admission, retirement, settlement_for
 from fleet_validate import UNIT
 
@@ -28,6 +29,8 @@ def summary_at(database):
         return Journal.summary_at(database)
     with Journal.read_only(database) as journal:
         journal.db.execute("BEGIN")
+        if not journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone():
+            return journal.summary()
         open_ids = {str(job.id) for job in journal.open_jobs()}
         notes = {key: note for key, note in (journal.status(STATUS) or {}).items() if key in open_ids}
         return {**journal.summary(), STATUS: notes}
@@ -61,7 +64,7 @@ class ModelWorker:
             return None
 
     def fleet_free(self):
-        return self.fleet.installer_lock() is LockState.FREE and not self.fleet.reapply_busy()
+        return self.fleet.installer_lock() is LockState.FREE and not self.journal.repair_in_progress()
 
     def context(self, job, scan):
         fault, target = scan.faults.get(job.target), job.target
@@ -93,7 +96,10 @@ class ModelWorker:
                         "retryAfterSeconds": settlement.delay, "checks": scan.checks() if scan is not None else None}
         fault = Fault(job.target, settlement.observed, settlement.cause, Action.MODEL)
         line = None if job.kind is JobKind.REQUEST else (
-            lambda run: report(run, fault, settlement.outcome, scan, self.config.irc.channel))
+            lambda run: report_line(run, fault, settlement.outcome,
+                                    "not re-scanned" if scan is None else
+                                    "responding" if scan.restored(fault.key) else "not verified",
+                                    scan, self.config.irc.channel, REPORT_NEXT_STEP[settlement.outcome]))
         if self.journal.settle_job(job, settlement, verification, report_for=line):
             self.discard(job)
 

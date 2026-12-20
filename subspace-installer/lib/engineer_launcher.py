@@ -2,11 +2,13 @@
 
 from contextlib import suppress
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -67,7 +69,7 @@ def bounded(argv, directory, env, limit):
 def sanitise(text, key):
     text = re.sub(r"(https?://)[^\s/@]+@", r"\1", text.replace(key, "[redacted]"))
     text = re.sub(r"(?i)\b(?:Bearer|Basic)\s+\S+", "[redacted]", text)
-    text = re.sub(r'''(?i)\b((?:secret|token|password|credential|api.?key|authorization|private.?key|bearer)\b\s*[:=]\s*)'''
+    text = re.sub(r'''(?i)\b((?:secret|token|password|credential|api.?key|authorization|private.?key|bearer)\b["']?\s*[:=]\s*)'''
                   r'''(?:"[^"]*"|'[^']*'|[^\s,;]+)''', r"\1[redacted]", text)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return text.encode()[:ANSWER_BYTES].decode("utf-8", errors="ignore") or None
@@ -179,27 +181,58 @@ def wait_for_unit(unit, run, sleep):
         raise OSError("Could not confirm model unit stopped")
 
 
+def receipt_file(path, mode):
+    def open_regular(name, flags):
+        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError("Invalid receipt file")
+        return fd
+
+    return open(path, mode, opener=open_regular)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def read_receipt(private) -> ModelResult | None:
     try:
-        with (private / "result.json").open("rb") as receipt:
+        with receipt_file(private / "result.json", "rb") as receipt:
             data = receipt.read(RECEIPT_LIMIT + 1)
-        if len(data) <= RECEIPT_LIMIT:
+        # Only accept a published result whose writer also completed the claim.
+        # Both processes are trusted as the same administrator. This detects stray
+        # files and incomplete writes, not deliberate tampering by that administrator.
+        with receipt_file(private / ATTEMPT_STARTED, "rb") as marker:
+            complete = marker.read(33) == hashlib.sha256(data).digest()
+        if complete and len(data) <= RECEIPT_LIMIT:
             result = json.loads(data)
             status, answer = ModelStatus(result["status"]), result["answer"]
             if answer is None or (status is ModelStatus.VERIFIED and isinstance(answer, str)):
                 return ModelResult(status, answer)
     except FileNotFoundError:
-        return None
+        return ModelResult(ModelStatus.UNVERIFIED) if os.path.lexists(private / "result.json") else None
     except (OSError, KeyError, TypeError, ValueError):
         pass
     return ModelResult(ModelStatus.UNVERIFIED)
 
 
 def write_receipt(private, result):
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=private) as receipt:
-        json.dump(asdict(result), receipt, ensure_ascii=False, separators=(",", ":"))
+    data = json.dumps(asdict(result), ensure_ascii=False, separators=(",", ":")).encode()
+    with NamedTemporaryFile(dir=private) as receipt:
+        receipt.write(data)
         receipt.flush()
+        os.fsync(receipt.fileno())
         os.link(receipt.name, private / "result.json")
+        sync_directory(private)
+        with receipt_file(private / ATTEMPT_STARTED, "wb") as marker:
+            marker.write(hashlib.sha256(data).digest())
+            marker.flush()
+            os.fsync(marker.fileno())
 
 
 def sweep_drafts(attempts):
@@ -227,9 +260,13 @@ def publish_attempt(private, context):
 
 def claim(private) -> bool:
     try:
-        (private / ATTEMPT_STARTED).touch(exist_ok=False)
+        with (private / ATTEMPT_STARTED).open("xb") as marker:
+            os.fsync(marker.fileno())
     except FileExistsError:
         return False
+    # Persist both the claim and the published attempt before running any tools.
+    for directory in (private, private.parent, private.parent.parent):
+        sync_directory(directory)
     return True
 
 
