@@ -54,7 +54,7 @@ class Server:
         self.thread.start()
 
     def serve(self, database, operators, path):
-        with suppress(Stop), redirect_stderr(StringIO()):
+        with suppress(Stop):
             requests.serve(database, operators, path, self.sleep)
 
     def sleep(self, seconds):
@@ -95,6 +95,9 @@ class Fixture(unittest.TestCase):
         self.socket = self.path / "request.sock"
         with closing(sqlite3.connect(self.database)) as db:
             engineer_journal.prepare(db)
+        quiet = patch("sys.stderr", StringIO())  # The listener's log, from any thread.
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def handle(self, body, uid=OPERATOR, raw=None):
         conn = Mock()
@@ -215,19 +218,39 @@ class RequestsTest(Fixture):
         self.assertEqual((status["state"], status["attempts"]), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
 
-    def test_any_failure_closes_the_socket_and_backs_off_until_a_caller_is_answered(self):
-        real, sleeps, accepts = requests.listener, [], iter([OSError(24, "Too many open files"), OSError(24, "again"),
-                                                             "conn", "conn", OSError(24, "again"), Stop()])
+    def test_the_backoff_resets_only_after_a_final_reply_and_a_broken_journal_restarts_the_listener(self):
+        real, sleeps, replies = requests.listener, [], []
+
+        def caller(error=None):
+            conn = MagicMock()
+            conn.getsockopt.return_value = requests.PEERCRED.pack(1234, OPERATOR, 789)
+            conn.recv.side_effect = error or [json.dumps(submission()).encode() + b"\n"]
+            conn.sendall.side_effect = lambda data: replies.append(json.loads(data))
+            return conn, None
+
+        busy, broken = sqlite3.OperationalError("database is locked"), sqlite3.DatabaseError("malformed")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        failures = iter([busy, broken])
+        enqueue = engineer_journal.Journal.enqueue_request
+
+        def flaky(journal, request):
+            if (error := next(failures, None)) is not None:
+                raise error
+            return enqueue(journal, request)
+
+        # Each OSError fails accept(); between them a caller times out, meets a busy journal, a broken one, or is
+        # answered.
+        accepts = iter([OSError(24, "no descriptors"), caller(TimeoutError()), OSError(24, "again"), caller(),
+                        OSError(24, "again"), caller(), caller(), OSError(24, "again"), Stop()])
 
         def accept():
-            self.assertEqual(self.intake(), {"state": "listening"})
             outcome = next(accepts)
             if isinstance(outcome, BaseException):
                 raise outcome
-            return MagicMock(), None
+            return outcome
 
         @contextmanager
-        def failing(path):
+        def watched(path):
             with real(path):
                 yield SimpleNamespace(accept=accept)
 
@@ -235,14 +258,14 @@ class RequestsTest(Fixture):
             self.assertEqual(self.intake(), {"state": "retrying"}, "the failed socket is closed and removed")
             sleeps.append(seconds)
 
-        with patch.object(requests, "listener", failing), redirect_stderr(StringIO()) as errors, \
-                patch.object(requests, "handle", side_effect=[RuntimeError("fixture handler fault"), None]), \
-                self.assertRaises(Stop):
+        with patch.object(requests, "listener", watched), redirect_stderr(StringIO()) as errors, \
+                patch.object(engineer_journal.Journal, "enqueue_request", flaky), self.assertRaises(Stop):
             requests.serve(self.database, {OPERATOR}, self.socket, sleep)
-        # An accept() alone does not reset the backoff; a caller answered does.
-        self.assertEqual(sleeps, [2, 4, 8, 2])
-        self.assertIn("listener unavailable: [Errno 24] Too many open files", errors.getvalue())
-        self.assertIn("listener unavailable: fixture handler fault", errors.getvalue())
+        self.assertEqual(sleeps, [2, 4, 8, 16, 2], "only the answered caller resets the backoff")
+        self.assertEqual([reply for reply in replies if "ready" not in reply],
+                         [requests.RETRY, requests.RETRY, {"id": 1}])
+        self.assertIn("listener unavailable: malformed", errors.getvalue())
+        self.assertNotIn(submission()["text"], errors.getvalue())
 
     def test_the_first_newline_ends_a_frame_however_recv_splits_it(self):
         data = json.dumps({"op": "status", "id": 1}).encode() + b"\n{ignored"
@@ -254,10 +277,12 @@ class RequestsTest(Fixture):
                 self.assertEqual(requests.receive(conn), {"op": "status", "id": 1})
 
     def test_a_journal_failure_is_not_blamed_on_the_caller(self):
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_LOCKED
         with redirect_stderr(StringIO()) as errors, \
-                patch.object(engineer_journal.Journal, "enqueue_request", side_effect=sqlite3.OperationalError("x")):
+                patch.object(engineer_journal.Journal, "enqueue_request", side_effect=busy):
             _, sent = self.handle(submission())
-        self.assertEqual(sent[-1], {"error": "Engineer request queue unavailable; retry with the same request ID"})
+        self.assertEqual(sent[-1], {"error": "Engineer request queue unavailable", "retry": True})
         self.assertIn("Engineer local request not answered: OperationalError", errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
 
@@ -351,6 +376,29 @@ class CommandLineTest(Fixture):
                 self.assertEqual(code, 2)
                 self.assertIn(message, errors)
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(2,)])
+
+    def test_every_unconfirmed_exit_names_the_request_id_and_a_status_retry_names_none(self):
+        self.start_server()
+        unconfirmed = f"Admission not confirmed. Retry the same text with --request-id {REQUEST_ID}."
+        busy = sqlite3.OperationalError("database is locked")
+        busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        with patch.object(engineer_journal.Journal, "enqueue_request", side_effect=busy):
+            self.assertEqual(self.run_cli("request", "Check example-captain", "--request-id", REQUEST_ID)[:2],
+                             (unconfirmed, ""))
+        with patch.object(requests, "exchange", side_effect=KeyboardInterrupt), self.assertRaises(SystemExit) as exit_:
+            engineer.main(["request", "Check example-captain", "--request-id", REQUEST_ID])
+        self.assertEqual(str(exit_.exception), unconfirmed)
+        with patch.object(engineer_journal.Journal, "request_result", side_effect=busy):
+            code, _, _ = self.run_cli("request-status", "1")
+        self.assertEqual(code, "Engineer request status unavailable; try again.")
+
+    def test_the_request_verbs_never_resolve_a_configuration_path(self):
+        with patch.object(Path, "resolve", side_effect=AssertionError("resolved")), \
+                patch.object(requests, "exchange", return_value={"id": 3}), redirect_stdout(StringIO()):
+            engineer.main(["--config", "relative/engineer.json", "request", "Check example-captain"])
+        with patch.object(requests, "exchange", return_value={"id": 3, "state": "queued"}), \
+                patch.object(Path, "resolve", side_effect=AssertionError("resolved")), redirect_stdout(StringIO()):
+            engineer.main(["--config", "relative/engineer.json", "request-status", "3"])
 
     def test_an_unconfirmed_admission_names_the_id_to_retry_with(self):
         with patch.object(requests, "exchange", side_effect=ConnectionRefusedError), \

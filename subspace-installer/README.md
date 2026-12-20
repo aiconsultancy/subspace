@@ -3146,7 +3146,8 @@ A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
 starts with `-`. If admission is unconfirmed, retry with the same text and the
 printed `--request-id`, which returns the same number. `request-status` shows
 the sanitised answer, or why there is none; everyone, root included, sees only
-their own requests. Do not include credentials in a request.
+their own requests. Do not include credentials in a request. Both verbs ignore
+a `--config` given before them: they read no configuration.
 
 The intake answers one caller at a time. It checks the caller's Linux user
 before reading anything, so only root and `operatorUsers` can hold it, each

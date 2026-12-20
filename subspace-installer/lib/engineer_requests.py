@@ -38,6 +38,7 @@ TIMEOUT = 2
 ANSWER_TIMEOUT = TIMEOUT + 2 * BUSY_MS / 1000 + 1
 PEERCRED = struct.Struct("iII")  # Linux struct ucred: pid_t, uid_t, gid_t.
 LONGEST_BACKOFF = 60
+RETRY = {"error": "Engineer request queue unavailable", "retry": True}  # Not the caller's to fix: retry the same.
 
 
 def peer_uid(conn):
@@ -77,8 +78,8 @@ def caller(uid):
 
 
 def decode(uid, request):
-    """uid's status query (a request number) or submission (a Request) from its frame. Raises ValueError (or
-    TypeError) for anything else, which is the caller's to fix."""
+    """uid's status query (a request number) or submission (a Request) from its frame. Raises ValueError for
+    anything else, which is the caller's to fix."""
     if request.get("op") == "status" and valid_request_number(request.get("id")):
         return request["id"]
     if request.get("op") == "request":
@@ -86,44 +87,50 @@ def decode(uid, request):
     raise ValueError("Invalid operation")
 
 
-def answer(journal, uid, query):
-    if isinstance(query, Request):
-        return {"id": journal.enqueue_request(query)}
-    # Every caller, root included, sees only their own requests.
-    receipt = journal.request_result(caller(uid), query)
-    return {"error": "Request not found"} if receipt is None else asdict(receipt)
+def answer(journal, uid, conn):
+    """The reply to an authorised caller's frame, and a broken journal's error, which the caller is still told to
+    retry before serve() starts again. Only what the caller can fix is answered as invalid; a busy journal is
+    answered RETRY."""
+    try:
+        query = decode(uid, receive(conn))
+    except (ValueError, RecursionError):
+        return {"error": "Invalid request or oversized body"}, None
+    try:
+        if isinstance(query, Request):
+            return {"id": journal.enqueue_request(query)}, None
+        # Every caller, root included, sees only their own requests.
+        receipt = journal.request_result(caller(uid), query)
+        return ({"error": "Request not found"} if receipt is None else asdict(receipt)), None
+    except RequestReused:
+        return {"error": "That request ID was already used for other text. Send it without --request-id."}, None
+    except sqlite3.Error as error:
+        # Never the request's text in the log.
+        print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
+        busy = getattr(error, "sqlite_errorcode", None) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+        return RETRY, None if busy else error
 
 
 def handle(conn, journal, operators, credentials=peer_uid):
+    """Answer one caller, returning whether it was given a final reply. A timeout, disconnect, failed send or a
+    retryable reply is not one; a broken journal's error is raised after the caller is told to retry."""
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
         if uid not in operators:
-            send(conn, {"error": "Not authorised"})
-            return
-        # Authorise before the client sends its body; no claimed identity is consulted.
-        send(conn, {"ready": True})
-        query = decode(uid, receive(conn))
+            reply, broken = {"error": "Not authorised"}, None
+        else:
+            # Authorise before the client sends its body; no claimed identity is consulted.
+            send(conn, {"ready": True})
+            reply, broken = answer(journal, uid, conn)
     except (OSError, struct.error):
-        return  # A timeout or disconnect leaves an unconfirmed result the client retries with the same request ID.
-    except (ValueError, TypeError, RecursionError):
-        refuse(conn, "Invalid request or oversized body")
-        return
-    try:
-        reply = answer(journal, uid, query)
-    except RequestReused:
-        reply = {"error": "That request ID was already used for other text. Send it without --request-id."}
-    except sqlite3.Error as error:
-        # Not the caller's to fix: say so without the request's text, and let it retry with the same request ID.
-        print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
-        reply = {"error": "Engineer request queue unavailable; retry with the same request ID"}
+        return False  # An unconfirmed result, which the client retries with the same request ID.
+    delivered = False
     with suppress(OSError):
         send(conn, reply)
-
-
-def refuse(conn, text):
-    with suppress(OSError):
-        send(conn, {"error": text})
+        delivered = True
+    if broken is not None:
+        raise broken
+    return delivered and not reply.get("retry")
 
 
 @contextmanager
@@ -150,7 +157,7 @@ def intake_state(path=SOCKET):
 def serve(database, operators, path=SOCKET, sleep=time.sleep):
     """Listen on path for the life of the service, answering one caller at a time. Any failure, a failed accept()
     included (out of descriptors, say), closes and removes the socket, so status shows retrying, is logged and is
-    retried with a backoff that resets once a caller has been answered."""
+    retried with a backoff that resets only once a caller has been given a final reply."""
     failures = 0
     while True:
         try:
@@ -160,8 +167,8 @@ def serve(database, operators, path=SOCKET, sleep=time.sleep):
                     while True:
                         conn, _ = server.accept()
                         with conn:
-                            handle(conn, journal, operators)
-                        failures = 0
+                            if handle(conn, journal, operators):
+                                failures = 0
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
             failures += 1
             print(f"Engineer local request listener unavailable: {error}", file=sys.stderr, flush=True)
@@ -212,26 +219,29 @@ def request_number(value):
 
 
 def submit(args):
-    """Send args.text and print its request number. args.request_id, a UUID, lets a retry after an unconfirmed
-    admission find it."""
+    """Send args.text and print its request number. Whenever admission is not confirmed, as after a timeout, Ctrl-C
+    or a retryable error, it names the request ID, args.request_id or a new UUID, that a retry must reuse."""
     key = str(args.request_id or uuid.uuid4())
     try:
         result = exchange({"op": "request", "requestID": key, "text": args.text})
-    except (OSError, ValueError):  # No connection, no reply in time, or an unreadable one.
-        result = {}
-    if "error" in result:
+    except (OSError, ValueError, KeyboardInterrupt):  # No connection, no reply in time, or an unreadable one.
+        result = RETRY
+    if valid_request_number(result.get("id")):
+        print(result["id"])
+        return
+    if "error" in result and not result.get("retry"):
         sys.exit(result["error"])
-    if not valid_request_number(result.get("id")):
-        sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
-    print(result["id"])
+    sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
 
 
 def lookup(args):
     """Print the state and result of the caller's request args.number."""
     try:
         result = exchange({"op": "status", "id": args.number})
-    except (OSError, ValueError):
-        sys.exit("Engineer request status unavailable.")
+    except (OSError, ValueError, KeyboardInterrupt):
+        result = RETRY
+    if result.get("retry"):
+        sys.exit("Engineer request status unavailable; try again.")
     if "error" in result:
         sys.exit(result["error"])
     print(json.dumps(result))

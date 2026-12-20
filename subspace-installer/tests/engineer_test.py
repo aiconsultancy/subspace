@@ -427,7 +427,7 @@ class FleetIntegrationTest(unittest.TestCase):
         config_path = self.path / "engineer.json"
         config_path.write_text(json.dumps(self.vm.config))
         for verb, started in (("run", True), ("check", False)):
-            with self.subTest(verb=verb), patch.object(engineer.requests, "start") as start, \
+            with self.subTest(verb=verb), patch.object(engineer.intake, "start") as start, \
                     patch.object(engineer, "run_passes") as passes, patch.object(engineer.os, "umask"):
                 engineer.main([verb, "--config", str(config_path)])
             self.assertEqual(start.called, started)
@@ -451,7 +451,7 @@ class FleetIntegrationTest(unittest.TestCase):
         config_path = self.path / "engineer.json"
         config_path.write_text(json.dumps(self.vm.config))
         absent = self.path / "absent" / "request.sock"  # systemd removed the runtime directory
-        with patch.object(engineer.requests, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
+        with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out:
             engineer.main(["status", "--config", str(config_path)])
         self.assertEqual(json.loads(out.getvalue())["localIntake"], {"state": "stopped"})
 

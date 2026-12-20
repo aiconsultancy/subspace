@@ -15,7 +15,7 @@ import sys
 import time
 
 import engineer_jobs as jobs
-import engineer_requests as requests
+import engineer_requests as intake
 from engineer_journal import Journal
 from engineer_launcher import check_model_settings
 from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
@@ -454,42 +454,42 @@ def opened(path):
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
-    config = load_config(args.config)
+    config = load_config(args.config.resolve())
     print(json.dumps({"skippedUnits": list(config.skipped_units), **jobs.summary_at(config.journal_path),
-                      "localIntake": {"state": requests.intake_state(requests.SOCKET)}}))
+                      "localIntake": {"state": intake.intake_state(intake.SOCKET)}}))
 
 
 def run(args):
     """The long-running service: local request intake beside the repair passes. Only it takes requests."""
-    with opened(args.config) as (config, db):
-        requests.start(config.journal_path, config.request_operator_uids)
+    with opened(args.config.resolve()) as (config, db):
+        intake.start(config.journal_path, config.request_operator_uids)
         run_passes(Engineer(db, Fleet(config), config))
 
 
 def check(args):
     """One repair pass, as the daily check runs it; it takes no requests."""
-    with opened(args.config) as (config, db):
+    with opened(args.config.resolve()) as (config, db):
         run_passes(Engineer(db, Fleet(config), config), once=True)
 
 
 def model_worker(args):
-    check_model_settings(args.config)  # Only the worker needs the model settings.
-    with opened(args.config) as (config, db):
-        jobs.ModelWorker(Journal(db), Fleet(config), config, args.config).loop()
+    settings = args.config.resolve()
+    check_model_settings(settings)  # Only the worker needs the model settings.
+    with opened(settings) as (config, db):
+        jobs.ModelWorker(Journal(db), Fleet(config), config, settings).loop()
 
 
 def parser():
-    def config(path):
-        return Path(path).resolve()
     top = argparse.ArgumentParser(description=__doc__)
-    # --config goes before the verb or after it; the request verbs read no configuration.
-    top.add_argument("--config", type=config, default="/etc/subspace-fleet/engineer.json")
+    # --config goes before the verb or after it, and is resolved only by the verbs that read it: the request verbs
+    # read no configuration.
+    top.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
     verbs = top.add_subparsers(dest="verb", required=True)
     for name, handler in (("run", run), ("check", check), ("status", status), ("model-worker", model_worker)):
         verb = verbs.add_parser(name)
-        verb.add_argument("--config", type=config, default=argparse.SUPPRESS)
+        verb.add_argument("--config", type=Path, default=argparse.SUPPRESS)
         verb.set_defaults(handler=handler)
-    requests.add_verbs(verbs)
+    intake.add_verbs(verbs)
     return top
 
 
