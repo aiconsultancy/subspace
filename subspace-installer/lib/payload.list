@@ -5,7 +5,8 @@
 # present, and dispatch.py ships only the required files to a VM.
 install.sh - -
 lib/payload.list - -
-lib/payload.py - -
+# Installed too, as the parser the Chief Engineer's reapply checks a bootstrap's list with.
+lib/payload.py lib/payload.py 0644
 lib/releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
 lib/agentsview.py lib/agentsview.py 0755

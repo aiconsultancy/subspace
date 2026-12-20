@@ -15,11 +15,11 @@ import sys
 import time
 
 from engineer_journal import Journal
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, FLEET, FLEET_WIDE, GATEWAY, INSTALLER,
-                            IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP, REPORTED_CHECKS, SELF,
-                            SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, BUSY, CONFIG, DEPENDENT_CHECKS, ERRORS, ETC, FLEET, FLEET_WIDE, GATEWAY,
+                            INSTALL_LOCK, INSTALLER, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
+                            REPORTED_CHECKS, SELF, SETUP_LOCK, SYSTEMCTL_VERBS, WAITING, Action, Fault, LockState,
+                            Outcome, Repair, RepairStatus, ScanResult, UnitState, reapply_unit)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
-from engineer_reapply import ERRORS, INSTALL_LOCK, SETUP_LOCK
 from engineer_report import report_line
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
 from irc_client import IrcError, IrcRejected, IrcSettings, connection
@@ -32,7 +32,6 @@ SYSTEMCTL = "/usr/bin/systemctl"
 SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
-INSTALLER_BUSY = 75
 INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
 # A unit repair under the installer locks: $1 is the unit whose failed state to reset first, or empty for none, and
 # the rest is the systemctl command. Use positional arguments throughout and leave 75 exclusively to flock, even if
@@ -46,9 +45,10 @@ SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
 HELD_LIMIT = 30 * 60
-RUNNING = "running"  # Fleet.reapply_state() while the reapply unit has not finished.
-PENDING = "reapply"  # The status key of the launched reapply: its run and the units it was launched for.
-REJECTED = "ircRejected"  # The status key of IRC's last refusal of a report, and when to send again.
+REJECTED = "ircRejected"  # The status key of IRC's last refusal of the Engineer's sign-in, and when to try again.
+REPORT_REFUSALS = 5  # After this many refusals of one report, it is held as rejected rather than retried.
+ALERTED = "reapplyAlerted"  # The status key of the last reapply run reported as overdue.
+INCOMPLETE = "installer reapply did not complete"
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -140,64 +140,88 @@ class Fleet:
             reset, args = fault.key, (SYSTEMCTL, verb, "--", fault.key)
         code = self.root(*INSTALLER_LOCKS, "/bin/sh", "-c", LOCKED_REPAIR, "engineer-unit-repair", reset, *args,
                          timeout=65).returncode
-        if code == INSTALLER_BUSY:
+        if code == BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")
         return Repair(RepairStatus.APPLIED if code == 0 else RepairStatus.FAILED)
 
-    def reapply_state(self):
-        """RUNNING, the finished reapply's exit status, or None if no reapply unit is loaded. Unreadable is RUNNING,
-        so nothing is changed on a guess."""
-        result = self.run(SYSTEMCTL, "show", "--property=ActiveState,ExecMainStatus", "--", REAPPLY, capture=True)
+    def reapply_state(self, unit):
+        """The reapply unit's UnitState, and for a finished one the Repair it made. Only an exit status of its own
+        (ExecMainCode exited) says why it ended; a queued start job is not an absent unit."""
+        result = self.run(SYSTEMCTL, "show", "--property=LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus",
+                          "--", unit, capture=True)
         props = flags(result.stdout)
-        state, code = props.get("ActiveState"), props.get("ExecMainStatus", "")
-        if result.returncode or state not in {"active", "failed", "inactive"}:
-            return RUNNING
-        return None if state == "inactive" else int(code) if code.isascii() and code.isdecimal() else -1
+        state, code, status = props.get("ActiveState"), props.get("ExecMainCode"), props.get("ExecMainStatus", "")
+        if result.returncode or state is None:
+            return UnitState.UNREADABLE, None
+        if props.get("Job", "0") not in {"", "0"}:
+            return UnitState.QUEUED if state == "inactive" else UnitState.RUNNING, None
+        if state in {"activating", "deactivating", "reloading"}:
+            return UnitState.RUNNING, None
+        if props.get("LoadState") == "not-found" or state == "inactive" and code in {None, "0"}:
+            return UnitState.ABSENT, None
+        if code not in {"1", "exited"} or not (status.isascii() and status.isdecimal()):
+            return UnitState.FINISHED, Repair(RepairStatus.FAILED, INCOMPLETE)  # A signal, or no process at all.
+        exit_status = int(status)
+        return UnitState.FINISHED, (Repair(RepairStatus.APPLIED) if exit_status == 0 else
+                                    Repair(RepairStatus.BUSY, "installer busy") if exit_status == BUSY else
+                                    Repair(RepairStatus.FAILED, ERRORS.get(exit_status, INCOMPLETE)))
 
-    def release_reapply(self):
-        """Unload the finished reapply unit, which its result kept loaded, so the next one can start."""
-        for verb in ("stop", "reset-failed"):
-            self.root(SYSTEMCTL, verb, "--", REAPPLY)
+    def release_finished(self):
+        """Unload every finished reapply unit still loaded, whose result was only kept for its run's settlement.
+        Called after settling, it is safe to repeat."""
+        listed = self.run(SYSTEMCTL, "list-units", "--all", "--plain", "--no-legend", "--full", REAPPLY + "-*.service",
+                          capture=True).stdout or ""
+        for unit in (line.split()[0] for line in listed.splitlines() if line.split()):
+            if re.fullmatch(re.escape(REAPPLY) + r"-[0-9]+\.service", unit) \
+                    and self.reapply_state(unit)[0] is UnitState.FINISHED:
+                for verb in ("stop", "reset-failed"):
+                    self.root(SYSTEMCTL, verb, "--", unit)
 
     def installer_lock(self):
         code = self.root(*INSTALLER_LOCKS, "/usr/bin/true").returncode
-        return {0: LockState.FREE, INSTALLER_BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
+        return {0: LockState.FREE, BUSY: LockState.HELD}.get(code, LockState.UNKNOWN)
 
-    def verify(self, fault, repair):
-        """The pass after a repair that was carried out. Units can start before their sockets open, so an applied
-        repair gets a short grace period first. A repaired unit that is up must also stay up for a while: if it does
-        not, the pass says so, so the verdict, status and report all see the same failure."""
+    def verify(self, fault, repair, units=None, scan=None):
+        """The pass after a repair that was carried out, or scan if the caller has it. Units can start before their
+        sockets open, so an applied repair gets a short grace period first. Each unit the repair was for (units, or
+        the fault's own) that is up must also stay up for a while: if it does not, the pass says so, so the verdict,
+        status and report all see the same failure."""
         applied = repair.status is RepairStatus.APPLIED
-        if applied:
-            self.sleep(2)
-        scan = self.scan()
-        target = fault.key
-        if applied and scan.units.get(target) and target not in scan.faults and not self.stays_up(target):
-            scan = scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair",
+        if scan is None:
+            if applied:
+                self.sleep(2)
+            scan = self.scan()
+        up = [unit for unit in units or (fault.key,) if applied and scan.units.get(unit) and unit not in scan.faults]
+        for unit in self.unsteady(up):
+            scan = scan.with_fault(Fault(unit, "restarted again", "unit did not stay up after the repair",
                                          fault.action))
         return scan
 
-    def stays_up(self, unit):
-        """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
+    def unsteady(self, units):
+        """The units that do not keep running over one shared settle interval: their restart count or state-change
+        time moves, or they stop."""
+        if not units:
+            return []
         keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
-        before = self.unit_properties(unit)
+        before = {unit: self.unit_properties(unit) for unit in units}
         self.sleep(SETTLE_SECONDS)
-        after = self.unit_properties(unit)
-        return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
+        after = {unit: self.unit_properties(unit) for unit in units}
+        return [unit for unit in units if after[unit].get("ActiveState") != "active"
+                or any(before[unit].get(key) != after[unit].get(key) for key in keys)]
 
-    def launch_reapply(self):
-        """Start the installer reapply and return without waiting for it. Its unit takes both installer locks,
-        checks the installer tree against the installed payload with them held and runs that tree (engineer_reapply.py).
-        Guided setup is not run (it can resolve newer releases): the installed inputs are, without pruning. A oneshot
-        has no start deadline, so a slow installer is never stopped mid-write, and RemainAfterExit keeps its result
-        for the pass that settles it. Its output goes to the fleet's root-only journal namespace, never a report."""
+    def launch_reapply(self, unit):
+        """Queue the installer reapply as unit and return without waiting for it. Its unit takes both installer
+        locks, checks the installer tree against the installed payload with them held and runs that tree
+        (engineer_reapply.py). Guided setup is not run (it can resolve newer releases): the installed inputs are,
+        without pruning. A oneshot has no start deadline, so a slow installer is never stopped mid-write, and
+        RemainAfterExit keeps its result for the pass that settles it. Its output goes to the fleet's root-only journal
+        namespace, never a report. Whether systemd took it is read from the unit, not this call, which can time out
+        after the job was queued."""
         tree = self.config.checkout or BOOTSTRAP_CHECKOUT
-        code = self.root("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + REAPPLY, "--service-type=oneshot",
-                         "--property=RemainAfterExit=yes", "--property=LogNamespace=subspace-fleet",
-                         "--property=StandardOutput=journal", "--property=StandardError=journal", "/usr/bin/python3",
-                         "-B", APP / "lib/engineer_reapply.py", tree, self.config.fleet_config, timeout=30).returncode
-        return Repair(RepairStatus.APPLIED if code == 0 else RepairStatus.FAILED,
-                      None if code == 0 else "installer reapply did not start")
+        self.root("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + unit, "--service-type=oneshot",
+                  "--property=RemainAfterExit=yes", "--property=LogNamespace=subspace-fleet",
+                  "--property=StandardOutput=journal", "--property=StandardError=journal", "/usr/bin/python3",
+                  "-B", APP / "lib/engineer_reapply.py", tree, self.config.fleet_config, timeout=30)
 
 
 def backoff(fault, outcome, attempts, recovered):
@@ -241,29 +265,27 @@ class Engineer:
         return report_line(run, fault, outcome, after, scan, self.config.irc.channel, REPORT_NEXT_STEP[outcome],
                            repair.reason if repair else None, unverified)
 
-    def reconcile(self, scan, reapply):
-        """Settle the reapply launched on an earlier pass, now that it has finished (reapply is its exit status, or
-        None if its unit is gone), and finish runs a crash interrupted. No action is replayed."""
-        pending = self.journal.status(PENDING)
-        for run, fault in self.journal.recover():
-            if pending and run == pending["run"]:
-                if reapply is not None:
-                    self.fleet.release_reapply()
-                repair = (Repair(RepairStatus.APPLIED) if reapply == 0 else
-                          Repair(RepairStatus.BUSY, "installer busy") if reapply == INSTALLER_BUSY else
-                          Repair(RepairStatus.FAILED, ERRORS.get(reapply, "installer reapply did not complete")))
-                self.settle_fleet(run, fault, pending["units"], scan, repair)
-                continue
-            if fault.action is Action.REAPPLY:
-                # A crash before the launch was confirmed: whether the reapply started is unknown, so it uses no rung.
-                verification = {"checks": scan.checks(), "launch": "unconfirmed"}
-                self.journal.settle(run, fault, Outcome.DEFERRED, verification, retry_after=None)
-                continue
-            outcome, after, verification = self.verdict(fault, scan)
-            attempts = self.journal.attempts(fault.key, fault.action.value)
-            self.journal.settle(run, fault, outcome, verification, report=self.report(run, fault, outcome, after, scan),
-                                retry_after=backoff(fault, outcome, attempts, recovered=True))
-        self.journal.set_status(PENDING, None)
+    def reconcile(self, scan, reapply=None):
+        """Finish the started runs, returning the latest scan. The pending reapply settles from reapply, the Repair
+        its finished unit made, or, with no unit loaded, as an unconfirmed launch that uses no rung. An interrupted
+        daemon-reload settles each of its units from scan, and any other interrupted run its own. No action is
+        replayed."""
+        for run, fault, units in self.journal.recover():
+            if units is None:
+                outcome, after, verification = self.verdict(fault, scan)
+                attempts = self.journal.attempts(fault.key, fault.action.value)
+                self.journal.settle(run, fault, outcome, verification,
+                                    report=self.report(run, fault, outcome, after, scan),
+                                    retry_after=backoff(fault, outcome, attempts, recovered=True))
+            elif fault.action is not Action.REAPPLY:
+                scan = self.settle_fleet(run, fault, units, scan, None)
+            elif reapply is None:
+                # Not loaded: systemd may never have taken it. A short cooldown, without an attempt, stops a loop.
+                self.journal.settle(run, fault, Outcome.DEFERRED, {"checks": scan.checks(), "launch": "unconfirmed"},
+                                    retry_after=60, units=units)
+            else:
+                scan = self.settle_fleet(run, fault, units, self.fleet.verify(fault, reapply, units, scan), reapply)
+        return scan
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -271,6 +293,9 @@ class Engineer:
     def next_fault(self, fault):
         """The fault with the first action on its ladder (LADDER) that has not already failed for its target."""
         failed = self.journal.failed_actions(fault.key)
+        if Action.REAPPLY.value in failed and fault.action not in OBSERVED:
+            # A reapply that did not restore the unit is the end of its ladder, however its fault looks now.
+            return replace(fault, cause="reapply did not restore the unit", action=Action.ESCALATE)
         action, previous = fault.action, None
         while action in LADDER and action.value in failed:
             previous, action = action, LADDER[action]
@@ -289,9 +314,7 @@ class Engineer:
         if observe:
             self.novel_fault(fault)
         else:
-            repair = self.fleet.repair(fault)
-            if repair.status is not RepairStatus.BUSY:
-                scan = self.fleet.verify(fault, repair)
+            repair, scan = self.carry_out(fault, scan)
         outcome, after, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
@@ -299,42 +322,57 @@ class Engineer:
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, deferred
 
+    def carry_out(self, fault, scan, units=None):
+        """Repair fault now, and the pass after it, verified for units (or the fault's own)."""
+        repair = self.fleet.repair(fault)
+        return repair, scan if repair.status is RepairStatus.BUSY else self.fleet.verify(fault, repair, units)
+
     def attempt_fleet(self, action, faults, scan):
-        """One run of a fleet-wide action for every unit in faults, with one attempt and cooldown for them all.
-        Returns the latest scan and whether the pass stops here: a reapply now runs on its own, or the installer was
-        busy."""
+        """One run of a fleet-wide action for every unit in faults, with one attempt and cooldown for them all, its
+        units recorded before anything is done. Returns the latest scan and whether the pass stops here: a reapply
+        now runs on its own, or the installer was busy."""
         units = sorted(fault.key for fault in faults)
         fault = Fault(FLEET, ", ".join(units), "; ".join(sorted({fault.cause for fault in faults})), action)
-        if self.journal.blocked(FLEET, action.value):
+        if self.journal.cooling(action):
             return scan, False
-        run = self.journal.begin(fault)
+        run = self.journal.begin(fault, units)
         if action is Action.REAPPLY:
-            repair = self.fleet.launch_reapply()
-            if repair.status is RepairStatus.APPLIED:
-                self.journal.set_status(PENDING, {"run": run, "units": units, "at": int(self.clock())})
-                return scan, True
-        else:
-            repair = self.fleet.repair(fault)
-            if repair.status is not RepairStatus.BUSY:
-                scan = self.fleet.verify(fault, repair)
+            self.fleet.launch_reapply(reapply_unit(run))
+            return scan, True
+        repair, scan = self.carry_out(fault, scan, units)
         return self.settle_fleet(run, fault, units, scan, repair), repair.status is RepairStatus.BUSY
 
     def settle_fleet(self, run, fault, units, scan, repair):
         """Settle a fleet-wide run from scan: restored only if every unit it was run for is, and each unit's own
-        ladder told how it ended for that unit."""
-        busy = repair.status is RepairStatus.BUSY
+        ladder told how it ended for that unit. Without a repair, the run was interrupted. The cooldown grows with
+        the action's attempts, whatever each unit's outcome."""
+        busy = repair is not None and repair.status is RepairStatus.BUSY
         results = [(unit, self.verdict(replace(fault, key=unit), scan, repair)[0]) for unit in units]
         unrestored = [unit for unit, result in results if result is not Outcome.RESTORED]
         outcome = Outcome.DEFERRED if busy else Outcome.UNRESOLVED if unrestored else Outcome.RESTORED
         _, _, verification = self.verdict(fault, scan, repair)
         after = verification["after"] = "not restored: " + ", ".join(unrestored) if unrestored else "responding"
         verification["units"] = {unit: result.value for unit, result in results}
-        attempts = self.journal.attempts(FLEET, fault.action.value)
+        cooldown = 60 if repair is None else min(3600, 60 * 2 ** min(self.journal.fleet_attempts(fault.action), 6))
         self.journal.settle(run, fault, outcome, verification,
                             report=None if busy else self.report(run, fault, outcome, after, scan, repair, units),
-                            retry_after=None if busy else backoff(fault, outcome, attempts, recovered=False),
-                            units=() if busy else results)
+                            retry_after=None if busy else cooldown, units=results)
         return scan
+
+    def wait_reapply(self, run, started):
+        """A pass the Engineer's own reapply holds off: nothing is repaired, reports still go out, and the run is
+        reported once if it is still queued or running HELD_LIMIT after it began."""
+        now = int(self.clock())
+        if now - started >= HELD_LIMIT and self.journal.status(ALERTED) != run:
+            alert = Fault(FLEET, f"reapply #{run} running for {(now - started) // 60} min",
+                          "the installer reapply has not finished")
+            report = self.journal.begin(alert)
+            self.journal.settle(report, alert, Outcome.OBSERVED, {"reapplyRun": run}, retry_after=None,
+                                report=self.report(report, alert, Outcome.OBSERVED, "not finished",
+                                                   ScanResult({}, {}, None, {})))
+            self.journal.set_status(ALERTED, run)
+        self.journal.set_status("lastPass", {"at": now, "deferred": "installer reapply running", "reapplyRun": run})
+        self.flush()
 
     def record_pass(self, scan, **extra):
         self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
@@ -347,67 +385,77 @@ class Engineer:
         self.flush()
 
     def flush(self):
-        queued, refused = self.journal.pending_reports(), self.journal.status(REJECTED) or {}
-        if not queued or self.clock() < refused.get("retryAfter", 0):
+        refused = self.journal.status(REJECTED) or {}
+        if self.clock() < refused.get("retryAfter", 0) or not (queued := self.journal.pending_reports()):
             return
         config = self.config.irc
         try:
             with self.connect(config, "Subspace Chief Engineer") as irc:
+                self.journal.set_status(REJECTED, None)
                 for run, message in queued:
                     # IRC has no idempotency key. After a send without a confirmed echo, hold the
                     # receipt for inspection instead of duplicating a possibly published report.
                     self.journal.mark_report(run, "sending")
-                    irc.announce(config.channel, message)
+                    try:
+                        irc.announce(config.channel, message)
+                    except IrcRejected:
+                        # Refused, so not published: it waits for its own retry time and the others go on.
+                        self.journal.refuse_report(run, REPORT_REFUSALS)
+                        continue
                     self.journal.mark_report(run, "sent")
         except IrcRejected:
-            # The server refused the line, so it was not published: queue it again, back off and show it in status.
-            self.journal.mark_report(None, "queued")
+            # Refused at sign-in or JOIN, before any report was sent: the connection backs off on its own.
             now, failures = int(self.clock()), refused.get("failures", 0) + 1
             self.journal.set_status(REJECTED, {"at": now, "failures": failures,
-                                               "retryAfter": now + min(3600, 60 * 2 ** (failures - 1))})
-            return
+                                               "retryAfter": now + min(3600, 60 * 2 ** min(failures - 1, 6))})
         except (OSError, IrcError):
             self.journal.mark_report(None, "uncertain")
-            return
-        self.journal.set_status(REJECTED, None)
 
     def defer(self):
-        """A pass an installer, maintenance or a reapply holds off. Held across passes past HELD_LIMIT, it is
-        reported once; the time it was first seen held stays in status until it is free."""
+        """A pass another installer or maintenance holds off. Held across passes past HELD_LIMIT, it is reported
+        once; the time it was first seen held stays in status until it is free."""
         now = int(self.clock())
         since = self.journal.status("installerHeldSince") or now
         self.journal.set_status("installerHeldSince", since)
         held = {"deferred": "installer lock held", "heldSince": since}
         if now - since >= HELD_LIMIT:
             minutes = (now - since) // 60
-            holder = ("the Engineer's installer reapply has not finished" if self.journal.status(PENDING) else
-                      "an installer or maintenance has held its lock across passes")
-            self.observe_only(Fault(INSTALLER, f"held for {minutes} min", holder), **held)
+            fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
+                          "across passes")
+            self.observe_only(fault, **held)
         else:
             self.journal.set_status("lastPass", {"at": now, **held})
             self.flush()  # Reports queued before the lock was taken still go out.
 
     def check(self):
+        reapply = None
+        if pending := self.journal.pending(Action.REAPPLY):
+            state, reapply = self.fleet.reapply_state(reapply_unit(pending[0]))
+            if state in WAITING:
+                self.wait_reapply(*pending[:2])
+                return
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
             return
-        if lock is LockState.HELD or (reapply := self.fleet.reapply_state()) == RUNNING:
+        if lock is LockState.HELD:
             self.defer()
             return
-        scan = self.fleet.scan()
-        self.reconcile(scan, reapply)
+        scan = self.reconcile(self.fleet.scan(), reapply)
+        self.fleet.release_finished()
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once for every unit that needs it. Re-scan after each action so one repair cannot
         # cause redundant restarts of other affected units, and attempt each later fault as the latest scan sees it.
         for action in FLEET_WIDE:
             planned = [self.next_fault(fault) for fault in scan.faults.values()]
-            if group := [fault for fault in planned if fault.action is action
-                         and not self.journal.blocked(fault.key, action.value)]:
+            if group := [fault for fault in planned if fault.action is action and not self.journal.blocked(fault.key)]:
                 scan, stop = self.attempt_fleet(action, group, scan)
                 if stop:
-                    self.defer()
+                    if pending := self.journal.pending(Action.REAPPLY):
+                        self.wait_reapply(*pending[:2])
+                    else:
+                        self.defer()
                     return
         for key in list(scan.faults):
             current = scan.faults.get(key)

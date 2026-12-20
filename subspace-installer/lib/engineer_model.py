@@ -13,9 +13,21 @@ ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
-REAPPLY = "subspace-fleet-engineer-reapply.service"
+# Each reapply runs in its own transient unit, named for its run (reapply_unit), so a leftover never blocks the next.
+REAPPLY = "subspace-fleet-engineer-reapply"
 # The Engineer's own units, which it never repairs.
-SELF = {"subspace-fleet-engineer.service", REAPPLY}
+SELF = {"subspace-fleet-engineer.service", REAPPLY + ".service"}
+SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
+# install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so
+# it can stay held across several passes.
+INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
+# The exit status of install.sh --no-wait, flock -E and the reapply unit when another installer holds a lock.
+BUSY = 75
+# The reapply unit's other refusals (engineer_reapply.py), by exit status, as reports name them.
+UNPROTECTED, MISMATCH = 3, 4
+ERRORS = {UNPROTECTED: "installer checkout is not a protected root-owned tree",
+          MISMATCH: "installer checkout does not match the installed payload"}
+MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
@@ -75,6 +87,23 @@ class Outcome(str, Enum):
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
                     Outcome.DEFERRED: "retry after installer exits"}
+
+
+class UnitState(Enum):
+    """What systemd says of a reapply unit."""
+    ABSENT = "absent"  # Not loaded: never started, or already unloaded.
+    QUEUED = "queued"  # Its start job waits.
+    RUNNING = "running"
+    FINISHED = "finished"
+    UNREADABLE = "unreadable"  # systemctl did not answer: assume it may still run.
+
+
+# The states in which the Engineer leaves a reapply to run.
+WAITING = {UnitState.QUEUED, UnitState.RUNNING, UnitState.UNREADABLE}
+
+
+def reapply_unit(run):
+    return f"{REAPPLY}-{run}.service"
 
 
 class RepairStatus(Enum):

@@ -43,10 +43,15 @@ def classify(name, props, now):
     in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not
     answer."""
     load, state = props.get("LoadState"), props.get("ActiveState")
-    if state == "inactive" and (props.get("UnitFileState") in DISABLED or props.get("Type") == "oneshot"
+    oneshot = props.get("Type") == "oneshot"
+    if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot
                                 or load == "loaded" and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
+    if oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
+        # A timer's job is not a daemon, and never enters the repair ladder: a restart would only run it once more,
+        # and its timer runs it again. Stale definitions are left to a reload for another unit or the next install.
+        return Fault(name, state, "timer job failed; its timer runs it again") if state == "failed" else None
     if props.get("NeedDaemonReload") == "yes":
         return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
     if load in INVALID_LOAD:
@@ -55,12 +60,9 @@ def classify(name, props, now):
         return Fault(name, "unit unavailable", "systemd state unreadable or unit masked")
     if name.endswith(".timer"):
         return Fault(name, state, "timer stopped", Action.START) if state in {"failed", "inactive"} else None
-    if props.get("Type") == "oneshot" and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
-        # A timer's job is not a daemon: a restart would only run it once more. Its timer retries it.
-        return Fault(name, state, "timer job failed; its timer runs it again") if state == "failed" else None
     changed = number(props.get("StateChangeTimestampMonotonic"))
     timeout = start_timeout(props.get("TimeoutStartUSec"))
-    stuck = props.get("Type") != "oneshot" and changed and timeout and now - changed / 1e6 >= timeout
+    stuck = not oneshot and changed and timeout and now - changed / 1e6 >= timeout
     if (props.get("SubState") == "auto-restart" and number(props.get("NRestarts")) >= 2
             or state == "activating" and stuck):
         return Fault(name, "activation loop", "unit did not settle", Action.RESTART)

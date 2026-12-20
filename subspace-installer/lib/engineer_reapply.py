@@ -3,25 +3,21 @@
 
 It takes subspace-setup's lock and the installer's own, checks TREE against the installed payload with both held,
 then runs TREE's install.sh, handing it the installer lock on descriptor 9. No other installer can change the tree or
-the payload between the check and the run, and the run is the tree that was checked. Exit 75 means another installer
-held a lock and nothing was done; ERRORS names the other refusals."""
+the payload between the check and the run, and the run is the tree that was checked. The check runs nothing from the
+tree: the installed payload parser reads its payload list as data. Exit BUSY means another installer held a lock and
+nothing was done; ERRORS names the other refusals (engineer_model.py)."""
 
 import fcntl
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import stat
 import sys
 
-BUSY, UNPROTECTED, MISMATCH = 75, 3, 4
-ERRORS = {UNPROTECTED: "installer checkout is not a protected root-owned tree",
-          MISMATCH: "installer checkout does not match the installed payload"}
-SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
-# install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work.
-INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
-MANIFEST = Path("/opt/subspace-fleet/lib/installer-payload.sha256")
-LOCK_FD = 9  # install.sh keeps an installer lock it is handed on this descriptor (SUBSPACE_INSTALL_LOCK_FD).
+from engineer_model import BUSY, INSTALL_LOCK, MANIFEST, MISMATCH, SETUP_LOCK, UNPROTECTED
+from payload import payload_entries  # The installed copy, beside this file: never the tree's.
+
+LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
 
 
@@ -34,57 +30,54 @@ def lock(path):
     return descriptor
 
 
-def fail(error):
-    raise error
+def safe(path, directory):
+    info = os.lstat(path)
+    kind = stat.S_ISDIR(info.st_mode) or not directory and stat.S_ISREG(info.st_mode)
+    return info.st_uid == ROOT and kind and not info.st_mode & 0o022
 
 
 def protected(tree):
     """Whether root alone can change tree: it and every directory above it are root's and writable by nobody else,
     and everything under it is root's, writable by nobody else and a directory or regular file."""
-    for path in (*reversed(tree.parents), tree):
-        info = os.lstat(path)
-        if info.st_uid != ROOT or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+    try:
+        if not all(safe(path, True) for path in (*reversed(tree.parents), tree)):
             return False
-    for top, directories, files in os.walk(tree, onerror=fail):
-        for name in directories + files:
-            info = os.lstat(os.path.join(top, name))
-            if (info.st_uid != ROOT or info.st_mode & 0o022
-                    or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))):
-                return False
-    return True
+        pending = [tree]
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if not safe(entry.path, False):
+                        return False
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+        return True
+    except OSError:
+        return False
 
 
 def matches(installer):
-    """Whether installer's payload is the installed one: every file the manifest lists, with its contents, and no
-    other, so an optional file present here but not installed (or the reverse) is a mismatch too."""
-    listed = dict(reversed(line.split("  ", 1)) for line in MANIFEST.read_text().splitlines())
-    if any(hashlib.sha256((installer / name).read_bytes()).hexdigest() != digest for name, digest in listed.items()):
+    """Whether the manifest install.sh would write for installer's payload, every file its list names, optional ones
+    that are present included, is the installed manifest byte for byte."""
+    try:
+        sources = [source for source, _, _ in payload_entries(base=installer)]
+        manifest = "".join(f"{hashlib.sha256((installer / source).read_bytes()).hexdigest()}  {source}\n"
+                           for source in sources)
+        return manifest.encode() == MANIFEST.read_bytes()
+    except (OSError, ValueError):
         return False
-    # lib/payload.py and lib/payload.list are in the manifest, so they were checked above.
-    spec = importlib.util.spec_from_file_location("checked_payload", installer / "lib/payload.py")
-    payload = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(payload)
-    return {source for source, _, _ in payload.payload_entries(base=installer)} == set(listed)
 
 
 def main(tree, config):
     setup, install = lock(SETUP_LOCK), lock(INSTALL_LOCK)
     tree = Path(tree)
-    try:
-        if not protected(tree):
-            return UNPROTECTED
-    except OSError:
-        return UNPROTECTED
     installer = tree / "subspace-installer"
-    try:
-        if not matches(installer):
-            return MISMATCH
-    except (OSError, ValueError):
+    if not protected(tree):
+        return UNPROTECTED
+    if not matches(installer):
         return MISMATCH
     os.set_inheritable(setup, True)  # Held by install.sh, as flock(1) held it before, until it exits.
     os.dup2(install, LOCK_FD)
-    os.execve(installer / "install.sh", ["install.sh", "upgrade", "--no-wait", "--config", config],
-              {**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(LOCK_FD)})
+    os.execv(installer / "install.sh", ["install.sh", "upgrade", "--no-wait", "--config", config])
 
 
 if __name__ == "__main__":
