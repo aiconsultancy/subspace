@@ -1025,6 +1025,22 @@ class SetupInputsTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
+    def test_remote_grants_survive_only_for_the_same_irc_and_administrator(self):
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]
+        answers, members, _, _, _ = self.generate(args)
+        answers.update(irc="remote", ircHost="irc.example.com", ircPort=6697, ircAuth="certificate")
+
+        def rebuild(**changes):
+            return fleet_setup.fleet_config({**answers, **changes}, members, "a" * 40, public_stargate())
+
+        config = rebuild()
+        config["irc"]["allowedAccounts"].append("second")
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
+        self.assertIn("second", rebuild()["irc"]["allowedAccounts"])
+        for change in ({"ircHost": "new.example.com"}, {"ircPort": 7000}, {"admin": "replacement"},
+                       {"ircAuth": "password"}, {"ircCa": "/new-ca"}):
+            self.assertNotIn("second", rebuild(**change)["irc"]["allowedAccounts"])
+
     def test_setup_preserves_subspace_permissions_on_rebuild(self):
         installed_path = fleet_setup.INPUTS / "installed"
         installed_path.mkdir()
@@ -2897,23 +2913,21 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertEqual(config["agentDispatch"], {"enabled": True, "commentReplyWake": False})
 
     def test_setup_refuses_invalid_reply_dispatch_before_changing_inputs_or_ingress(self):
-        for flag, problem in (("--no-assignment-requests", "assignmentRequests"),
-                              ("--no-fleet-audit", "Fleet Audit channel")):
-            argv = [*self.argv, "--non-interactive", "--operator", "operator", "--agent-dispatch",
-                    "--comment-reply-wake", flag]
-            with self.subTest(flag=flag), patch.object(fleet_setup.pwd, "getpwnam"), \
-                    patch.object(fleet_setup, "check_outbound"), \
-                    patch.object(fleet_setup, "stargate_release", return_value=public_stargate("b" * 40, "v0.54.0")), \
-                    patch.object(fleet_setup, "check_usage_guard_source"), patch.object(fleet_setup, "say"), \
-                    patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
-                    patch.object(fleet_setup, "save_answers") as save, \
-                    patch.object(fleet_setup.private_network, "remove") as remove, \
-                    patch.object(fleet_setup, "installer") as installer:
-                with self.assertRaisesRegex(fleet_setup.SetupError, problem):
-                    fleet_setup.staged_configure(fleet_setup.parse_args(argv))
-            save.assert_not_called()
-            remove.assert_not_called()
-            installer.assert_not_called()
+        argv = [*self.argv, "--non-interactive", "--operator", "operator", "--agent-dispatch",
+                "--comment-reply-wake", "--no-assignment-requests"]
+        with patch.object(fleet_setup.pwd, "getpwnam"), \
+                patch.object(fleet_setup, "check_outbound"), \
+                patch.object(fleet_setup, "stargate_release", return_value=public_stargate("b" * 40, "v0.54.0")), \
+                patch.object(fleet_setup, "check_usage_guard_source"), patch.object(fleet_setup, "say"), \
+                patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
+                patch.object(fleet_setup, "save_answers") as save, \
+                patch.object(fleet_setup.private_network, "remove") as remove, \
+                patch.object(fleet_setup, "installer") as installer:
+            with self.assertRaisesRegex(fleet_setup.SetupError, "assignmentRequests"):
+                fleet_setup.staged_configure(fleet_setup.parse_args(argv))
+        save.assert_not_called()
+        remove.assert_not_called()
+        installer.assert_not_called()
 
     def test_setup_rerun_uses_the_installed_default_fleet_audit(self):
         argv = [*self.argv, "--agent-dispatch", "--comment-reply-wake"]
@@ -2930,6 +2944,10 @@ class AgentDispatchSetupTests(unittest.TestCase):
                 patch.object(runtime, "require_officer_tool_sources") as capabilities:
             check_officer_tool_source(answers, members, public_stargate("b" * 40))
         self.assertIs(capabilities.call_args.args[0]["agentDispatch"]["commentReplyWake"], True)
+        self.assertTrue(capabilities.call_args.args[0]["irc"]["auditChannel"])
+        with patch.object(runtime, "require_officer_tool_sources") as capabilities:
+            check_officer_tool_source({**answers, "fleetAudit": False}, members, public_stargate("b" * 40))
+        self.assertIsNone(capabilities.call_args.args[0]["irc"]["auditChannel"])
 
     def test_local_signed_access_uses_the_same_audience_as_the_gateway(self):
         answers, _, _ = answers_for(self.argv)

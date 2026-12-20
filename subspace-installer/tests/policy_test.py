@@ -2658,14 +2658,15 @@ class AgentDispatchTests(unittest.TestCase):
                 schema.write_text("  morningSummary: Schema.optional(morningSummarySchema),\n")
                 self.assertTrue(runtime.stargate_has_morning_summary(cfg))
 
-    def test_issue_reply_wakes_require_assignment_requests_and_fleet_audit(self):
+    def test_issue_reply_wakes_need_assignment_requests_but_can_run_without_fleet_audit(self):
         self.enable(commentReplyWake=True, assignmentRequests=False)
         with self.assertRaisesRegex(Invalid, "Reply dispatch needs agentDispatch.assignmentRequests"):
             validate(self.config, self.secrets)
         self.enable(commentReplyWake=True)
         self.config["irc"]["fleetAudit"] = False
-        with self.assertRaisesRegex(Invalid, "Reply dispatch needs a Fleet Audit channel"):
-            validate(self.config, self.secrets)
+        cfg = validate(self.config, self.secrets)
+        self.assertIsNone(cfg["irc"]["auditChannel"])
+        self.assertTrue(cfg["agentDispatch"]["commentReplyWake"])
         self.config["irc"]["fleetAudit"] = True
         self.config["captains"].append({
             "id": "vireo", "name": "Vireo", "account": "example-vireo",
@@ -3810,7 +3811,7 @@ class RepositoryAccessTests(unittest.TestCase):
         git.assert_not_called()
 
     def test_issue_reply_dispatch_requires_the_selected_gateway_capability(self):
-        cfg = {"agentDispatch": {"enabled": True, "commentReplyWake": True},
+        cfg = {"irc": {"auditChannel": "#example-audit"}, "agentDispatch": {"enabled": True, "commentReplyWake": True},
                "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
         with patch.object(runtime, "APP", self.work / "app"):
             contract = runtime.stargate_entry(cfg).parents[1] / "scripts/officer-tools-contract.json"
@@ -3819,6 +3820,11 @@ class RepositoryAccessTests(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
                 runtime.require_officer_tool_sources(cfg, installed_only=True)
             contract.write_text(json.dumps({"commentReplyDispatch": 1}))
+            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            cfg["irc"]["auditChannel"] = None
+            with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
+                runtime.require_officer_tool_sources(cfg, installed_only=True)
+            contract.write_text(json.dumps({"commentReplyDispatch": 1, "commentReplyOptionalAudit": 1}))
             runtime.require_officer_tool_sources(cfg, installed_only=True)
 
     def test_explicit_http_previews_require_the_http_publisher_contract(self):
