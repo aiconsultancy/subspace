@@ -4680,6 +4680,41 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Supply an existing fleet config with --config", result.stderr)
 
+    def test_a_dry_run_changes_nothing_on_the_host(self):
+        # Every host-changing command is stubbed (exported functions win over PATH): a dry run must call none, and
+        # may only create and remove its own scratch under TMPDIR. The installer's root check and guards are behind
+        # the dry run, so it runs as the caller here.
+        script = Path(__file__).resolve().parents[1] / "install.sh"
+        record = 'printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"'
+        scratch_only = ('() { local a; for a; do [[ $a == -* || $a =~ ^[0-7]+$ || $a == "$TMPDIR"/* ]] || { ' + record
+                        + '; return 0; }; done; command $FUNCNAME "$@"; }')
+        reads = ("/lib/payload.py --snapshot ", "/lib/installer_io.py snapshot-input ", "/lib/runtime.py plan ")
+        python = ('() { case " $* " in ' + "|".join(f'*"{read}"*' for read in reads)
+                  + ') command python3 "$@" ;; *) ' + record + ' ;; esac; }')
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "calls"
+            environment = {**os.environ, "TMPDIR": folder, "STUB_LOG": str(log), "BASH_FUNC_python3%%": python}
+            for name in ("rm", "mkdir"):
+                environment[f"BASH_FUNC_{name}%%"] = scratch_only
+            for name in ("systemctl", "nft", "sudo", "visudo", "apt-get", "sync", "flock", "useradd", "perl"):
+                environment[f"BASH_FUNC_{name}%%"] = "() { " + record + "; }"
+            fleet, secrets = Path(folder) / "fleet.json", Path(folder) / "fleet.secrets.json"
+            fleet.write_text(json.dumps(example_config()))
+            secrets.write_text(json.dumps(officer_secrets()))
+            secrets.chmod(0o600)
+            for arguments, plan in ((["uninstall"], "Would disable fleet services"),
+                                    (["install", "--config", fleet], "Would install packages"),
+                                    (["upgrade", "--config", fleet], "Would install packages")):
+                with self.subTest(arguments[0]):
+                    log.unlink(missing_ok=True)
+                    result = subprocess.run(["bash", script, *arguments, "--dry-run"], env=environment,
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(plan, result.stdout)
+                    self.assertEqual(log.read_text() if log.exists() else "", "", "no host command was called")
+                    self.assertEqual(sorted(os.listdir(folder)), ["fleet.json", "fleet.secrets.json"],
+                                     "its scratch was removed")
+
     def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
