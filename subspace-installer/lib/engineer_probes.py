@@ -157,14 +157,16 @@ class Probes:
         self.invalid.add(label)
         return None
 
-    def http(self, url, *, unix=None, header=None, privileged=False):
+    def http(self, url, *, unix=None, header=None, privileged=False, as_user=None):
         args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",
                 "--output", "/dev/null", "--write-out", "%{http_code}"]
         if unix:
             args += ["--unix-socket", str(unix)]
         if header:
             args += ["--header", "@-"]
-        result = (self.root if privileged else self.run)(*args, "--", url, capture=True, input=header)
+        if as_user is not None:
+            args[:0] = ["/usr/sbin/runuser", "-u", as_user, "--"]
+        result = (self.root if privileged or as_user is not None else self.run)(*args, "--", url, capture=True, input=header)
         return result.returncode == 0 and result.stdout == "200"
 
     def gateway(self):
@@ -189,7 +191,8 @@ class Probes:
                                APP / "bin/subspace-request", "/api/v1/me")
             ok = result.returncode == 0
         elif installed.agent_url:
-            ok = self.http(installed.agent_url + "/api/v1/me", header=f"X-Subspace-Agent: {installed.officer_account}\n")
+            ok = self.http(installed.agent_url + "/api/v1/me", as_user="ss-" + installed.officer_id,
+                           header=f"X-Subspace-Agent: {installed.officer_account}\n")
         else:
             return None
         return Probe(OFFICER_CHECK, ok)

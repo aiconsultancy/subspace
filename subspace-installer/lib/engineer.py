@@ -113,7 +113,8 @@ class Fleet:
             if fault:
                 faults[unit] = fault
         if installed and installed.api:
-            endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health")
+            # Lockdown may reserve the local API port for root and specific users.
+            endpoints[API_CHECK] = api_ok = probes.http(installed.api + "/health", privileged=True)
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
             if (api_ok and (health.get(GATEWAY, False) or not installed.enrolment)
                     and (officer := probes.officer(installed)) is not None):

@@ -163,18 +163,21 @@ class FleetVM:
                 assert "synthetic-model-key" not in " ".join(args)
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
                 output = "200" if self.proxy_up else "000"
-            elif url == "https://api.example.com/health":
-                assert not root
+            elif url in {"https://api.example.com/health", "http://127.0.0.1:3000/health"}:
+                self.assert_root(root)
                 output = "200" if self.api_up else "000"
-            elif url == "http://127.0.0.1:3001/api/v1/me":
-                assert not root and kwargs["input"] == "X-Subspace-Agent: example-officer\n"
-                output = "200" if self.officer_up else "000"
             else:
                 raise AssertionError(url)
         elif exe == "runuser":
             self.assert_root(root)
-            assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args)
-            rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
+            assert args[1:4] == ("-u", "ss-example-officer", "--")
+            if args[4] == "/usr/bin/curl":
+                assert args[-2:] == ("--", "http://127.0.0.1:3001/api/v1/me")
+                assert kwargs["input"] == "X-Subspace-Agent: example-officer\n"
+                output = "200" if self.officer_up else "000"
+            else:
+                assert args[4:] == (str(engineer.APP / "bin/subspace-request"), "/api/v1/me")
+                rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
         else:
             raise AssertionError(args)
         return CompletedProcess(args, rc, output, error)
@@ -317,7 +320,16 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertTrue(self.vm.proxy_up)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(engineer.PROXY, "restart", "restored")])
 
-    def test_agent_url_officer_probe_is_unprivileged(self):
+    def test_local_api_health_probe_runs_through_sudo(self):
+        self.vm.gateway_up = True
+        self.vm.gateway_setting_broken = False
+        self.vm.settings["api"]["url"] = "http://127.0.0.1:3000"
+        self.job.check()
+        self.assertTrue(self.last_pass()["checks"]["Subspace API"])
+        self.assertTrue(self.last_pass()["checks"]["officer request"])
+        self.assertEqual(self.inbox.messages, [])
+
+    def test_agent_url_officer_probe_runs_as_rear_admiral(self):
         self.vm.gateway_up = True
         self.vm.gateway_setting_broken = False
         self.vm.settings["api"] = {"url": "https://api.example.com/api", "agentUrl": "http://127.0.0.1:3001"}
@@ -327,6 +339,8 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertFalse(scan.endpoints["officer request"])
         self.vm.officer_up = True
         self.assertTrue(self.job.fleet.scan().endpoints["officer request"])
+        prefix = (*engineer.SUDO, "/usr/sbin/runuser", "-u", "ss-example-officer", "--", "/usr/bin/curl")
+        self.assertTrue(any(args[:len(prefix)] == prefix for args in self.vm.commands))
 
     def test_daemon_reload_rechecks_without_reinstall_when_restored(self):
         self.vm.gateway_properties = "LoadState=bad-setting\nActiveState=failed\nNeedDaemonReload=yes\n"
