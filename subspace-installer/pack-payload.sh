@@ -1,13 +1,14 @@
 #!/bin/sh
 # pack-payload.sh OUT DIR: write the installer payload, the directories DIR/subspace-installer/host-payload/roots
-# lists, as OUT/payload.tgz and its source record as OUT/source.json, from the installer tree DIR. Both host
+# lists, as OUT/payload.tgz, its source record as OUT/source.json and its receiver as OUT/receiver.sh. Both host
 # installers run it: install.sh directly, install.ps1 through Git's own sh. POSIX sh and its utilities (awk, find,
-# grep, head, mktemp, sed, tr, uname, xargs), Git and tar.
+# grep, head, iconv, mktemp, sed, tr, uname, xargs), Git and tar.
 #
 # Snapshot like git add -A, without writing the operator's Git index or objects. Only a tree without .git is a release.
 set -eu
 
 out=$1
+receiver=subspace-installer/vm/receive-payload.sh
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 refuse() {
     die "$1 Fix that, install full Git (on Windows, Git for Windows, which includes sh), or install from a clean" \
@@ -36,10 +37,11 @@ scratch() { GIT_INDEX_FILE="$work/index" GIT_OBJECT_DIRECTORY="$work/git/objects
 
 # Check each command before the filtered list can be used.
 listed() {
-    tr -d '\r' < "subspace-installer/host-payload/$1" > "$work/raw" || die "Could not read the payload $1 list."
-    while IFS= read -r line || [ -n "$line" ]; do
-        case $line in ''|'#'*) ;; *) printf '%s\n' "$line" || die "Could not copy the payload $1 list." ;; esac
-    done < "$work/raw" > "$work/$1"
+    iconv -f UTF-8 -t UTF-8 < "subspace-installer/host-payload/$1" > "$work/raw" ||
+        die "Could not read the payload $1 list as UTF-8."
+    awk 'NR == 1 && /^\357\273\277/ { exit 1 }
+         { sub(/\r$/, ""); if (/[[:cntrl:]]|\302[\200-\237]/) exit 1 } length && !/^#/ { print }' \
+        "$work/raw" > "$work/$1" || die "Invalid encoding or control character in the payload $1 list."
 }
 
 # The first declared origin, judged on its bytes: no control character or DEL anywhere (a line break becomes \001
@@ -123,6 +125,9 @@ pack_checkout() (
     head=$(checked_git refuse "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
     tree=$(stage_snapshot "$@")
     record_checkout "$head" "$tree" "$@"
+    entry=$(checked_git die 'Could not list the snapshot receiver' snap ls-tree "$tree" -- "$receiver")
+    case $entry in '100644 blob '*|'100755 blob '*) ;; *) die 'The snapshot payload receiver is not a regular file.' ;; esac
+    checked_git die 'Could not copy the snapshot receiver' snap cat-file blob "$tree:$receiver" > "$work/receiver.sh"
     checked_git die 'Could not package the installer' \
         snap -c tar.umask=0022 archive --format=tar.gz -o "$work/payload.tgz" "$tree"
 )
@@ -130,6 +135,10 @@ pack_checkout() (
 pack_release() (
     sh "$work/check-modes" release "$@" > "$work/private" || die 'Could not inspect the release payload roots.'
     require_public
+    sh "$work/check-modes" release "${receiver%/*}" > "$work/private" || die 'Could not inspect the release receiver.'
+    require_public
+    [ -f "$receiver" ] && [ ! -L "$receiver" ] || die 'The release payload receiver is not a regular file.'
+    cp -- "$receiver" "$work/receiver.sh" || die 'Could not copy the release receiver.'
     while IFS= read -r pattern || [ -n "$pattern" ]; do set -- --exclude "$pattern" "$@"; done < "$work/excludes"
     tar --help > "$work/tar-help" 2>&1 || die 'Could not read tar options.'
     if grep -q -- '--no-xattrs' "$work/tar-help"; then set -- --no-xattrs "$@"; fi
@@ -157,4 +166,4 @@ if [ -n "$git_entry" ]; then
 else
     pack_release "$@" > "$work/source.json"
 fi
-mv -- "$work/payload.tgz" "$work/source.json" "$out/"
+mv -- "$work/payload.tgz" "$work/source.json" "$work/receiver.sh" "$out/"

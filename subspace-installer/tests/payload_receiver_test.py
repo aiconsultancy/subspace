@@ -13,35 +13,44 @@ import subprocess
 import time
 import unittest
 
-from payload_test import LAUNCHER, PATHS, RECEIVER, REPO, PayloadFixture, parse_manifest, receiver_tools
+from payload_test import (LAUNCHER, PATHS, RECEIVER, REPO, PayloadFixture, parse_manifest, patched, payload_text,
+                          receiver_tools)
+from payload import payload_entries
 
 
 class ReceiverTests(PayloadFixture):
+    def real_setup_fixture(self):
+        return patched((REPO / "subspace-installer/vm/setup.sh").read_text(), {
+            "(( EUID == 0 )) || die 'Run with sudo.'": ": # fixture setup",
+            ". /etc/os-release": "ID=ubuntu VERSION_ID=24.04", "apt-get ": "true "})
+
     def test_manifest_lists_itself_as_required(self):
         manifest = REPO / "subspace-installer/lib/payload.list"
-        self.assertIn(("lib/payload.list", "-", "-", False), parse_manifest(manifest.read_text()))
+        self.assertIn(("lib/payload.list", "-", "-", False), parse_manifest(payload_text(None, manifest.parents[1])))
 
-    def test_both_manifest_readers_use_the_same_grammar(self):
-        reader = re.search(r"(?ms)^manifest_required\(\) \{.*?^\}", RECEIVER)[0]
-        path = self.work / "payload.list"
-        for text, accepted in (("  # ignored\r\nlib/a.py\t- -\rlib/b.py lib/b.py 0644 optional", True),
-                               ("lib/a.py lib/a.py 0755", True), ("lib/runtime.py - 0755", False),
-                               ("lib/runtime.py lib/runtime.py -", False), ("lib/runtime.py - - unexpected", False),
-                               ("lib/runtime.py - - optional extra", False), ("lib/runtime.py\x00 - -", False),
-                               ("lib/runtime.py - 0777", False), ("lib/runtime.py -", False)):
-            with self.subTest(text=text):
-                path.write_bytes(text.encode())
-                result = subprocess.run(["bash", "-ec", reader + '\nmanifest_required "$1"', "fixture", str(path)],
-                                        capture_output=True, text=True)
+    @receiver_tools
+    def test_both_manifest_readers_use_the_same_on_disk_grammar(self):
+        base = self.root / "subspace-installer"
+        path = base / "lib/payload.list"
+        for data, accepted in ((b"# ignored\r\nlib/runtime.py - -\r\nlib/b.py lib/b.py 0644 optional", True),
+                               (b"lib/runtime.py lib/runtime.py 0755", True), (b"lib/runtime.py - 0755", False),
+                               (b"lib/runtime.py lib/runtime.py -", False), (b"lib/runtime.py - - unexpected", False),
+                               (b"lib/runtime.py - - optional extra", False), (b"lib/runtime.py\x00 - -", False),
+                               (b"lib/runtime.py - 0777", False), (b"lib/runtime.py -", False),
+                               (b"#\xff", False), (b"#\xc2\x85", False), (b"lib/runtime.py\t- -", False),
+                               (b" # indented comment", False), (b"lib/runtime.py - -\r\r\n", False),
+                               (b"\xef\xbb\xbf# ignored", False)):
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                result = self.receive("grammar", self.archive())
                 if accepted:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.splitlines(),
-                                     [f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(text)
-                                      if not optional])
+                    self.assertEqual(payload_entries(base=base)[0][0], "lib/runtime.py")
                 else:
                     self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b"Malformed installer payload list", result.stderr)
                     with self.assertRaises(ValueError):
-                        parse_manifest(text)
+                        payload_entries(base=base)
 
     def test_the_receiver_and_launcher_open_the_same_lock_the_same_way(self):
         pattern = r"(?ms)^take_setup_lock\(\) \{.*?^\}"
@@ -102,7 +111,7 @@ exec {shlex.quote(shutil.which('rm'))} "$@"
         wrapper.chmod(0o755)
         result = self.receive("new", self.archive())
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), b"SUBSPACE-PAYLOAD-PUBLISHED-1:install")
+        self.assertRegex(result.stdout, rb"\ASUBSPACE-PAYLOAD-PUBLISHED-2:install:[0-9a-f]{32}\n\Z")
         self.assertIn(b"could not clean up the previous payload", result.stderr)
         self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "replacement\n")
         wrapper.unlink()
@@ -124,18 +133,17 @@ fi''')
     @receiver_tools
     def test_real_setup_launcher_waits_before_opening_the_promoted_tree(self):
         vm = self.setup.parent
-        setup = (REPO / "subspace-installer/vm/setup.sh").read_text().replace(
-            "(( EUID == 0 )) || die 'Run with sudo.'", ": # fixture setup").replace(
-            ". /etc/os-release", "ID=ubuntu VERSION_ID=24.04").replace('apt-get ', 'true ')
-        self.setup.write_text(setup)
+        self.setup.write_text(self.real_setup_fixture())
         shutil.copyfile(REPO / "subspace-installer/vm/setup_inputs.py", vm / "setup_inputs.py")
         (vm / "fleet_setup.py").write_text(f'''
 import os
 from pathlib import Path
 import setup_inputs
+assert os.environ["SUBSPACE_SETUP_LOCK_FD"] == "8"
+assert os.get_inheritable(8)
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
     print((Path(__file__).parents[1] / "fixture.txt").read_text().strip())
-assert setup_inputs.LOCKED
+assert not setup_inputs.LOCKED and setup_inputs.INHERITED_LOCK == 8
 assert "SUBSPACE_SETUP_LOCK_FD" not in os.environ
 assert not os.get_inheritable(8)
 # This second use must not re-open or recheck the descriptor.
@@ -220,7 +228,7 @@ fi''')
         aside, = (path for path in self.installed.parent.glob("bootstrap.old.*") if path.suffix != ".state")
         launch = self.launcher("secret", "irc-admin")
         self.assertNotEqual(launch.returncode, 0)
-        self.assertIn("previous tree is still aside. Rerun the upload", launch.stderr)
+        self.assertIn("A payload upload stopped mid-swap. Rerun the upload", launch.stderr)
         self.assertTrue(aside.is_dir())
         self.assertFalse(self.installed.exists(), "the launcher must not attempt a repair")
         self.vm_mv("")
@@ -351,16 +359,28 @@ fi''')
 
     @receiver_tools
     def test_an_optional_executable_must_be_executable_if_shipped(self):
-        self.archive(publish=True)  # The fixture does not ship smoke.sh.
-        before = self.installed_files()
+        executables = self.root / "subspace-installer/host-payload/executables"
+        executables.write_text(patched(executables.read_text(), {
+            "subspace-installer/tests/smoke.sh\n": "subspace-installer/tests/smoke.sh optional\n"}))
         smoke = self.root / "subspace-installer/tests/smoke.sh"
-        smoke.parent.mkdir()
+        smoke.unlink()
+        self.archive(publish=True)
+        before = self.installed_files()
         smoke.write_text("#!/bin/sh\nexit 0\n")
         self.assertIn("The payload's smoke.sh is not executable.", self.archive(publish=True, fails=True))
         self.assertEqual(self.installed_files(), before)
         smoke.chmod(0o755)
         self.archive(publish=True)
         self.assertTrue(os.access(self.installed / "subspace-installer/tests/smoke.sh", os.X_OK))
+
+    @receiver_tools
+    def test_the_local_demo_helper_is_required_before_publication(self):
+        self.archive(publish=True)
+        before = self.installed_files()
+        (self.root / "subspace-installer/vm/local-demo-network.sh").unlink()
+        self.assertIn("The payload has no subspace-installer/vm/local-demo-network.sh.",
+                      self.archive(publish=True, fails=True))
+        self.assertEqual(self.installed_files(), before)
 
     @receiver_tools
     def test_failed_launcher_refresh_restores_the_tree_launcher_and_source(self):
@@ -423,7 +443,6 @@ exec {git} "$@"
                               f'echo "$1 ${{SUBSPACE_SETUP_LOCK_FD:-unset}} $fd" >> {shlex.quote(str(seen))}\n')
         self.assertEqual(self.receive("first", self.archive()).returncode, 0)
         recovery = re.search(r"(?m)^\s+([a-z|]+)\) shift; stable_lockdown", LAUNCHER)[1].split("|")
-        bypass = re.search(r"(?m)^\s+([a-z|-]+)\) lock_held=false", LAUNCHER)[1].split("|")
         with self.lock.open("rb") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
             for command in recovery:
@@ -434,13 +453,17 @@ exec {git} "$@"
             absent = self.launcher("lockdown", "status")
             self.assertNotEqual(absent.returncode, 0)
             self.assertIn("Lockdown has never been applied on this VM.", absent.stderr)
-            for command in bypass:
-                self.assertEqual(self.launcher(command).returncode, 0, f"{command} never waits for the lock")
-            for command in ("irc-server", "help", "secret", "token", "audit"):
+            stable = self.launcher("providers", "status", timeout=1)
+            self.assertEqual((stable.returncode, stable.stdout.strip()), (0, "stable providers status"), stable.stderr)
+            for command in ("help", "--help", "-h"):
+                result = self.launcher(command, timeout=1)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("subspace-setup providers", result.stdout)
+            for command in ("irc-server", "secret", "token", "audit"):
                 with self.subTest(command=command), self.assertRaises(subprocess.TimeoutExpired):
                     self.launcher(command, timeout=.2)
         self.assertEqual(self.launcher("setup").returncode, 0)
-        self.assertEqual(seen.read_text().splitlines(), [*(f"{name} unset none" for name in bypass), "setup 8 held"])
+        self.assertEqual(seen.read_text().splitlines(), ["setup 8 held"])
 
     @receiver_tools
     def test_first_link_migration_restores_the_legacy_tree_and_its_lock_boundary(self):
@@ -486,7 +509,7 @@ fi''')
         pending_link.symlink_to("fixture")
         result = self.receive("dry", self.archive(), mode="dry-run", dest=dry)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), b"SUBSPACE-PAYLOAD-PUBLISHED-1:dry-run")
+        self.assertRegex(result.stdout, rb"\ASUBSPACE-PAYLOAD-PUBLISHED-2:dry-run:[0-9a-f]{32}\n\Z")
         self.assertEqual(os.readlink(pending_link), "fixture")
         self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
         self.assertTrue(os.access(dry.with_suffix(".setup"), os.X_OK))
@@ -515,15 +538,12 @@ fi''')
     @receiver_tools
     def test_a_merge_base_relink_still_routes_through_the_launcher(self):
         vm = self.setup.parent
-        setup = (REPO / "subspace-installer/vm/setup.sh").read_text().replace(
-            "(( EUID == 0 )) || die 'Run with sudo.'", ": # fixture setup").replace(
-            ". /etc/os-release", "ID=ubuntu VERSION_ID=24.04").replace('apt-get ', 'true ')
-        self.setup.write_text(setup)
+        self.setup.write_text(self.real_setup_fixture())
         (vm / "fleet_setup.py").write_text(f'''
 from pathlib import Path
 import setup_inputs
 with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
-    assert setup_inputs.LOCKED
+    assert setup_inputs.INHERITED_LOCK == 8
     print("configured through launcher")
 ''')
         self.assertEqual(self.receive("new", self.archive()).returncode, 0)
@@ -531,7 +551,8 @@ with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected secon
         # The actual merge-base setup.sh relink stanza, with just its system path redirected to the fixture.
         relink = '''if ! "$dry_run" && [[ $(readlink /usr/local/sbin/subspace-setup 2>/dev/null) != "$here/setup.sh" ]]; then
     ln -sfnT "$here/setup.sh" /usr/local/sbin/subspace-setup
-fi'''.replace("/usr/local/sbin/subspace-setup", shlex.quote(str(self.public)))
+fi'''
+        relink = patched(relink, {"/usr/local/sbin/subspace-setup": shlex.quote(str(self.public))})
         subprocess.run(["bash", "-ec", 'here=$1; dry_run=false\n' + relink, "legacy", str(live_setup.parent)], check=True)
         self.assertEqual(self.public.readlink(), live_setup)
         with self.lock.open("rb+") as held:
@@ -546,6 +567,25 @@ fi'''.replace("/usr/local/sbin/subspace-setup", shlex.quote(str(self.public)))
                     fcntl.flock(held, fcntl.LOCK_UN)
                 stdout, stderr = setup.communicate(timeout=6)
         self.assertEqual((setup.returncode, stdout.strip()), (0, "configured through launcher"), stderr)
+
+    @receiver_tools
+    def test_setup_refuses_if_another_upload_published_after_its_receipt(self):
+        self.setup.write_text('#!/bin/sh\nprintf "setup from A\\n"\n')
+        first = self.receive("a", self.archive())
+        self.assertEqual(first.returncode, 0, first.stderr)
+        id_a = first.stdout.decode().strip().rsplit(":", 1)[1]
+        self.setup.write_text('#!/bin/sh\nprintf "setup from B\\n"\n')
+        second = self.receive("b", self.archive())
+        self.assertEqual(second.returncode, 0, second.stderr)
+        id_b = second.stdout.decode().strip().rsplit(":", 1)[1]
+        self.assertNotEqual(id_a, id_b)
+        self.assertEqual((self.installed / "publication-id").read_text().strip(), id_b)
+        stale = self.launcher("--payload-id", id_a, "setup")
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn("payload published by this upload is no longer installed", stale.stderr)
+        self.assertEqual(stale.stdout, "")
+        current = self.launcher("--payload-id", id_b, "setup")
+        self.assertEqual((current.returncode, current.stdout.strip()), (0, "setup from B"), current.stderr)
 
 
 if __name__ == "__main__":

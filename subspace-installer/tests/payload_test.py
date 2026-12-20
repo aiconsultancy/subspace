@@ -1,11 +1,11 @@
 """Check the host installers' payload archives and remote source record without contacting a VM."""
 
 import base64
+from inspect import getsource
 import io
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import stat
@@ -46,27 +46,36 @@ ORIGINS = (
 RECEIVER = (REPO / "subspace-installer/vm/receive-payload.sh").read_text()
 LAUNCHER = (REPO / "subspace-installer/vm/setup-launcher.sh").read_text()
 PACKER = REPO / "subspace-installer/pack-payload.sh"
+PS_PACKER = PACKER.with_suffix(".ps1")
 LISTS = REPO / "subspace-installer/host-payload"
 EXECUTABLES = LISTS / "executables"
 sys.path.insert(0, str(REPO / "subspace-installer/lib"))
-from payload import parse as parse_manifest
+from payload import list_lines, parse as parse_manifest, payload_text
+
+
+def patched(text, replacements):
+    for old, new in replacements.items():
+        assert old in text, f"Fixture pattern did not match: {old!r}"
+        text = text.replace(old, new)
+    return text
 
 
 def listed_paths(path):
-    return [line for line in path.read_text().splitlines() if line and not line.startswith("#")]
+    return [line for _, line in list_lines(path.read_bytes().decode("utf-8"))]
 
 
 def seed_contract(root):
     """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run."""
-    listing = (REPO / "subspace-installer/lib/payload.list").read_text()
+    listing = payload_text(None, REPO / "subspace-installer")
     required = {f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(listing) if not optional}
-    for name in required.union(listed_paths(LISTS / "required")):
+    executables = {line for line in listed_paths(EXECUTABLES) if not line.endswith(" optional")}
+    for name in required.union(listed_paths(LISTS / "required"), executables):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             path.write_text("# fixture\n")
     (root / "subspace-installer/lib/payload.list").write_text(listing)
-    for name in listed_paths(EXECUTABLES):
+    for name in executables:
         path = root / name
         if path.is_file():
             path.chmod(0o755)
@@ -105,6 +114,7 @@ class PayloadFixture(unittest.TestCase):
         self.installed = self.vm / "opt/subspace/bootstrap"
         self.record = self.installed / "source.json"
         self.sent_record = self.work / "sent-source.json"
+        self.publication = self.work / "sent-publication"
         self.lock = self.vm / "run/subspace-setup.lock"
         self.lock.parent.mkdir(parents=True)
         vm_tools = self.work / "vm-bin"
@@ -114,7 +124,7 @@ class PayloadFixture(unittest.TestCase):
         (vm_tools / "chown").write_text("#!/bin/sh\nexit 0\n")
         (vm_tools / "chown").chmod(0o755)
         self.vm_path = os.pathsep.join([str(vm_tools), os.environ["PATH"]])
-        fake_ssh = f"#!{sys.executable}\n" + r"""
+        fake_ssh = f"#!{sys.executable}\n" + getsource(patched) + r"""
 import base64
 import json
 import os
@@ -138,18 +148,26 @@ if remote[:4] == ['sudo', '-n', 'bash', '-c']:
     Path(os.environ['FIXTURE_RECORD']).write_bytes(source)
     archive = sys.stdin.buffer.read()
     Path(os.environ['FIXTURE_CAPTURE']).write_bytes(archive)
+    publication = Path(os.environ['FIXTURE_PUBLICATION'])
     if os.environ.get('FIXTURE_PUBLISH') != 'yes':
-        print('SUBSPACE-PAYLOAD-PUBLISHED-1:' + mode)  # Wire-only tests do not need receiving-VM utilities.
+        publication.write_text('a' * 32)
+        print('SUBSPACE-PAYLOAD-PUBLISHED-2:' + mode + ':' + 'a' * 32)
         sys.exit(0)
     # Redirect the receiver's fixed system paths into the fake VM, then run its real loader.
     vm = os.environ['FIXTURE_VM']
-    for path in (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup'):
-        code = code.replace(path, vm.encode() + path)
+    code = patched(code, {path: vm.encode() + path for path in
+                          (b'/run/subspace-setup.lock', b'/usr/local/sbin/subspace-setup')})
     result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), vm + destination, encoded, mode],
-                            input=archive,
+                            input=archive, stdout=subprocess.PIPE,
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
+    if match := re.fullmatch(rb'SUBSPACE-PAYLOAD-PUBLISHED-2:install:([0-9a-f]{32})\n', result.stdout):
+        publication.write_bytes(match[1])
+    sys.stdout.buffer.write(result.stdout)
     sys.exit(result.returncode)
-elif 'bootstrap.setup' in command or command.endswith('subspace-setup audit'):
+elif 'bootstrap.setup' in command:
+    index = remote.index('--payload-id')
+    assert remote[index + 1] == Path(os.environ['FIXTURE_PUBLICATION']).read_text()
+elif command.endswith('subspace-setup audit'):
     pass
 elif command.endswith('/root/irc/summary.env'):
     print('SUBSPACE_LOCKDOWN=0')
@@ -185,11 +203,15 @@ else:
         fleetctl = self.vm / "fleetctl-fixture"
         fleetctl.write_text('#!/bin/sh\nprintf "stable fleetctl %s\\n" "$1"\n')
         fleetctl.chmod(0o755)
-        (vm / "setup-launcher.sh").write_text(LAUNCHER.replace("/run/subspace-setup.lock", str(self.lock)).replace(
-            "/usr/local/sbin/subspace-lockdown", str(self.lockdown)).replace("/usr/local/bin/subspace-fleetctl", str(fleetctl)).replace(
-            "systemctl --no-pager", "true --no-pager").replace("/root/fleet/summary.env", str(self.vm / "fleet-summary.env")).replace(
-            "/root/irc/summary.env", str(self.vm / "irc-summary.env")).replace(
-            "(( EUID == 0 )) || die 'Run with sudo.'", ": # fixture launcher"))
+        providers = self.vm / "providers-fixture"
+        providers.write_text('#!/bin/sh\n[ -z "${SUBSPACE_SETUP_LOCK_FD+x}" ] && printf "stable providers %s\\n" "$1"\n')
+        providers.chmod(0o755)
+        (vm / "setup-launcher.sh").write_text(patched(LAUNCHER, {
+            "/run/subspace-setup.lock": str(self.lock), "/usr/local/sbin/subspace-lockdown": str(self.lockdown),
+            "/usr/local/bin/subspace-fleetctl": str(fleetctl), "/opt/subspace-fleet/lib/providers.sh": str(providers),
+            "systemctl --no-pager": "true --no-pager", "/root/fleet/summary.env": str(self.vm / "fleet-summary.env"),
+            "/root/irc/summary.env": str(self.vm / "irc-summary.env"),
+            "(( EUID == 0 )) || die 'Run with sudo.'": ": # fixture launcher"}))
         (vm / "setup-launcher.sh").chmod(0o755)
         self.tracked = self.root / PATHS[0] / "fixture.txt"
         self.outside = self.root / "operator-notes.txt"
@@ -199,6 +221,7 @@ else:
         packer = self.root / "subspace-installer/pack-payload.sh"
         shutil.copyfile(PACKER, packer)
         packer.chmod(0o755)
+        shutil.copyfile(PS_PACKER, packer.with_suffix(".ps1"))
         shutil.copytree(LISTS, self.root / "subspace-installer/host-payload", copy_function=shutil.copyfile)
         (self.root / "subspace-installer/host-payload").chmod(0o755)
 
@@ -222,7 +245,8 @@ else:
         env = {**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
                "SUBSPACE_HOME": str(self.home), "FIXTURE_CAPTURE": str(self.capture),
                "FIXTURE_RECEIVER": str(self.receiver), "FIXTURE_RECORD": str(self.sent_record),
-               "FIXTURE_VM": str(self.vm), "FIXTURE_VM_PATH": self.vm_path, "FIXTURE_PUBLISH": "yes" if publish else "no"}
+               "FIXTURE_VM": str(self.vm), "FIXTURE_VM_PATH": self.vm_path, "FIXTURE_PUBLICATION": str(self.publication),
+               "FIXTURE_PUBLISH": "yes" if publish else "no"}
         if locale is not None:
             env["LC_ALL"] = locale
         result = subprocess.run([*command, "irc-server", "--target", "example"], cwd=self.work,
@@ -259,8 +283,8 @@ else:
 
     def receiver_argv(self, encoded, mode="install", dest=None):
         """The receiver run in the fake VM, its lock and public command there too."""
-        code = RECEIVER.replace("/run/subspace-setup.lock", str(self.lock)).replace(
-            "/usr/local/sbin/subspace-setup", str(self.public))
+        code = patched(RECEIVER, {"/run/subspace-setup.lock": str(self.lock),
+                                  "/usr/local/sbin/subspace-setup": str(self.public)})
         return ["bash", "-c", code, "bash", str(dest or self.installed), encoded, mode]
 
     def vm_mv(self, body):
@@ -534,7 +558,7 @@ exit $LASTEXITCODE
         self.tracked.write_text("changed\n")
         self.git("remote", "set-url", "origin", ORIGIN)
         self.assertEqual(metadata(), {"repo": SANITISED, "commit": commit, "localChanges": True})
-        self.assertEqual(self.receiver.read_text(), RECEIVER, "both installers send the same receiver")
+        self.assertEqual(self.receiver.read_bytes(), RECEIVER.encode(), "both installers send the receiver bytes unchanged")
         self.tracked.write_text("payload\n")
         self.git("remote", "remove", "origin")
         self.assert_hidden_changes(commit, packaged)
@@ -585,61 +609,41 @@ exit $LASTEXITCODE
     def test_bash_does_not_accept_a_noop_receiver(self):
         self.assert_noop_receiver_refused(self.archive)
 
-    def receiver_archive(self, types):
-        path = self.work / "receiver-fixture.tgz"
-        name = "subspace-installer/vm/receive-payload.sh"
-        with tarfile.open(path, "w:gz") as archive:
-            for kind in types:
-                entry = tarfile.TarInfo(name)
-                entry.type = kind
-                if entry.isreg():
-                    # Check the bytes despite the PowerShell host's text-output encoding.
-                    data = b"# fixture receiver \xc3\xa9\r\n"
-                    entry.size = len(data)
-                    archive.addfile(entry, io.BytesIO(data))
-                else:
-                    entry.linkname = "other-member"
-                    archive.addfile(entry)
-        return path
+    def test_release_and_snapshot_require_a_regular_receiver(self):
+        receiver = self.setup.with_name("receive-payload.sh")
+        self.init()
+        receiver.unlink()
+        receiver.symlink_to("setup.sh")
+        self.assertIn("snapshot payload receiver is not a regular file", self.archive(fails=True))
+        shutil.rmtree(self.root / ".git")
+        self.assertIn("release payload receiver is not a regular file", self.archive(fails=True))
+        self.assertFalse(self.capture.exists())
 
-    def test_bash_requires_exactly_one_regular_receiver_member(self):
-        for types in ((tarfile.REGTYPE, tarfile.REGTYPE), (tarfile.SYMTYPE,), (tarfile.LNKTYPE,), ()):
-            with self.subTest(types=types):
-                archive = self.receiver_archive(types)
-                packer = self.root / "subspace-installer/pack-payload.sh"
-                packer.write_text(f'''cp {shlex.quote(str(archive))} "$1/payload.tgz"
-printf '%s\\n' '{{"repo":null,"commit":null,"localChanges":null}}' > "$1/source.json"
-''')
-                self.assertIn("must contain exactly one regular payload receiver", self.archive(fails=True))
-                self.assertFalse(self.capture.exists())
-
-    @unittest.skipUnless(BSDTAR and shutil.which("pwsh"), "requires pwsh and bsdtar")
-    def test_powershell_requires_one_regular_receiver_and_reads_its_exact_bytes(self):
-        (self.tools / "tar.exe").symlink_to(BSDTAR)
-        source = (REPO / "install.ps1").read_text()
-        functions = [re.search(rf"(?ms)^function {name}\b.*?^\}}", source)[0]
-                     for name in ("Format-Arguments", "Read-PayloadReceiver")]
-        fixture = self.work / "archive-reader.ps1"
-        member = re.search(r"(?m)^\$PayloadReceiverMember = .*", source)[0]
-        fixture.write_text('param($Archive)\nfunction Die($Message) { throw $Message }\n' + member + '\n' + '\n'.join(functions)
-                           + '\nRead-PayloadReceiver $Archive\n')
-        for types in ((tarfile.REGTYPE,), (tarfile.REGTYPE, tarfile.REGTYPE), (tarfile.SYMTYPE,), (tarfile.LNKTYPE,), ()):
-            with self.subTest(types=types):
-                archive = self.receiver_archive(types)
-                result = subprocess.run(["pwsh", "-NoProfile", "-File", str(fixture), str(archive)], capture_output=True,
-                                        env={**os.environ, "PATH": f"{self.tools}{os.pathsep}{os.environ['PATH']}"})
-                if types == (tarfile.REGTYPE,):
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(base64.b64decode(result.stdout.strip()), b"# fixture receiver \xc3\xa9\r\n")
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(b"must contain exactly one regular payload receiver", result.stderr)
+    @unittest.skipUnless(shutil.which("pwsh") and shutil.which("iconv"), "requires pwsh and iconv")
+    def test_host_lists_have_the_same_on_disk_grammar(self):
+        path = self.root / "subspace-installer/host-payload/excludes"
+        fixture = self.work / "read-list.ps1"
+        fixture.write_text("param($Packager, $Tree)\n$ErrorActionPreference = 'Stop'\n. $Packager\n"
+                           "ConvertTo-Json -Compress -InputObject @(Read-PayloadList $Tree 'excludes')\n")
+        out = self.work / "output"
+        out.mkdir()
+        for data, valid in ((b"# ignored\r\n\r\n # literal\r\ncaf\xc3\xa9", True),
+                            (b"\xff", False), (b"a\r\r\n", False), (b"#\x00", False),
+                            (b"#\xc2\x85", False), (b"a\tb", False), (b"\xef\xbb\xbfthing", False)):
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                shell = subprocess.run(["sh", PACKER, out, self.root], capture_output=True)
+                ps = subprocess.run(["pwsh", "-NoProfile", "-File", fixture, PS_PACKER, self.root], capture_output=True)
+                self.assertEqual(shell.returncode == 0, valid, shell.stderr)
+                self.assertEqual(ps.returncode == 0, valid, ps.stderr)
+                if valid:
+                    self.assertEqual(json.loads(ps.stdout), listed_paths(path))
 
     def assert_noop_receiver_refused(self, archive):
         receiver = self.setup.with_name("receive-payload.sh")
         original = receiver.read_bytes()
         try:
-            receiver.write_text("#!/bin/bash\nexit 0\n")
+            receiver.write_bytes(b"#!/bin/bash\nexit 0\n" + original)
             self.assertIn("did not confirm payload publication", archive(publish=True, fails=True))
         finally:
             receiver.write_bytes(original)
@@ -808,7 +812,8 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         (self.tracked.parent / ".env").write_text("FIXTURE=ignored, never sent\n")
         tools = self.work / "no-git"
         tools.mkdir()
-        for name in ("sh", "tar", "gzip", "sed", "grep", "cat", "tr", "head", "xargs", "find", "uname", "mktemp", "rm", "mv"):
+        for name in ("sh", "tar", "gzip", "sed", "grep", "cat", "tr", "head", "xargs", "find", "uname", "mktemp", "rm",
+                     "mv", "awk", "iconv"):
             if shutil.which(name):
                 (tools / name).symlink_to(shutil.which(name))
         out = self.work / "packed"
@@ -879,13 +884,13 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         self.assertIn("Could not read the payload excludes list", self.archive(fails=True))
         self.assertFalse(self.capture.exists())
         excludes.write_text("fail-this-read\n")
-        tr = self.tools / "tr"
-        tr.write_text(f'''#!/bin/sh
+        iconv = self.tools / "iconv"
+        iconv.write_text(f'''#!/bin/sh
 input=$(cat)
 case $input in fail-this-read) printf 'node_modules\\n'; exit 1 ;; esac
-printf '%s\\n' "$input" | {shlex.quote(shutil.which("tr"))} "$@"
+printf '%s\\n' "$input" | {shlex.quote(shutil.which("iconv"))} "$@"
 ''')
-        tr.chmod(0o755)
+        iconv.chmod(0o755)
         self.assertIn("Could not read the payload excludes list", self.archive(fails=True))
         self.assertFalse(self.capture.exists())
 

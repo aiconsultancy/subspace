@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
 # subspace-setup's launcher, installed as PAYLOAD.setup beside the payload tree it runs (receive-payload.sh).
-#   PAYLOAD.setup [COMMAND ...]      run PAYLOAD's subspace-setup
+# BEGIN USAGE
+#   subspace-setup [setup] [options]   set up or update this fleet (see setup --help)
+#   subspace-setup irc-server ...      run a shared IRC server on this host instead
+#   subspace-setup providers [login P] model provider accounts (agents need one)
 #   subspace-setup status              summary, service state and memory
+#   subspace-setup audit               check that the VM is private
+#   subspace-setup lockdown apply|confirm|rollback|status
+#   subspace-setup secret irc-admin    print your IRC password (local IRC)
+#   subspace-setup token               print a development API token for the admin
 #   subspace-setup stargate-token      print the Stargate Fleet API token
-#   subspace-setup lockdown confirm|rollback|status
-# Lock before opening bootstrap, except for stable commands below and providers, which can wait for browser sign-in.
+#   subspace-setup irc-bundle          print this fleet's accounts for a shared IRC server
+#   subspace-setup fleet-registration  print this fleet's details for another fleet's API
+#   subspace-setup register-fleet -    register a further fleet (from stdin) with this VM's API
+#   subspace-setup register-fleet-services FLEET_UUID -  register the fleet's service metadata from stdin
+#   subspace-setup rename-officers     give an installed fleet's officers plain names (--help)
+#   subspace-setup toolchains [detect] the recorded toolchains, or a proposal from the repositories
+#   subspace-setup demo                seed the fictional demo data again
+#   subspace-setup edit [FILE]         edit a file in /root/fleet (fleet.json) while no setup runs
+# END USAGE
+# Bootstrapped commands lock before opening the payload. Stable commands below do not need it.
 # Keep fd 8 with the command that owns the lock, not with any helpers that might outlive it.
 set -euo pipefail
 die() { printf 'subspace-setup: %s\n' "$*" >&2; exit 1; }
@@ -17,7 +32,13 @@ stable_lockdown() {
     exec /usr/local/sbin/subspace-lockdown "$@"
 }
 case ${1:-setup} in
-    -h|--help|help) sed -n '4,6p' "${BASH_SOURCE[0]}" ;;
+    -h|--help|help)
+        sed -n '/^# BEGIN USAGE$/,/^# END USAGE$/{ /^# \(BEGIN\|END\) USAGE$/d; s/^# //; p; }' "${BASH_SOURCE[0]}"
+        exit 0 ;;
+    providers)
+        shift
+        [[ -x /opt/subspace-fleet/lib/providers.sh ]] || die 'The fleet is not installed yet. Run subspace-setup first.'
+        exec /opt/subspace-fleet/lib/providers.sh "$@" ;;
     lockdown)
         case ${2:-} in
             confirm|rollback|status) shift; stable_lockdown "$@" ;;
@@ -47,20 +68,21 @@ take_setup_lock() {
         flock 8
     fi
 }
-case ${1:-setup} in
-    providers) lock_held=false ;;
-    *) take_setup_lock; lock_held=true ;;
-esac
+take_setup_lock
 launcher=$(realpath -- "${BASH_SOURCE[0]}")
 tree=${launcher%.setup}
-if "$lock_held" && [[ ! -e $tree && ! -L $tree ]]; then
-    aside=("$tree".old.*)
-    [[ ! -d ${aside[0]} ]] || die 'A payload upload stopped mid-swap; the previous tree is still aside. Rerun the upload.'
+if [[ ! -e $tree && ! -L $tree ]]; then
+    for ready in "$tree".old.*.state/ready; do
+        [[ ! -f $ready || -L ${ready%/*} ]] || die 'A payload upload stopped mid-swap. Rerun the upload.'
+    done
+fi
+if [[ ${1:-} == --payload-id ]]; then
+    [[ ${2:-} =~ ^[0-9a-f]{32}$ ]] || die 'Invalid payload publication ID.'
+    [[ -f $tree/publication-id && ! -L $tree/publication-id && $(< "$tree/publication-id") == "$2" ]] ||
+        die 'The payload published by this upload is no longer installed. Rerun the host installer.'
+    shift 2
 fi
 entry=$tree/subspace-installer/vm/setup.sh
 # Only an upload checks a version's contract. This launcher may survive an upload of a newer tree.
 [[ -f $entry && ! -L $entry && -x $entry ]] || die 'The payload has no executable setup.sh. Run the host installer again.'
-if "$lock_held"; then
-    SUBSPACE_SETUP_LOCK_FD=8 exec "$entry" "$@"
-fi
-SUBSPACE_SETUP_LOCK_FD='' exec "$entry" "$@" 8>&-
+SUBSPACE_SETUP_LAUNCHED=1 SUBSPACE_SETUP_LOCK_FD=8 exec "$entry" "$@"

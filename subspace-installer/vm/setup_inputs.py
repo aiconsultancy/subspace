@@ -11,10 +11,7 @@ import stat
 
 # Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
 LOCKED = False
-INHERITED = os.environ.pop("SUBSPACE_SETUP_LOCK_FD", None) or None
-if INHERITED is not None:
-    with contextlib.suppress(OSError, ValueError, OverflowError):
-        os.set_inheritable(int(INHERITED), False)
+INHERITED_LOCK = None  # The verified launcher's descriptor stays held until the process exits.
 
 
 class Refused(Exception):
@@ -37,28 +34,26 @@ def area(live):
 
 def adopt_inherited_lock(path):
     """Verify the launcher's descriptor once and retain the lock for this process's life."""
-    global LOCKED
-    if INHERITED is None:
-        return
     try:
-        descriptor = int(INHERITED)
+        descriptor = int(os.environ.pop("SUBSPACE_SETUP_LOCK_FD"))
         opened = os.fstat(descriptor)
         current = os.stat(path, follow_symlinks=False)
         if not (stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()):
             raise ValueError("the inherited descriptor is not this account's setup lock")
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.set_inheritable(descriptor, False)
     except (OSError, ValueError, OverflowError) as error:
         raise Refused(f"Could not use the inherited subspace-setup lock {path} ({error}).") from None
-    LOCKED = True
+    return descriptor
 
 
 @contextlib.contextmanager
 def lock(path, waiting):
     """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
-    global LOCKED
-    if not LOCKED:
-        adopt_inherited_lock(path)
-    if LOCKED:
+    global LOCKED, INHERITED_LOCK
+    if not LOCKED and INHERITED_LOCK is None and "SUBSPACE_SETUP_LOCK_FD" in os.environ:
+        INHERITED_LOCK = adopt_inherited_lock(path)
+    if LOCKED or INHERITED_LOCK is not None:
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.

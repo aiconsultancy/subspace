@@ -12,20 +12,29 @@ PACKAGE = Path(__file__).resolve().parents[1]
 
 def payload_text(text, base):
     """The payload list: text if given, otherwise base's lib/payload.list."""
-    return (base / "lib/payload.list").read_text() if text is None else text
+    return (base / "lib/payload.list").read_bytes().decode("utf-8") if text is None else text
+
+
+def list_lines(text):
+    """The host payload list grammar: LF, one optional trailing CR, no controls, and column-zero comments."""
+    if text.startswith("\ufeff"):
+        raise ValueError("Byte-order mark in payload list")
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.removesuffix("\r")
+        if re.search(r"[\x00-\x1f\x7f-\x9f]", line):
+            raise ValueError(f"line {number}: control character in payload list")
+        if line and not line.startswith("#"):
+            yield number, line
 
 
 def parse(text):
     """(source, installed path, mode, optional) for each entry, skipping blank lines and comments as install.sh's
     read would."""
     entries = []
-    # Keep the byte-oriented receiver (which runs before Python is installed) on this same portable grammar.
-    for number, line in enumerate(re.split(r"\r\n|\r|\n", text), 1):
-        words = re.findall(r"[^ \t]+", line)
-        if not words or words[0].startswith("#"):
-            continue
-        if (len(words) not in (3, 4) or any(re.search(r"[\x00-\x1f\x7f]", word) for word in words)
-                or words[2] not in PAYLOAD_MODES or (words[1] == "-") != (words[2] == "-")
+    for number, line in list_lines(text):
+        words = re.findall(r"[^ ]+", line)
+        if (len(words) not in (3, 4) or words[2] not in PAYLOAD_MODES
+                or (words[1] == "-") != (words[2] == "-")
                 or words[3:] not in ([], ["optional"])):
             raise ValueError(f"lib/payload.list line {number}: expected <source> <installed path> <mode> [optional], "
                              "with a mode of 0644 or 0755, or - - for a file the installer reads where it is.")

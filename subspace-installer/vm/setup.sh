@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# subspace-setup: set up and look after a Subspace fleet VM. Run as root.
-#
-#   subspace-setup [setup] [options]   set up or update this fleet (see --help)
-#   subspace-setup irc-server ...      run a shared IRC server on this host instead
-#   subspace-setup providers [login P] model provider accounts (agents need one)
-#   subspace-setup audit               check that the VM is private
-#   subspace-setup lockdown apply     apply the VM's privacy rules
-#   subspace-setup secret irc-admin    print your IRC password (local IRC)
-#   subspace-setup token               print a development API token for the admin
-#   subspace-setup irc-bundle          print this fleet's accounts for a shared IRC server
-#   subspace-setup fleet-registration  print this fleet's details for another fleet's API
-#   subspace-setup register-fleet -    register a further fleet (from stdin) with this VM's API
-#   subspace-setup register-fleet-services FLEET_UUID -  register the fleet's service metadata from stdin
-#   subspace-setup rename-officers     give an installed fleet's officers plain names (--help)
-#   subspace-setup toolchains [detect] the recorded toolchains, or a proposal from the repositories
-#   subspace-setup demo                seed the fictional demo data again
-#   subspace-setup edit [FILE]         edit a file in /root/fleet (fleet.json) while no setup runs
-#
+# The bootstrapped entry point for subspace-setup. The stable launcher owns its usage text.
 # The host installer copies this payload to /opt/subspace/bootstrap and links /usr/local/sbin/subspace-setup to
 # its launcher, /opt/subspace/bootstrap.setup (vm/setup-launcher.sh).
 set -euo pipefail
@@ -25,13 +8,13 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 here=$(cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")" && pwd)
 die() { printf 'subspace-setup: %s\n' "$*" >&2; exit 1; }
-helper() { "$@" 8>&-; }
+helper() { env -u SUBSPACE_SETUP_LOCK_FD "$@" 8>&-; }
 (( EUID == 0 )) || die 'Run with sudo.'
-if [[ ! -v SUBSPACE_SETUP_LOCK_FD ]]; then
+if [[ ${SUBSPACE_SETUP_LAUNCHED:-} != 1 ]]; then
     # An older setup already in flight can relink the public command to setup.sh. Do not enter the tree directly.
     launcher=${here%/subspace-installer/vm}.setup
     [[ -x $launcher ]] || die 'The stable launcher is missing. Run the host installer again.'
-    exec "$launcher" "$@"
+    exec "$launcher" "$@" 8>&-
 fi
 # shellcheck disable=SC1091
 . /etc/os-release
@@ -58,8 +41,6 @@ command=${1:-setup}
 case $command in
     irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;
     lockdown) shift; helper "$here/lockdown.sh" "$@"; exit ;;
-    providers) shift; helper "$here/providers.sh" "$@"; exit ;;
     audit) helper "$here/audit.sh"; exit ;;
-    -h|--help|help) helper sed -n '2,19p' "${BASH_SOURCE[0]}"; set -- --help ;;
 esac
 exec python3 -B "$here/fleet_setup.py" "$@"

@@ -1,4 +1,4 @@
-# Executable Git entries under the payload roots. Windows release packaging restores their execute bits.
+# Required executable paths under the payload roots. Add ` optional` only for an intentionally absent file.
 subspace-installer/dispatch.sh
 subspace-installer/install.sh
 subspace-installer/lib/dashboard.py

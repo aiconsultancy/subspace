@@ -4362,7 +4362,7 @@ class PayloadInstallTests(unittest.TestCase):
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
         self.assertIn('rows=$(python3 "$here/lib/payload.py")', (package / "install.sh").read_text())
-        text = ("# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
+        text = ("# A comment\r\n\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder) / "installer"
@@ -4389,7 +4389,7 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertEqual(payload_entries(text, base=here), present)
             self.assertEqual(payload_entries(text, base=here, optional=False), required)
             for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
-                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra"):
+                         "lib/a.py lib/a.py 0644 maybe", "lib/a.py lib/a.py 0644 optional extra", "  # comment"):
                 with self.subTest(line=line):
                     result = read_rows(line + "\n")
                     self.assertNotEqual(result.returncode, 0)

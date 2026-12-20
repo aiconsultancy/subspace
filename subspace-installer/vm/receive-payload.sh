@@ -75,9 +75,14 @@ restore() {
 trap restore EXIT
 trap 'exit 1' HUP INT TERM
 
+validate_path() {
+    local path=$1
+    case /$path/ in *//*|*/./*|*/../*) die "Invalid installer payload path: $path." ;; esac
+}
+
 require_file() {
     local path=$1 parent=$1
-    case /$path/ in *//*|*/./*|*/../*) die "Invalid installer payload path: $path." ;; esac
+    validate_path "$path"
     while [[ $parent == */* ]]; do
         parent=${parent%/*}
         [[ -d $stage/$parent && ! -L $stage/$parent ]] || die "The payload has no real $parent directory."
@@ -87,17 +92,17 @@ require_file() {
 
 manifest_required() {
     # Same row grammar as lib/payload.py, without depending on Python before bootstrap.
-    LC_ALL=C awk 'BEGIN { RS = "\r\n|\r|\n"; FS = "[ \t]+" }
-        { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
-        !NF || /^#/ { next }
+    listed_paths "$1" | LC_ALL=C awk 'BEGIN { FS = " +" }
+        { sub(/^ +/, ""); sub(/ +$/, "") }
         NF < 3 || NF > 4 || (NF == 4 && $4 != "optional") ||
           ($3 != "-" && $3 != "0644" && $3 != "0755") || (($2 == "-") != ($3 == "-")) { exit 1 }
-        { for (i = 1; i <= NF; i++) if ($i ~ /[[:cntrl:]]/) exit 1 }
-        NF == 3 { print "subspace-installer/" $1 }' "$1"
+        NF == 3 { print "subspace-installer/" $1 }'
 }
 
 listed_paths() {
-    LC_ALL=C awk '{ sub(/\r$/, "") } length && !/^#/ { if (/[[:cntrl:]]/) exit 1; print }' "$1"
+    iconv -f UTF-8 -t UTF-8 < "$1" |
+        LC_ALL=C awk 'NR == 1 && /^\357\273\277/ { exit 1 }
+            { sub(/\r$/, ""); if (/[[:cntrl:]]|\302[\200-\237]/) exit 1 } length && !/^#/ { print }'
 }
 
 check_payload() {
@@ -112,8 +117,13 @@ check_payload() {
         [[ -n $path ]] || continue
         require_file "$path"
     done <<< "$rows"$'\n'"$required"
+    local path_rule='^([A-Za-z0-9._/-]+)( optional)?$'
     while IFS= read -r path; do
-        [[ -n $path && ( -e $stage/$path || -L $stage/$path ) ]] || continue
+        [[ -n $path ]] || continue
+        [[ $path =~ $path_rule ]] || die "Invalid executable payload path: $path."
+        path=${BASH_REMATCH[1]}
+        validate_path "$path"
+        if [[ ${BASH_REMATCH[2]} && ! -e $stage/$path && ! -L $stage/$path ]]; then continue; fi
         require_file "$path"
         [[ -x $stage/$path ]] || die "The payload's ${path##*/} is not executable."
     done <<< "$executables"
@@ -121,8 +131,13 @@ check_payload() {
 
 tar --warning=no-unknown-keyword --no-same-owner -xzf - -C "$stage" || die 'could not unpack the payload.'
 check_payload
-[[ ! -e $stage/source.json && ! -L $stage/source.json ]] || die 'the payload must not carry its own source.json.'
+for path in source.json publication-id; do
+    [[ ! -e $stage/$path && ! -L $stage/$path ]] || die "the payload must not carry its own $path."
+done
 base64 -d <<<"$record" > "$stage/source.json" || die 'the source record is not Base64.'
+publication=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+[[ $publication =~ ^[0-9a-f]{32}$ ]] || die 'could not generate a payload publication ID.'
+printf '%s\n' "$publication" > "$stage/publication-id"
 chmod 644 "$stage/source.json"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
@@ -165,4 +180,4 @@ if "$migrate"; then
 fi
 mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
 rm -rf -- "$old" "$backup" || echo "receive-payload: published $dest; could not clean up the previous payload." >&2
-printf 'SUBSPACE-PAYLOAD-PUBLISHED-1:%s\n' "$mode"
+printf 'SUBSPACE-PAYLOAD-PUBLISHED-2:%s:%s\n' "$mode" "$publication"

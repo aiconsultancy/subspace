@@ -50,7 +50,6 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SubspaceHome = if ($env:SUBSPACE_HOME) { $env:SUBSPACE_HOME } else { Join-Path $HOME '.subspace' }
 $PayloadDir = '/opt/subspace/bootstrap'
 $SetupCmd = '/opt/subspace/bootstrap.setup'
-$PayloadReceiverMember = 'subspace-installer/vm/receive-payload.sh'
 
 $FleetConsole = 'fleet-console'; $AgentsViewUrl = ''; $AgentsViewKeyFile = ''; $AgentsViewClearKey = $false
 $Command = 'install'; $Mode = ''; $Target = ''; $Remote = ''; $Identity = ''; $SshPort = 22; $HostKey = ''; $SshProxy = ''
@@ -462,121 +461,18 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function Read-PayloadList([string]$Name) {
-    # The lines of subspace-installer/host-payload/<Name>, as pack-payload.sh reads them.
-    Get-Content -LiteralPath "subspace-installer/host-payload/$Name" -ErrorAction Stop | ForEach-Object { $_.TrimEnd("`r") } |
-        Where-Object { $_ -and -not $_.StartsWith('#') }
-}
-
-function Get-PlainPayloadPath([string]$Entry, [switch]$Optional) {
-    # Like pack-payload.sh: a relative slash-separated path, with no empty, dot, dot-dot or option-like parts.
-    $parent = $Root
-    $parts = $Entry.Split('/')
-    for ($i = 0; $i -lt $parts.Count; $i++) {
-        $part = $parts[$i]
-        if ($part -in @('', '.', '..') -or $part.Contains('\') -or $part.Contains(':') -or $part.StartsWith('-')) {
-            Die "Invalid payload path: $Entry"
-        }
-        $parent = Join-Path $parent $part
-        try { $item = Get-Item -LiteralPath $parent -Force -ErrorAction Stop }
-        catch [Management.Automation.ItemNotFoundException] {
-            if ($Optional) { return }
-            throw
-        }
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            Die "Installer payload path contains a symbolic link or reparse point: $parent"
-        }
-        if ($i -lt $parts.Count - 1 -and -not $item.PSIsContainer) {
-            Die "Installer payload root must use real directories: $parent"
-        }
-    }
-    return $item
-}
-
-function Assert-PayloadRoot([string]$Entry) {
-    $item = Get-PlainPayloadPath $Entry
-    if (-not $item.PSIsContainer) { Die "Installer payload root must use real directories: $Entry" }
-}
-
-function Test-PayloadExecutable([string]$Entry) {
-    if ($Entry -cnotmatch '\A[A-Za-z0-9._/-]+\z') { Die "Invalid mtree path: $Entry" }
-    $item = Get-PlainPayloadPath $Entry -Optional
-    if ($null -eq $item) { return $false }
-    if ($item -isnot [IO.FileInfo]) { Die "Installer payload executable is not a regular file: $Entry" }
-    return $true
-}
-
-function New-ReleasePayload([string]$Scratch) {
-    # A tree without .git, as a release archive: tar.exe keeps no executable bits, so the files the VM runs directly
-    # are added again with their mode from an mtree manifest; the later entry wins when the VM unpacks.
-    $excludes = @(Read-PayloadList 'excludes' | ForEach-Object { '--exclude'; $_ })
-    $roots = @(Read-PayloadList 'roots')
-    if (-not $roots.Count) { Die 'The payload roots list names no directory.' }
-    foreach ($entry in $roots) {
-        Assert-PayloadRoot $entry
-    }
-    if ((Get-PlainPayloadPath $PayloadReceiverMember) -isnot [IO.FileInfo]) {
-        Die 'The installer payload receiver is not a regular file.'
-    }
-    $manifest = Join-Path $Scratch 'executables.mtree'
-    $lines = @('#mtree') + @(Read-PayloadList 'executables' | Where-Object { Test-PayloadExecutable $_ } |
-        ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
-    [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
-    & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @roots "@$manifest"
-    if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-    [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
-}
-
-function Read-PayloadReceiver([string]$Tarball) {
-    $member = $PayloadReceiverMember
-    # A verbose listing distinguishes regular files from links (including archived Windows reparse points).
-    $listing = @(& tar.exe -tvzf $Tarball -- $member)
-    if ($LASTEXITCODE -ne 0 -or $listing.Count -ne 1 -or $listing[0] -cnotlike "-* $member") {
-        Die 'The installer archive must contain exactly one regular payload receiver.'
-    }
-    # Read the member's stdout as bytes, including in Windows PowerShell, without extracting any path to disk.
-    $start = New-Object Diagnostics.ProcessStartInfo
-    $start.FileName = (Get-Command tar.exe -CommandType Application -ErrorAction Stop).Source
-    $start.Arguments = (Format-Arguments @('-xOzf', $Tarball, '--', $member)) -join ' '
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $process = [Diagnostics.Process]::Start($start)
-    $bytes = New-Object IO.MemoryStream
-    try {
-        $process.StandardOutput.BaseStream.CopyTo($bytes)
-        $process.WaitForExit()
-        if ($process.ExitCode -ne 0) { Die 'Could not read the payload receiver from the installer archive.' }
-        return [Convert]::ToBase64String($bytes.ToArray())
-    } finally { $process.Dispose(); $bytes.Dispose() }
-}
-
 function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish = 'install') {
     # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory (dry-run), which leaves the installed
     # subspace-setup command alone.
     Say "Copying the installer to $PayloadDir on the VM."
+    . (Join-Path $Root 'subspace-installer/pack-payload.ps1')
     $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$([Guid]::NewGuid())"
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     $tarball = Join-Path $scratch 'payload.tgz'
     $record = Join-Path $scratch 'source.json'
     try {
-        Push-Location $Root
-        try {
-            # Only a confirmed absent .git is a release; a dangling .git link is a broken checkout.
-            $checkout = try { Get-ChildItem -LiteralPath $Root -Force -ErrorAction Stop | Where-Object Name -eq '.git' }
-                catch { Die "Could not tell whether $Root is a Git checkout: $($_.Exception.Message)" }
-            if (-not $checkout) {
-                New-ReleasePayload $scratch
-            } else {
-                # pack-payload.sh snapshots this installer's own checkout, through Git's own sh: Git says why it cannot.
-                if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-                    Die 'This is a Git checkout, and Git is not installed: install Git for Windows, or use a release.'
-                }
-                $packer = (Join-Path $Root 'subspace-installer/pack-payload.sh') -replace '\\', '/'
-                & git -C $Root -c 'alias.subspace-pack=!sh' subspace-pack $packer ($scratch -replace '\\', '/') ($Root -replace '\\', '/')
-                if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-            }
-        } finally { Pop-Location }
-        $scriptB64 = Read-PayloadReceiver $tarball
+        try { New-Payload $Root $scratch } catch { Die $_.Exception.Message }
+        $scriptB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $scratch 'receiver.sh')))
         $sourceB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($record))
         # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive. install.sh's send_payload
         # sends the same loader.
@@ -584,9 +480,10 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish
         $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64, $Publish)
         $receipt = Join-Path $scratch 'receipt'
         if ((Send-VmInput $tarball $receiver $receipt) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
-        if ([IO.File]::ReadAllText($receipt).TrimEnd([char[]]"`r`n") -cne "SUBSPACE-PAYLOAD-PUBLISHED-1:$Publish") {
+        if ([IO.File]::ReadAllText($receipt).TrimEnd([char[]]"`r`n") -cnotmatch "\ASUBSPACE-PAYLOAD-PUBLISHED-2:${Publish}:([0-9a-f]{32})\z") {
             Die 'The VM did not confirm payload publication.'
         }
+        return $Matches[1]
     } finally {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -903,17 +800,21 @@ function Invoke-Install {
     # subspace-setup --dry-run changes nothing on the VM: the files it is given go to a scratch directory that
     # is removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
     $dryRun = $Passthrough -contains '--dry-run'
-    $inputs = if ($dryRun) { '/root/subspace-setup-dry-run' } else { '/root/fleet' }
+    $inputs = '/root/fleet'
     # Directories on the VM that hold this run's own copies (a dry run's files, the IRC operator's passwords),
     # removed when the run ends, however it ends.
     $transient = New-Object System.Collections.Generic.List[string]
-    if ($dryRun) { $transient.Add($inputs) }
     # A Subspace API on another host (--api-url, passed to setup) excludes another fleet's API and a database here.
     if ($hosted) {
         if ($ApiTarget) { Die "--api-url names the fleet's API, so --api-target does not apply." }
         if ($DatabaseUrlFile) { Die '--api-url uses an API on another host, which keeps its own database: leave out --database-url-file.' }
     } elseif ($ApiEnrolmentTokenFile) { Die '--api-enrolment-token-file goes with --api-url.' }
     try {
+        if ($dryRun) {
+            $inputs = (Get-VmOutput @('sudo', '-n', 'mktemp', '-d', '/root/subspace-setup-dry-run.XXXXXXXX')).Trim()
+            if ($inputs -cnotmatch '\A/root/subspace-setup-dry-run\.[A-Za-z0-9]{8}\z') { Die 'Invalid dry-run directory from the VM.' }
+            $transient.Add($inputs)
+        }
         if ($IrcTarget) {
             $ircState = Join-Path (Join-Path $SubspaceHome 'targets') $IrcTarget
             $irc = Read-Env (Join-Path $ircState 'summary.env')
@@ -973,7 +874,7 @@ function Invoke-Install {
 
         # The dry run's installer copy goes beside its files and is removed with them, so the installed
         # /opt/subspace/bootstrap and the subspace-setup command stay as the last real run left them.
-        if ($dryRun) { Send-Payload "$inputs/bootstrap" 'dry-run' } else { Send-Payload }
+        $publication = if ($dryRun) { Send-Payload "$inputs/bootstrap" 'dry-run' } else { Send-Payload }
         foreach ($pair in $operatorFiles) {
             $option, $file = $pair
             if (-not $file) { continue }
@@ -989,13 +890,13 @@ function Invoke-Install {
         $quoted = ($setupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
         if ($dryRun) {
             Say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-            $status = Invoke-Vm @('sudo', "$inputs/bootstrap.setup", $quoted) -Tty
+            $status = Invoke-Vm @('sudo', "$inputs/bootstrap.setup", '--payload-id', $publication, $quoted) -Tty
             if ($status -ne 0) { Die "The dry run failed; read subspace-setup's output above." }
             Say 'Dry run complete. Run the same command without --dry-run to install.'
             return
         }
         Say 'Running subspace-setup on the VM. This takes a while the first time.'
-        $setupStatus = Invoke-Vm @('sudo', $SetupCmd, $quoted) -Tty
+        $setupStatus = Invoke-Vm @('sudo', $SetupCmd, '--payload-id', $publication, $quoted) -Tty
         if ($setupStatus -ne 0) { Die 'subspace-setup failed on the VM; read its output above.' }
     } finally {
         if ($transient.Count -and (Invoke-Vm (@('sudo', '-n', 'rm', '-rf') + @($transient | Select-Object -Unique))) -ne 0) {
@@ -1060,12 +961,12 @@ function Invoke-Install {
 
 function Invoke-IrcServer {
     Connect-Target
-    Send-Payload
+    $publication = Send-Payload
     $setupArgs = @('irc-server', 'setup')
     if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
     $setupArgs += $Passthrough
     $quoted = ($setupArgs | ForEach-Object { Quote-Posix $_ }) -join ' '
-    if ((Invoke-Vm @('sudo', $SetupCmd, $quoted) -Tty) -ne 0) { Die 'IRC server setup failed on the host; read its output above.' }
+    if ((Invoke-Vm @('sudo', $SetupCmd, '--payload-id', $publication, $quoted) -Tty) -ne 0) { Die 'IRC server setup failed on the host; read its output above.' }
     Save-Private (Join-Path $State 'summary.env') @('sudo', '-n', 'cat', '/root/irc/summary.env')
     Confirm-Lockdown
     $ca = Get-VmOutput @('sudo', '-n', 'subspace-setup', 'irc-server', 'ca')

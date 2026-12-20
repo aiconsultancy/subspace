@@ -532,26 +532,25 @@ send_payload() {
     # send_payload [DIR dry-run]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run, which leaves
     # the installed subspace-setup command alone.
     local destination=${1:-$payload_dir} publish=${2:-install}
-    say "Copying the installer to $destination on the VM."
+    say "Copying the installer to $destination on the VM." >&2
     (
-        local scratch receiver source_b64 receipt listing member=subspace-installer/vm/receive-payload.sh
-        scratch=$(mktemp -d)
+        local scratch receiver source_b64 receipt
+        scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
         trap 'rm -rf -- "$scratch"' EXIT
         cd "$root"
         # The archive and source record are built in full before anything reaches the VM (pack-payload.sh).
         sh "$root/subspace-installer/pack-payload.sh" "$scratch" "$root" || exit 1
-        listing=$(LC_ALL=C tar -tvzf "$scratch/payload.tgz" -- "$member") &&
-            [[ $listing == -*" $member" && $listing != *$'\n'* ]] ||
-            die 'The installer archive must contain exactly one regular payload receiver.'
-        receiver=$(tar -xOzf "$scratch/payload.tgz" -- "$member" | base64 | tr -d '\n') ||
-            die 'Could not read the payload receiver from the installer archive.'
-        source_b64=$(base64 < "$scratch/source.json" | tr -d '\n')
+        receiver=$(base64 < "$scratch/receiver.sh" | tr -d '\n') || die 'Could not read the packaged receiver.'
+        source_b64=$(base64 < "$scratch/source.json" | tr -d '\n') || die 'Could not read the payload source record.'
         # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive. install.ps1's Send-Payload
         # sends the same loader.
         # shellcheck disable=SC2016
         receipt=$(vm sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && exec bash -c \$s bash \$2 \$3 \$4'" bash "$receiver" "$destination" "$source_b64" "$publish" < "$scratch/payload.tgz") ||
             die 'Could not copy the installer to the VM and unpack it.'
-        [ "$receipt" = "SUBSPACE-PAYLOAD-PUBLISHED-1:$publish" ] || die 'The VM did not confirm payload publication.'
+        local prefix="SUBSPACE-PAYLOAD-PUBLISHED-2:$publish:"
+        [[ $receipt == "$prefix"* && ${receipt#"$prefix"} =~ ^[0-9a-f]{32}$ ]] ||
+            die 'The VM did not confirm payload publication.'
+        printf '%s\n' "${receipt#"$prefix"}"
     )
 }
 
@@ -983,9 +982,7 @@ do_install() {
     # subspace-setup --dry-run changes nothing on the VM: the files it is given go to a scratch directory that
     # is removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
     local dry_run=false inputs=/root/fleet
-    for arg in ${passthrough[@]+"${passthrough[@]}"}; do
-        if [ "$arg" = --dry-run ]; then dry_run=true; inputs=/root/subspace-setup-dry-run; fi
-    done
+    for arg in ${passthrough[@]+"${passthrough[@]}"}; do [[ $arg != --dry-run ]] || dry_run=true; done
     if "$local_demo"; then
         if [ "$KIND" != lima ] || "$hosted"; then
             die "--local-demo requires a local VM with its own API."
@@ -999,7 +996,11 @@ do_install() {
     # removed when the run ends, however it ends.
     transient=()
     trap remove_transient EXIT
-    "$dry_run" && transient+=("$inputs")
+    if "$dry_run"; then
+        inputs=$(vm sudo -n mktemp -d /root/subspace-setup-dry-run.XXXXXXXX) || die 'Could not create dry-run inputs.'
+        [[ $inputs =~ ^/root/subspace-setup-dry-run\.[A-Za-z0-9]{8}$ ]] || die 'Invalid dry-run directory from the VM.'
+        transient+=("$inputs")
+    fi
     # A Subspace API on another host excludes another fleet's API and a database here.
     if "$hosted"; then
         [ -z "$api_target" ] || die "--api-url names the fleet's API, so --api-target does not apply."
@@ -1099,7 +1100,9 @@ do_install() {
 
     # The dry run's installer copy goes beside its files and is removed with them, so the installed
     # /opt/subspace/bootstrap and the subspace-setup command stay as the last real run left them.
-    if "$dry_run"; then send_payload "$inputs/bootstrap" dry-run; else send_payload; fi
+    local publication
+    if "$dry_run"; then publication=$(send_payload "$inputs/bootstrap" dry-run) || exit 1
+    else publication=$(send_payload) || exit 1; fi
     for option in irc-operator-password irc-operator-account-password api-enrolment-token; do
         file=$(run_only_file "$option")
         [ -n "$file" ] || continue
@@ -1116,14 +1119,14 @@ do_install() {
     local setup_status=0
     if "$dry_run"; then
         say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-        vm_tty sudo "$inputs/bootstrap.setup" "$(quote_args "${setup_args[@]}")" || setup_status=$?
+        vm_tty sudo "$inputs/bootstrap.setup" --payload-id "$publication" "$(quote_args "${setup_args[@]}")" || setup_status=$?
         remove_transient
         [ "$setup_status" = 0 ] || die "The dry run failed; read subspace-setup's output above."
         say "Dry run complete. Run the same command without --dry-run to install."
         return
     fi
     say "Running subspace-setup on the VM. This takes a while the first time."
-    vm_tty sudo "$setup_cmd" "$(quote_args "${setup_args[@]}")" || setup_status=$?
+    vm_tty sudo "$setup_cmd" --payload-id "$publication" "$(quote_args "${setup_args[@]}")" || setup_status=$?
     remove_transient
     [ "$setup_status" = 0 ] || die "subspace-setup failed on the VM; read its output above."
 
@@ -1191,11 +1194,12 @@ do_irc_server() {
         remote) remote_connect ;;
         '') load_target ;;
     esac
-    send_payload
+    local publication
+    publication=$(send_payload) || exit 1
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    vm_tty sudo "$setup_cmd" "$(quote_args "${args[@]}")"
+    vm_tty sudo "$setup_cmd" --payload-id "$publication" "$(quote_args "${args[@]}")"
     fetch_private "$state/summary.env" sudo -n cat /root/irc/summary.env
     read_summary
     require_private

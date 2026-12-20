@@ -4614,7 +4614,7 @@ def configure(args, staging):
     # The VM's memory, each engine's limits and why, limits set by hand, and swap, for the operator and their agent
     # (installer README, 'Memory limits and swap'). --captain-memory, --rear-admiral-memory and --swap change them.
     run(FLEET_APP / "lib/runtime.py", "memory-summary", check=False)
-    if run(HERE / "providers.sh", "status", check=False):
+    if run(FLEET_APP / "lib/providers.sh", "status", check=False):
         say("next: bring the agents online by signing CLIProxyAPI in to a provider account "
             "(INSTALL.md, 'Bring the agents online').")
     if retirement:
