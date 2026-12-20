@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
+from engineer_model import ETC  # noqa: E402
 import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
@@ -79,9 +80,9 @@ class FleetVM:
         if exe in {"cat", "test"}:
             self.assert_root(root)
             files = {self.config["fleetConfig"]: json.dumps(self.settings),
-                     str(engineer.ETC / "stargate.json"): json.dumps(
+                     str(ETC / "stargate.json"): json.dumps(
                          {"dataDirectory": "/var/lib/example-gateway", "dashboard": self.dashboard}),
-                     str(engineer.ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
+                     str(ETC / "proxy.json"): json.dumps({"access": {"api-keys": ["synthetic-model-key"]}}),
                      **self.files}
             path = next(arg for arg in args[1:] if arg.startswith("/"))
             rc, output = (1, "") if path not in files else (0, files[path])
@@ -135,7 +136,7 @@ class FleetVM:
                 self.gateway_properties = None
                 self.gateway_setting_broken = False
                 self.dashboard = True
-                self.files.pop(str(engineer.ETC / "stargate.json"), None)
+                self.files.pop(str(ETC / "stargate.json"), None)
             else:
                 rc = 1
         elif exe == "stat":
@@ -339,8 +340,8 @@ class FleetIntegrationTest(unittest.TestCase):
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "rearAdmiral": {"id": "a" * 21}})),
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "proxy": {"port": True}})),
                  (self.vm.config["fleetConfig"], json.dumps({**self.vm.settings, "proxy": {"port": 65536}})),
-                 (str(engineer.ETC / "stargate.json"), '{"dashboard":true,"dataDirectory":[]}'),
-                 (str(engineer.ETC / "proxy.json"), '{"access":{"api-keys":123}}')]
+                 (str(ETC / "stargate.json"), '{"dashboard":true,"dataDirectory":[]}'),
+                 (str(ETC / "proxy.json"), '{"access":{"api-keys":123}}')]
         for path, data in cases:
             with self.subTest(path=path, data=data):
                 self.vm.files = {path: data}
@@ -350,7 +351,7 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_live_unit_list_wins_over_the_snapshot(self):
         unit = "example-added.timer"
-        self.vm.files[str(engineer.ETC / "units")] = unit + "\n"
+        self.vm.files[str(engineer.UNITS)] = unit + "\n"
         self.vm.unit_properties[unit] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
         self.job.check()
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"), [(unit, "start", "restored")])
@@ -891,7 +892,7 @@ class LoadConfigTest(unittest.TestCase):
              "components.subspace.checkout must be an absolute path"),
             (lambda c: c["components"]["subspace"].update(checkout=7), "components.subspace.checkout must be an absolute"),
             (lambda c: c["components"]["subspace"].update(checkout="/"), "components.subspace.checkout must name a non-root"),
-            (lambda c: c["components"]["subspace"].update(checkout="/a/../b"), "components.subspace.checkout must name a non-root"),
+            (lambda c: c["components"]["subspace"].update(checkout="/a/../b"), "components.subspace.checkout must not contain"),
             (lambda c: c["irc"].update(host=""), "irc.host must be a host name"),
             (lambda c: c["irc"].update(host=["irc.example.com"]), "irc.host must be a host name"),
             (lambda c: c["irc"].update(port=70000), "irc.port must be a port number"),
@@ -916,6 +917,11 @@ class LoadConfigTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
             self.assertNotIn("synthetic-password", result.stderr)
+            path.write_text("{not json")
+            result = subprocess.run([sys.executable, "-B", engineer.__file__, "status", "--config", path],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.stderr.strip(), f"Engineer configuration: {path} is unreadable: not JSON.",
+                             "named once")
 
 
 if __name__ == "__main__":

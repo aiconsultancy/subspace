@@ -1,15 +1,20 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
 The service (engineer.py), its probes (engineer_probes.py) and its journal (engineer_journal.py) all use these, so
-none of them depends on another for them. Standard library only.
+none of them depends on another for them. Standard library and fleet_validate only.
 """
 
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 
+import fleet_validate
 
-ETC = Path("/etc/subspace-fleet")
+
+ETC = fleet_validate.ETC  # The one configuration directory, the installer's.
+SYSTEMCTL = "/usr/bin/systemctl"
+# Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
+BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 APP = Path("/opt/subspace-fleet")
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"

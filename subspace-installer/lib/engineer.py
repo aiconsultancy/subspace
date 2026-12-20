@@ -15,20 +15,19 @@ import subprocess
 import sys
 import time
 
+import engineer_config
 from engineer_journal import Journal
-from engineer_model import (API_CHECK, APP, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER, IRC_CHECK, LADDER,
-                            OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP, REPORTED_CHECKS, SELF, SYSTEMCTL_VERBS, Action,
-                            Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, GATEWAY, INSTALLER,
+                            IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP, REPORTED_CHECKS,
+                            SELF, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus,
+                            ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report_line
-from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
+from fleet_sections import UNITS
+from fleet_validate import UNIT, Invalid, fleet_slug, require
 from irc_client import IrcError, IrcSettings, connection
 
 
-# Guided setup's copy of the setup payload: the installer tree a reapply runs when engineer.json names no other
-# checkout. Either tree must match the installed payload's manifest before it runs.
-BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
-SYSTEMCTL = "/usr/bin/systemctl"
 SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
@@ -45,7 +44,6 @@ LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed --
                  '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
-SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
@@ -99,7 +97,7 @@ class Fleet:
     def scan(self):
         probes = Probes(self.run, self.root)
         installed = probes.read(self.config.fleet_config, fleet_input, "fleet.json")
-        units = probes.read(ETC / "units", live_units, "units", missing=self.config.units) or ()
+        units = probes.read(UNITS, live_units, "units", missing=self.config.units) or ()
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints = {}, {}, {}
         now = self.clock()
@@ -378,32 +376,21 @@ def load_config(path):
     """The Engineer's settings. engineer.json's other keys, such as its model and deployment repository, are not
     the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
     each as a full commit SHA or null."""
-    data = mapping(json.loads(path.read_text()), "Engineer configuration")
+    # main names the configuration in any refusal; the decoder names the file.
+    data = engineer_config.check(engineer_config.decode(path.read_text(), str(path)))
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
-    state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
-    components = mapping(data.get("components"), "components")
-    require("subspace" in components, "components must include subspace")
-    checkout = None
-    for name, component in components.items():
-        component = mapping(component, f"components.{name}")
-        ref = component.get("ref", "")
-        require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
-                f"components.{name}.ref must be a full lowercase commit SHA or null")
-        if component.get("checkout") is not None:
-            path = Path(absolute(component["checkout"], f"components.{name}.checkout"))
-            if name == "subspace":
-                require(path != path.parent and ".." not in path.parts,
-                        "components.subspace.checkout must name a non-root directory without '..'")
-                checkout = path
-    irc_settings = IrcSettings.from_mapping(data.get("irc"))
-    fleet_slug(irc_settings.account, "irc.account")
+    state_dir, fleet_config = data["stateDir"], data["fleetConfig"]
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
-    supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
-    skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
-                          tuple(unit for unit in supported if unit not in SELF), skipped)
+    checkout = data["components"]["subspace"].get("checkout")
+    checkout = None if checkout is None else Path(checkout)
+    irc_settings = IrcSettings.from_mapping(data.get("irc"))
+    fleet_slug(irc_settings.account, "irc.account")
+    valid = [isinstance(unit, str) and UNIT.fullmatch(unit) is not None for unit in units]
+    supported = tuple(unit for unit, ok in zip(units, valid) if ok and unit not in SELF)
+    skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit, ok in zip(units, valid) if not ok)
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout, supported, skipped)
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
@@ -432,7 +419,7 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=("run", "check", "status"))
-    parser.add_argument("--config", type=Path, default=Path("/etc/subspace-fleet/engineer.json"))
+    parser.add_argument("--config", type=Path, default=engineer_config.CONFIG_PATH)
     args = parser.parse_args()
     os.umask(0o077)
     config = load_config(args.config)

@@ -79,6 +79,15 @@ python3 -B /installer/tests/policy_test.py
 python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
+python3 -B /installer/tests/engineer_inventory_test.py
+python3 -B /installer/tests/engineer_inventory_gateway_test.py
+python3 -B /installer/tests/engineer_inventory_docker_payload_test.py
+python3 -B /installer/tests/engineer_inventory_declarations_test.py
+python3 -B /installer/tests/engineer_inventory_git_test.py
+python3 -B /installer/tests/engineer_inventory_fetch_test.py
+python3 -B /installer/tests/engineer_inventory_sections_test.py
+python3 -B /installer/tests/engineer_config_test.py
+python3 -B /installer/tests/git_source_test.py
 python3 -B /installer/tests/private_network_test.py
 test -x "$app/bin/caddy"
 # One web server: previews, OfficerCode and the operator site in one Caddyfile and one unit.

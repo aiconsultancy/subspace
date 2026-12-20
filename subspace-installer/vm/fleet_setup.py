@@ -59,6 +59,8 @@ INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
 import fleet_records  # noqa: E402
+import fleet_sections  # noqa: E402
+import fleet_validate  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
 import mockups  # noqa: E402
@@ -85,7 +87,7 @@ API_IRC_HOOK_SETTINGS = {"IRC_AUTH_ORGANISATION", "IRC_AUTH_SERVERS", "IRC_AUTH_
 # sign-in or administrator route, so unlike API_PORT the agents' Linux users may reach it.
 AGENT_API_PORT = runtime.SUBSPACE_AGENT_API_PORT
 SIGNED_LOCAL_API = "# subspace-setup: signed local officer access selected"
-STARGATE_API_PORT = runtime.STARGATE_API_PORT
+STARGATE_API_PORT = fleet_sections.STARGATE_API_PORT
 OUTBOUND_TIMEOUT = 8
 LOOPBACK = "127.0.0.1"
 IRC_PLAIN = 6667
@@ -100,7 +102,6 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,23}")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 ORG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
-SHA = re.compile(r"[0-9a-f]{40}")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
@@ -844,8 +845,9 @@ def gather(args, saved):
         answers["fleetApiUrl"] = args.fleet_api_url
     # The installed fleet definition is authoritative for Stargate: keep the pin that is running.
     prior_fleet = prefer_installed_fleet(inputs_fleet)
-    legacy_ref = answers.pop("stargateRef", None)
-    prior_source = prior_fleet.get("stargate", {}) if prior_fleet else answers.get("stargate", {"ref": legacy_ref})
+    _, saved_source = fleet_sections.answers_stargate_prior(answers)
+    answers.pop("stargateRef", None)
+    prior_source = prior_fleet.get("stargate", {}) if prior_fleet else saved_source
     answers["stargate"] = select_stargate_source(args.stargate_repo, args.stargate_ref, prior_source)
     answers["operator"] = args.operator or answers.get("operator") or os.environ.get("SUDO_USER") or ""
     answers["access"] = args.access or answers.get("access", "ssh")
@@ -1386,20 +1388,21 @@ def check_outbound(answers):
 def latest_stargate():
     """Public Stargate's newest release (highest vX.Y.Z tag) as (tag, commit)."""
     try:
-        output = run("git", "ls-remote", "--tags", runtime.STARGATE_REPO, "refs/tags/v*", capture=True, timeout=60)
+        output = run("git", "ls-remote", "--tags", fleet_sections.STARGATE_REPO, "refs/tags/v*", capture=True,
+                     timeout=60)
     except SetupError:
         output = ""
     releases = {}
     for line in output.splitlines():
         sha, _, ref = line.partition("\t")
         match = re.fullmatch(r"refs/tags/(v(\d+)\.(\d+)\.(\d+))(\^\{\})?", ref)
-        if match and SHA.fullmatch(sha):
+        if match and fleet_validate.COMMIT_SHA.fullmatch(sha):
             tag, peeled = match.group(1), match.group(5)
             version = tuple(int(part) for part in match.group(2, 3, 4))
             # An annotated tag's peeled line (^{}) names the commit; prefer it.
             if peeled or tag not in releases:
                 releases[tag] = (version, sha)
-    require(releases, f"Could not look up Stargate's latest release at {runtime.STARGATE_REPO}: the VM has no outbound "
+    require(releases, f"Could not look up Stargate's latest release at {fleet_sections.STARGATE_REPO}: the VM has no outbound "
             "access to GitHub, or it is too slow. " + runtime.OUTBOUND_HELP
             + " Or pin a release with --stargate-ref <full SHA>.")
     tag = max(releases, key=lambda name: releases[name][0])
@@ -1410,7 +1413,7 @@ def usage_guard_answers(args, answers):
     try:
         installed = read_json(INPUTS / "fleet.json", {}) or {}
         saved = installed.get("usageGuard", answers.get("usageGuard", {}))
-        guard = dict(runtime.fields(saved, "usageGuard", "enabled claude codex"))
+        guard = dict(fleet_validate.fields(saved, "usageGuard", "enabled claude codex"))
         if args.usage_guard is not None:
             guard["enabled"] = args.usage_guard
         for key in ("warning", "cutoff"):
@@ -1421,7 +1424,7 @@ def usage_guard_answers(args, answers):
                 require((not provider or provider in runtime.PROVIDERS) and re.fullmatch(r"[0-9]{1,2}", number),
                         f"--usage-guard-{key} expects [claude=|codex=]PERCENT from 0 to 99.")
                 for name in (provider,) if provider else runtime.PROVIDERS:
-                    provider_limits = runtime.fields(guard.get(name, {}), f"usageGuard.{name}", "warning cutoff")
+                    provider_limits = fleet_validate.fields(guard.get(name, {}), f"usageGuard.{name}", "warning cutoff")
                     guard[name] = {**provider_limits, key: int(number)}
         return runtime.usage_guard_config(guard)
     except runtime.Invalid as error:
@@ -2108,7 +2111,7 @@ def irc_source():
         run("git", "-C", work, "add", "-A")
         run("git", "-C", work, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "subspace-irc from setup payload", env=env)
         ref = run("git", "-C", work, "rev-parse", "HEAD", capture=True)
-        destination = FLEET_APP / "src" / f"irc-{ref}"
+        destination = fleet_sections.source_checkout(FLEET_APP, "irc", ref)
         if not destination.is_dir():
             (FLEET_APP / "src").mkdir(mode=0o755, parents=True, exist_ok=True)
             run("chmod", "-R", "a+rX", work)
@@ -2294,31 +2297,9 @@ def planned_secrets(config, scratch):
 
 def select_stargate_source(repo_override, ref_override, prior_source):
     try:
-        if repo_override is None:
-            require(isinstance(prior_source, dict), "The Stargate source settings must be an object.")
-            label = "Stargate source"
-            repo = prior_source.get("repo", runtime.STARGATE_REPO)
-            ref = prior_source.get("ref") if ref_override is None else ref_override
-        else:
-            label = "Stargate source (--stargate-repo)"
-            repo, ref = repo_override, ref_override
-            if ref is None and isinstance(prior_source, dict):
-                try:
-                    prior_repo = runtime.stargate_repo(prior_source.get("repo", runtime.STARGATE_REPO), "Stargate source")
-                except runtime.Invalid:
-                    prior_repo = None  # A broken declaration can be replaced, but cannot supply a pin.
-                if prior_repo is not None and runtime.stargate_repo(repo, label) == prior_repo:
-                    ref = prior_source.get("ref")
-
-        if ref not in (None, "latest"):
-            return runtime.stargate_source({"repo": repo, "ref": ref}, None, label)
-        repo = runtime.stargate_repo(repo, label)
+        return fleet_sections.select_stargate_source(repo_override, ref_override, prior_source)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
-
-    require(runtime.is_public_stargate(repo), f"Stargate repository {repo} requires --stargate-ref <full SHA>; "
-            "latest release selection is only available for the public repository.")
-    return {"repo": repo, "ref": None}
 
 
 def stargate_release(answers) -> StargateSource:
@@ -2486,7 +2467,7 @@ def installed_stargate_source():
     """The Stargate checkout (runtime.stargate_checkout) the installed gateway runs, from its entrypoint."""
     settings = read_json(FLEET_ETC / "gateway.json", {}) if os.access(FLEET_ETC / "gateway.json", os.R_OK) else {}
     entry = settings.get("entrypoint", "")
-    return Path(entry).parents[len(Path(runtime.STARGATE_MAIN).parts) - 1] if entry else None
+    return Path(entry).parents[len(Path(fleet_sections.STARGATE_MAIN).parts) - 1] if entry else None
 
 
 # Stargate's Fleet API server moved between the releases the installer supports: src/api/v1 in v0.40 to v0.43,
@@ -2949,7 +2930,7 @@ def database_url(path):
     except ValueError:
         raise SetupError(f"The database URL in {path} is not a valid URL.") from None
     require(parts.scheme in ("postgres", "postgresql"), f"The database URL in {path} must start with postgresql://.")
-    require(hosts and not {host.lower() for host in hosts} & runtime.LOOPBACK_HOSTS,
+    require(hosts and not {host.lower() for host in hosts} & fleet_validate.LOOPBACK_HOSTS,
             f"The database URL in {path} must name the PostgreSQL server's host. Loopback is the API container "
             "itself, not this VM.")
     require(parts.path.strip("/") or parse_qs(parts.query).get("dbname"),
@@ -3667,7 +3648,8 @@ def agent_reader(answers, members, config):
         def get(path):
             try:
                 # Bun keeps no transpiler cache for this read, so a dry run writes nothing.
-                result = subprocess.run([FLEET_APP / "bin/bun", source / "src/main.ts", "subspace", "request", "--socket",
+                result = subprocess.run([FLEET_APP / fleet_sections.GATEWAY_BUN, source / fleet_sections.STARGATE_MAIN,
+                                         "subspace", "request", "--socket",
                                          socket, f"/api/v1{path}"], capture_output=True, text=True, timeout=30,
                                         check=False, stdin=subprocess.DEVNULL,
                                         env={**os.environ, "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0"})
@@ -3904,7 +3886,7 @@ def register_fleet(registration):
             fields["fleetApiUrl"] = fleet_records.fleet_api_url(registration["fleetApiUrl"])
         except fleet_records.Refused as error:
             raise SetupError(f"The registration has an invalid fleetApiUrl. {error}") from None
-        require(urlsplit(fields["fleetApiUrl"]).hostname not in runtime.LOOPBACK_HOSTS,
+        require(urlsplit(fields["fleetApiUrl"]).hostname not in fleet_validate.LOOPBACK_HOSTS,
                 "A further fleet's Fleet API address cannot be on the desktop's loopback, which the first fleet's "
                 "SSH tunnel uses. Give that fleet an HTTPS address with --fleet-api-url, or 'tunnel' to leave it out.")
     elif "fleetApiUrl" in registration:
@@ -4222,7 +4204,7 @@ def gateway_cutover(revocations=None):
         yield
     except BaseException:
         try:
-            run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
+            run("systemctl", "stop", fleet_sections.gateway_unit(), check=False)
         except OSError as error:
             say(f"could not stop the gateway after cutover failed: {error}")
         if revocations is not None:
@@ -4256,7 +4238,7 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
     for path in (FLEET_ETC / "fleet.json", INPUTS / "fleet.json"):
         api = read_json(path, {}).get("api") or {}
-        if urlsplit(api.get("url", "")).hostname in runtime.LOOPBACK_HOSTS:
+        if urlsplit(api.get("url", "")).hostname in fleet_validate.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
                       "tools, signed enrolment and dispatch) until setup supports SSO fleet registration.")
             require(accept_officer_tracker_access_loss,
