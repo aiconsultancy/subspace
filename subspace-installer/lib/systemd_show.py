@@ -2,8 +2,8 @@
 
 
 def show_blocks(output, *, partial=False):
-    """The blocks systemctl show returned, by Id. After a timeout, do not use a block cut mid-line."""
-    if partial and not output.endswith("\n"):
+    """The blocks systemctl show returned, by Id. After a timeout, require a block separator."""
+    if partial:
         output = output.rpartition("\n\n")[0]
     result = {}
     for block in output.split("\n\n"):

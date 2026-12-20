@@ -24,6 +24,8 @@ class Skip:
 
 
 SKIP = Skip()
+INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
+                            r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
 
 class InvalidInput(ValueError):
@@ -33,7 +35,7 @@ class InvalidInput(ValueError):
 def decode_input(parse, result, label):
     if result.returncode == 0:
         try:
-            return parse(result.stdout)
+            return parse(result.stdout.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError, Invalid):
             pass
     raise InvalidInput(label) from None
@@ -96,7 +98,7 @@ def classify(name, props, now, job):
         return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
     if load in INVALID_LOAD:
         return Fault(name, load, "installed unit missing or invalid", Action.REAPPLY)
-    if load != "loaded":
+    if not loaded or not state:
         return Fault(name, "unit unavailable", "systemd state unreadable or unit masked")
     if name.endswith(".timer"):
         return Fault(name, state, "timer stopped", Action.START) if state in {"failed", "inactive"} else None
@@ -144,7 +146,12 @@ def health_input(value):
 
 
 def live_units(text):
-    return tuple(dict.fromkeys(name for name in text.splitlines() if UNIT.fullmatch(name) and name not in SELF))
+    """Validate the entire inventory before selecting units the Engineer supports."""
+    rows = text.removesuffix("\n").split("\n") if text not in ("", "\n") else []
+    require(all(len(name) <= 255 and not name.startswith("@") and name.count("@") <= 1
+                and INVENTORY_UNIT.fullmatch(name) for name in rows),
+            "Invalid installed unit inventory.")
+    return tuple(dict.fromkeys(name for name in rows if UNIT.fullmatch(name) and name not in SELF))
 
 
 @dataclass(frozen=True)
@@ -201,7 +208,7 @@ class Probes:
         self.invalid = set()
 
     def read(self, path, parse, label, missing=None):
-        result = self.root("/usr/bin/cat", path, capture=True)
+        result = self.root("/usr/bin/cat", path, capture=True, text=False)
         if result.returncode and missing is not None and self.root("/usr/bin/test", "-e", path).returncode == 1:
             return missing
         try:

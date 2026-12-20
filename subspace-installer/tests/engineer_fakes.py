@@ -73,16 +73,26 @@ class FleetVM:
         self.leased = self.installer_locked is None and self.lock_check_rc is None and not self.lease_silent
         read, write = os.pipe()
         os.write(write, b"held\n" if self.leased else b"")
-        if not self.lease_silent:
+        if not (self.lease_silent or self.leased):
             os.close(write)
+            write = None
         holder = MagicMock(stdout=os.fdopen(read))
+        holder.stdin.closed = False
         holder.wait.return_value = 75 if self.installer_locked else 1 if self.lock_check_rc else 0
+        holder.poll.side_effect = lambda: None if self.leased else holder.wait.return_value
         if self.lease_stuck:
             holder.wait.side_effect = [subprocess.TimeoutExpired(args, 1)] * 2 + [-9]
         if self.lease_unsignalled:
             holder.wait.side_effect = subprocess.TimeoutExpired(args, 1)
             holder.terminate.side_effect = holder.kill.side_effect = PermissionError("not permitted")
-        holder.stdin.close.side_effect = lambda: setattr(self, "leased", False)
+        def release():
+            nonlocal write
+            self.leased = False
+            holder.stdin.closed = True
+            if write is not None:
+                os.close(write)
+                write = None
+        holder.stdin.close.side_effect = release
         return holder
 
     def run(self, *args, **kwargs):
@@ -115,6 +125,8 @@ class FleetVM:
                      **self.files}
             path = next(arg for arg in args[1:] if arg.startswith("/"))
             rc, output = (1, "") if path not in files else (0, files[path])
+            if exe == "cat" and kwargs.get("text") is False and isinstance(output, str):
+                output = output.encode("utf-8")
         elif exe == "systemctl":
             names = args[args.index("--") + 1:] if "--" in args else ()
             if args[1] == "show" and args[2].startswith("--property=Id,"):  # A batched show: a block per unit.
@@ -369,7 +381,8 @@ class FakeFleet:
     def lease(self):
         self.leased = not (self.busy or self.lease_refused or self.lease_unavailable)
         lease = SimpleNamespace(lock=engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN
-                                if self.lease_unavailable else engineer.LockState.HELD, released=False)
+                                if self.lease_unavailable else engineer.LockState.HELD, released=False,
+                                holding=lambda: self.leased)
         try:
             yield lease
         finally:

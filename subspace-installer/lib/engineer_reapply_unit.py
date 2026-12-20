@@ -117,8 +117,8 @@ def write_receipt(path, record, *, prune=False):
     """Write record as the receipt at path, in the receipts directory beside the Engineer's state, made here if
     missing. Refuse linked directories and require the opened receipts directory to be root-owned and not writable
     by group or others. These checks protect the helper's writes, not the authenticity of receipts subsequently
-    read from the Engineer's state directory. With prune, remove receipts from earlier runs. Raises OSError or
-    ValueError."""
+    read from the Engineer's state directory. With prune, remove only old receipts and receipt temporary files.
+    Raises OSError or ValueError."""
     if not RECEIPT.fullmatch(path.name):
         raise ValueError("not a reapply receipt")
     state = os.open(path.parent.parent, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW)
@@ -137,7 +137,7 @@ def write_receipt(path, record, *, prune=False):
             raise ValueError("the receipts directory is not root's alone")
         if prune:
             for other in os.listdir(receipts):
-                if other != path.name:
+                if other != path.name and RECEIPT.fullmatch(other.removesuffix(".new")):
                     os.unlink(other, dir_fd=receipts)
         with open(os.open(path.name + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, 0o644,
                           dir_fd=receipts), "w") as stream:

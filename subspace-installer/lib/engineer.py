@@ -61,19 +61,20 @@ HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
 
 
-def command(*args, timeout=8, capture=False, input=None):
+def command(*args, timeout=8, capture=False, input=None, text=True):
     try:
-        return subprocess.run(args, timeout=timeout, check=False, input=input, text=True,
+        return subprocess.run(args, timeout=timeout, check=False, input=input, text=text,
                               stdin=subprocess.DEVNULL if input is None else None,
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL, errors="replace")
+                              stderr=subprocess.PIPE if capture else subprocess.DEVNULL,
+                              errors="replace" if text else None)
     except subprocess.TimeoutExpired as error:
-        output = error.stdout or ""
-        if isinstance(output, bytes):  # TimeoutExpired can carry bytes even when subprocess runs in text mode.
+        output = error.stdout or ("" if text else b"")
+        if text and isinstance(output, bytes):  # TimeoutExpired can carry bytes even in text mode.
             output = output.decode("utf-8", errors="replace")
         return subprocess.CompletedProcess(args, 125, output)
     except OSError:
-        return subprocess.CompletedProcess(args, 125, "")
+        return subprocess.CompletedProcess(args, 125, "" if text else b"")
 
 
 def flags(output):
@@ -102,6 +103,10 @@ LEASE_TIMEOUT = 10
 def readable(stream, timeout):
     """Whether stream has something to read, or has closed, within timeout seconds."""
     return bool(select.select([stream], [], [], timeout)[0])
+
+
+class LeaseLost(Exception):
+    """The installer locks could not be confirmed at settlement's commit boundary."""
 
 
 class Lease:
@@ -140,6 +145,14 @@ class Lease:
             return LockState.HELD if self.holder.wait(timeout=LEASE_TIMEOUT) == BUSY else LockState.UNKNOWN
         except subprocess.TimeoutExpired:
             return LockState.UNKNOWN
+
+    def holding(self):
+        """The child acknowledged both locks and its handshake pipe is still open, without waiting."""
+        try:
+            return (self.lock is LockState.FREE and not self.holder.stdin.closed and self.holder.poll() is None
+                    and not readable(self.holder.stdout, 0))
+        except (OSError, ValueError):
+            return False
 
 
 def end_lease(holder):
@@ -448,23 +461,25 @@ class Engineer:
         report = None if outcome is Outcome.DEFERRED else self.report(run, outcome, after, scan, repair, results)
         return Settlement(outcome, verification, report, climbs, clears, results)
 
-    def settle(self, run, scan, repair=None, recovered=False, status=None):
-        """Settle run from the pass after it, with its rows (ladder_rows), report and any status values, and return
-        its outcome. A reapply that left a unit unresolved ends that unit's ladder: its escalation, once per ladder,
-        follows from this verdict, not a later scan, and is committed in the same transaction."""
+    def write_result(self, run, scan, repair=None, recovered=False, status=None):
+        """Write the verdict and any unresolved reapply escalations in the caller's transaction."""
         settlement = self.settlement(run, scan, repair, recovered)
         escalations = []
         if run.fault.action is Action.REAPPLY and settlement.outcome is not Outcome.DEFERRED:
             escalations = [escalation(unit, scan) for unit, result in settlement.results.items()
                            if result is Outcome.UNRESOLVED and not self.recorded(unit, Action.ESCALATE)]
-        def write_result():
-            self.journal.write_settlement(run.id, settlement, status)
-            for fault in escalations:
-                self.write_observed(fault, scan)
-        self.accepted(scan, commit=write_result)
+        self.journal.write_settlement(run.id, settlement, status)
+        for fault in escalations:
+            self.write_observed(fault, scan)
+        return settlement.outcome, escalations
+
+    def settle(self, run, scan, repair=None, status=None, *, lease=None):
+        """Accept this verification and settle the run in one transaction."""
+        outcome, escalations = self.accepted(scan, commit=lambda: self.write_result(run, scan, repair, status=status),
+                                              lease=lease)
         for fault in escalations:
             self.novel_fault(fault)
-        return settlement.outcome
+        return outcome
 
     def write_observed(self, fault, scan):
         """Insert and settle an observation in the caller's transaction."""
@@ -493,10 +508,18 @@ class Engineer:
     def reconcile(self, scan, *, accepted):
         """Settle interrupted synchronous runs without replay, or accept a fresh scan on its own."""
         runs = self.journal.recover()
-        if not runs and not accepted:
-            self.accepted(scan)
-        for run in runs:
-            self.settle(run, scan, recovered=True)
+        if accepted:
+            if not runs:
+                return scan
+            # The reapply scan was already committed under its lease. Reconcile from a fresh scan, off the lease.
+            scan = self.fleet.scan().with_stability_failures(scan.stability_failures)
+
+        def write_recovered():
+            return [fault for run in runs for fault in self.write_result(run, scan, recovered=True)[1]]
+
+        for fault in self.accepted(scan, commit=write_recovered):
+            self.novel_fault(fault)
+        return scan
 
     def novel_fault(self, fault):
         """Extension point for diagnosis without a known safe repair."""
@@ -528,26 +551,32 @@ class Engineer:
             return current.with_stability_failures({**scan.stability_failures, **current.stability_failures})
         return current
 
-    def accepted(self, scan, *, commit=None):
-        """Commit confirmed removals with this scan's settlement, if any. Timer runs have a separate ladder."""
+    def accepted(self, scan, *, commit, lease=None):
+        """Commit a scan's removals, settlements and timer episodes together, only while any lease still holds."""
         with self.journal.transaction():
             if scan.listed is not None:
                 self.journal.write_drop([(target, action) for target, action, _ in self.journal.retry_rows()
                                          if action is not Action.WATCH and scan.gone(target)])
-            if commit is not None:
-                commit()
-        self.observe_timers(scan)
-        return scan
+            result = commit()
+            observed = self.observe_timers(scan)
+            if lease is not None and not lease.holding():
+                raise LeaseLost
+        for fault in observed:
+            self.novel_fault(fault)
+        return result
 
     def observe_timers(self, scan):
         """The one owner of timer-run episodes (WATCH), on every scan a pass accepts: an episode ends once scan sees
         its job complete a run that did not fail, or the live inventory no longer lists it, and a failed run opens one,
         journalled and reported once, so failure, success and failure within a pass are two episodes."""
-        self.journal.drop([(target, Action.WATCH) for target in self.journal.targets(Action.WATCH)
-                           if target not in scan.faults and (scan.gone(target) or target in scan.runs_read)])
+        self.journal.write_drop([(target, Action.WATCH) for target in self.journal.targets(Action.WATCH)
+                                 if target not in scan.faults and (scan.gone(target) or target in scan.runs_read)])
+        observed = []
         for fault in scan.faults.values():
             if fault.action is Action.WATCH and not self.recorded(fault.key, Action.WATCH):
-                self.record_observed(fault, scan)
+                self.write_observed(fault, scan)
+                observed.append(fault)
+        return observed
 
     def carry_out(self, fault, units, scan):
         """(scan, deferred) after doing what run's fault needs for its units, verifying it and settling the run: the
@@ -557,6 +586,10 @@ class Engineer:
             return scan, False
         run = self.journal.begin(fault, units)
         repair = self.fleet.repair(fault)
+        if repair.status is RepairStatus.BUSY:
+            # Nothing changed and this scan was already accepted. Record the deferral, not its evidence twice.
+            self.journal.settle(run.id, self.settlement(run, scan, repair))
+            return scan, True
         scan = self.verified(fault.action, repair, units, scan)
         return scan, self.settle(run, scan, repair) is Outcome.DEFERRED
 
@@ -588,7 +621,10 @@ class Engineer:
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
             scan = self.verified(run.fault.action, repair, run.units)
-            self.settle(run, scan, repair, status={UNCONFIRMED_COUNT: None})
+            try:
+                self.settle(run, scan, repair, status={UNCONFIRMED_COUNT: None}, lease=lease)
+            except LeaseLost:
+                return Settled(None, LockState.UNKNOWN, True)
         self.reapplies.release(reapplier.unit(run))
         # A lease child left running may still hold the locks: the pass cannot tell, so it repairs nothing more.
         return Settled(scan, lease.lock if lease.released else LockState.UNKNOWN, True)
@@ -706,7 +742,7 @@ class Engineer:
         accepted = scan is not None
         if not accepted:
             scan = self.fleet.scan()
-        self.reconcile(scan, accepted=accepted)
+        scan = self.reconcile(scan, accepted=accepted)
         self.reapplies.sweep()
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # A fleet-wide action runs once, triggered by any unit that needs it and is not backing off, for every unit

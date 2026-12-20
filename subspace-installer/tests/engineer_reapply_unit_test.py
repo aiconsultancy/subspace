@@ -143,10 +143,16 @@ class ReapplyUnitTest(unittest.TestCase):
         reapply.write_receipt(self.receipt, {"started": True})
         old = self.receipt.with_name(f"{model.REAPPLY}-2-1000.service.json")
         old.touch()
+        stale = old.with_suffix(".json.new")
+        stale.touch()
+        unrelated = self.receipt.with_name("operator-notes.json.new")
+        unrelated.write_text("keep this file\n")
         reapply.write_receipt(self.receipt, {"started": True})
         self.assertTrue(old.exists())
         reapply.write_receipt(self.receipt, {"started": True}, prune=True)
         self.assertFalse(old.exists())
+        self.assertFalse(stale.exists())
+        self.assertEqual(unrelated.read_text(), "keep this file\n")
 
     @contextmanager
     def held(self, path):
