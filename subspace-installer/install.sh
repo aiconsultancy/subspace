@@ -7,13 +7,20 @@ scratch=
 impeccable_stage=
 installer_lock_busy=false
 activated=false
+candidates_started=false
 finish_install() {
     local code=$?
+    # Before the commit point, a failure stops every candidate gateway unit this run may have started (runtime.py
+    # stop-gateways, from the unit record readiness reads); guided setup restores what it revoked only after.
+    if (( code != 0 )) && "$candidates_started" && ! "$activated"; then
+        python3 "$app/lib/runtime.py" stop-gateways || code=1
+    fi
     [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
     # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
     if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
-    # Activation is the commit point: a later failure is 76 (runtime.POST_ACTIVATION_EXIT), retried, never undone.
+    # Likewise 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
+    if (( code == 76 )) && ! "$activated"; then code=1; fi
     if (( code != 0 && code != 75 )) && "$activated"; then
         printf 'subspace-fleet: the new Stargate gateway is active, but a later step failed; %s\n' \
             'run the installer again.' >&2
@@ -601,16 +608,15 @@ install_fleet() {
     local inputs rows file member key commissioned
     local -a publish_options=() source system_packages screenshot_packages summary
     require_systemd
+    ensure_base_packages
     if [[ -n $prepared_install ]]; then
         inputs=$prepared_install
         if [[ -n $late_values ]]; then publish_options=(--late "$late_values"); fi
     else
-        ensure_base_packages
         prepare_inputs "$scratch"
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
-    ensure_base_packages  # Again after publishing: a prepared install arrives without the earlier call.
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     mapfile -t source < "$inputs/sources"
     install_releases "$inputs"
@@ -697,6 +703,7 @@ install_fleet() {
     if ! "$no_systemd"; then
         # Update pinned captain sessions' permissions before the gateway restarts with the new policy.
         python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
+        candidates_started=true  # From here a pre-commit failure stops the candidate gateways (finish_install).
     fi
     start_services
     if "$no_systemd"; then
@@ -714,9 +721,9 @@ install_fleet() {
         activated=true
         # Post-activation, retried by the next run if it fails (exit 76): the previous generations go.
         python3 "$app/lib/runtime.py" prune-stargate "$inputs"
+        # Credentials no longer staged go once the units that loaded them are replaced or retired (start_services).
+        remove_unstaged_credentials "$inputs"
     fi
-    # Credentials no longer staged go once the units that loaded them are replaced or retired (start_services).
-    remove_unstaged_credentials "$inputs"
     if "$prune_secrets"; then
         python3 "$app/lib/runtime.py" prune-app-keys
     fi

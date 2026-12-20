@@ -13,7 +13,7 @@ import fleet_records
 import memory
 import officer_code
 from fleet_validate import Invalid
-from runtime import APP, ETC, UUID, memory_plan, officer_unit, pattern, read_json, require, validate
+from runtime import APP, ETC, UUID, gateway_checks, memory_plan, officer_unit, pattern, read_json, require, validate
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -110,10 +110,10 @@ def api_token():
     """Print Stargate's Fleet API token, which only the primary gateway's user can read."""
     cfg = read_json(ETC / "stargate.json")
     require("api" in cfg, "Stargate's Fleet API is not enabled. Set stargate.api in the fleet config and upgrade.")
-    checks = read_json(ETC / "gateway-checks.json", private=True)
-    user, settings = next(((user, path) for user, path, _, primary in checks if primary), (None, None))
-    require(user, "No primary Stargate gateway is installed.")
-    os.execvp("runuser", ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway", settings, "api", "token"])
+    primary = next((check for check in gateway_checks() if check.primary), None)
+    require(primary, "No primary Stargate gateway is installed.")
+    os.execvp("runuser", ["runuser", "-u", primary.user, "--", str(APP / "lib/runtime.py"), "gateway", primary.settings,
+                          "api", "token"])
 
 
 def show_memory(cfg):

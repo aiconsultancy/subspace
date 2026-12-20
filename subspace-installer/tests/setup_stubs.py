@@ -72,7 +72,8 @@ def prepared_stage(config, private, extra, directory):
     directory.mkdir(mode=0o700, exist_ok=True)
     prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64,
                                 bun_asset=BUN_ASSET)
-    runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), source.path).record()
+    runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), (), (), {}, {},
+                            source.path).record()
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         runtime.write_private(directory / name, runtime.json_text(value).encode())
     return directory

@@ -2496,7 +2496,7 @@ def select(answers, members, *, real, scratch, renaming=False):
     store = Secrets(answers["slug"], answers.get("keyVault") if real else None, defer=True)
     hook = planned_irc_hook(answers)
     if hook:
-        api_irc_hook(answers, {}, store, hook)
+        irc_hook_files(hook, store)
     irc_checkout = scratch.irc_checkout if real and answers["irc"] == "local" else None
     irc_ref = irc_source(irc_checkout) if irc_checkout else None
     config, private = planned_run_inputs(answers, members, store, stargate, irc_ref=irc_ref, real=real,
@@ -2872,8 +2872,7 @@ def stage_selected(request, *, dispatch, directory):
     try:
         stargate_source.require_git()
         choice = resolve_stargate(request, dispatch=dispatch)
-        return stargate_source.stage_pin(runtime.APP, choice, directory, runtime.stargate_fetch_hint(choice.repo),
-                                         choice.release)
+        return stargate_source.stage_pin(runtime.APP, choice, directory, runtime.stargate_fetch_hint(choice.repo))
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
@@ -3183,7 +3182,10 @@ def api_up(answers, secret_store, hook, migrate=False):
         "DEV_IRC_PORT": irc_endpoint(answers)[1],
     }
     merged, listener = api_environment(answers, environment, external=bool(external))
-    irc_volumes = api_irc_hook(answers, merged, secret_store, hook)
+    for key in API_IRC_HOOK_SETTINGS:  # The checked hook decision replaces any earlier one.
+        merged.pop(key, None)
+    merged.update(hook)
+    irc_volumes = irc_hook_files(hook, secret_store)
     signing_marker = SIGNED_LOCAL_API + "\n" if signed_local_access(answers, merged, listener) else ""
     write_private(INPUTS / "api.env", signing_marker + "".join(
         f"{key}={value}\n" for key, value in merged.items()))
@@ -3255,15 +3257,12 @@ def planned_irc_hook(answers):
     return desired_irc_hook(answers, environment)
 
 
-def api_irc_hook(answers, environment, secret_store, desired):
-    """Materialise the hook files and apply the checked environment decision."""
-    for key in API_IRC_HOOK_SETTINGS:
-        environment.pop(key, None)
-    environment.update(desired)
-
+def irc_hook_files(desired, secret_store):
+    """Write the hook files the checked hook settings (desired_irc_hook) name, and return their Compose volume
+    lines."""
     directory = INPUTS / "api-irc-auth"
     files = {name: directory / name for setting, name in IRC_HOOK_FILES.items()
-             if environment.get(setting) == f"{API_IRC_MOUNT}/{name}"}
+             if desired.get(setting) == f"{API_IRC_MOUNT}/{name}"}
     if not files:
         return []
 
@@ -4255,10 +4254,11 @@ def gateway_cutover(revocations=None):
     except PostActivationError:
         raise  # The new gateway is active and stays so.
     except BaseException:
+        # The installer's pre-commit cleanup: every candidate gateway unit stops, then the revocations go.
         try:
-            run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
+            run(FLEET_APP / "lib/runtime.py", "stop-gateways", check=False)
         except OSError as error:
-            say(f"could not stop the gateway after cutover failed: {error}")
+            say(f"could not stop the gateways after cutover failed: {error}")
         if revocations is not None:
             try:
                 run(HERE / "lockdown.sh", "restore-metadata", revocations)
@@ -4431,7 +4431,7 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
     secret_store = checked.store
     write_json(secret_store.path, secret_store.values)
     if checked.hook:
-        api_irc_hook(answers, {}, secret_store, checked.hook)
+        irc_hook_files(checked.hook, secret_store)
     if not local_irc and (not certificates or answers.get("managedSharedIrc")):
         irc_bundle(answers, members, secret_store, certificates)
     if ingress:

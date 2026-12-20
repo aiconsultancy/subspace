@@ -1,0 +1,789 @@
+"""The installer's prepared install, against disposable local Git repositories: runtime prepare, publish, activate
+and prune, and install.sh's apply around them."""
+
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stargate_source_fixture as stargate_fixture  # noqa: E402
+from stargate_source_fixture import (BUN_ASSET, BUN_BINARY, BUN_DIGEST, REPO, SourcePreflightCase,  # noqa: E402
+                                     installer_copy, stage_stargate)
+import stargate_source as source_tools  # noqa: E402
+from policy_test import FIXTURE_JWT, api_secrets, example_config, officer_secrets  # noqa: E402
+
+setup = stargate_fixture.load_setup()
+runtime = setup.runtime
+run_plan = setup.installer_plan
+real_irc_source = setup.irc_source  # setup_stubs replaces it while this module's tests run.
+
+
+def setUpModule():
+    stargate_fixture.install_stubs()
+
+
+class PreparedInstallTest(SourcePreflightCase):
+    def test_real_installer_dry_run_uses_the_handoff_without_a_second_fetch(self):
+        stage = stage_stargate(REPO, self.commit, self.root / "stage")
+        self.repo.rename(self.root / "offline")
+        os_release = Path("/etc/os-release")
+        os_lines = os_release.read_text().replace('"', '').splitlines() if os_release.is_file() else []
+        if not any({f"ID={name}", f"VERSION_ID={version}"} <= set(os_lines)
+                   for name, version in (("ubuntu", "24.04"), ("debian", "12"))):
+            self.skipTest("install.sh requires Ubuntu 24.04 or Debian 12")
+        copied = installer_copy(self.root, self.etc)
+        config, secrets = self.root / "fleet.json", self.root / "fleet.secrets.json"
+        fleet = example_config()
+        fleet.update(usageGuard={"enabled": False}, stargate=stage.pin(), repositories=[])
+        config.write_text(json.dumps(fleet))
+        secrets.write_text(json.dumps(officer_secrets()))
+        secrets.chmod(0o600)
+        result = subprocess.run(["bash", copied / "install.sh", "--dry-run", "--config", config,
+                                 "--stargate-checkout", stage.path], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Would install", result.stdout)
+
+    def test_prepare_leaves_default_unpinned_across_installer_upgrades(self):
+        (self.repo / "fixture").write_text("Fixture update\n")
+        self.git(self.repo, "commit", "--quiet", "-am", "Update fixture")
+        newer = self.git(self.repo, "rev-parse", "HEAD")
+        self.remotes[runtime.STARGATE_REPO] = self.repo
+        config, secrets = self.root / "fleet.json", self.root / "secrets.json"
+        fleet = example_config()
+        fleet.pop("stargate", None)
+        fleet.update(usageGuard={"enabled": False})
+        config.write_text(json.dumps(fleet))
+        secrets.write_text(json.dumps(officer_secrets()))
+        secrets.chmod(0o600)
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime, "SESSIONS", self.root / "sessions"), \
+                patch.object(runtime, "unreadable_repositories", return_value=[]), \
+                patch.object(runtime, "proxy_accounts", return_value=set()), \
+                patch.object(runtime, "unserved_officers", return_value=[]):
+            for ref in (self.commit, newer):
+                stage = self.root / ref
+                stage.mkdir()
+                with patch.object(runtime, "STARGATE_REF", ref):
+                    stage.chmod(0o700)
+                    self.prepare_runtime([str(config), str(secrets), "--stage", str(stage), "false"])
+                staged = source_tools.read_checkout(stage / "stargate")
+                self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
+                self.assertEqual(staged.pin(), {"repo": runtime.STARGATE_REPO, "ref": ref})
+                installed = self.etc / "fleet.json"
+                installed.write_bytes((stage / "fleet.json").read_bytes())
+                installed.chmod(0o600)
+                self.assertNotIn("ref", json.loads(installed.read_text()).get("stargate", {}))
+                config = installed
+            checked_out = stage_stargate(runtime.STARGATE_REPO, newer, self.root / "clean-source").path
+            count = len(self.fetches)
+            receipt = self.root / "handoff"
+            receipt.mkdir()
+            with patch.object(runtime, "STARGATE_REF", newer):
+                receipt.chmod(0o700)
+                self.prepare_runtime(["--stargate-checkout", str(checked_out), str(config), str(secrets),
+                                      "--stage", str(receipt), "false"])
+            self.assertEqual(source_tools.read_checkout(receipt / "stargate").ref, newer)
+            self.assertEqual(len(self.fetches), count)
+
+    def test_guided_repeat_reuses_a_verified_installed_generation(self):
+        scratch = self.root / "stage"
+        scratch.mkdir(mode=0o700)
+        source = stage_stargate(REPO, self.commit, scratch / "stargate")
+        applied = self.publish(self.build(source))
+        self.assertFalse(runtime.stargate_features(applied).has("fleet_api"))
+        stage = self.root / "repeat"
+        stage.mkdir(mode=0o700)
+        config = example_config()
+        config.update(stargate=source.pin(), usageGuard={"enabled": False})
+        runtime.write_private(scratch / "fleet.json", json.dumps(config).encode())
+        runtime.write_private(scratch / "secrets.json", json.dumps(officer_secrets()).encode())
+        with patch.object(source_tools, "install_dependencies", side_effect=AssertionError("dependency install")), \
+             patch.object(source_tools, "release_tags", side_effect=AssertionError("network tag lookup")), \
+             patch.dict(runtime.STARGATE_FEATURES, fleet_api=runtime.Feature("fixture")), \
+             patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
+             patch.object(runtime, "unreadable_repositories", return_value=[]), \
+             patch.object(runtime, "proxy_accounts", return_value=[]), \
+             patch.object(source_tools, "acquire_bun", self.acquire_bun):
+            runtime.main(["prepare", "--stage", str(stage), str(scratch / "fleet.json"), str(scratch / "secrets.json"),
+                          "false"])
+            self.assertTrue(runtime.stargate_features(applied).has("fleet_api"))
+        with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            prepared = runtime.PreparedInstall.parse(stage)
+            self.assertEqual(prepared.source.path, applied)
+            self.assertNotIn("features", json.loads((stage / "prepared.json").read_text()))
+            # A warm VM's prepared run still owns its Bun.
+            self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
+
+    def test_only_late_local_api_values_cross_into_the_prepared_run(self):
+        stage = self.root / "late-inputs"
+        stage.mkdir(mode=0o700)
+        config = {"irc": {"mode": "remote"}, "api": {"url": "http://127.0.0.1:3000", "enrolment": True},
+                  "agentDispatch": {"enabled": True},
+                  "repositories": [{"id": "project", "url": "https://git.example.com/team/project.git"}]}
+        extra = stage / "extra-secrets.json"
+        late = self.root / "late.json"
+        token = "senr1." + "B" * 64
+        initiative = "0b8f6f4e-3a3f-4b8e-9d55-6c1f0a3a1e11"
+        new = "header.payload.signature"
+        for path, content in ((stage / "fleet.json", config), (stage / "secrets.json", {"rearAdmiralApiToken": "old"}),
+                              (extra, {"tokens": {runtime.ENROLMENT_TOKEN: "prepared"}})):
+            runtime.write_private(path, json.dumps(content).encode())
+        self.stage_handoff(stage)
+        runtime.write_private(late, json.dumps({"initiatives": [initiative], "rearAdmiralApiToken": new,
+                                                "enrolmentToken": token}).encode())
+        runtime.finalise_prepared(stage, late)
+        self.assertEqual(runtime.read_json(extra, private=True)["tokens"][runtime.ENROLMENT_TOKEN], token)
+        self.assertEqual(runtime.read_json(stage / "fleet.json", private=True),
+                         {**config, "api": {**config["api"], "initiatives": [initiative]}})
+        self.assertEqual(runtime.read_json(stage / "secrets.json", private=True), {"rearAdmiralApiToken": new})
+        before = {name: (stage / name).read_bytes() for name in ("fleet.json", "secrets.json", "extra-secrets.json")}
+        for values, message in (({"repositories": []}, "Invalid late installer values"),
+                                ({"apiToken": new}, "no apiToken to replace"),
+                                ({"initiatives": [initiative], "rearAdmiralApiToken": "not a token"},
+                                 "Invalid rearAdmiralApiToken: expected a bearer JWT"),
+                                ({"initiatives": ["not-a-uuid"]}, "Invalid local API initiatives")):
+            runtime.write_private(late, json.dumps(values).encode())
+            with self.subTest(values=values), self.assertRaisesRegex(runtime.Invalid, message):
+                runtime.finalise_prepared(stage, late)
+            # Every value is checked before any prepared input changes.
+            self.assertEqual({name: (stage / name).read_bytes() for name in before}, before)
+        self.assertEqual(runtime.apply_late(config, {}, {"tokens": {}}, {"initiatives": [initiative]})[0]["api"],
+                         {**config["api"], "initiatives": [initiative]}, "the same rule setup's own inputs use")
+        runtime.write_private(stage / "fleet.json", json.dumps({**config, "api": {"url": "https://api.example.com"}}).encode())
+        runtime.write_private(late, json.dumps({"initiatives": [initiative]}).encode())
+        with self.assertRaisesRegex(runtime.Invalid, "Only a local API"):
+            runtime.finalise_prepared(stage, late)
+
+    def test_equal_bearer_tokens_refuse_apply_without_changing_stage_or_live_inputs(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        raw = {"api": {"url": "http://127.0.0.1:3000"}, "agentDispatch": {"enabled": True}, "irc": {"mode": "remote"}}
+        token = "header.payload.signature"
+        originals = {"fleet.json": raw, "secrets.json": {"apiToken": token, "rearAdmiralApiToken": "a.b.c"},
+                     "extra-secrets.json": {"tokens": {}}}
+        for root in (stage, self.etc):
+            for name, value in originals.items():
+                runtime.write_private(root / name, json.dumps(value).encode())
+        self.stage_handoff(stage)
+        before = {path: path.read_bytes() for root in (stage, self.etc) for path in root.iterdir()}
+        late = self.root / "late.json"
+        runtime.write_private(late, json.dumps({"rearAdmiralApiToken": token}).encode())
+        with patch.object(runtime.os, "geteuid", return_value=os.getuid()), patch.object(runtime, "ETC", self.etc), \
+                self.assertRaisesRegex(runtime.Invalid, "rearAdmiralApiToken must be .* not apiToken"):
+            runtime.publish_prepared(stage, late)
+        self.assertEqual({path: path.read_bytes() for root in (stage, self.etc) for path in root.iterdir()}, before)
+
+    def test_apply_keeps_and_updates_credential_records_over_a_mebibyte(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        handoff = self.stage_handoff(stage, required_late=("enrolmentToken",))
+        fleet = {"irc": {"mode": "remote"}, "api": {"url": "http://127.0.0.1:3000", "enrolment": True}}
+        extra = {"tokens": {}, "cloud": {"ouzel": {"kubeconfig": "c" * (1 << 20)}}}  # One record of every credential.
+        runtime.write_private(stage / "fleet.json", json.dumps(fleet).encode())
+        runtime.write_private(stage / "extra-secrets.json", runtime.json_text(extra).encode())
+        unchanged = (stage / "extra-secrets.json").stat()
+        self.assertGreater(unchanged.st_size, 1 << 20, "over a credential file's limit")
+        # With no late values the record is unchanged, and left as it is.
+        runtime.write_private(handoff.late_path, b"{}")
+        with patch.object(runtime.PreparedInstall, "parse", return_value=runtime.replace(handoff, required_late=())):
+            runtime.finalise_prepared(stage, handoff.late_path)
+        self.assertEqual((stage / "extra-secrets.json").stat().st_ino, unchanged.st_ino)
+        # An enrolment token updates it, atomically and private.
+        token = "senr1." + "a" * 64
+        runtime.write_private(handoff.late_path, json.dumps({"enrolmentToken": token}).encode())
+        runtime.finalise_prepared(stage, handoff.late_path)
+        written = json.loads((stage / "extra-secrets.json").read_text())
+        self.assertEqual((written["tokens"][runtime.ENROLMENT_TOKEN], written["cloud"],
+                          stat.S_IMODE((stage / "extra-secrets.json").stat().st_mode)),
+                         (token, extra["cloud"], 0o600))
+
+    def test_apply_refuses_missing_late_values_and_placeholders_before_publication(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        handoff = self.stage_handoff(stage, required_late=("apiToken", "initiatives"))
+        runtime.write_private(stage / "fleet.json", b'{"irc":{"mode":"remote"},"api":{"url":"http://127.0.0.1:3000"}}')
+        runtime.write_private(stage / "secrets.json", json.dumps({"apiToken": runtime.PLANNED_TOKENS["apiToken"]}).encode())
+        before = {path: path.read_bytes() for path in stage.iterdir()}
+        with patch.object(runtime.os, "geteuid", return_value=os.getuid()), \
+                patch.object(source_tools, "publish", side_effect=AssertionError("published placeholders")):
+            with self.assertRaisesRegex(runtime.Invalid, "still needs late values: apiToken, initiatives"):
+                runtime.publish_prepared(stage)
+            late = {"initiatives": [], "apiToken": runtime.PLANNED_TOKENS["apiToken"]}
+            runtime.write_private(handoff.late_path, json.dumps(late).encode())
+            with self.assertRaisesRegex(runtime.Invalid, "one of setup's placeholder credentials"):
+                runtime.publish_prepared(stage, handoff.late_path)
+        self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_publish_keeps_bun_with_the_approved_generation_and_never_replaces_the_global_binary(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        source = self.build(stage_stargate(REPO, self.commit, stage / "stargate"))
+        self.stage_handoff(stage, source)
+        legacy = runtime.APP / "bin/bun"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(b"old running gateway Bun\n")
+        with patch.object(runtime, "applied_stargate", side_effect=runtime.Invalid("none")), \
+                patch.object(runtime, "STATE", self.root), patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            binary = source.path / source_tools.BUN
+            binary.chmod(0o644)
+            with self.assertRaisesRegex(runtime.Invalid, "not executable"):
+                runtime.main(["publish-stargate", str(stage)])
+            binary.chmod(0o755)
+            binary.write_bytes(b"changed\n")
+            with self.assertRaisesRegex(runtime.Invalid, "Bun has changed"):
+                runtime.main(["publish-stargate", str(stage)])
+            binary.write_bytes(BUN_BINARY)
+            receipt = source.path / source_tools.BUILD_RECEIPT
+            original = receipt.read_text()
+            receipt.write_text(json.dumps({**json.loads(original), "bunAsset": "b" * 64}))
+            with self.assertRaisesRegex(runtime.Invalid, "receipt changed after prepare"):
+                runtime.main(["publish-stargate", str(stage)])
+            receipt.write_text(original)
+            runtime.main(["publish-stargate", str(stage)])
+            generation = runtime.PreparedInstall.parse(stage).generation
+            self.assertEqual((generation / source_tools.BUN).read_bytes(), BUN_BINARY)
+            self.assertEqual((generation / source_tools.BUN).stat().st_mode & 0o777, 0o755)
+            features = runtime.stargate_features(generation)
+            settings = self.root / "gateway.json"
+            runtime.write_private(settings, json.dumps({"environment": {}, "config": "/fixture/config",
+                                                       "entrypoint": str(features.entry), "bun": str(features.bun)}).encode())
+            with patch.object(runtime.os, "execve") as launch:
+                runtime.gateway(settings, ["start"])
+            self.assertEqual(launch.call_args.args[1][:2], [str(generation / source_tools.BUN), str(features.entry)])
+            runtime.main(["publish-stargate", str(stage)])
+            self.assertEqual(runtime.PreparedInstall.parse(stage).generation, generation)
+        self.assertEqual(legacy.read_bytes(), b"old running gateway Bun\n")
+
+    def test_a_warm_stage_keeps_its_generation_through_another_installs_prune(self):
+        first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
+        cached = self.publish(first)
+        stage = self.root / "warm"
+        stage.mkdir(mode=0o700)
+        # prepare reuses the cached generation and pins it.
+        reused = source_tools.reusable(runtime.APP, first, BUN_DIGEST, BUN_ASSET)
+        source_tools.pin(runtime.APP, reused.path, stage)
+        self.stage_handoff(stage, reused)
+        # Another install publishes a generation for another Bun, which replaces the cached one and tries to prune it.
+        other = self.build(stage_stargate(REPO, self.commit, self.root / "other"), binary=b"other fixture Bun\n")
+        replacement = self.publish(other)
+        source_tools.prune(runtime.APP, other.repo, other.ref)
+        self.assertNotEqual(replacement, cached)
+        self.assertTrue(cached.is_dir(), "a prepared stage still references it")
+        with patch.object(runtime, "applied_stargate", side_effect=runtime.Invalid("none")), \
+                patch.object(source_tools, "reusable", side_effect=AssertionError("apply reselected")), \
+                patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            (self.root / "state").mkdir()
+            runtime.main(["publish-stargate", str(stage)])
+            generation = runtime.PreparedInstall.parse(stage).generation
+        verified = source_tools.verify_installed(REPO, self.commit, generation, bun_digest=BUN_DIGEST)
+        self.assertEqual(verified.path, cached)
+        self.assertEqual(generation, cached)
+        self.assertEqual(source_tools.selected_checkout(runtime.APP, REPO, self.commit), cached)
+        self.assertFalse(list((runtime.APP / "src" / source_tools.PINS).glob("*")), "apply releases its pin")
+        # Publication alone never prunes, even after the warm stage has been unpinned.
+        replacement = self.publish(other)
+        self.assertTrue(cached.exists())
+        self.assertTrue(cached.is_dir() and replacement.is_dir())
+        replace_stage = self.root / "replacement"
+        replace_stage.mkdir(mode=0o700)
+        active = source_tools.selected_checkout(runtime.APP, REPO, self.commit)
+        handoff = self.stage_handoff(replace_stage, runtime.replace(other, path=active))
+        runtime.replace(handoff, generation=active).record()
+        with patch.object(runtime, "applied_stargate", return_value=active), patch.object(runtime, "STATE", self.root), \
+                patch.object(runtime.os, "fchown"), patch.object(runtime.os, "geteuid", return_value=os.getuid()), \
+                patch.object(runtime, "wait_gateway_ready", side_effect=[False, True]) as readiness:
+            with self.assertRaisesRegex(runtime.Invalid, "gateway did not become ready"):
+                runtime.activate_prepared(replace_stage)
+            self.assertTrue(cached.is_dir())
+            runtime.activate_prepared(replace_stage)
+            self.assertTrue(cached.is_dir(), "activation is the commit point; pruning comes after it")
+            runtime.prune_prepared(replace_stage)
+        self.assertEqual([call.args for call in readiness.call_args_list], [(active,), (active,)])
+        self.assertFalse(cached.exists())
+        self.assertTrue(active.is_dir())
+
+    def test_a_pruning_failure_after_activation_is_retried_never_rolled_back(self):
+        kept = [self.publish(self.build(stage_stargate(REPO, self.commit, self.root / name), binary=bun))
+                for name, bun in (("one", b"one Bun\n"), ("two", b"two Bun\n"), ("three", b"three Bun\n"))]
+        rmtree, removed = shutil.rmtree, []
+
+        def fails_second(path, *args, **kwargs):
+            if removed:
+                raise OSError("fixture: device busy")
+            removed.append(Path(path))
+            return rmtree(path, *args, **kwargs)
+
+        with patch.object(source_tools.shutil, "rmtree", side_effect=fails_second), self.assertRaises(OSError):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertEqual(sorted(path.exists() for path in kept[:2]), [False, True], "one deletion, then the failure")
+        self.assertTrue(kept[2].is_dir(), "the selected generation stays")
+        # In install.sh pruning runs once activation has passed, so its failure exits 76: retried, never undone.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        activated = script.index('activate-stargate "$inputs"\n        activated=true')
+        self.assertLess(activated, script.index('prune-stargate "$inputs"'))
+
+    def test_a_gateway_is_ready_only_once_it_answers_its_fleet_endpoint(self):
+        bun, path = self.root / "generation" / source_tools.BUN, self.root / "ready.sock"
+        ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+
+        def dribble(connection):  # The status line, a byte at a time, slower than the whole attempt may take.
+            for byte in ok[:20]:
+                connection.sendall(bytes([byte]))
+                time.sleep(0.05)
+
+        replies = {"hangs": lambda connection: connection.recv(1),
+                   "fails": lambda connection: connection.sendall(b"HTTP/1.1 500 Internal Server Error\r\n\r\n"),
+                   "dribbles": dribble, "answers": lambda connection: connection.sendall(ok)}
+        cases = [(name, os.getpid(), True, reply) for name, reply in replies.items()]
+        cases += [("another process listens", os.getpid() + 1, True, replies["answers"]),
+                  ("another generation runs", os.getpid(), False, replies["answers"])]
+        for name, main_pid, same_bun, reply in cases:
+            with self.subTest(name), socket.socket(socket.AF_UNIX) as server:
+                path.unlink(missing_ok=True)
+                server.bind(str(path))
+                server.listen()
+                requests = []
+
+                def answer(server=server, reply=reply, requests=requests):
+                    server.settimeout(2)
+                    try:
+                        connection, _ = server.accept()
+                    except OSError:
+                        return
+                    with connection:
+                        requests.append(connection.recv(65536).split(b"\r\n", 1)[0])
+                        try:
+                            reply(connection)
+                        except OSError:
+                            pass  # The client gave up.
+
+                thread = threading.Thread(target=answer)
+                thread.start()
+                shown = SimpleNamespace(stdout=f"MainPID={main_pid}\nActiveState=active\n")
+                started = time.monotonic()
+                checks = [{"user": "ss-fleet-gateway", "settings": "/etc/x.json", "unit": "primary.service",
+                           "primary": True}]
+                runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
+                with patch.object(runtime.subprocess, "run", return_value=shown), \
+                        patch.object(runtime.os.path, "samefile", return_value=same_bun):
+                    ready = runtime.gateways_ready(bun.parent.parent, path, time.monotonic() + 0.5)
+                self.assertLess(time.monotonic() - started, 0.9, "one deadline bounds the whole attempt")
+                if not same_bun:
+                    server.close()  # Never connected to.
+                thread.join(5)
+                self.assertEqual(ready, name == "answers")
+                if same_bun:  # A stale peer is never asked.
+                    self.assertEqual(requests, [b"GET /api/fleet HTTP/1.1" if main_pid == os.getpid() else b""])
+
+    def test_every_rendered_gateway_runs_the_selected_generation_before_pruning(self):
+        generation = self.root / "generation"
+        primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
+        runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
+            [{"user": "ss-fleet-gateway", "settings": "/etc/gateway.json", "unit": primary, "primary": True},
+             {"user": "ss-ouzel", "settings": "/etc/gateway-agent-ouzel.json", "unit": secondary, "primary": False}]
+        ).encode())
+        states = {secondary: "ActiveState=failed\nMainPID=0\n"}
+        asked = []
+
+        def show(command, **_):
+            asked.append(command[-1])
+            return SimpleNamespace(stdout=states[command[-1]])
+
+        with patch.object(runtime, "gateway_socket_ready", return_value=True) as primary_ready, \
+                patch.object(runtime.subprocess, "run", side_effect=show), \
+                patch.object(runtime.os.path, "samefile", return_value=True):
+            self.assertFalse(runtime.gateways_ready(generation, self.root / "dashboard.sock", time.monotonic() + 1))
+            states[secondary] = "ActiveState=active\nMainPID=42\n"
+            self.assertTrue(runtime.gateways_ready(generation, self.root / "dashboard.sock", time.monotonic() + 1))
+        self.assertEqual(asked, [secondary, secondary], "the primary has its own check, the units render recorded")
+        self.assertEqual(primary_ready.call_count, 2)
+
+    def test_publication_rechecks_a_warm_generations_worktree_and_dependencies(self):
+        first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
+        cached = self.publish(first)
+        stage = self.root / "warm"
+        stage.mkdir(mode=0o700)
+        reused = source_tools.reusable(runtime.APP, first, BUN_DIGEST, BUN_ASSET)
+        source_tools.pin(runtime.APP, reused.path, stage)
+        self.stage_handoff(stage, reused)
+        other = self.build(stage_stargate(REPO, self.commit, self.root / "other"), binary=b"other fixture Bun\n")
+        selected = self.publish(other)
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            for name, message in (("fixture", "checkout has changed since preflight"),
+                                  ("node_modules/one/package.json", "dependency files differ")):
+                with self.subTest(name=name):
+                    file = cached / name
+                    original = file.read_bytes()
+                    try:
+                        file.write_bytes(b"changed after prepare\n")
+                        with self.assertRaisesRegex(runtime.Invalid, message):
+                            runtime.publish_prepared(stage)
+                        self.assertEqual(source_tools.selected_checkout(runtime.APP, REPO, self.commit), selected)
+                        self.assertIsNone(runtime.PreparedInstall.parse(stage).generation)
+                    finally:
+                        file.write_bytes(original)
+            # Mode-only drift: the same bytes, but a file no longer readable by the gateway's account: a dependency,
+            # or a tracked source file, whose mode Git does not compare.
+            for name in ("node_modules/one/package.json", "src/main.ts"):
+                with self.subTest(mode=name):
+                    (cached / name).chmod(0o600)
+                    try:
+                        with self.assertRaisesRegex(runtime.Invalid, "owners or modes differ from their publication"):
+                            runtime.publish_prepared(stage)
+                        self.assertEqual(source_tools.selected_checkout(runtime.APP, REPO, self.commit), selected)
+                        self.assertFalse(source_tools.inspect_generation(cached)[1], "rebuilt, never reused")
+                    finally:
+                        (cached / name).chmod(0o644)
+            self.assertTrue(source_tools.inspect_generation(cached)[1])
+
+    def test_prepared_registry_refuses_a_change_from_48_to_54_crew_contexts(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        registry = self.etc / "fleet-checkouts.json"
+        rows = [{"id": f"repo-{index}", "url": f"https://github.com/example/repo-{index}.git"} for index in range(9)]
+        config = example_config()
+        config.update(stargate={"repo": REPO, "ref": self.commit}, usageGuard={"enabled": False}, repositories=[],
+                      crew={"claude": {"count": 6}, "codex": {"count": 0}})
+        fleet, secrets = self.root / "fleet.json", self.root / "secrets.json"
+        runtime.write_private(fleet, json.dumps(config).encode())
+        runtime.write_private(secrets, json.dumps(officer_secrets()).encode())
+        runtime.write_private(registry, json.dumps(rows[:8]).encode())
+        state = self.root / "state"
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", state), \
+                patch.object(runtime, "SESSIONS", self.root / "sessions"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()), \
+                patch.object(runtime, "require_stargate_capabilities"), \
+                patch.object(runtime, "collect_install_inputs", return_value=runtime.InstallInputs({}, {"tokens": {}}, {}, {})):
+            self.prepare_runtime(["--stage", str(stage), str(fleet), str(secrets), "false"])
+            handoff = runtime.PreparedInstall.parse(stage)
+            self.assertEqual(list(handoff.checkout_rows), rows[:8])
+            runtime.write_private(registry, json.dumps(rows).encode())
+            with self.assertRaisesRegex(runtime.Invalid, "Crew times repositories must not exceed 50"):
+                runtime.validate(config, officer_secrets(), check_files=False)
+            with self.assertRaisesRegex(runtime.Invalid, "checkout registry changed after prepare"):
+                runtime.publish_prepared(stage)
+            self.assertFalse(state.exists())
+            self.assertFalse((stage / "installed-fleet.json").exists())
+            runtime.write_private(registry, json.dumps(rows[:8]).encode())
+            runtime.publish_prepared(stage)
+            runtime.write_private(registry, json.dumps(rows).encode())
+            with patch.object(runtime, "render") as render, patch.object(runtime, "captain_roots", return_value={}):
+                runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
+            rendered = render.call_args.args[0]
+            self.assertEqual(render.call_args.kwargs["sites"], stage / runtime.web.SECRETS, "the stage's site files")
+            self.assertEqual(len(rendered["members"][1]["crew"]) * len(rendered["repositories"]), 48)
+
+    def test_apply_publishes_the_staged_irc_checkout_under_its_lock(self):
+        checkout = self.root / "stage/irc"
+        checkout.mkdir(parents=True)
+        ref = real_irc_source(checkout)
+        script = (setup.INSTALLER / "install.sh").read_text()
+        function = re.search(r"(?ms)^publish_staged_source\(\) \{\n.*?^\}", script).group(0)
+        program = ('die() { printf "%s\\n" "$*" >&2; exit 1; }\n' + function
+                   + '\napp=$1 state=$2\npublish_staged_source irc "$3" "$4"\n')
+        state = self.root / "state"
+        state.mkdir()
+
+        def publish(revision):
+            return subprocess.run(["bash", "-euc", program, "publish", runtime.APP, state, checkout, revision],
+                                  capture_output=True, text=True)
+
+        self.assertEqual(publish("f" * 40).returncode, 1, "a checkout that changed after prepare is refused")
+        self.assertFalse((runtime.APP / "src" / f"irc-{'f' * 40}").exists())
+        self.assertEqual(publish(ref).returncode, 0)
+        self.assertTrue((runtime.APP / "src" / f"irc-{ref}" / "subspace-irc/compose.yaml").is_file())
+        self.assertTrue((state / "pending").exists())
+        (state / "pending").unlink()
+        self.assertEqual(publish(ref).returncode, 0)
+        self.assertFalse((state / "pending").exists(), "an installed revision is kept as it is")
+        # At the same revision, a tree whose files differ from the stage's is replaced by the staged tree.
+        compose = runtime.APP / "src" / f"irc-{ref}" / "subspace-irc/compose.yaml"
+        staged = (checkout / "subspace-irc/compose.yaml").read_bytes()
+        for damage in (lambda: compose.write_text("services: {}\n"), compose.unlink):
+            damage()
+            self.assertEqual(publish(ref).returncode, 0)
+            self.assertEqual((compose.read_bytes(), (state / "pending").exists()), (staged, True))
+            (state / "pending").unlink()
+        # The apply child inherits the installer lock; only its holder releases it.
+        cutover, events = SimpleNamespace(fd=7, release=lambda: events.append("released")), []
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        with patch.object(setup, "run", side_effect=lambda *args, **kwargs: events.append(kwargs["pass_fds"]) or 0):
+            setup.installer_apply(prepared, {}, cutover)
+        self.assertEqual(events, [(7,)])
+
+    def test_credentials_outlive_the_units_that_load_them(self):
+        # Previews turned off: the preview publisher's LoadCredential file is no longer staged. Apply installs the
+        # staged files without removing it; only once start_services has replaced or retired the units does it go.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        install = script[script.index("install_fleet() {"):]
+        install = install[:install.index("\n}\n")]
+        self.assertNotIn("rm -f", install[install.index('for family in "${credential_families[@]}"'):
+                                          install.index('install_file "$inputs/secrets.json"')])
+        families = re.search(r"(?m)^credential_families=.*$", script).group(0)
+        function = re.search(r"(?ms)^remove_unstaged_credentials\(\) \{\n.*?^\}\n", script).group(0)
+        # The activation that follows start_services: the cleanup runs only once activation has passed, never under
+        # --no-systemd, where nothing was replaced or retired.
+        begin = install.index('\n    start_services\n    if "$no_systemd"; then\n')
+        activation = install[begin:install.index("\n    fi\n", begin) + len("\n    fi\n")]
+        self.assertLess(activation.index("activated=true"), activation.index('remove_unstaged_credentials "$inputs"'))
+        etc, inputs = self.root / "etc-fleet", self.root / "stage"
+        for no_systemd, kept in (("true", ["kept", "preview-publisher-token"]), ("false", ["kept"])):
+            with self.subTest(no_systemd=no_systemd):
+                for root in (etc, inputs):
+                    shutil.rmtree(root, ignore_errors=True)
+                    (root / "render-files").mkdir(parents=True)
+                (etc / "render-files/preview-publisher-token").write_text("still loaded until retired\n")
+                (etc / "render-files/kept").write_text("staged\n")
+                (inputs / "render-files/kept").write_text("staged\n")
+                program = (f"etc={etc} inputs={inputs} app={self.root} scratch={self.root} prune_secrets=false "
+                           f"no_systemd={no_systemd} activated=false\n{families}\n{function}"
+                           "start_services() { :; }\npython3() { :; }\n" + activation)
+                subprocess.run(["bash", "-euc", program], check=True, capture_output=True)
+                self.assertEqual(sorted(path.name for path in (etc / "render-files").iterdir()), kept)
+
+    def test_prepare_derives_the_late_values_from_the_stand_ins_it_stages(self):
+        api = {"api": {"url": "http://127.0.0.1:3000"}}
+        planned = {key: value for key, value in runtime.PLANNED_TOKENS.items()}
+        enrolment = {"tokens": {runtime.ENROLMENT_TOKEN: runtime.PLANNED_ENROLMENT_TOKEN}}
+        self.assertEqual(runtime.stood_in(api, planned, {"tokens": {}}),
+                         ("apiToken", "initiatives", "rearAdmiralApiToken"))
+        self.assertEqual(runtime.stood_in(api, {}, enrolment), ("enrolmentToken", "initiatives"))
+        self.assertEqual(runtime.stood_in(api, {"apiToken": "a real token"}, {"tokens": {}}), (),
+                         "a run without stand-ins, such as the installer's own, needs no late values")
+
+    def test_apply_child_inherits_the_contended_installer_lock(self):
+        script = (setup.INSTALLER / "install.sh").read_text()
+        acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^\}", script).group(0)
+        program = "action=apply-prepared\n" + acquire + '\nacquire_install_lock "$1"\n[[ /proc/self/fd/9 -ef $1 ]]\n'
+        with (self.root / "installer.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = subprocess.run(["bash", "-euc", program, "apply-child", lock.name], timeout=3,
+                                    pass_fds=(lock.fileno(),),
+                                    env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(lock.fileno())})
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(subprocess.run(["flock", "-n", "-E", "75", lock.name, "true"]).returncode, 75)
+
+    def test_a_rejected_real_prepare_does_not_acquire_bun(self):
+        fleet, secrets = self.root / "fleet.json", self.root / "secrets.json"
+        runtime.write_private(fleet, b"{}")
+        runtime.write_private(secrets, b"{}")
+        with patch.object(source_tools, "acquire_bun") as get_bun, self.assertRaises(runtime.Invalid):
+            runtime.main(["prepare", "--stage", str(self.root / "prepared"), str(fleet), str(secrets), "false"])
+        get_bun.assert_not_called()
+
+    def test_render_uses_the_retained_irc_bundle_checked_before_a_live_rotation(self):
+        stage, certs = self.root / "prepared", self.etc / "irc-certs"
+        stage.mkdir(mode=0o700)
+        certs.mkdir(mode=0o700)
+        retained = runtime.new_irc_bundle("example-atlas")
+        rotated = runtime.new_irc_bundle("example-atlas")
+        runtime.write_private(certs / "atlas.pem", retained.encode("ascii"))
+        config = example_config()
+        config.update(stargate={"repo": REPO, "ref": self.commit}, usageGuard={"enabled": False})
+        config["irc"].update(auth="certificate", fleetAudit=True)
+        fleet, secrets = self.root / "fleet.json", self.root / "secrets.json"
+        runtime.write_private(fleet, json.dumps(config).encode())
+        runtime.write_private(secrets, b'{"proxyKey":"fixture-model-proxy-key"}')
+        with patch.object(runtime, "IRC_CERTS", certs), patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()), \
+                patch.object(runtime, "unreadable_repositories", return_value=[]), \
+                patch.object(runtime, "proxy_accounts", return_value=[]), \
+                patch.object(runtime, "check_remote_audit") as audit, \
+                patch.object(runtime, "captain_roots", return_value={}):
+            self.prepare_runtime(["--stage", str(stage), str(fleet), str(secrets), "false"])
+            self.assertEqual(audit.call_args.args[1].bundle, retained)
+            runtime.write_private(certs / "atlas.pem", rotated.encode("ascii"))
+            runtime.publish_prepared(stage)
+            with patch.object(runtime, "render") as render:
+                runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
+            self.assertEqual(render.call_args.kwargs["bundles"]["atlas"], retained)
+            with patch.object(runtime, "directory"), patch.object(runtime, "own_file") as install:
+                runtime.irc_certificates(render.call_args.args[0], render.call_args.kwargs["bundles"])
+            self.assertEqual(install.call_args_list[0].args[:2], (certs / "atlas.pem", retained))
+
+    def test_base_bun_is_installed_and_upgraded_from_the_same_verified_archive_as_the_generation(self):
+        work = self.root / "scratch"
+        work.mkdir()
+        state = self.root / "state"
+        cache = state / "release-cache"
+        cache.mkdir(parents=True)
+        lib = self.root / "lib"
+        lib.mkdir()
+        (runtime.APP / "bin").mkdir()
+        script = (setup.INSTALLER / "install.sh").read_text()
+        functions = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", script).group(0)
+                              for name in ("extract_release", "install_releases"))
+        command = functions + '''
+fetch_release_archive() { echo 'unexpected network fetch' >&2; return 91; }
+install_file() { install -m "$3" -- "$1" "$2"; }
+here=$1 scratch=$2 state=$3 app=$4 arch=amd64
+install_releases "$scratch"
+'''
+        for version, binary in (("1.0.0", BUN_BINARY), ("1.0.1", b"upgraded fixture Bun\n")):
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("bun/bun", binary)
+            digest = hashlib.sha256(archive.getvalue()).hexdigest()
+            (cache / f"{digest}-bun.zip").write_bytes(archive.getvalue())
+            (lib / "releases.tsv").write_text(f"bun amd64 {version} example/bun bun.zip {digest} bun/bun\n")
+            with self.subTest(version=version), patch.object(source_tools, "urlopen",
+                                                             side_effect=AssertionError("network fetch")):
+                # Prepare's Python acquisition, from the release cache; then apply installs the stage's own copy.
+                row = source_tools.release_row("bun", lib / "releases.tsv", "amd64")
+                self.assertEqual(source_tools.acquire_bun(row, cache, work), digest)
+                result = subprocess.run(["bash", "-euc", command, "bun-cache", self.root, work, state, runtime.APP],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((runtime.APP / "bin/bun").read_bytes(), (work / "bun").read_bytes())
+                self.assertEqual((runtime.APP / "bin/.bun").read_text().strip(), digest)
+                self.assertEqual((runtime.APP / "bin/bun").stat().st_mode & 0o777, 0o755)
+
+    def test_plan_result_requires_teams_user_and_validates_every_section(self):
+        result = runtime.PlanResult("ss-atlas", (), False, True, False)
+        self.assertEqual(runtime.PlanResult.parse(result.wire()), result)
+        for key in result.wire():
+            missing = result.wire()
+            del missing[key]
+            with self.subTest(key=key), self.assertRaisesRegex(runtime.Invalid, "plan result"):
+                runtime.PlanResult.parse(missing)
+
+    def test_plan_round_trips_a_numbered_upstream_without_carrying_site_records(self):
+        cfg = runtime.validate(example_config(), officer_secrets(), check_files=False)
+        cfg["sites"] = [{"upstream": 9000}]
+        plan = runtime.plan_result(cfg)
+        self.assertFalse(plan.api_site)
+        self.assertEqual(runtime.PlanResult.parse(plan.wire()), plan)
+        self.assertNotIn("sites", plan.wire())
+        cfg["sites"].append({"upstream": "api"})
+        self.assertTrue(runtime.plan_result(cfg).api_site)
+
+    def test_a_direct_install_with_the_fleet_api_needs_it_in_the_pin(self):
+        config = {**example_config(), "usageGuard": {"enabled": False}}
+        cfg = runtime.validate({**config, "stargate": {"api": {}}}, officer_secrets(), check_files=False)
+        features = runtime.stargate_features(self.repo)
+        with self.assertRaisesRegex(runtime.Invalid, "stargate.api needs a Stargate with its Fleet API"):
+            runtime.require_stargate_features(cfg, features)
+        runtime.require_stargate_features(runtime.validate(config, officer_secrets(), check_files=False), features)
+        self.assertTrue(all(type(row.enabled) is bool for row in runtime.stargate_requirements(cfg)))
+
+    def test_prepare_snapshots_every_irc_file_render_reads(self):
+        ca = self.root / "remote-ca.pem"
+        ca.write_text("fixture CA\n")
+        config = example_config()
+        config["irc"]["caFile"] = str(ca)
+        cfg = runtime.validate(config, officer_secrets(), check_files=False)
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime.screenshots, "packages", return_value=[]):
+            runtime.snapshot_file_inputs(stage, config)
+            ca.write_text("changed during the checks\n")
+            runtime.write_prepare_stage(stage, cfg, config, officer_secrets(),
+                                        runtime.InstallInputs({}, {"tokens": {}}, {}, {}))
+        self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
+        self.assertEqual(runtime.read_json(stage / "fleet.json", private=True)["irc"]["caFile"],
+                         str(stage / "irc-files/caFile"))
+        ca.write_text("changed after prepare\n")
+        self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
+        script = (Path(setup.INSTALLER) / "install.sh").read_text()
+        self.assertIn('credential_families=(irc-files render-files)', script)
+
+    def test_prepared_render_files_are_snapshotted_then_rebased_only_for_install(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        cert, key, credential = (self.root / name for name in ("officer-cert", "officer-key", "publisher.json"))
+        originals = {cert: "certificate", key: "private key", credential: "fixture publisher credential"}
+        for path, text in originals.items():
+            runtime.write_private(path, text.encode())
+        config = {"irc": {"mode": "remote"}, "officerCode": {"tlsCertificate": str(cert), "tlsPrivateKey": str(key)},
+                  "mockupPreviews": {"backend": "cloudflare", "cloudflareCredentialsFile": str(credential)}}
+        real_fstat = os.fstat
+
+        def stat_as_root(fd):
+            result = list(real_fstat(fd))
+            result[4] = 0  # The publisher credential belongs to root on the VM.
+            return os.stat_result(result)
+
+        with patch.object(runtime.os, "fstat", side_effect=stat_as_root):
+            runtime.snapshot_file_inputs(stage, config)
+        for path in originals:
+            path.write_text("changed after prepare")
+        stages = {"tlsCertificate": cert, "tlsPrivateKey": key, "cloudflareCredentialsFile": credential}
+        for name, block, relative in runtime.prepared_file_paths(config):
+            self.assertEqual(Path(block[name]), stage / relative)
+            self.assertEqual((stage / relative).read_text(), originals[stages[name]])
+        source = self.build(stage_stargate(REPO, self.commit, stage / "stargate"))
+        handoff = self.stage_handoff(stage, source)
+        runtime.write_private(stage / "fleet.json", json.dumps(config).encode())
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            runtime.publish_prepared(stage)
+        self.assertEqual(handoff.config(), config)
+        installed = runtime.read_json(stage / "installed-fleet.json", private=True)
+        for name, block, relative in runtime.prepared_file_paths(installed):
+            self.assertEqual(Path(block[name]), self.etc / relative)
+        rendered = runtime.rebase(handoff.config(), stage, unit_root=self.etc)
+        for name, block, relative in runtime.prepared_file_paths(rendered):
+            root = self.etc if name == "cloudflareCredentialsFile" else stage
+            self.assertEqual(Path(block[name]), root / relative)
+
+    def test_inactive_cloudflare_credential_is_neither_read_nor_saved(self):
+        for previews in ({"backend": "cloudflare", "enabled": False}, {"backend": "caddy"}):
+            with self.subTest(previews=previews):
+                config = {"captains": [{"id": "ouzel"}], "mockupPreviews": {
+                    **previews, "cloudflareCredentialsFile": str(self.root / "missing.json")}}
+                runtime.snapshot_file_inputs(self.root, config)
+                self.assertNotIn("cloudflareCredentialsFile", config["mockupPreviews"])
+
+    def test_prepare_cli_does_not_accept_apply_or_dry_run_flags(self):
+        script = Path(setup.INSTALLER) / "install.sh"
+        for args in (["prepare-stargate", str(self.repo), str(self.root / "prepared"), "--dry-run"],
+                     ["prepare-stargate", str(self.repo), str(self.root / "prepared")],
+                     ["prepare-stargate", str(self.repo), str(self.root / "prepared"), "--config", str(self.root)],
+                     ["apply-prepared"], ["apply-prepared", str(self.root), "--dry-run", "--no-systemd"]):
+            with self.subTest(args=args):
+                failed = subprocess.run(["bash", script, *args], capture_output=True, text=True, timeout=5)
+                self.assertEqual(failed.returncode, 1)
+                self.assertRegex(failed.stderr, "prepare-stargate needs CHECKOUT|apply-prepared needs DIR")
+
+    def test_bearer_comment_replies_require_assignment_support_in_plan(self):
+        contract = self.repo / "scripts/officer-tools-contract.json"
+        contract.parent.mkdir()
+        contract.write_text('{"commentReplyDispatch": 1}')
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Add reply contract without assignment support")
+        stage = stage_stargate(REPO, self.git(self.repo, "rev-parse", "HEAD"), self.root / "stage")
+        config, secrets = self.root / "fleet.json", self.root / "secrets.json"
+        fleet = example_config()
+        fleet.update(usageGuard={"enabled": False}, stargate=stage.pin(),
+                     api={"url": "https://api.example.com"}, agentDispatch={"enabled": True, "commentReplyWake": True},
+                     repositories=[{"id": "project", "url": "https://github.com/example/project.git"}])
+        fleet["irc"]["fleetAudit"] = True
+        config.write_text(json.dumps(fleet))
+        secrets.write_text(json.dumps({**api_secrets(), "rearAdmiralApiToken": FIXTURE_JWT}))
+        secrets.chmod(0o600)
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
+             patch.object(runtime, "SESSIONS", self.root / "sessions"), \
+             self.assertRaisesRegex(runtime.Invalid, "needs a Stargate revision with assignment requests"):
+            runtime.main(["plan", "--stage", str(self.root / "plan"), "--stargate-checkout", str(stage.path),
+                          str(config), str(secrets), "false"])
+
+
+if __name__ == "__main__":
+    unittest.main()

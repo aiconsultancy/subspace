@@ -5,7 +5,7 @@ import base64
 import argparse
 import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 import difflib
 import fcntl
 import grp
@@ -5452,8 +5452,7 @@ def render(cfg, extra, source, prune=False, *, install=True, bundles, sites=None
             user_paths=writable, unit_options=[f"ConditionPathExists={path}" for path in options["ready"]],
             toolchain=not options["native"], service_options=options["service"],
         ))
-        # Each gateway: its account, its settings, its unit, and whether it is the primary (activation's checks).
-        checks.append([user, str(runtime_path), units[-1], is_primary])
+        checks.append(GatewayCheck(user, str(runtime_path), units[-1], is_primary)._asdict())
     write(ETC / "gateway-checks.json", json_text(checks))
     dash = cfg["dashboard"]
     bind = dash["bind"]
@@ -5940,11 +5939,11 @@ class PreparedInstall:
     directory: Path
     source: stargate_source_tools.PreparedStargate
     plan: PlanResult
+    required_late: tuple[str, ...]
+    checkout_rows: tuple[dict, ...]
+    installed: dict
+    repositories: dict
     generation: Path | None = None
-    required_late: tuple[str, ...] = ()
-    checkout_rows: tuple[dict, ...] = ()
-    installed: dict | None = None
-    repositories: dict = field(default_factory=dict)
 
     def wire(self):
         return {"source": self.source.wire(), "plan": self.plan.wire(), "requiredLate": list(self.required_late),
@@ -5993,7 +5992,8 @@ class PreparedInstall:
         raw = read_json(directory / "prepared.json", private=True)
         require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate", "checkoutRows",
                                                        "installed", "repositories"}
-                and isinstance(raw["repositories"], dict), "Invalid prepared install record.")
+                and isinstance(raw["repositories"], dict) and isinstance(raw["installed"], dict),
+                "Invalid prepared install record.")
         source = stargate_source_tools.PreparedStargate.parse(raw["source"])
         require(source.path == directory / "stargate" or cls.generation_of(source.pin(), source.path),
                 "Prepared Stargate path is not a candidate or verified generation.")
@@ -6005,9 +6005,8 @@ class PreparedInstall:
                 "Invalid required late installer values.")
         rows = raw["checkoutRows"]
         require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "Invalid prepared checkout rows.")
-        return cls(directory, source, PlanResult.parse(raw["plan"]),
-                   None if generation is None else Path(generation), tuple(required), tuple(rows), raw["installed"],
-                   raw["repositories"])
+        return cls(directory, source, PlanResult.parse(raw["plan"]), tuple(required), tuple(rows), raw["installed"],
+                   raw["repositories"], None if generation is None else Path(generation))
 
     def record(self):
         write_private(self.directory / "prepared.json", json_text(self.wire()).encode())
@@ -6206,6 +6205,30 @@ def publish_prepared(directory, late=None):
     write_private(directory / "installed-fleet.json", json_text(config).encode())
 
 
+class GatewayCheck(NamedTuple):
+    """One gateway render installed, as gateway-checks.json records it: its account, its settings file, its unit, and
+    whether it is the primary."""
+    user: str
+    settings: str
+    unit: str
+    primary: bool
+
+
+def gateway_checks():
+    """The gateways render recorded (GatewayCheck), for the config check, activation's readiness and fleetctl. An
+    older installer's record, or an invalid one, is refused."""
+    stale = "The installed gateway record is missing, invalid or an older installer's: run the installer again."
+    try:
+        rows = read_json(ETC / "gateway-checks.json", private=True)
+    except Invalid:
+        raise Invalid(stale) from None
+    types = GatewayCheck.__annotations__
+    require(isinstance(rows, list) and all(isinstance(row, dict) and row.keys() == types.keys()
+                                           and all(type(row[key]) is kind for key, kind in types.items())
+                                           for row in rows), stale)
+    return [GatewayCheck(**row) for row in rows]
+
+
 def unit_main_pid(unit, bun, deadline):
     """unit's main PID if, before deadline (time.monotonic), it is active with a main process running bun (the
     selected generation's), else None."""
@@ -6253,8 +6276,8 @@ def gateways_ready(generation, path, deadline):
     and the primary also answers on its socket (gateway_socket_ready)."""
     bun = generation / stargate_source_tools.BUN
     try:
-        return all(gateway_socket_ready(unit, path, bun, deadline) if primary else unit_main_pid(unit, bun, deadline)
-                   for _, _, unit, primary in read_json(ETC / "gateway-checks.json", private=True))
+        return all(gateway_socket_ready(check.unit, path, bun, deadline) if check.primary
+                   else unit_main_pid(check.unit, bun, deadline) for check in gateway_checks())
     except (OSError, ValueError, Invalid, subprocess.SubprocessError):
         return False
 
@@ -6270,6 +6293,16 @@ def wait_gateway_ready(generation, seconds=30):
             return True
         time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
     return False
+
+
+def stop_gateways():
+    """Stop every gateway unit render recorded, the units readiness checks: the installer's pre-commit failure
+    cleanup. Without a record (a first install that failed before render), the primary."""
+    try:
+        units = [check.unit for check in gateway_checks()]
+    except Invalid:
+        units = [f"{PREFIX}gateway.service"]
+    subprocess.run(["systemctl", "stop", "--", *units], check=True)
 
 
 def activate_prepared(directory):
@@ -6295,7 +6328,7 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
     target = stage / "stargate"
     stargate_source_tools.require_git()
     if checkout is None:
-        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
+        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargateSelection(repo, ref), target,
                                                  stargate_fetch_hint(repo))
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
@@ -6506,9 +6539,11 @@ def main(args):
         history_read(tail[0])
     elif verb == "mirror-claude":
         agentsview.mirror_claude(*map(Path, tail))
+    elif verb == "stop-gateways":
+        stop_gateways()
     elif verb == "check":
-        for user, path, *_ in read_json(ETC / "gateway-checks.json", private=True):
-            run(APP / "lib/runtime.py", "gateway", path, "config", "check", user=user)
+        for check in gateway_checks():
+            run(APP / "lib/runtime.py", "gateway", check.settings, "config", "check", user=check.user)
     elif verb == "cloud":
         provision_cloud(json.load(sys.stdin), tail == ["true"])
     elif verb == "role":

@@ -1,0 +1,407 @@
+"""Guided setup's source selection, cutover and rename against disposable local Git repositories, beside the rest
+of setup's cutover tests in setup_test.py."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stargate_source_fixture as stargate_fixture  # noqa: E402
+from stargate_source_fixture import BUN_DIGEST, FORK, REPO, SourcePreflightCase, stage_stargate  # noqa: E402
+import setup_stubs  # noqa: E402
+import stargate_source as source_tools  # noqa: E402
+
+setup = stargate_fixture.load_setup()
+runtime = setup.runtime
+run_plan = setup.installer_plan
+real_irc_source = setup.irc_source  # setup_stubs replaces it while this module's tests run.
+
+
+def setUpModule():
+    stargate_fixture.install_stubs()
+
+
+class SetupCutoverTest(SourcePreflightCase):
+    def test_annotated_tag_object_is_refused_before_any_live_write(self):
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.tag])
+        before = self.snapshot()
+        with self.assertRaisesRegex(setup.SetupError, "is not a commit SHA"):
+            setup.setup(args)
+        self.assertEqual(self.fetches, [REPO])
+        self.assertEqual(self.snapshot(), before)
+        self.install.assert_not_called()
+        self.save.assert_not_called()
+
+    def test_warm_cache_only_reuses_the_verified_repo_and_pin(self):
+        self.installed_fleet(self.commit)
+        cached = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "cache")))
+        self.remotes[REPO] = self.root / "unreachable"
+        with patch.object(source_tools, "CA_BUNDLE", self.root / "missing-ca"):
+            source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+                                          directory=self.root / "warm")
+        self.assertTrue((source.path / "fixture").is_file())
+        self.assertEqual(self.fetches, [REPO, cached.as_uri()])
+        before = self.snapshot()
+        args = setup.parse_args([*self.argv, "--stargate-repo", FORK, "--stargate-ref", self.commit])
+        count = len(self.fetches)
+        # The other repository is asked (its release, then the commit), never the warm cache of this one.
+        with self.assertRaisesRegex(setup.SetupError, f"Could not fetch Stargate .*{re.escape(FORK)}"):
+            setup.setup(args)
+        self.assertNotIn(cached.as_uri(), self.fetches[count:])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(source_tools.verify_installed(REPO, self.commit, cached, bun_digest=BUN_DIGEST).repo, REPO)
+        with self.assertRaisesRegex(runtime.Invalid, "does not match the selected source"):
+            source_tools.verify_installed(FORK, self.commit, cached, bun_digest=BUN_DIGEST)
+        self.install.assert_not_called()
+        self.save.assert_not_called()
+
+    def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
+        self.installed_fleet("a" * 40)
+        before = self.snapshot()
+        with self.assertRaisesRegex(setup.SetupError, "Could not fetch Stargate"):
+            setup.rename_officers(["--inputs", str(self.inputs), "--no-api-records"])
+        self.assertEqual(self.fetches, [REPO])
+        self.assertEqual(self.snapshot(), before)
+        self.install.assert_not_called()
+        self.save.assert_not_called()
+
+    def test_repo_without_pin_is_only_allowed_for_public_source(self):
+        with self.assertRaisesRegex(runtime.Invalid, r"requires stargate\.ref"):
+            runtime.stargate_source({"repo": FORK}, runtime.STARGATE_REF, "Stargate source")
+        self.assertEqual(setup.resolve_stargate(setup.stargate_request(None, self.commit, {"repo": FORK})).pin(),
+                         {"repo": FORK, "ref": self.commit})
+
+    def test_feature_checks_and_installer_share_the_staged_checkout(self):
+        source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+                                      directory=self.root / "stage")
+        self.assertTrue((source.path / "fixture").is_file())
+
+        def result(*command, **_):
+            path = command[command.index("--plan-result") + 1]
+            path.write_text(json.dumps(runtime.PlanResult(None, (), False, False, False).wire()))
+
+        with patch.object(setup, "run", side_effect=result) as command:
+            run_plan(self.inputs / "fleet.json", self.inputs / "fleet.secrets.json", source)
+        self.assertEqual(command.call_args.args[1:8], ("--dry-run", "--config", self.inputs / "fleet.json", "--secrets",
+                                                       self.inputs / "fleet.secrets.json", "--stargate-checkout",
+                                                       source.path))
+        self.assertEqual(self.fetches, [REPO])
+
+    def test_missing_prerequisites_are_reported_without_fetching(self):
+        with patch.object(source_tools.shutil, "which", return_value=None), \
+                self.assertRaisesRegex(setup.SetupError, "Install git"):
+            setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+                                 directory=self.root / "stage")
+        with patch.object(source_tools, "CA_BUNDLE", self.root / "missing-ca"), self.assertRaisesRegex(runtime.Invalid, "Install ca-certificates"):
+            stage_stargate(REPO, self.commit, self.root / "stage")
+        self.assertFalse(self.fetches)
+
+    def test_guided_cutover_refuses_a_changed_registry_before_any_live_operation(self):
+        registry = self.etc / "fleet-checkouts.json"
+        prepare = setup.installer_prepare
+
+        def change_registry(*args, **kwargs):
+            checked = prepare(*args, **kwargs)
+            runtime.write_private(registry, b'[{"id":"added","url":"https://github.com/example/added.git"}]')
+            return checked
+
+        before = list(self.inputs.iterdir())
+        argv = [arg for arg in self.argv if arg != "--no-api"]
+        args = setup.parse_args([*argv, "--stargate-repo", REPO, "--stargate-ref", self.commit,
+                                 "--irc-auth", "password", "--no-decision-outcome-dms"])
+        ingress = SimpleNamespace(quiesce=unittest.mock.Mock())
+        with patch.object(setup, "installer_prepare", side_effect=change_registry), \
+                patch.object(setup.private_network.Network, "parse", return_value=object()), \
+                patch.object(setup, "planned_private_ingress", return_value=ingress), \
+                patch.object(setup, "api_up") as api, patch.object(setup, "gateway_cutover") as gateway, \
+                patch.object(setup, "installer_apply") as apply, setup_stubs.host_commands(setup), \
+                self.assertRaisesRegex(setup.SetupError, "checkout registry changed after prepare"):
+            setup.setup(args)
+        for operation in (api, gateway, ingress.quiesce, apply):
+            operation.assert_not_called()
+        self.assertEqual(list(self.inputs.iterdir()), before)
+
+    def test_guided_cutover_refuses_a_reservations_only_change_before_any_live_operation(self):
+        reservations = self.etc / "repository-sources.json"
+        prepare = setup.installer_prepare
+
+        def reserve(*args, **kwargs):
+            checked = prepare(*args, **kwargs)
+            runtime.write_private(reservations, b'{"other":{"url":"https://github.com/example/other.git",'
+                                                b'"private":false}}')
+            return checked
+
+        argv = [arg for arg in self.argv if arg != "--no-api"]
+        args = setup.parse_args([*argv, "--stargate-repo", REPO, "--stargate-ref", self.commit,
+                                 "--irc-auth", "password", "--no-decision-outcome-dms"])
+        ingress = SimpleNamespace(quiesce=unittest.mock.Mock())
+        with patch.object(setup, "installer_prepare", side_effect=reserve), \
+                patch.object(setup.private_network.Network, "parse", return_value=object()), \
+                patch.object(setup, "planned_private_ingress", return_value=ingress), \
+                patch.object(setup, "api_up") as api, patch.object(setup, "gateway_cutover") as gateway, \
+                patch.object(setup, "installer_apply") as apply, setup_stubs.host_commands(setup), \
+                self.assertRaisesRegex(setup.SetupError, "Installed fleet inputs changed after prepare"):
+            setup.setup(args)
+        for operation in (api, gateway, ingress.quiesce, apply):
+            operation.assert_not_called()
+        # The one reservation rule, at preflight, cutover and render: an installed ID keeps its URL and visibility.
+        runtime.write_private(reservations, b'{"project":{"url":"https://github.com/example/old.git","private":false}}')
+        with self.assertRaisesRegex(runtime.Invalid, "immutable for an installed ID"):
+            runtime.check_repository_reservations({"project": {"url": "https://github.com/example/new.git",
+                                                               "private": False}})
+
+    def test_a_rejected_preflight_leaves_the_live_source_tree_untouched(self):
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.commit])
+        sources = sorted((runtime.APP / "src").iterdir())
+        with patch.object(setup, "irc_source", real_irc_source), patch.object(setup, "FLEET_APP", runtime.APP), \
+                patch.object(setup, "installer_prepare",
+                             side_effect=setup.SetupError("preflight refused")) as prepare, \
+                self.assertRaisesRegex(setup.SetupError, "preflight refused"):
+            setup.setup(args)
+        # The payload's IRC checkout was made in the private scratch and handed to prepare, never published.
+        checkout = prepare.call_args.kwargs["irc_checkout"]
+        self.assertEqual(checkout.name, "irc-source")
+        self.assertFalse(checkout.is_relative_to(runtime.APP))
+        self.assertEqual(sorted((runtime.APP / "src").iterdir()), sources)
+
+    def test_a_failure_after_activation_is_retried_never_rolled_back(self):
+        # install.sh: once activate-stargate has passed readiness, a failing fleetctl register exits 76, and a child's
+        # own 76 before the commit point is an ordinary failure, as a child's 75 is.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
+        self.assertLess(script.index("activate-stargate \"$inputs\"\n        activated=true"),
+                        script.index('"$app/lib/fleetctl.py" register'))
+        for activated, child, code, notice in (("true", "false", runtime.POST_ACTIVATION_EXIT, True),
+                                               ("false", "false", 1, False),
+                                               ("true", "exit 76", runtime.POST_ACTIVATION_EXIT, True),
+                                               ("false", "exit 76", 1, False)):
+            with self.subTest(activated=activated, child=child):
+                program = (f"scratch= impeccable_stage= installer_lock_busy=false candidates_started=false "
+                           f"activated={activated}\n{finish}trap finish_install EXIT\n{child}  # a child fails\n")
+                result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True)
+                self.assertEqual((result.returncode, "gateway is active, but a later step failed" in result.stderr),
+                                 (code, notice), result.stderr)
+        # Setup: a PostActivationError, which the cutover's cleanup lets through without stopping the new gateway.
+        cutover = SimpleNamespace(fd=7, release=unittest.mock.Mock())
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        commands = []
+
+        def run(*args, **_):
+            commands.append([str(arg) for arg in args])
+            return runtime.POST_ACTIVATION_EXIT if args[0] == setup.INSTALLER / "install.sh" else 0
+
+        with patch.object(setup, "run", side_effect=run), self.assertRaises(setup.PostActivationError):
+            with setup.gateway_cutover(self.root / "revocations.nft"):
+                setup.installer_apply(prepared, {}, cutover)
+        self.assertEqual([command[0] for command in commands], [str(setup.INSTALLER / "install.sh")],
+                         "no gateway stop and no metadata restore")
+        cutover.release.assert_not_called()
+
+    def test_a_failed_cutover_stops_every_candidate_gateway_before_restoring_revocations(self):
+        # install.sh: a failure after the candidate units started, before the commit point, runs the installer's
+        # cleanup, which stops every gateway unit render recorded.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
+        install = script[script.index("install_fleet() {"):]
+        self.assertLess(install.index("candidates_started=true"), install.index("\n    start_services\n"))
+        calls = self.root / "calls"
+        program = (f"app={self.root} scratch= impeccable_stage= installer_lock_busy=false candidates_started=true "
+                   f"activated=false\npython3() {{ echo \"$*\" >> {calls}; }}\n{finish}"
+                   "trap finish_install EXIT\nfalse  # activation's readiness fails\n")
+        result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(calls.read_text().split(), [f"{self.root}/lib/runtime.py", "stop-gateways"])
+        # runtime.py stop-gateways: the primary and both secondaries, the healthy one and the failed one alike.
+        primary, healthy, failed = (f"{runtime.PREFIX}gateway{suffix}.service"
+                                    for suffix in ("", "-opencode", "-agent-ouzel"))
+        checks = [{"user": user, "settings": f"/etc/{unit}.json", "unit": unit, "primary": unit == primary}
+                  for user, unit in (("ss-fleet-gateway", primary), ("ss-fleet-gateway", healthy), ("ss-ouzel", failed))]
+        runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
+        with patch.object(runtime.subprocess, "run") as systemctl:
+            runtime.stop_gateways()
+        systemctl.assert_called_once_with(["systemctl", "stop", "--", primary, healthy, failed], check=True)
+        # Setup's cleanup asks the installer to stop them, and only then restores the metadata revocations.
+        commands = []
+        with patch.object(setup, "run", side_effect=lambda *args, **_: commands.append([str(arg) for arg in args])), \
+                self.assertRaises(setup.SetupError):
+            with setup.gateway_cutover(self.root / "revocations.nft"):
+                raise setup.SetupError("install.sh apply-prepared failed with exit code 1.")
+        self.assertEqual([command[-1] if "stop-gateways" in command else command[1] for command in commands],
+                         ["stop-gateways", "restore-metadata"])
+
+    def test_rename_proves_the_new_identity_joins_the_audit_channel_before_the_api_changes(self):
+        channel = "#example-fleet-audit"
+        sent = []
+        ca = self.root / "irc-files/caFile"
+        ca.parent.mkdir()
+        ca.write_text("prepared CA\n")
+
+        class Server:
+            """An IRC server that answers in turn: sign-in, then the channel's modes, then the JOIN."""
+
+            def __init__(self, host, port, ca_file=None, client_pem=None):
+                assert Path(ca_file) == ca and ca.read_text() == "prepared CA\n"
+                self.replies = iter(script)
+
+            def send(self, line):
+                sent.append(line)
+                if line.startswith("NICK "):
+                    self.nick = line.split()[1]
+
+            def until(self, *commands):
+                reply = next(self.replies)
+                assert reply[1] in commands, (reply, commands)
+                return (self.nick, *reply[1:]) if reply[0] == "self" else reply
+
+            def close(self):
+                pass
+
+        signed = [("", "CAP", ["*", "ACK", "sasl"]), ("", "AUTHENTICATE", ["+"]), ("", "903", ["*", "ok"]),
+                  ("", "001", ["atlas", "welcome"]), ("", "324", ["atlas", channel, "+ins"])]
+        cfg = {"irc": {"mode": "remote", "auth": "certificate", "host": "irc.example.com", "port": 6697,
+                       "auditChannel": channel, "caFile": str(ca)}, "members": [{"id": "atlas", "account": "atlas"}]}
+        answers = {"irc": "remote", "ircHost": "irc.example.com", "ircPort": 6697, "ircAuth": "certificate"}
+        bundle = self.root / "irc-certs/atlas.pem"
+        bundle.parent.mkdir()
+        bundle.write_text("fixture new certificate\n")
+        checked = SimpleNamespace(config={}, private={}, prepared=SimpleNamespace(irc_bundle=lambda _: bundle.read_text()))
+        cases = (([*signed, ("self", "JOIN", [channel])], None),
+                 ([*signed, ("self", "JOIN", ["#another-channel"])], "atlas signs in .* but cannot join"),
+                 ([*signed[:3], ("", "001", ["different-nick"])], "did not accept the gateway nickname atlas"),
+                 ([*signed, ("", "473", ["me", channel, "Cannot join channel (+i)"])],
+                  "atlas signs in to irc.example.com but cannot join the Fleet Audit channel #example-fleet-audit"),
+                 ([("", "CAP", ["*", "ACK", "sasl"]), ("", "AUTHENTICATE", ["+"]), ("", "904", ["*", "failed"])],
+                  "atlas does not sign in to irc.example.com"))
+        with patch.object(setup.irc_accounts, "Connection", Server), \
+                patch.object(runtime, "validate", return_value=cfg):
+            for script, refusal in cases:
+                with self.subTest(refusal=refusal):
+                    sent.clear()
+                    if refusal is None:
+                        setup.require_audit_access(answers, checked)
+                        self.assertIn("NICK atlas", sent)
+                        self.assertEqual([line.split()[0] for line in sent[-3:]], ["MODE", "JOIN", "PART"])
+                    else:
+                        with self.assertRaisesRegex(setup.SetupError, f"{refusal}.*Nothing in the API or the gateway"):
+                            setup.require_audit_access(answers, checked)
+                        self.assertNotIn(f"PART {channel} :subspace-setup", sent)
+                        self.assertFalse(any(line.startswith("PRIVMSG") for line in sent))
+
+    def test_rename_checks_assignment_requests_before_writing(self):
+        bridge = self.repo / runtime.SUBSPACE_AGENTS_FILE
+        bridge.parent.mkdir(parents=True)
+        bridge.touch()
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Add bridge without assignment requests")
+        ref = self.git(self.repo, "rev-parse", "HEAD")
+        self.installed_fleet(ref, "--crew-claude", "1", "--crew-names", "Ouzel=Rigel",
+                             "--repositories", "https://github.com/example/project.git")
+        path = self.inputs / "answers.json"
+        answers = json.loads(path.read_text())
+        answers.update(apiUrl="https://api.example.com", agentDispatch=True, readyOffers=False, decisionOutcomeMode="off",
+                       usageGuard={"enabled": False}, mockupPreviews={"enabled": False}, captainPeerMessages=False)
+        path.write_text(json.dumps(answers))
+        before = self.snapshot()
+
+        def installer(path, *, stargate, **kwargs):
+            self.assertEqual(kwargs["audit"], "installed", "rename chooses the identity the preflight audits with")
+            config = json.loads(path.read_text())
+            private = json.loads(path.with_suffix(".secrets.json").read_text())
+            checked = runtime.validate(config, private, check_files=False)
+            try:
+                runtime.require_stargate_capabilities(checked, runtime.stargate_features(stargate.path))
+            except runtime.Invalid as error:
+                raise setup.SetupError(str(error)) from None
+
+        self.install.side_effect = installer
+        with self.assertRaisesRegex(setup.SetupError, "needs a Stargate revision with assignment requests"):
+            setup.rename_officers(["--inputs", str(self.inputs), "--no-api-records"])
+        self.assertEqual(self.snapshot(), before)
+        self.save.assert_not_called()
+        self.install.assert_called_once()
+
+    def test_rename_checks_morning_summary_after_auto_enabling_decision_dms(self):
+        fixtures = {
+            runtime.SUBSPACE_AGENTS_FILE: "",
+            runtime.USAGE_GUARD_SOURCE: "",
+            "src/config/composition.ts": "assignmentRequests: Schema.optional\ndecisionOutcomeDms: Schema.optional\n",
+            "src/config/settings-schema.ts": "settingsStruct({ socketPath: absolutePath })",
+            "src/transports/irc/config.ts": "decisionOutcomeSender: Schema.optional",
+            "src/app/morning-summary.ts": '"socketPath" in dispatch.api',
+            "scripts/officer-files.ts": "",
+            "scripts/officer-rest-files.ts": "",
+            "scripts/markdown-preview.ts": "",
+            "scripts/officer-stdio.ts": "",
+            "scripts/officer-tools-contract.json": '{"files": 1, "preview": 1, "sandboxFiles": 1}',
+        }
+        for name, content in fixtures.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        self.git(self.repo, "add", ".")
+        self.git(self.repo, "commit", "--quiet", "-m", "Add DMs but not combined initiative summaries")
+        self.installed_fleet(self.git(self.repo, "rev-parse", "HEAD"))
+        path = self.inputs / "answers.json"
+        answers = json.loads(path.read_text())
+        answers.update(api=True, agentDispatch=False, decisionOutcomeMode="auto", usageGuard={"enabled": False},
+                       mockupPreviews={"enabled": False})
+        path.write_text(json.dumps(answers))
+        path = self.inputs / "fleet.json"
+        fleet = json.loads(path.read_text())
+        fleet["agentDispatch"] = {"enabled": False, "morningSummary": {"scope": "initiative", "timezone": "UTC"}}
+        path.write_text(json.dumps(fleet))
+        before = self.snapshot()
+
+        def installer(path, **kwargs):
+            self.assertTrue(kwargs["dry_run"])
+            dispatch = json.loads(path.read_text())["agentDispatch"]
+            self.assertFalse(dispatch.get("decisionOutcomeDms", False))
+            self.assertEqual(dispatch["morningSummary"]["scope"], "initiative")
+            kwargs["result"].write_text(json.dumps(runtime.PlanResult(None, (), False, False, False).wire()))
+
+        self.install.side_effect = installer
+        with patch.object(setup, "planned_api_block", return_value={"url": "http://127.0.0.1:8000", "enrolment": True}):
+            (self.root / "switch").mkdir()
+            setup.check_switch(answers, setup.Scratch(self.root / "switch"), dry_run=True)
+        self.assertEqual(self.snapshot(), before)
+        self.save.assert_not_called()
+        self.install.assert_called_once()
+        self.assertIn("lacks compatible decision DMs or morning summary support",
+                      " ".join(call.args[0] for call in setup.say.call_args_list))
+
+    def test_guided_candidate_failure_does_not_change_live_inputs_ingress_or_gateway(self):
+        self.installed_fleet(self.commit)
+        (self.etc / "gateway.json").write_text('{"entrypoint":"/opt/subspace-fleet/src/old/src/main.ts"}\n')
+        before = self.snapshot()
+        self.enterContext(patch.object(setup.private_network.Network, "parse", return_value=object()))
+        ingress = self.enterContext(patch.object(setup, "planned_private_ingress")).return_value
+        remove = self.enterContext(patch.object(setup, "remove_ingress"))
+        run = self.enterContext(setup_stubs.host_commands(setup))
+        api = self.enterContext(patch.object(setup, "api_up"))
+        self.enterContext(patch.object(setup, "irc_name_problems", return_value=[]))
+        self.enterContext(patch.object(setup, "local_irc_tls"))
+
+        def installer(path, *, dry_run=False, prepare=None, **_):
+            if not dry_run:
+                self.assertIsNotNone(prepare)
+                raise setup.SetupError("fixture dependency install failed")
+
+        self.install.side_effect = installer
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.commit])
+        with self.assertRaisesRegex(setup.SetupError, "dependency install failed"):
+            setup.setup(args)
+        self.assertEqual(self.snapshot(), before)
+        ingress.quiesce.assert_not_called()
+        remove.assert_not_called()
+        run.assert_not_called()
+        api.assert_not_called()
+        self.save.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

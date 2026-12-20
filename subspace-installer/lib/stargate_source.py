@@ -1,6 +1,6 @@
 """Verify a Stargate source, then publish its checkout without changing another source's files."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import http.client
 import json
@@ -188,7 +188,9 @@ def verify_bun(path, digest):
     raise Invalid("The prepared Bun has changed or is not executable. Prepare the install again.")
 
 
-def verify_installed(repo, ref, directory, *, bun_digest):
+def verify_installed(repo, ref, directory, *, bun_digest, published=False):
+    """The PreparedStargate a built generation's receipt and tree prove; with published, also its published access
+    (inspect_generation, from the same walk as its dependency files)."""
     source = verify_checkout(repo, ref, directory, status_flags=("--untracked-files=no",),
                              label="Installed Stargate source")
     require_entrypoint(directory)
@@ -205,8 +207,10 @@ def verify_installed(repo, ref, directory, *, bun_digest):
                 and binary == bun_digest,
                 "The Stargate build receipt has a different source or Bun pin.")
         verify_bun(directory / BUN, binary)
-        require(record["files"] == dependency_inventory(directory),
-                "Installed Stargate dependency files differ from the build receipt.")
+        inventory, access = inspect_generation(directory)
+        require(record["files"] == inventory, "Installed Stargate dependency files differ from the build receipt.")
+        require(not published or access,
+                "Installed Stargate files' owners or modes differ from their publication.")
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise Invalid("The installed Stargate generation has no readable build receipt.") from error
     files = git(directory, "-c", "core.quotePath=false", "ls-files", "--others", "--directory", "--no-empty-directory")
@@ -308,11 +312,11 @@ def lookup_release(app, repo, ref, hint):
             f"Could not fetch Stargate {ref[:12]}'s release tags from {repo}. {hint}") from None
 
 
-def stage_pin(app, pin, directory, hint, release=None):
-    """Stage pin at release, looking a pinned commit's (None) up first (lookup_release)."""
-    if release is None:
-        release = lookup_release(app, pin.repo, pin.ref, hint)
-    return stage_stargate(app, StargateSelection(pin.repo, pin.ref, release), directory, hint)
+def stage_pin(app, selection, directory, hint):
+    """Stage selection (a StargateSelection), looking a pinned commit's release (None) up first (lookup_release)."""
+    if selection.release is None:
+        selection = replace(selection, release=lookup_release(app, selection.repo, selection.ref, hint))
+    return stage_stargate(app, selection, directory, hint)
 
 
 def stage_stargate(app, selection, directory, hint):
@@ -426,47 +430,44 @@ def lockfile(directory):
     raise Invalid("Stargate needs a committed bun.lock or bun.lockb.")
 
 
-def dependency_entries(checkout):
-    """(relative path, lstat) of every dependency entry Bun installed: each node_modules folder itself, at the top
-    or in a nested workspace, and everything under it, never following a link."""
-    for parent, directories, files in os.walk(checkout, followlinks=False):
+def generation_entries(checkout):
+    """(relative path, lstat) of the generation's root (".") and, once each, everything in it but .git: its source
+    files, their folders and the dependency trees, never following a link. One that cannot be read raises."""
+    def fail(error):
+        raise error
+
+    yield Path("."), checkout.lstat()
+    for parent, directories, files in os.walk(checkout, onerror=fail):
         root = Path(parent).relative_to(checkout)
         if root == Path("."):
             directories[:] = [name for name in directories if name != ".git"]
         for name in (*directories, *files):
-            relative = root / name
-            if "node_modules" in relative.parts:
-                yield relative, (checkout / relative).lstat()
+            yield root / name, (checkout / root / name).lstat()
 
 
-def dependency_inventory(checkout):
-    """Every file Bun installed under node_modules, by content hash, and each link by its target: never following a
-    link or running package code. Bun alone resolves the dependencies; this records what it left."""
-    result = {}
-    for relative, info in dependency_entries(checkout):
+def inspect_generation(checkout):
+    """(the dependency inventory, whether the generation has its published access) from one walk
+    (generation_entries). The inventory: every file Bun installed under node_modules, by content hash, and each link
+    by its target, never running package code. Published access (chmod -R a+rX): the generation's owner owns every
+    entry, which no one else may change, every file is readable and every folder searchable by all."""
+    inventory, published, owner = {}, True, None
+    for relative, info in generation_entries(checkout):
+        owner = info.st_uid if owner is None else owner
+        link = stat.S_ISLNK(info.st_mode)
+        wanted = 0o055 if stat.S_ISDIR(info.st_mode) else 0o044  # A link's own mode means nothing.
+        published &= info.st_uid == owner and (link or not info.st_mode & 0o022 and info.st_mode & wanted == wanted)
+        if "node_modules" not in relative.parts:
+            continue
         path = checkout / relative
-        if stat.S_ISLNK(info.st_mode):
-            result[relative.as_posix()] = ["link", os.readlink(path)]
+        if link:
+            inventory[relative.as_posix()] = ["link", os.readlink(path)]
         elif stat.S_ISREG(info.st_mode):
             with path.open("rb") as stream:
-                result[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest()]
+                inventory[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest()]
         else:
             require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
-            result[relative.as_posix()] = ["directory"]
-    return result
-
-
-def published_access(checkout):
-    """Whether every dependency entry (dependency_entries: each node_modules root included) has the access
-    publication gave it (chmod -R a+rX): the generation's owner owns it, no one else may change it, every file is
-    readable and every folder searchable by all."""
-    owner = checkout.lstat().st_uid
-    for _, info in dependency_entries(checkout):
-        wanted = 0o055 if stat.S_ISDIR(info.st_mode) else 0o044  # A link's own mode means nothing.
-        if info.st_uid != owner or not stat.S_ISLNK(info.st_mode) and (
-                info.st_mode & 0o022 or info.st_mode & wanted != wanted):
-            return False
-    return True
+            inventory[relative.as_posix()] = ["directory"]
+    return inventory, published
 
 
 def check_bundle(bun, checkout, scratch):
@@ -492,7 +493,7 @@ def build_candidate(bun, source, cache, bun_digest, bun_asset):
     shutil.copy2(bun, source.path / BUN)
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
         "bunAsset": bun_asset, "bunDigest": bun_digest, "lockDigest": digest, "lockName": lock.name,
-        "files": dependency_inventory(source.path)}) + "\n")
+        "files": inspect_generation(source.path)[0]}) + "\n")
     return PreparedStargate(**source.pin(), path=source.path, release=source.release,
                             bun_asset=bun_asset, bun_digest=bun_digest, lock_digest=digest, lock_name=lock.name)
 
@@ -500,8 +501,8 @@ def build_candidate(bun, source, cache, bun_digest, bun_asset):
 def reusable(app, source, bun_digest, bun_asset):
     try:
         path = selected_checkout(app, source.repo, source.ref)
-        installed = verify_installed(source.repo, source.ref, path, bun_digest=bun_digest)
-        if installed.release == source.release and installed.bun_asset == bun_asset and published_access(path):
+        installed = verify_installed(source.repo, source.ref, path, bun_digest=bun_digest, published=True)
+        if installed.release == source.release and installed.bun_asset == bun_asset:
             return installed
     except (OSError, Invalid, subprocess.SubprocessError):
         pass
@@ -552,11 +553,9 @@ def prune(app, repo, ref):
 
 def verify_prepared(source, candidate, *, published=False):
     """candidate is still what prepare built or chose; a published generation keeps its published access too."""
-    verified = verify_installed(source.repo, source.ref, candidate, bun_digest=source.bun_digest)
+    verified = verify_installed(source.repo, source.ref, candidate, bun_digest=source.bun_digest, published=published)
     require(verified.wire() == {**source.wire(), "path": str(candidate)},
             "The Stargate build receipt changed after prepare.")
-    require(not published or published_access(candidate),
-            "Installed Stargate dependency files' owners or modes differ from their publication.")
 
 
 def publish(app, pending, source, *, reuse=False):
