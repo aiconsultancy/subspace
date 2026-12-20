@@ -2,7 +2,6 @@
 """Diagnose and restore the installed fleet without depending on its services."""
 
 import argparse
-from array import array
 from collections import namedtuple
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -11,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -20,12 +18,13 @@ import traceback
 
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
-from engineer_model import (API_CHECK, APP, BUSY, BUSY_REASON, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY, GATEWAY_CHECK, INSTALL_LOCK, INSTALLER,
-                            IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PASS_CHECK, PROXY, PROXY_CHECK, REPORT_NEXT_STEP,
-                            REPORTED_CHECKS, SETUP_LOCK, SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, Fault,
-                            LockState, Outcome, PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
-from engineer_probes import (Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job, number,
-                             officer_applies, targets, timer_jobs)
+from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
+                            GATEWAY_CHECK, INSTALL_LOCK, INSTALLER, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK,
+                            PASS_CHECK, PROXY, PROXY_CHECK, REPORT_NEXT_STEP, REPORTED_CHECKS, SETUP_LOCK, SUDO,
+                            SYSTEMCTL, SYSTEMCTL_VERBS, Action, Clear, Climb, CommandResult, Fault, LockState, Outcome,
+                            PassResult, Repair, RepairStatus, ScanResult, Settlement, reapply_paths, runs)
+from engineer_probes import (Probe, Probes, classify, completed_run, fleet_input, irc_reachable, is_timer_job,
+                             number, officer_applies, targets, timer_jobs)
 import engineer_reapplier as reapplier
 from engineer_report import fleet_line, report_line, restored_count
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
@@ -33,7 +32,6 @@ from irc_client import IrcError, IrcRejected, IrcSettings, connection
 from systemd_show import show_blocks
 
 
-SUDO = ("/usr/bin/sudo", "-n")
 # Take a lock without waiting. 75 (EX_TEMPFAIL) is also what install.sh --no-wait exits with when its lock is held.
 TRY_LOCK = ("/usr/bin/flock", "-n", "-E", "75")
 INSTALLER_LOCKS = (*TRY_LOCK, SETUP_LOCK, *TRY_LOCK, INSTALL_LOCK)
@@ -56,16 +54,6 @@ REFUSAL_WINDOW = 24 * 3600
 HELD_LIMIT, UNCONFIRMED_LIMIT = 30 * 60, 3
 # Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
 FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
-COMMAND_TIMEOUT = 125
-
-
-@dataclass(frozen=True)
-class CommandResult:
-    returncode: int
-    stdout: str | bytes | None
-    started: bool = True
-
-
 def command(*args, timeout=8, capture=False, input=None, text=True):
     try:
         result = subprocess.run(args, timeout=timeout, check=False, input=input, text=text,
@@ -96,74 +84,6 @@ class EngineerConfig:
     irc: IrcSettings
     units: tuple
     skipped_units: tuple
-
-
-# Bound the root descriptor broker's handshake and cleanup, not the settlement using the transferred locks.
-LEASE_TIMEOUT = 10
-
-
-class Lease:
-    """Own both locked file descriptions through the commit. The root broker transfers them and can exit."""
-
-    def __init__(self, spawn):
-        self.spawn, self.lock, self.released = spawn, LockState.UNKNOWN, False
-        self.descriptors = array("i")
-
-    def __enter__(self):
-        try:
-            self.acquire()
-        except BaseException:
-            self.__exit__()
-            raise
-        return self
-
-    def __exit__(self, *_):
-        for descriptor in self.descriptors:
-            os.close(descriptor)
-        del self.descriptors[:]
-
-    def acquire(self):
-        holder = None
-        try:
-            owner, broker = socket.socketpair()
-            with owner, broker:
-                # Only standard descriptors survive sudo. Use stdin as the private descriptor channel.
-                holder = self.spawn([*SUDO, "/usr/bin/python3", "-B", str(APP / "lib/engineer_reapply_unit.py"),
-                                     "--lease"], stdin=broker, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
-                broker.close()
-                owner.settimeout(LEASE_TIMEOUT)
-                size = self.descriptors.itemsize
-                message, ancillary, flags, _ = owner.recvmsg(1, socket.CMSG_SPACE(2 * size), socket.MSG_CMSG_CLOEXEC)
-                for level, kind, data in ancillary:
-                    if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
-                        self.descriptors.frombytes(data[:len(data) // size * size])
-                if message == b"L" and len(self.descriptors) == 2 and not flags & socket.MSG_CTRUNC:
-                    self.lock = LockState.FREE
-                else:
-                    had_descriptors = bool(self.descriptors)
-                    self.__exit__()
-                    if message == b"B" and not had_descriptors and not flags & socket.MSG_CTRUNC:
-                        self.lock = LockState.HELD
-        except OSError:
-            pass
-        finally:
-            self.released = holder is None or end_lease(holder)
-
-
-def end_lease(holder):
-    """Reap the descriptor broker, with bounded waits. Its exit does not release transferred locks."""
-    try:
-        for stop in (lambda: None, holder.terminate, holder.kill):
-            stop()
-            try:
-                holder.wait(timeout=LEASE_TIMEOUT)
-                return True
-            except subprocess.TimeoutExpired:
-                continue
-    except (PermissionError, ProcessLookupError):
-        pass
-    return False
 
 
 class Fleet:
@@ -213,7 +133,14 @@ class Fleet:
         units, listed = probes.inventory(self.config.units)
         properties = self.show_all(units, PROPERTIES)
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
-        faults, health, endpoints, endpoint_faults = {}, {}, {}, {}
+        faults, health, endpoints, endpoint_faults, unavailable = {}, {}, {}, {}, {}
+
+        def record(probe):
+            if probe.ok is not None:
+                endpoints[probe.check] = probe.ok
+            elif probe.why:
+                unavailable[probe.check] = probe.why
+
         jobs, runs_read, starting, unread = set(), set(), set(), set()
         now, installed_jobs = self.clock(), timer_jobs(units)
         for unit in units:
@@ -233,8 +160,7 @@ class Fleet:
             fault = assessment.fault
             if unit in unit_probes:
                 probe = unit_probes[unit]()
-                if probe.ok is not None:
-                    endpoints[probe.check] = probe.ok
+                record(probe)
                 if probe.fault is not None:
                     endpoint_faults[probe.fault.key] = probe.fault
             health[unit] = (job or props.get("ActiveState") == "active") and (fault is None or fault.key != unit)
@@ -245,15 +171,12 @@ class Fleet:
         required = {OFFICER_CHECK} if installed is None or officer_applies(installed) else set()
         required.update({GATEWAY_CHECK, PROXY_CHECK})
         if installed and installed.api:
-            api_ok = probes.http(installed.api + "/health")
-            if api_ok is not None:
-                endpoints[API_CHECK] = api_ok
+            api_ok, why = probes.http(installed.api + "/health")
+            record(Probe(API_CHECK, api_ok, why=why))
             # An enrolled officer's request goes through the gateway, so it is checked only once the gateway is up.
             gateway_up = health.get(GATEWAY, False) and endpoints.get(GATEWAY_CHECK) is True
             if api_ok and officer_applies(installed) and (gateway_up or not installed.enrolment):
-                officer = probes.officer(installed)
-                if officer.ok is not None:
-                    endpoints[officer.check] = officer.ok
+                record(probes.officer(installed))
         endpoints[IRC_CHECK] = self.irc_probe(self.config.irc)
         for check in REPORTED_CHECKS:
             if endpoints.get(check) is False:
@@ -262,7 +185,8 @@ class Fleet:
             faults[CONFIG] = Fault(CONFIG, "invalid or unreadable", ", ".join(sorted(probes.invalid)))
         return ScanResult(dict(sorted(health.items())), endpoints, not probes.invalid, faults, jobs=frozenset(jobs),
                           listed=listed, runs_read=frozenset(runs_read), required=frozenset(required), properties=properties,
-                          starting=frozenset(starting), unread=frozenset(unread), endpoint_faults=endpoint_faults)
+                          starting=frozenset(starting), unread=frozenset(unread), endpoint_faults=endpoint_faults,
+                          unavailable=unavailable)
 
     def repair(self, fault):
         if fault.action not in SYSTEMCTL_VERBS:
@@ -287,7 +211,7 @@ class Fleet:
 
     def lease(self):
         """A Lease on both installer locks, for a with block."""
-        return Lease(self.spawn)
+        return reapplier.Lease(self.spawn)
 
     def verify(self, units, *, sample: bool):
         """The scan after a repair, with the units that passed verification. A repair that may have changed the
@@ -380,6 +304,35 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
     return climbs, clears
 
 
+def aggregate(results, pending, fleet_wide):
+    """(outcome, after) of a run's participants: results ({unit: Outcome}), the ones still pending ({unit: why}), for
+    a fleet-wide run or not. REMOVED once every one is, else UNRESOLVED if any confirmed failure, PENDING while any
+    awaits verification, else RESTORED. after counts a fleet-wide run's restored units (restored_count) and those
+    awaiting verification; for any other run it is None, as its own target's observation describes it. The one model
+    of a run's participants, for its settlement (Engineer.verdict) and every later recheck (Engineer.recheck)."""
+    present = [result for result in results.values() if result is not Outcome.REMOVED]
+    outcome = (Outcome.REMOVED if results and not present else Outcome.UNRESOLVED if Outcome.UNRESOLVED in present
+               else Outcome.PENDING if pending else Outcome.RESTORED)
+    after = None
+    if fleet_wide:
+        after = f"{restored_count(results)} restored" + (f"; {len(pending)} awaiting verification" if pending else "")
+    return outcome, after
+
+
+def seen_after(run, scan, outcome, counted, pending):
+    """What a settled run's verification says was seen after it: removed, the fleet-wide count (aggregate), the
+    target's pending reason, its fault as scan saw it, or whether scan saw it respond."""
+    if outcome is Outcome.REMOVED:
+        return "removed"
+    if run.fleet_wide:
+        return counted
+    if run.fault.key in pending:
+        return pending[run.fault.key]
+    if found := scan.fault_of(run.fault.key, include_unread=True):
+        return found.observed
+    return "responding" if scan.covers(run.fault.key) else "not checked"
+
+
 def participant(scan, unit, *, deferred=False):
     if scan.gone(unit):
         return Outcome.REMOVED
@@ -404,30 +357,16 @@ class Engineer:
     def verdict(run, scan, repair=None):
         """(outcome, {unit: Outcome}, what was seen after, verification) for run, from the pass after it alone. A unit
         the live inventory no longer lists (ScanResult.gone) is REMOVED: neither restored nor a failure."""
-        fault = run.fault
         deferred = repair is not None and repair.status is RepairStatus.BUSY
         results = {unit: participant(scan, unit, deferred=deferred) for unit in run.units}
-        unrestored = [unit for unit, result in results.items() if result is Outcome.UNRESOLVED]
         pending = {unit: scan.verification_pending[unit] for unit, result in results.items() if result is Outcome.PENDING}
-        removed = bool(results) and all(result is Outcome.REMOVED for result in results.values())
-        outcome = (Outcome.DEFERRED if deferred else Outcome.REMOVED if removed else
-                   Outcome.OBSERVED if fault.action in OBSERVED else
-                   Outcome.UNRESOLVED if unrestored else Outcome.PENDING if pending else Outcome.RESTORED)
+        outcome, counted = aggregate(results, pending, run.fleet_wide)
+        if deferred:
+            outcome = Outcome.DEFERRED
+        elif run.fault.action in OBSERVED and outcome is not Outcome.REMOVED:
+            outcome = Outcome.OBSERVED
         not_run = deferred or (repair is not None and not repair.needs_stability_check)
-        if not_run:
-            after = "repair not run"
-        elif outcome is Outcome.REMOVED:
-            after = "removed"
-        elif run.fleet_wide:
-            after = f"{restored_count(results)} restored"
-            if pending:
-                after += f"; {len(pending)} awaiting verification"
-        elif fault.key in pending:
-            after = pending[fault.key]
-        elif found := scan.fault_of(fault.key, include_unread=True):
-            after = found.observed
-        else:
-            after = "responding" if scan.covers(fault.key) else "not checked"
+        after = "repair not run" if not_run else seen_after(run, scan, outcome, counted, pending)
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied,
                         "units": {unit: result.value for unit, result in results.items()}}
@@ -437,10 +376,11 @@ class Engineer:
             verification["repairError"] = repair.reason
         return outcome, results, after, verification
 
-    def report(self, run, outcome, after, scan, repair, results):
+    def report(self, run, outcome, after, scan, error, results):
+        """The report line of run, settled or rechecked, with error, its repair's, if any."""
         unverified = [check for key in run.units for check in scan.failing_dependents(key)
                       if check not in scan.endpoints]
-        channel, next_step, error = self.config.irc.channel, REPORT_NEXT_STEP[outcome], repair and repair.reason
+        channel, next_step = self.config.irc.channel, REPORT_NEXT_STEP[outcome]
         if run.fleet_wide:
             return fleet_line(run.id, run.fault, outcome, results, scan, channel, next_step, error, unverified)
         return report_line(run.id, run.fault, outcome, after, scan, channel, next_step, error, unverified)
@@ -463,7 +403,8 @@ class Engineer:
         outcome, results, after, verification = self.verdict(run, scan, repair)
         attempts = {target: self.journal.attempts(target, action.value) for target in {fault.key, *run.units}}
         climbs, clears = ladder_rows(run, outcome, results, attempts, self.journal.now(), recovered)
-        report = None if outcome is Outcome.DEFERRED else self.report(run, outcome, after, scan, repair, results)
+        report = (None if outcome is Outcome.DEFERRED else
+                  self.report(run, outcome, after, scan, repair and repair.reason, results))
         return Settlement(outcome, verification, report, climbs, clears, results)
 
     def write_result(self, run, scan, repair=None, recovered=False, status=None):
@@ -523,19 +464,59 @@ class Engineer:
 
     def settle_outstanding(self, scan, started, awaiting):
         """Sample interrupted and pending repairs once, then settle all their evidence together without replay."""
-        units = {unit for run in started for unit in run.units} | {unit for _, unit, _ in awaiting}
+        units = ({unit for run in started for unit in run.units}
+                 | {unit for _, verification in awaiting for unit in verification["verificationPending"]})
         verified, scan = self.verified(sorted(units), scan)
         with self.accepting(scan) as novel:
             for run in started:
                 novel.extend(self.write_result(run, verified, recovered=True)[1])
-            for run_id, unit, action in awaiting:
-                result = participant(verified, unit)
-                if result is Outcome.PENDING:
+            for run, verification in awaiting:
+                if (recheck := self.recheck(run, verification, verified)) is None:
                     continue
-                if (self.journal.write_verification(run_id, unit, action, result) and action is Action.REAPPLY
-                        and result is Outcome.UNRESOLVED and (fault := self.escalate_unrestored(unit, verified)) is not None):
-                    novel.append(fault)
+                settlement, resolved = recheck
+                self.journal.write_update(run.id, settlement)
+                if run.fault.action is Action.REAPPLY:
+                    novel.extend(fault for unit, result in resolved.items() if result is Outcome.UNRESOLVED
+                                 and (fault := self.escalate_unrestored(unit, verified)) is not None)
         return scan
+
+    def recheck(self, run, verification, scan):
+        """(the Settlement that updates run, {unit: Outcome} resolved now) once scan resolves any participant its
+        verification still awaits, else None. The outcome and what was seen after come from every participant's
+        result again (aggregate); the verification keeps its first checks and records the evidence that resolved each
+        participant; a still-queued report is replaced. Each resolved participant's ladder row for the action, while
+        it still records the pending outcome, takes its result (a restored one clears its other rows), and the fleet's
+        row takes the run's new outcome while this is its last settled run."""
+        pending = dict(verification["verificationPending"])
+        resolved = {unit: result for unit in pending if (result := participant(scan, unit)) is not Outcome.PENDING}
+        if not resolved:
+            return None
+        for unit in resolved:
+            del pending[unit]
+        results = {unit: Outcome(value) for unit, value in verification["units"].items()} | resolved
+        outcome, counted = aggregate(results, pending, run.fleet_wide)
+        after = seen_after(run, scan, outcome, counted, pending)
+        now, action, checks = self.journal.now(), run.fault.action, scan.checks()
+        evidence = {unit: {"outcome": result.value, "at": now, "check": checks.get(unit)}
+                    for unit, result in resolved.items()}
+        updated = {key: value for key, value in verification.items() if key != "verificationPending"}
+        updated.update(after=after, units={unit: result.value for unit, result in results.items()},
+                       resolved={**verification.get("resolved", {}), **evidence})
+        if pending:
+            updated["verificationPending"] = pending
+        climbs, clears = [], []
+        for unit, result in resolved.items():
+            row = self.journal.ladder(unit, action)
+            if row is not None and row.outcome is Outcome.PENDING:
+                climbs.append(Climb(unit, action, row.attempts, row.after, result))
+                if result is Outcome.RESTORED:
+                    clears.append(Clear(unit, action))
+        if run.fleet_wide and self.journal.latest_settled(FLEET, action) == run.id:
+            row = self.journal.ladder(FLEET, action)
+            if row is not None and row.outcome is Outcome.PENDING:
+                climbs.append(Climb(FLEET, action, row.attempts, row.after, outcome))
+        report = self.report(run, outcome, after, scan, verification.get("repairError"), results)
+        return Settlement(outcome, updated, report, climbs, clears, results), resolved
 
     def accept_scan(self):
         scan = self.fleet.scan()
@@ -625,11 +606,15 @@ class Engineer:
         if any. A launch that ran nothing is settled at once (settle_unconfirmed), with the lock as checked and no
         lease. Otherwise its verification and the journal commit are under one lease on both installer locks, so no
         installer can change the VM in between, and the lock is the lease's fresh one, never the reapply's own before
-        it ended; nothing is settled if the lease is not taken, and the unit is unloaded only after it ends."""
+        it ended; nothing is settled if the lease is not taken, and the unit is unloaded only after it ends. A lease
+        that never arrives, though no installer was seen holding a lock, holds the pass as a running reapply does
+        (reapplier.Hold, with the lease's reason), never as another installer's contention."""
         if repair.status is RepairStatus.UNCONFIRMED:
             self.settle_unconfirmed(run, repair)
             return Settled(None, checked, False)
         with self.fleet.lease() as lease:
+            if lease.lock is LockState.UNKNOWN:
+                return reapplier.Hold(run, lease.why or reapplier.LEASE_UNAVAILABLE)
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
             scan = (self.fleet.scan() if repair.status is RepairStatus.BUSY else
@@ -737,16 +722,17 @@ class Engineer:
             return self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"), checked,
                                      checked)
         pending = self.reapplies.poll()
-        if isinstance(pending, reapplier.Hold):
-            self.hold(pending.run, pending.reason)
-            # A held lock may be the Engineer's own reapply's, never counted as another installer's.
-            return PassResult(checked, uncounted(checked), reapply_run=pending.run, reapply_error=pending.reason)
         if pending is None and checked is LockState.HELD:
             return PassResult(checked, checked)
-        awaiting = self.journal.pending_verification()  # A repair settled this pass is rechecked on a later pass.
+        awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
         settled = Settled(None, checked, False)
-        if pending is not None:
+        if isinstance(pending, reapplier.Settle):
             settled = self.settle_reapply(pending.run, pending.repair, checked)
+        if isinstance(pending, reapplier.Hold) or isinstance(settled, reapplier.Hold):
+            held = settled if isinstance(settled, reapplier.Hold) else pending
+            self.hold(held.run, held.reason)
+            # A held lock may be the Engineer's own reapply's, never counted as another installer's.
+            return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason)
         scan, lock, freed = settled
         if lock is not LockState.FREE:
             return PassResult(checked, lock, scan, freed=freed)

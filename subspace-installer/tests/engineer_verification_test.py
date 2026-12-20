@@ -14,6 +14,7 @@ import engineer_journal as keys
 import engineer_model as model
 from engineer_model import Action
 import engineer_probes
+import engineer_report
 
 
 class VerificationTests(Fixture):
@@ -104,14 +105,14 @@ class VerificationTests(Fixture):
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
         self.assertEqual(self.novel, [])
         self.fleet.unread.clear()
-        awaiting = self.job.journal.pending_verification()
+        awaiting = self.job.journal.awaiting()
         with self.db:
             self.db.execute("CREATE TRIGGER refused_resolution BEFORE UPDATE OF outcome ON retry "
                             "BEGIN SELECT raise(ABORT, 'fixture'); END")
         with self.assertRaises(sqlite3.IntegrityError):
             self.job.settle_outstanding(None, [], awaiting)
         self.assertEqual(self.job.journal.summary()["lastRun"]["outcome"], "verification pending")
-        self.assertEqual(self.job.journal.pending_verification(), awaiting)
+        self.assertEqual(self.job.journal.awaiting(), awaiting)
         self.db.execute("DROP TRIGGER refused_resolution")
         self.passes(1200)
         self.assertEqual(self.job.journal.pending_verification(), [])
@@ -120,6 +121,110 @@ class VerificationTests(Fixture):
         self.assertEqual(resolved["verification"]["units"], {GATEWAY: "restored"})
         self.assertNotIn("verificationPending", resolved["verification"])
         self.assertEqual(self.fleet.repairs, [(Action.REAPPLY, None)])
+
+    def pending_reapply(self):
+        """A reapply of the gateway settled pending, as the gateway could not be read after it."""
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.after_reapply = lambda: self.fleet.unread.add(GATEWAY)
+        self.passes(1000, 1001, 1100)
+        (verification,), = self.rows("SELECT verification FROM runs WHERE id=1")
+        return json.loads(verification)
+
+    def test_one_participant_model_settles_and_rechecks_a_run(self):
+        restored, pending, removed = model.Outcome.RESTORED, model.Outcome.PENDING, model.Outcome.REMOVED
+        unresolved = model.Outcome.UNRESOLVED
+        for results, waiting, fleet_wide, expected in (
+                ({GATEWAY: restored, OTHER: pending}, {OTHER: "fixture"}, True,
+                 (pending, "1/2 restored; 1 awaiting verification")),
+                ({GATEWAY: restored, OTHER: unresolved, TIMER: pending}, {TIMER: "fixture"}, True,
+                 (unresolved, "1/3 restored; 1 awaiting verification")),
+                ({GATEWAY: removed, OTHER: restored}, {}, True, (restored, "1/1 restored")),
+                ({GATEWAY: removed}, {}, False, (removed, None)), ({GATEWAY: restored}, {}, False, (restored, None))):
+            with self.subTest(results=results):
+                self.assertEqual(engineer.aggregate(results, waiting, fleet_wide), expected)
+
+    def test_a_recheck_rewrites_the_run_keeps_its_first_checks_and_refreshes_a_queued_report(self):
+        first = self.pending_reapply()
+        with self.db:
+            self.db.execute("UPDATE reports SET state='queued', message='as queued' WHERE run=1")
+        self.fleet.unread.clear()
+        self.now = 1200
+        self.job.settle_outstanding(None, [], self.job.journal.awaiting())
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE id=1")
+        verification = json.loads(verification)
+        self.assertEqual(outcome, "restored")
+        self.assertEqual(verification["checks"], first["checks"], "the settlement's own snapshot stays")
+        self.assertEqual(verification["resolved"], {GATEWAY: {"outcome": "restored", "at": 1200, "check": True}})
+        self.assertEqual((verification["units"], verification["after"]), ({GATEWAY: "restored"}, "1/1 restored"))
+        (state, message), = self.rows("SELECT state, message FROM reports WHERE run=1")
+        self.assertEqual(state, "queued")
+        self.assertIn("installer reapply restored, 1/1 units restored", message)
+        self.assertEqual(self.rows("SELECT outcome FROM retry WHERE target=? AND action='reapply'", (GATEWAY,)),
+                         [("restored",)])
+
+    def test_a_recheck_leaves_a_sent_report_as_it_went(self):
+        self.pending_reapply()
+        with self.db:
+            self.db.execute("UPDATE reports SET state='sent', message='as sent' WHERE run=1")
+        self.fleet.unread.clear()
+        self.passes(1200)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=1"), [("restored",)])
+        self.assertEqual(self.rows("SELECT state, message FROM reports WHERE run=1"), [("sent", "as sent")])
+
+    def test_a_rechecked_failure_escalates_from_its_result_whatever_its_ladder_row(self):
+        self.pending_reapply()
+        with self.db:  # The row the settlement charged has gone, as by expiry: nothing for the recheck to update.
+            self.db.execute("DELETE FROM retry WHERE target=?", (GATEWAY,))
+        self.fleet.unread.clear()
+        self.fleet.faults[GATEWAY] = fault(GATEWAY, Action.RESTART)
+        self.passes(1200)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=1"), [("unresolved",)])
+        self.assertIn((GATEWAY, Action.ESCALATE), [(item.key, item.action) for item in self.novel])
+
+    def test_status_and_impact_list_confirmed_failures_only(self):
+        unread = fault(GATEWAY, Action.OBSERVE, "unit unavailable")
+        scan = model.ScanResult({GATEWAY: False, OTHER: False}, {model.IRC_CHECK: True}, True,
+                                {GATEWAY: unread, OTHER: fault(OTHER)}, unread=frozenset({GATEWAY}),
+                                unavailable={model.API_CHECK: engineer_probes.WRAPPER_FAILED})
+        status = model.PassResult(model.LockState.FREE, model.LockState.FREE, scan).to_status()
+        self.assertEqual(status["faults"], [OTHER])
+        self.assertEqual(status["unavailable"], {GATEWAY: "unit unavailable", model.API_CHECK: engineer_probes.WRAPPER_FAILED})
+        self.assertEqual(status["checks"], {GATEWAY: None, OTHER: False, model.API_CHECK: None, model.IRC_CHECK: True,
+                                            model.CONFIG: True})
+        self.assertIn(f"impact: {OTHER};", engineer_report.line(1, "fixture", scan, "#example-fleet", "monitor"))
+        self.assertFalse(scan.restored(GATEWAY), "restoration still needs a pass")
+
+    def test_probe_wrappers_that_fail_are_unavailable_apart_from_failed_requests(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken = True, False
+        vm.settings["api"] = {"url": "https://api.example.com/api", "enrolment": True}
+        vm.files[str(model.ETC / "units")] = f"{GATEWAY}\n"
+        fleet = engineer.Fleet(self.job.config, run=vm.run, irc_probe=lambda _: True, sleep=lambda _: None)
+        scan = fleet.scan()
+        self.assertEqual((scan.endpoints[model.GATEWAY_CHECK], scan.endpoints[model.OFFICER_CHECK]), (True, True))
+        for case, setup, ok in (
+                ("sudo could not start curl", lambda: setattr(vm, "curl_wrapper_fails", True), None),
+                ("the connection failed", lambda: setattr(vm, "gateway_up", False), False),
+                ("a non-200 answer", lambda: setattr(vm, "gateway_status", "503"), False)):
+            with self.subTest(case):
+                vm.gateway_up, vm.gateway_status, vm.curl_wrapper_fails = True, None, False
+                setup()
+                scan = fleet.scan()
+                self.assertIs(scan.endpoints.get(model.GATEWAY_CHECK), ok)
+                self.assertEqual(scan.unavailable.get(model.GATEWAY_CHECK),
+                                 engineer_probes.WRAPPER_FAILED if ok is None else None)
+                self.assertEqual(GATEWAY in scan.endpoint_faults, ok is False, "only a request that ran can fail")
+        vm.gateway_up, vm.gateway_status, vm.curl_wrapper_fails = True, None, False
+        for wrapper, ok in (((1, False), None), ((127, True), None), ((1, True), False), ((2, True), False)):
+            with self.subTest(officer=wrapper):
+                vm.officer_wrapper = wrapper
+                scan = fleet.scan()
+                self.assertIs(scan.endpoints.get(model.OFFICER_CHECK), ok)
+                self.assertEqual(model.OFFICER_CHECK in scan.unavailable, ok is None)
+                # Status and the report's impact list confirmed failures only.
+                self.assertIs(scan.health(GATEWAY), None if ok is None else False)
+                self.assertEqual(model.OFFICER_CHECK in scan.checks() and scan.checks()[model.OFFICER_CHECK] is False,
+                                 ok is False)
 
     def test_timeout_after_pid_one_takes_restart_does_not_restore_an_activating_unit(self):
         vm = FleetVM(self.path)

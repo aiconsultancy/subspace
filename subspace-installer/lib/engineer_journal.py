@@ -11,11 +11,18 @@ record, including every attempt count, backoff and due time.
     journal.recover_reports()                     unconfirmed sends become uncertain, never resent
     journal.settle(run_id, settlement, status=None)
                                                   end a run in one transaction (write_settlement)
+    journal.awaiting()                            the settled runs whose verification still awaits a participant, as
+                                                  (Run, verification)
+    journal.ladder(target, action)                target's ladder row for action, as a Ladder, or None
+    journal.latest_settled(target, action)        the ID of target's last settled run of action (not started or deferred)
+    journal.update_run(run_id, settlement)        a settled run's new outcome and verification, its report if still
+                                                  queued, and its ladder writes (Engineer.recheck), in one transaction
     with journal.transaction():                   one transaction for the writes in it:
         journal.insert_run(fault, units)              a started run, as a Run
         journal.write_settlement(run_id, settlement, status=None)
                                                       a run's Settlement: its report, ladder rows (Climb), each Clear
                                                       target's other repair rows dropped, and status values
+        journal.write_update(run_id, settlement)      update_run's writes
     journal.queue_report(run_id, message)         queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run ID, message, refusals,
                                                   first refused)
@@ -38,6 +45,8 @@ from contextlib import closing, contextmanager
 import json
 import sqlite3
 import time
+
+from collections import namedtuple
 
 from engineer_model import FLEET, Action, Fault, Outcome, Run
 
@@ -65,6 +74,8 @@ CREATE TABLE IF NOT EXISTS reports (run INTEGER PRIMARY KEY, message TEXT, state
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 """
 VERSION = 2
+# A ladder row: how often its action was tried on its target, when it may be tried again and how the last try ended.
+Ladder = namedtuple("Ladder", "attempts after outcome")
 
 
 def prepare(db, *, create=True):
@@ -166,10 +177,30 @@ class Journal:
             self.write_settlement(run_id, settlement, status)
 
     def write_settlement(self, run_id, settlement, status=None):
-        self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
-                        (settlement.outcome.value, json.dumps(settlement.verification), run_id))
+        self.write_run(run_id, settlement)
         if settlement.report is not None:
             self.queue_report(run_id, settlement.report)
+        self.write_ladder(settlement)
+        for key, value in (status or {}).items():
+            self.put_status(key, value)
+
+    def update_run(self, run_id, settlement):
+        with self.transaction():
+            self.write_update(run_id, settlement)
+
+    def write_update(self, run_id, settlement):
+        """A settled run's new outcome and verification, its report replaced only while still queued (one sent or
+        uncertain stays as it went), and its ladder writes."""
+        self.write_run(run_id, settlement)
+        if settlement.report is not None:
+            self.db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'", (settlement.report, run_id))
+        self.write_ladder(settlement)
+
+    def write_run(self, run_id, settlement):
+        self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
+                        (settlement.outcome.value, json.dumps(settlement.verification), run_id))
+
+    def write_ladder(self, settlement):
         for climb in settlement.climbs:
             self.db.execute("""INSERT INTO retry VALUES (?, ?, ?, ?, ?)
                             ON CONFLICT(target, action) DO UPDATE SET attempts=excluded.attempts,
@@ -177,56 +208,33 @@ class Journal:
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
         for target, kept in settlement.clears:
             self.write_clear(target, kept)
-        for key, value in (status or {}).items():
-            self.put_status(key, value)
 
     def write_clear(self, target, kept):
         self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
                         (target, Action.WATCH.value, kept.value))
 
-    def pending_verification(self):
-        """Outstanding participants, with the originating run even when another participant already failed."""
-        return [(run, unit, Action(action)) for run, unit, action in self.db.execute(
-            "SELECT r.id, p.key, r.action FROM runs r, json_each(r.verification, '$.verificationPending') p "
-            "WHERE r.outcome IN (?, ?) ORDER BY r.id, p.key", (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
+    def awaiting(self):
+        """The settled runs whose verification still awaits a participant, oldest first, as (Run, verification), even
+        when another participant already failed."""
+        return [(self.run_of(row[:7]), json.loads(row[7])) for row in self.db.execute(
+            "SELECT id, started, units, target, observed, cause, action, verification FROM runs "
+            "WHERE outcome IN (?, ?) AND json_extract(verification, '$.verificationPending') IS NOT NULL ORDER BY id",
+            (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
 
-    def write_verification(self, run_id, target, action, result):
-        """Resolve the originating run and its charged ladder from the caller's single transaction."""
-        row = self.db.execute("SELECT target, verification FROM runs WHERE id=? AND action=?",
-                              (run_id, action.value)).fetchone()
-        if row is None:
-            return False
-        run_target, encoded = row
-        verification = json.loads(encoded)
-        pending = verification.get("verificationPending", {})
-        if target not in pending:
-            return False
-        del pending[target]
-        if not pending:
-            verification.pop("verificationPending")
-        units = verification["units"]
-        units[target] = result.value
-        present = [value for value in units.values() if value != Outcome.REMOVED.value]
-        outcome = (Outcome.UNRESOLVED if Outcome.UNRESOLVED.value in present else Outcome.PENDING if pending else
-                   Outcome.RESTORED if present else Outcome.REMOVED)
-        after = outcome.value
-        if run_target == FLEET and present:
-            after = f"{present.count(Outcome.RESTORED.value)}/{len(present)} restored"
-            if pending:
-                after += f"; {len(pending)} awaiting verification"
-        verification["after"] = after
-        self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
-                        (outcome.value, json.dumps(verification), run_id))
-        if run_target == FLEET:
-            self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND outcome=? AND ? = "
-                            "(SELECT max(id) FROM runs WHERE target=? AND action=? AND outcome NOT IN (?, ?))",
-                            (outcome.value, FLEET, action.value, Outcome.PENDING.value, run_id, FLEET, action.value,
-                             Outcome.STARTED.value, Outcome.DEFERRED.value))
-        changed = self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND outcome=?",
-                                  (result.value, target, action.value, Outcome.PENDING.value)).rowcount
-        if changed and result is Outcome.RESTORED:
-            self.write_clear(target, action)
-        return bool(changed)
+    def pending_verification(self):
+        """Each outstanding participant, as (run ID, unit, action)."""
+        return [(run.id, unit, run.fault.action) for run, verification in self.awaiting()
+                for unit in sorted(verification["verificationPending"])]
+
+    def ladder(self, target, action):
+        row = self.db.execute("SELECT attempts, after, outcome FROM retry WHERE target=? AND action=?",
+                              (target, action.value)).fetchone()
+        return None if row is None else Ladder(row[0], row[1], Outcome(row[2]))
+
+    def latest_settled(self, target, action):
+        row = self.db.execute("SELECT max(id) FROM runs WHERE target=? AND action=? AND outcome NOT IN (?, ?)",
+                              (target, action.value, Outcome.STARTED.value, Outcome.DEFERRED.value)).fetchone()
+        return row[0]
 
     def queue_report(self, run_id, message):
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run_id, message))

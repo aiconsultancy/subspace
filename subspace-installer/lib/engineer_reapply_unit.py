@@ -1,5 +1,13 @@
 #!/usr/bin/python3
-"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply_unit.py UNIT.
+"""The Chief Engineer's root helper, always run as root:
+
+    engineer_reapply_unit.py UNIT           the installer reapply, as its transient unit UNIT runs it
+    engineer_reapply_unit.py --lease        the lease broker: both installer locks, sent on the socket at stdin
+    engineer_reapply_unit.py --clean UNIT   remove UNIT's leftover staging directory, once UNIT has ended
+
+Any other arguments exit UNCONFIGURED.
+
+The reapply:
 
 It takes subspace-setup's lock, then the installer's own, giving up at the first one held. With both held, it reads
 the paths from the installed engineer.json for the source, fleet config and receipt. It copies each file the
@@ -26,11 +34,10 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 
-from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH,
-                            OVERSIZED, REAPPLY_UNIT, SETUP_LOCK, UNCONFIGURED, UNPROTECTED, UNRECORDED, UNSTAGED,
-                            reapply_paths, receipt_path)
+from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, LEASE_GRANTED,
+                            LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, REAPPLY_UNIT, SETUP_LOCK, UNCONFIGURED,
+                            UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
 from payload import parse, selected  # The installed copy, beside this file: never the tree's.
 
@@ -38,7 +45,9 @@ LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this 
 ROOT = 0
 BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
 SHA256SUM = "/usr/bin/sha256sum"  # As install_payload_manifest runs it.
-STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
+# Root's alone, not a shared temporary directory: each run stages in STAGING/UNIT, named for its transient unit, so
+# one left by a killed run is found and removed (--clean) once its unit has ended.
+STAGING = Path("/run/subspace-fleet-reapply")
 RECEIPT = re.compile(REAPPLY_UNIT.pattern + r"\.json")
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 LIST = "lib/payload.list"
@@ -76,9 +85,10 @@ def send_lease(channel):
         if setup is not None:
             with locked(INSTALL_LOCK) as install:
                 if install is not None:
-                    channel.sendmsg([b"L"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [setup, install]))])
+                    channel.sendmsg([LEASE_GRANTED],
+                                   [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [setup, install]))])
                     return
-    channel.sendall(b"B")
+    channel.sendall(LEASE_REFUSED)
 
 
 def run_install(argv, install):
@@ -167,7 +177,7 @@ def copy_plan(installer, staged, listed):
 def stage(installer, private):
     """Copy a bounded, checked payload to private and return (staged installer, manifest source names)."""
     staged = private / "subspace-installer"
-    listed = read_checked(installer / LIST, min(MAX_LIST_BYTES, MAX_FILE_BYTES, MAX_PAYLOAD_BYTES))
+    listed = read_checked(installer / LIST, MAX_LIST_BYTES)
     plan = copy_plan(installer, staged, listed)
     remaining = MAX_PAYLOAD_BYTES - len(listed)
     for source, target in plan:
@@ -229,9 +239,17 @@ def write_receipt(path, record, *, prune=False):
         os.close(receipts)
 
 
-def main(name):
-    if not REAPPLY_UNIT.fullmatch(name):
+def main(argv):
+    """The exit status of the helper run with argv (the module docstring's usage)."""
+    if argv == ["--lease"]:
+        with socket.socket(fileno=0) as channel:
+            send_lease(channel)
+        return 0
+    if len(argv) == 2 and argv[0] == "--clean" and REAPPLY_UNIT.fullmatch(argv[1]):
+        return clean(argv[1])
+    if len(argv) != 1 or not REAPPLY_UNIT.fullmatch(argv[0]):
         return UNCONFIGURED
+    name = argv[0]
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
@@ -244,17 +262,52 @@ def main(name):
                 state, config, tree = reapply_paths(data)
             except (OSError, ValueError, RecursionError):
                 return UNCONFIGURED
-            return reapply(tree or BOOTSTRAP_CHECKOUT, install, config, receipt_path(state, name))
+            return reapply(tree or BOOTSTRAP_CHECKOUT, install, config, receipt_path(state, name), name)
 
 
-def reapply(tree, install, config, receipt):
-    """With both locks held: stage tree's payload in a private directory, check the copy, record the run and run it.
-    The directory is removed last, after the exit is recorded; a failure to remove it is logged, not the run's."""
+def remove_staging(name):
+    """Remove STAGING/name, a root-owned directory never followed as a link, if it is there. Raises OSError, or
+    Untrusted for anything else at that path."""
+    path = STAGING / name
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT:
+        raise Untrusted(path)
+    shutil.rmtree(path)
+
+
+def clean(name):
+    """Remove the staging directory a killed run of unit name left, under both installer locks: 0 once none is left,
+    BUSY if an installer holds a lock, UNPROTECTED for anything but a root-owned directory there, else UNSTAGED. The
+    Engineer runs it only once it has confirmed name ended (engineer_reapplier.Reapplier.release)."""
+    with locked(SETUP_LOCK) as setup:
+        if setup is None:
+            return BUSY
+        with locked(INSTALL_LOCK) as install:
+            if install is None:
+                return BUSY
+            try:
+                remove_staging(name)
+            except Untrusted:
+                return UNPROTECTED
+            except OSError:
+                return UNSTAGED
+    return 0
+
+
+def reapply(tree, install, config, receipt, name):
+    """With both locks held: stage tree's payload in STAGING/name, check the copy, record the run and run it. The
+    directory is removed last, after the exit is recorded; a failure to remove it is logged, not the run's, and the
+    Engineer removes it once the unit has ended (clean)."""
+    private = STAGING / name
     try:
         STAGING.mkdir(mode=0o700, exist_ok=True)
         os.chmod(STAGING, 0o700)
-        private = Path(tempfile.mkdtemp(prefix="reapply-", dir=STAGING))
-    except OSError:
+        remove_staging(name)
+        private.mkdir(mode=0o700)
+    except (OSError, Untrusted):
         return UNSTAGED
     try:
         return run_staged(tree, private, install, config, receipt)
@@ -291,8 +344,4 @@ def run_staged(tree, private, install, config, receipt):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--lease"]:
-        with socket.socket(fileno=0) as channel:
-            send_lease(channel)
-        sys.exit(0)
-    sys.exit(main(*sys.argv[1:]))
+    sys.exit(main(sys.argv[1:]))

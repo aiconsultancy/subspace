@@ -94,14 +94,39 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertIsNone(self.receipt_record())
 
     def test_the_exit_is_recorded_before_the_staging_copy_is_removed_and_staging_failures_are_unstaged(self):
-        with patch.object(reapply.tempfile, "mkdtemp", side_effect=OSError("no space")):
+        with patch.object(reapply, "remove_staging", side_effect=OSError("no space")):
             self.assertEqual(self.main(), model.UNSTAGED)
-        stderr = io.StringIO()
-        with patch.object(reapply, "run_install", return_value=0), redirect_stderr(stderr), \
+        stderr, staged = io.StringIO(), []
+
+        def install(argv, _lock):
+            staged.append(Path(argv[1]).parent)
+            return 0
+        with patch.object(reapply, "run_install", side_effect=install), redirect_stderr(stderr), \
                 patch.object(reapply.shutil, "rmtree", side_effect=OSError("busy")):
             self.assertEqual(self.main(), 0)
         self.assertEqual(self.receipt_record(), {"started": True, "exit": 0})
         self.assertIn("could not remove the staging copy", stderr.getvalue())
+        # Each run stages in a directory named for its transient unit, so a leftover is found by name.
+        self.assertEqual(staged, [reapply.STAGING / self.receipt.stem / "subspace-installer"])
+        self.assertTrue((reapply.STAGING / self.receipt.stem).is_dir())
+
+    def test_clean_removes_only_a_named_root_owned_staging_directory_under_both_locks(self):
+        name, leftover = self.receipt.stem, reapply.STAGING / self.receipt.stem
+        leftover.mkdir(parents=True)
+        (leftover / "install.sh").write_text("#!/bin/sh\n")
+        for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
+            with self.subTest(lock=lock), open(lock, "a") as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX)
+                self.assertEqual(reapply.main(["--clean", name]), reapply.BUSY)
+                self.assertTrue(leftover.exists(), "nothing is removed while an installer holds a lock")
+        self.assertEqual(reapply.main(["--clean", name]), 0)
+        self.assertFalse(leftover.exists())
+        self.assertEqual(reapply.main(["--clean", name]), 0, "none left is clean")
+        target = self.path / "elsewhere"
+        target.mkdir()
+        leftover.symlink_to(target)
+        self.assertEqual(reapply.main(["--clean", name]), model.UNPROTECTED, "a link is never followed")
+        self.assertTrue(target.exists())
 
     def test_the_payload_must_match_file_for_file_including_optional_files(self):
         self.assertTrue(self.matches())
@@ -145,7 +170,7 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertTrue(reapply.matches(*reapply.stage(self.installer, self.path / "again")))
 
     def main(self):
-        return reapply.main(self.receipt.stem)
+        return reapply.main([self.receipt.stem])
 
     def test_invalid_installed_settings_refuse_before_a_payload_or_receipt_is_touched(self):
         with patch.object(reapply, "stage") as stage:
@@ -213,7 +238,11 @@ class ReapplyUnitTest(unittest.TestCase):
 
     def test_an_invalid_unit_name_never_takes_the_locks(self):
         with patch.object(reapply, "locked") as locked:
-            self.assertEqual(reapply.main("not-a-reapply.service"), model.UNCONFIGURED)
+            self.assertEqual(reapply.main(["not-a-reapply.service"]), model.UNCONFIGURED)
+            for argv in ([], [self.receipt.stem, "extra"], ["--clean"], ["--clean", "not-a-reapply.service"],
+                         ["--lease", "extra"]):
+                with self.subTest(argv=argv):
+                    self.assertEqual(reapply.main(argv), model.UNCONFIGURED, "a wrong argument count is unconfigured")
         locked.assert_not_called()
 
     def test_spawn_refusal_records_no_child_or_keeps_the_start_only_receipt(self):
@@ -313,7 +342,7 @@ class ReapplyUnitTest(unittest.TestCase):
                  f"import engineer_reapply_unit as r; r.MANIFEST = Path({str(reapply.MANIFEST)!r}); "
                  f"r.SETUP_LOCK, r.INSTALL_LOCK = {reapply.SETUP_LOCK!r}, {reapply.INSTALL_LOCK!r}; "
                  f"r.STAGING = Path({str(reapply.STAGING)!r}); r.ROOT = {os.getuid()}; "
-                 f"r.ENGINEER_CONFIG = Path({str(self.settings)!r}); sys.exit(r.main({self.receipt.stem!r}))")
+                 f"r.ENGINEER_CONFIG = Path({str(self.settings)!r}); sys.exit(r.main([{self.receipt.stem!r}]))")
         self.assertEqual(subprocess.run([sys.executable, "-B", "-c", child]).returncode, 0)
         self.assertEqual(marker.read_text(), "handed\n")
         self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o700)

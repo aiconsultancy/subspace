@@ -1,13 +1,19 @@
-"""The Engineer's own installer reapply, the one owner of its transient unit (name, launch, state) and receipt: it
-says whether the pending reapply holds the pass or is to be settled, with which Repair (poll), and engineer.py
-carries the settlement out. The Fleet gives it only generic primitives: show, list_units, read and root."""
+"""The Engineer's own installer reapply, the one owner of its transient unit (name, launch, state), its receipt and
+staging, and the Lease its settlement holds: it says whether the pending reapply holds the pass or is to be settled,
+with which Repair (poll), and engineer.py carries the settlement out. The Fleet gives it only generic primitives:
+show, list_units, read and root."""
 
+from array import array
 from collections import namedtuple
 import json
+import os
+import socket
+import subprocess
 
 from engineer_journal import REAPPLY_SHOWN
-from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, REAPPLY, REAPPLY_UNIT, SYSTEMCTL, Action, Repair,
-                            RepairStatus, receipt_path)
+from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED,
+                            REAPPLY, REAPPLY_UNIT, SUDO, SYSTEMCTL, Action, LockState, Repair, RepairStatus,
+                            receipt_path)
 from systemd_show import main_exit
 
 # A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
@@ -115,6 +121,82 @@ def refused(repair):
     return repair.status is RepairStatus.BUSY or repair.status is RepairStatus.FAILED and not repair.may_have_changed
 
 
+HELPER = APP / "lib/engineer_reapply_unit.py"
+# Bound the root descriptor broker's handshake and cleanup, not the settlement using the transferred locks.
+LEASE_TIMEOUT = 10
+# Why a lease was not taken when no installer was seen holding a lock (Lease.why), as status shows it.
+LEASE_UNAVAILABLE = "installer lock lease unavailable"
+
+
+class Lease:
+    """Own both locked file descriptions through the commit. The root broker (engineer_reapply_unit.py --lease)
+    transfers them and can exit. lock is FREE once both arrived, HELD when the broker found an installer holding one,
+    else UNKNOWN, with why."""
+
+    def __init__(self, spawn):
+        self.spawn, self.lock, self.released, self.why = spawn, LockState.UNKNOWN, False, None
+        self.descriptors = array("i")
+
+    def __enter__(self):
+        try:
+            self.acquire()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        for descriptor in self.descriptors:
+            os.close(descriptor)
+        del self.descriptors[:]
+
+    def acquire(self):
+        holder = None
+        try:
+            owner, broker = socket.socketpair()
+            with owner, broker:
+                # Only standard descriptors survive sudo. Use stdin as the private descriptor channel.
+                holder = self.spawn([*SUDO, "/usr/bin/python3", "-B", str(HELPER), "--lease"], stdin=broker,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                broker.close()
+                owner.settimeout(LEASE_TIMEOUT)
+                size = self.descriptors.itemsize
+                message, ancillary, msg_flags, _ = owner.recvmsg(
+                    1, socket.CMSG_SPACE(LEASE_DESCRIPTORS * size), socket.MSG_CMSG_CLOEXEC)
+                for level, kind, data in ancillary:
+                    if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                        self.descriptors.frombytes(data[:len(data) // size * size])
+                truncated = bool(msg_flags & socket.MSG_CTRUNC)
+                if message == LEASE_GRANTED and len(self.descriptors) == LEASE_DESCRIPTORS and not truncated:
+                    self.lock = LockState.FREE
+                else:
+                    had_descriptors = bool(self.descriptors)
+                    self.__exit__()
+                    if message == LEASE_REFUSED and not had_descriptors and not truncated:
+                        self.lock = LockState.HELD
+                    else:
+                        self.why = f"{LEASE_UNAVAILABLE}: the broker sent no usable descriptors"
+        except OSError as error:
+            self.why = f"{LEASE_UNAVAILABLE}: {error.strerror or type(error).__name__}"
+        finally:
+            self.released = holder is None or end_lease(holder)
+
+
+def end_lease(holder):
+    """Reap the descriptor broker, with bounded waits. Its exit does not release transferred locks."""
+    try:
+        for stop in (lambda: None, holder.terminate, holder.kill):
+            stop()
+            try:
+                holder.wait(timeout=LEASE_TIMEOUT)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+    except (PermissionError, ProcessLookupError):
+        pass
+    return False
+
+
 class Reapplier:
     def __init__(self, fleet, journal, state_dir):
         self.fleet, self.journal = fleet, journal
@@ -174,7 +256,9 @@ class Reapplier:
         return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
 
     def release(self, name):
-        """Unload only a positively identified finished transient reapply, including an exited oneshot."""
+        """Unload only a positively identified finished transient reapply, including an exited oneshot, once any
+        staging directory a killed run left is removed under the installer locks (engineer_reapply_unit.py --clean):
+        until then it stays loaded, so a later sweep tries again."""
         if not REAPPLY_UNIT.fullmatch(name):
             return
         props, ok = self.fleet.show(name, PROPERTIES)
@@ -183,6 +267,8 @@ class Reapplier:
             isinstance(state, Repair) and state.status is RepairStatus.APPLIED)
         if (props.get("LoadState"), props.get("Transient")) != ("loaded", "yes") or not (
                 finished and (state is ENDED or isinstance(state, Repair))):
+            return
+        if self.fleet.root("/usr/bin/python3", "-B", HELPER, "--clean", name).returncode != 0:
             return
         for verb in ("stop", "reset-failed"):
             self.fleet.root(SYSTEMCTL, verb, "--", name)

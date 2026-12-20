@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_model  # noqa: E402
+import engineer_probes  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_reapply_unit as helper  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
@@ -64,6 +65,8 @@ class FleetVM:
         self.commands = []
         self.lock_paths = (path / "setup-lease.lock", path / "install-lease.lock")
         self.lease_silent = self.lease_stuck = self.lease_unsignalled = False
+        self.officer_wrapper, self.curl_wrapper_fails, self.cleaned, self.clean_rc = None, False, [], 0
+        self.gateway_status = None
 
     @property
     def leased(self):
@@ -219,12 +222,15 @@ class FleetVM:
                 self.gateway_setting_broken = False
                 self.dashboard = True
                 self.files.pop(str(engineer_model.ETC / "stargate.json"), None)
+        elif exe == "curl" and self.curl_wrapper_fails:
+            rc, output = 1, ""  # sudo refused, or could not start curl: no status line.
         elif exe == "curl":
             url = args[-1]
             if url == "http://stargate/api/fleet":
                 self.assert_root(root)
                 assert "--unix-socket" in args and "/var/lib/example-gateway/dashboard.sock" in args
                 output = "200" if self.gateway_up and not self.gateway_setting_broken and self.dashboard else "000"
+                output = self.gateway_status or output  # An answer other than 200, from a request that ran.
             elif url == "http://127.0.0.1:8317/v1/models":
                 assert "synthetic-model-key" not in " ".join(args)
                 assert kwargs["input"] == "Authorization: Bearer synthetic-model-key\n"
@@ -239,8 +245,17 @@ class FleetVM:
                 raise AssertionError(url)
         elif exe == "runuser":
             self.assert_root(root)
-            assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args)
+            assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args) and args[4:6] == ("/bin/sh", "-c")
             rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
+            output = engineer_probes.STARTED + "\n"
+            if self.officer_wrapper is not None:  # The wrapper failed: (exit, whether the shell started).
+                rc, started = self.officer_wrapper
+                output = output if started else ""
+        elif exe == "python3" and args[3:4] == ("--clean",):
+            self.assert_root(root)
+            assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args
+            self.cleaned.append(args[4])
+            rc = self.clean_rc
         else:
             raise AssertionError(args)
         return engineer.CommandResult(rc, output)
@@ -294,7 +309,7 @@ class FakeFleet:
         self.inbox, self.units, self.faults = inbox, [GATEWAY, TIMER], {}
         self.works = dict.fromkeys(Action, True)
         self.status = None  # Every repair returns this status instead, for example BUSY.
-        self.busy, self.repairs = False, []
+        self.busy, self.repairs, self.cleaned, self.clean_rc = False, [], [], 0
         self.reapplies, self.hung = {}, False  # Loaded reapply units' WAITING or Repair, as show() says.
         self.abandoned = False  # Whether the lease child is left unreaped after each lease.
         self.leased, self.lease_refused, self.lease_unavailable, self.verified_leased = False, False, False, []
@@ -336,11 +351,16 @@ class FakeFleet:
         return self.apply(fault.action, reloads if fault.action is Action.RELOAD else [fault.key])
 
     def root(self, *args, timeout=None):
-        """systemd-run, which queues a reapply, or systemctl stop and reset-failed, which unload one."""
+        """systemd-run, which queues a reapply, systemctl stop and reset-failed, which unload one, or the helper's
+        --clean, which removes its staging directory."""
         if args[0] == "/usr/bin/systemd-run":
             self.launch_reapply(args[3].removeprefix("--unit="))
         elif args[1:2] in (("stop",), ("reset-failed",)):
             self.reapplies.pop(args[-1], None)
+        elif args[3:4] == ("--clean",):
+            self.cleaned.append(args[4])
+            return engineer.CommandResult(self.clean_rc, "")
+        return engineer.CommandResult(0, "")
 
     def launch_reapply(self, unit):
         """Queue the reapply, which finishes on its own (unless hung): one reinstall restores every installed unit."""
@@ -389,7 +409,8 @@ class FakeFleet:
         self.leased = not (self.busy or self.lease_refused or self.lease_unavailable)
         lease = SimpleNamespace(lock=engineer.LockState.FREE if self.leased else engineer.LockState.UNKNOWN
                                 if self.lease_unavailable else engineer.LockState.HELD, released=False,
-                                holding=lambda: self.leased)
+                                holding=lambda: self.leased,
+                                why=f"{reapplier.LEASE_UNAVAILABLE}: fixture" if self.lease_unavailable else None)
         try:
             yield lease
         finally:

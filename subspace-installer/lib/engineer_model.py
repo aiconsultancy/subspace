@@ -13,6 +13,7 @@ import re
 from fleet_validate import UNIT, Invalid, absolute, mapping, require
 
 
+SUDO = ("/usr/bin/sudo", "-n")
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
 ENGINEER_CONFIG = ETC / "engineer.json"
@@ -41,6 +42,9 @@ ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file
           UNSTAGED: "installer reapply could not copy the checkout",
           UNCONFIGURED: "installer reapply could not read engineer.json",
           OVERSIZED: "installer reapply payload exceeds the staging size limits"}
+# The root lease broker's protocol (engineer_reapply_unit.py --lease, engineer_reapplier.Lease): one byte, GRANTED
+# with LEASE_DESCRIPTORS locked descriptors (setup's lock, then the installer's), or REFUSED with none.
+LEASE_GRANTED, LEASE_REFUSED, LEASE_DESCRIPTORS = b"L", b"B", 2
 MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
@@ -58,6 +62,18 @@ DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK
 # The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
 RUNS = " runs"  # A timer job's runs are their own target, apart from its definition (runs()).
+
+
+# The status of a command that timed out or could not be started (engineer.command).
+COMMAND_TIMEOUT = 125
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """A command's exit status and output; started is False when it could not be started at all."""
+    returncode: int
+    stdout: str | bytes | None
+    started: bool = True
 
 
 def argument(value):
@@ -212,6 +228,7 @@ class ScanResult:
     unread: frozenset = frozenset()  # Units without usable systemd observations in this scan.
     verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
+    unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
 
     @property
     def faults(self):
@@ -219,11 +236,32 @@ class ScanResult:
         return {**self.system_faults, **{key: fault for key, fault in self.endpoint_faults.items()
                                         if key not in self.system_faults and key not in self.starting}}
 
+    def health(self, unit):
+        """The one assessment of a unit's health that status and reports show: True for a pass, False for a confirmed
+        failure (its own state, an endpoint fault, a stability failure or a dependent check that failed), and None
+        when it is unavailable (systemd could not be read, a dependent check was not made, or verification is
+        pending). Restoration and ladder expiry need a pass (restored)."""
+        if (self.units.get(unit) is False and unit not in self.unread or unit in self.endpoint_faults
+                or unit in self.stability_failures
+                or any(self.endpoints.get(check) is False for check in self.failing_dependents(unit))):
+            return False
+        if unit in self.unread or unit in self.verification_pending or self.failing_dependents(unit):
+            return None
+        return True if self.units.get(unit) else None
+
+    def confirmed_faults(self):
+        """The keys of the faults and stability failures this pass confirmed: never a unit systemd could not read."""
+        return [key for key in {**self.faults, **self.stability_failures} if key not in self.unread]
+
+    def unavailable_checks(self):
+        """{check or unit: why} for each this pass could not assess."""
+        unread = {unit: fault.observed for unit, fault in self.system_faults.items() if unit in self.unread}
+        return {**unread, **self.unavailable}
+
     def checks(self):
-        health = {unit: ok and unit not in self.endpoint_faults and not self.failing_dependents(unit)
-                  for unit, ok in self.units.items()}
-        return {**health, **dict.fromkeys(self.stability_failures, False), **dict.fromkeys(self.verification_pending),
-                **self.endpoints,
+        """Every check this pass made or could not make: True, False (a confirmed failure) or None (unavailable)."""
+        units = {*self.units, *self.stability_failures, *self.verification_pending}
+        return {**{unit: self.health(unit) for unit in units}, **dict.fromkeys(self.unavailable), **self.endpoints,
                 **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
 
     def with_stability_failures(self, failures):
@@ -334,9 +372,11 @@ class PassResult:
         """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
         status = {"installerLock": self.checked.value}
         if self.scan is not None:
-            status.update(checks=self.scan.checks(), faults=list(self.scan.faults | self.scan.stability_failures))
+            status.update(checks=self.scan.checks(), faults=self.scan.confirmed_faults())
             if self.scan.verification_pending:
                 status["verificationPending"] = self.scan.verification_pending
+            if unavailable := self.scan.unavailable_checks():
+                status["unavailable"] = unavailable
         if self.reapply_run is not None:
             status["reapplyRun"] = self.reapply_run.id
         if self.stopped is not None:

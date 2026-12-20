@@ -120,8 +120,19 @@ def classify(name, props, now, job) -> UnitAssessment:
 @dataclass(frozen=True)
 class Probe:
     check: str
-    ok: bool | None  # None when the inputs do not identify an endpoint to probe.
+    ok: bool | None  # None when the check could not be made: no endpoint identified, or its wrapper failed.
     fault: Fault | None = None
+    why: str | None = None  # Why it could not be made, where status should say.
+
+
+# A request that ran: curl's %{http_code}, which it writes whether or not the request succeeded ("000" if it never
+# reached the endpoint); without one, curl itself never ran, as when sudo refused or could not start it.
+HTTP_CODE = re.compile(r"[0-9]{3}")
+# The officer probe's wrapper prints this before it execs subspace-request, so a request that ran is told apart from a
+# runuser or sudo that never started it; a shell that cannot exec it then exits 126 or 127.
+STARTED = "subspace-engineer-probe-started"
+EXEC_FAILED = {126, 127}
+NOT_STARTED, WRAPPER_FAILED = "the probe could not be started", "the probe's wrapper could not run its request"
 
 
 def officer_applies(installed):
@@ -267,35 +278,56 @@ class Probes:
         if header:
             args += ["--header", "@-"]
         result = (self.root if privileged else self.run)(*args, "--", url, capture=True, input=header)
-        if not getattr(result, "started", True):
-            return None
-        return result.returncode == 0 and result.stdout == "200"
+        return http_answer(result)
 
     def gateway(self):
         sock = self.read(ETC / "stargate.json", gateway_socket, "stargate.json")
         # The socket is inside the gateway account's private directory.
-        ok = self.http("http://stargate/api/fleet", unix=sock, privileged=True) if sock is not None else None
+        ok, why = self.http("http://stargate/api/fleet", unix=sock, privileged=True) if sock is not None else (None, None)
         fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART) if ok is False else None
-        return Probe(GATEWAY_CHECK, ok, fault)
+        return Probe(GATEWAY_CHECK, ok, fault, why)
 
     def proxy(self, installed):
         if installed is None:
             return Probe(PROXY_CHECK, None)
         key = self.read(ETC / "proxy.json", proxy_credential, "proxy.json")
         # The firewall allows the proxy port to officers and the gateway, not the Engineer (pre-D2b).
-        ok = (self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
-                        header=f"Authorization: Bearer {key}\n", privileged=True) if key is not None else None)
+        ok, why = (self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
+                             header=f"Authorization: Bearer {key}\n", privileged=True) if key is not None else (None, None))
         fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if ok is False else None
-        return Probe(PROXY_CHECK, ok, fault)
+        return Probe(PROXY_CHECK, ok, fault, why)
 
     def officer(self, installed) -> Probe:
         """The officer request probe, where officer_applies."""
         if installed.enrolment:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
-            result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--",
-                               APP / "bin/subspace-request", "/api/v1/me")
-            ok = result.returncode == 0 if getattr(result, "started", True) else None
+            result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--", "/bin/sh", "-c",
+                               f'printf "%s\\n" {STARTED}; exec "$0" "$@"', APP / "bin/subspace-request", "/api/v1/me",
+                               capture=True)
+            ok, why = officer_answer(result)
         else:
-            ok = self.http(installed.agent_url + "/api/v1/me",
-                           header=f"X-Subspace-Agent: {installed.officer_account}\n")
-        return Probe(OFFICER_CHECK, ok)
+            ok, why = self.http(installed.agent_url + "/api/v1/me",
+                                header=f"X-Subspace-Agent: {installed.officer_account}\n")
+        return Probe(OFFICER_CHECK, ok, None, why)
+
+
+def http_answer(result):
+    """(ok, why) of a curl probe's CommandResult: a request that ran passed only with status 200 (ok False for any
+    other, or none reached); one that never ran is unavailable (ok None), with why."""
+    if not result.started:
+        return None, NOT_STARTED
+    code = result.stdout.strip() if isinstance(result.stdout, str) else ""
+    if not HTTP_CODE.fullmatch(code):
+        return None, WRAPPER_FAILED
+    return result.returncode == 0 and code == "200", None
+
+
+def officer_answer(result):
+    """(ok, why) of the officer probe's CommandResult: unavailable unless its wrapper started (STARTED) and could exec
+    subspace-request; otherwise subspace-request's own exit says whether the request passed."""
+    if not result.started:
+        return None, NOT_STARTED
+    first = (result.stdout or "").split("\n", 1)[0] if isinstance(result.stdout, str) else ""
+    if first != STARTED or result.returncode in EXEC_FAILED:
+        return None, WRAPPER_FAILED
+    return result.returncode == 0, None
