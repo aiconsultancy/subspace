@@ -1,6 +1,7 @@
 """How an Engineer pass's steps fit together around its reapply: the stored run, the lease, the recorded pass,
 expiry and the sweep."""
 
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -216,6 +217,52 @@ class PassWiringTest(Fixture):
         failed = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot"}
         self.assertIs(kind(job, failed, True).action, Action.WATCH)
         self.assertIsNone(kind(job, {**failed, "ActiveState": "active"}, True))
+
+
+    def test_settlement_commits_what_is_true_under_the_lease(self):
+        # The poll sees the unit gone with a start-only receipt (INTERRUPTED); before the lease, the receipt completes.
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.hung = True
+        self.passes(1000)
+        unit = unit_of(self.db, 1)
+        del self.fleet.reapplies[unit]
+        self.assertEqual(self.job.reapplies.poll(), reapplier.Settle(self.job.journal.pending(Action.REAPPLY),
+                                                                     reapplier.INTERRUPTED))
+        lease = self.fleet.lease
+
+        def completed_in_between():
+            self.fleet.receipts[unit] = {"started": True, "exit": 0}
+            self.fleet.faults.pop(GATEWAY)
+            return lease()
+
+        with patch.object(self.fleet, "lease", side_effect=completed_in_between):
+            self.passes(1100)
+        (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE action='reapply'")
+        verification = json.loads(verification)
+        self.assertEqual((outcome, verification["actionSucceeded"]), ("restored", True))
+        self.assertNotIn("repairError", verification, "settled as completed, never as interrupted")
+
+    def test_a_held_reapply_is_timed_on_the_boot_clock_it_launched_from(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.hung, self.inbox.up = True, False
+        self.elapsed = 5000
+        self.passes(1000)
+        # Wall time says 31 minutes, the boot clock five (the wall clock stepped): not yet held too long.
+        self.elapsed, self.now = 5000 + 5 * 60, 1000 + 31 * 60
+        self.job.check()
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM runs WHERE target='fleet' AND action='observe'"), [(0,)])
+        # The boot clock reaches 31 minutes while wall time says 32: the alert names the boot clock's minutes.
+        self.elapsed, self.now = 5000 + 31 * 60, 1000 + 32 * 60
+        self.job.check()
+        (observed,), = self.rows("SELECT observed FROM runs WHERE target='fleet' AND action='observe'")
+        self.assertEqual(observed, "reapply #1 running for 31 min")
+
+    def test_the_error_fallback_reads_nothing(self):
+        with patch.object(self.fleet, "installer_lock", return_value=model.LockState.UNKNOWN), \
+                patch.object(self.fleet, "boot_clock", side_effect=AssertionError("no I/O in the fallback")), \
+                patch.object(self.fleet, "scan", side_effect=AssertionError("no scan either")):
+            self.job.check()
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(model.INSTALLER, "observed")])
 
 
 if __name__ == "__main__":

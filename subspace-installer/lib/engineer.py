@@ -268,8 +268,8 @@ class Fleet:
 
 
 # What settling the finished reapply left (Engineer.settle_reapply): the scan that verified it, if any, the lock the
-# pass goes on with, whether its lease found both locks free, and why settlement is held, if applicable.
-Settled = namedtuple("Settled", "scan lock freed hold_reason", defaults=(None,))
+# pass goes on with, whether its lease found both locks free, and the reapplier.Hold that holds the pass instead.
+Settled = namedtuple("Settled", "scan lock freed hold", defaults=(None,))
 
 
 def uncounted(lock):
@@ -313,14 +313,26 @@ class Engineer:
             verification["repairError"] = repair.reason
         return outcome, results, after, verification
 
-    def report(self, run, outcome, after, scan, error, results):
-        """The report line of run, settled or rechecked, with error, its repair's, if any."""
-        unverified = [check for key in run.units if results.get(key) is not Outcome.REMOVED
-                      for check in scan.failing_dependents(key) if check not in scan.endpoints]
-        channel, next_step = self.config.irc.channel, REPORT_NEXT_STEP[outcome]
-        if run.fleet_wide:
+    def report(self, run, outcome, after, scan, error, results, *, fault=None, next_step=None):
+        """The report line of run, settled, rechecked or observed (as fault, run's own by default), with error, its
+        repair's, if any."""
+        unverified = [] if scan is None else [check for key in run.units if results.get(key) is not Outcome.REMOVED
+                                              for check in scan.failing_dependents(key) if check not in scan.endpoints]
+        channel, next_step = self.config.irc.channel, next_step or REPORT_NEXT_STEP[outcome]
+        if run.fleet_wide and fault is None:
             return fleet_line(run.id, run.fault, outcome, results, scan, channel, next_step, error, unverified)
-        return report_line(run.id, run.fault, outcome, after, scan, channel, next_step, error, unverified)
+        return report_line(run.id, fault or run.fault, outcome, after, scan, channel, next_step, error, unverified)
+
+    def write_observation(self, run, fault, after, verification, *, scan=None, outcome=Outcome.OBSERVED, climbs=(),
+                          status=None, report=True, next_step=None):
+        """Settle run, an observation of fault (or an unconfirmed launch, DEFERRED), in the caller's transaction: its
+        report, unless report is False, with what was seen after and the pass's scan if it has one, its ladder rows
+        (climbs) and status values. The one writer of every observation."""
+        results = dict.fromkeys(run.units, outcome)
+        line = (self.report(run, outcome, after, scan, None, results, fault=fault, next_step=next_step)
+                if report else None)
+        self.journal.write_settlement(run.id, observed_settlement(run, after, verification, line, climbs=climbs,
+                                                                  outcome=outcome), status)
 
     def alert(self, slot, episode, fault, after, verification):
         """Report fault once for episode, kept in status slot, as an observed run with no pass to show: the check, the
@@ -328,11 +340,8 @@ class Engineer:
         with self.journal.transaction():
             if self.journal.status(slot) == episode:
                 return
-            run = self.journal.insert_run(fault, [])
-            report = report_line(run.id, fault, Outcome.OBSERVED, after, None, self.config.irc.channel,
-                                 REPORT_NEXT_STEP[Outcome.OBSERVED])
-            settlement = observed_settlement(run, after, verification, report)
-            self.journal.write_settlement(run.id, settlement, status={slot: episode})
+            self.write_observation(self.journal.insert_run(fault, []), fault, after, verification,
+                                   status={slot: episode})
 
     def settlement(self, run, scan, repair=None, recovered=False):
         """The Settlement of run from the pass after it."""
@@ -369,12 +378,8 @@ class Engineer:
     def write_escalation(self, run, fault, evidence):
         """Insert and settle the escalation of fault, observed from run's evidence, in the caller's transaction."""
         escalated = self.journal.insert_run(fault, [fault.key])
-        verification = {"escalates": run.id, "evidence": evidence}
-        report = report_line(escalated.id, fault, Outcome.OBSERVED, fault.observed, None, self.config.irc.channel,
-                             REPORT_NEXT_STEP[Outcome.OBSERVED])
-        settlement = observed_settlement(escalated, fault.observed, verification, report,
-                                         climbs=self.observed_climbs(escalated))
-        self.journal.write_settlement(escalated.id, settlement)
+        self.write_observation(escalated, fault, fault.observed, {"escalates": run.id, "evidence": evidence},
+                               climbs=self.observed_climbs(escalated))
 
     def observed_climbs(self, run):
         """The ladder row an observation of run's target writes: one more try, backing off by exponential()."""
@@ -386,10 +391,8 @@ class Engineer:
     def write_observed(self, fault, scan):
         """Insert and settle an observation in the caller's transaction."""
         run = self.journal.insert_run(fault, [fault.key])
-        report = self.report(run, Outcome.OBSERVED, fault.observed, scan, None, {fault.key: Outcome.OBSERVED})
-        settlement = observed_settlement(run, fault.observed, {"checks": scan.checks()}, report,
-                                         climbs=self.observed_climbs(run))
-        self.journal.write_settlement(run.id, settlement)
+        self.write_observation(run, fault, fault.observed, {"checks": scan.checks()}, scan=scan,
+                               climbs=self.observed_climbs(run))
 
     def record_observed(self, fault, scan):
         with self.journal.transaction():
@@ -400,16 +403,13 @@ class Engineer:
         """Settle a reapply launch that left no receipt, so ran nothing: no attempt is used, but the fleet waits a
         minute, and it is reported once it has happened UNCONFIRMED_LIMIT times in a row."""
         count, action = (self.journal.status(UNCONFIRMED_COUNT) or 0) + 1, run.fault.action
-        report = None
-        if count == UNCONFIRMED_LIMIT:
-            alert = Fault(FLEET, f"{count} reapply launches unconfirmed", repair.reason, action)
-            report = report_line(run.id, alert, Outcome.DEFERRED, "not started", None, self.config.irc.channel,
-                                 "check the reapply launch")
+        alert = Fault(FLEET, f"{count} reapply launches unconfirmed", repair.reason, action)
         verification = {"launch": "unconfirmed", "inARow": count, "repairError": repair.reason}
-        cooldown = cooldown_row(run, self.journal.attempts(FLEET, action.value), self.journal.now())
-        settlement = observed_settlement(run, "not started", verification, report, climbs=[cooldown],
-                                         outcome=Outcome.DEFERRED)
-        self.journal.settle(run.id, settlement, status={UNCONFIRMED_COUNT: count})
+        with self.journal.transaction():
+            cooldown = cooldown_row(run, self.journal.attempts(FLEET, action.value), self.journal.now())
+            self.write_observation(run, alert, "not started", verification, outcome=Outcome.DEFERRED, climbs=[cooldown],
+                                   status={UNCONFIRMED_COUNT: count}, report=count == UNCONFIRMED_LIMIT,
+                                   next_step="check the reapply launch")
 
     def verified(self, units, *, sample=True):
         """A new verification of units: the verify scan, whose pending evidence is its own run's alone. The pass goes
@@ -592,30 +592,41 @@ class Engineer:
             return Settled(None, checked, False)
         with self.fleet.lease() as lease:
             if lease.lock is LockState.UNKNOWN:
-                return Settled(None, lease.lock, False, lease.why or reapplier.LEASE_UNAVAILABLE)
+                return Settled(None, lease.lock, False, reapplier.Hold(run, lease.why or reapplier.LEASE_UNAVAILABLE))
             if lease.lock is not LockState.FREE:
                 return Settled(None, lease.lock, False)
-            verified = (self.fleet.scan() if repair.status is RepairStatus.BUSY else
-                        self.verified(run.units, sample=repair.needs_stability_check))
-            _, scan = self.accept(verified.carrying(), evidence=verified,
-                                  settle=((run, {"repair": repair, "status": {UNCONFIRMED_COUNT: None}}),))
+            # The first poll only chose to try: what commits is the unit and receipt as they are under the lease, so
+            # a receipt completed in between settles as completed.
+            match self.reapplies.resolve(run):
+                case reapplier.Hold() as hold:
+                    return Settled(None, lease.lock, True, hold)
+                case reapplier.Settle(_, repair) if repair.status is RepairStatus.UNCONFIRMED:
+                    self.settle_unconfirmed(run, repair)
+                    scan = None
+                case reapplier.Settle(_, repair):
+                    verified = (self.fleet.scan() if repair.status is RepairStatus.BUSY else
+                                self.verified(run.units, sample=repair.needs_stability_check))
+                    _, scan = self.accept(verified.carrying(), evidence=verified,
+                                          settle=((run, {"repair": repair, "status": {UNCONFIRMED_COUNT: None}}),))
         self.sweep_due = True  # The free pass sweeps (run_pass).
         # A lease child left running may still hold the locks: the pass cannot tell, so it repairs nothing more.
         return Settled(scan, lease.lock if lease.released else LockState.UNKNOWN, True)
 
-    def hold(self, run, reason=None):
-        """Report the reapply holding the pass once, if it is still running HELD_LIMIT after it began."""
-        now = self.journal.now()
-        if now - run.started >= HELD_LIMIT:
+    def hold(self, held):
+        """Report the reapply holding the pass (a reapplier.Hold) once, if it is still running HELD_LIMIT after it
+        began: on the boot clock it launched from (Hold.elapsed), else on wall time."""
+        run, reason = held.run, held.reason
+        elapsed = held.elapsed if held.elapsed is not None else self.journal.now() - run.started
+        if elapsed >= HELD_LIMIT:
             state = "pending" if reason else "running"
-            alert = Fault(FLEET, f"reapply #{run.id} {state} for {(now - run.started) // 60} min",
+            alert = Fault(FLEET, f"reapply #{run.id} {state} for {int(elapsed) // 60} min",
                           reason or "the installer reapply has not finished")
             self.alert(REAPPLY_ALERTED, run.id, alert, "not finished", {"reapplyRun": run.id})
 
-    def wait_for_reapply(self, run, reason, checked):
-        self.hold(run, reason)
+    def wait_for_reapply(self, held, checked):
+        self.hold(held)
         # A held lock may be the Engineer's own reapply's, never counted as another installer's.
-        return PassResult(checked, uncounted(checked), reapply_run=run, reapply_error=reason)
+        return PassResult(checked, uncounted(checked), reapply_run=held.run, reapply_error=held.reason)
 
     def sweep_reapplies(self):
         """The one owner of reapply cleanup, on a free pass once it is due (sweep_due), at most once a pass. Only a
@@ -632,8 +643,8 @@ class Engineer:
             self.alert(SWEEP_ERROR, SWEEP_UNFINISHED, fault, "not completed", {"exit": code})
 
     def observe_only(self, fault, checked, lock):
-        """The pass that records fault without changing anything; it is reported once."""
-        scan, _ = self.attempt(fault, ScanResult({}, {}, None, {fault.key: fault}, sampled_at=self.fleet.boot_clock()))
+        """The pass that records fault without changing anything, and reads nothing to do it: it is reported once."""
+        scan, _ = self.attempt(fault, ScanResult.observation(fault))
         return PassResult(checked, lock, scan)
 
     def flush(self):
@@ -722,12 +733,12 @@ class Engineer:
                                      checked)
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
         match self.reapplies.poll():
-            case reapplier.Hold(run, reason):
-                return self.wait_for_reapply(run, reason, checked)
+            case reapplier.Hold() as held:
+                return self.wait_for_reapply(held, checked)
             case reapplier.Settle(run, repair):
                 step = self.settle_reapply(run, repair, checked)
-                if step.hold_reason is not None:
-                    return self.wait_for_reapply(run, step.hold_reason, checked)
+                if step.hold is not None:
+                    return self.wait_for_reapply(step.hold, checked)
             case None:
                 step = Settled(None, checked, False)
         scan, lock, freed, _ = step

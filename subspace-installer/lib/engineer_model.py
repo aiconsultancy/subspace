@@ -1,7 +1,7 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
 The service (engineer.py), its probes (engineer_probes.py) and its journal (engineer_journal.py) all use these, so
-none of them depends on another for them. Standard library and fleet_validate only.
+none of them depends on another for them. Standard library, fleet_validate and systemd_show only.
 """
 
 from collections import namedtuple
@@ -12,6 +12,7 @@ import re
 from types import MappingProxyType
 
 from fleet_validate import UNIT, absolute, argument, mapping, require
+from systemd_show import queued_job
 
 
 SUDO = ("/usr/bin/sudo", "-n")
@@ -273,9 +274,15 @@ class ScanResult:
     verification_pending: dict[str, str] = field(default_factory=dict)
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
-    sampled_at: BootTime = field(kw_only=True)  # Boot clock just before the systemd batch, for verification.
+    # Boot clock just before the systemd batch, for verification; None for an observation (observation()).
+    sampled_at: BootTime | None = field(kw_only=True)
     verifying_since: int | None = None  # Wall time for display only, persisted with pending verification.
     verification_start: BootTime | None = None  # Boot clock at the start of this run's verification.
+
+    @classmethod
+    def observation(cls, fault):
+        """A scan that records fault alone, made without any I/O: nothing was sampled, so it has no sample time."""
+        return cls({}, {}, None, {fault.key: fault}, sampled_at=None)
 
     def _where(self, test):
         return frozenset(unit for unit, assessment in self.assessments.items() if test(assessment))
@@ -540,7 +547,9 @@ def aggregate(results, *, evidence=Evidence.FULL):
 def sample_stability(baseline, final, units, assessments):
     """Units that stayed up and confirmed failures, judged with each unit's final UnitAssessment (assessments): a
     unit in transition (starting, stopping or waiting on a queued job) is not failed by a raw state change, though
-    independent evidence, a changed restart counter, still counts. A changed timestamp alone proves neither."""
+    independent evidence, a changed restart counter, still counts. Stability is credited only when neither sample was
+    in transition: the baseline neither starting nor stopping nor with a queued job, nor the final assessment. A
+    changed timestamp alone proves neither."""
     stable, failures = set(), {}
     stamp, restarts = "StateChangeTimestampMonotonic", "NRestarts"
     for unit in units:
@@ -551,11 +560,13 @@ def sample_stability(baseline, final, units, assessments):
         before_state, final_state = old.get("ActiveState"), fresh.get("ActiveState")
         counted = first is not None and last is not None
         moving = (assessment := assessments.get(unit)) is not None and assessment.transition is not None
+        settled_before = before_state == "active" and not queued_job(old)
         if before_state == "active" and final_state in {"failed", "inactive"} and not moving:
             failures[unit] = final_state
         elif service and before_state and final_state and counted and first != last:
             failures[unit] = "restarted again"
-        elif not moving and before_state == final_state == "active" and then and then == now and (not service or counted):
+        elif (not moving and settled_before and final_state == "active" and then and then == now
+              and (not service or counted)):
             stable.add(unit)
     return stable, failures
 

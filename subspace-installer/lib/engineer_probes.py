@@ -84,16 +84,15 @@ def stopped_on_purpose(props):
 
 
 def unit_transition(state, props, job_type):
-    """A job takes precedence over raw unit state, even when the unit still looks active."""
+    """A job's direction takes precedence over raw unit state, even when the unit still looks active. When list-jobs
+    gives none (it timed out, or matched no job), show's explicit transition stands: activating (or reloading) is
+    starting, deactivating stopping. A queued job of unknown direction (QUEUED) is left only when neither says."""
+    loaded = props.get("LoadState") == "loaded"
+    explicit = (None if not loaded else Transition.STOPPING if state in STOPPING_STATES else
+                Transition.STARTING if state in STARTING_STATES else None)
     if queued_job(props):
-        return JOB_DIRECTIONS.get(job_type, Transition.QUEUED)
-    if props.get("LoadState") != "loaded":
-        return None
-    if state in STOPPING_STATES:
-        return Transition.STOPPING
-    if state in STARTING_STATES:
-        return Transition.STARTING
-    return None
+        return JOB_DIRECTIONS.get(job_type) or explicit or Transition.QUEUED
+    return explicit
 
 
 def classify(name, props, now, job, job_type=None) -> UnitAssessment:
@@ -154,8 +153,10 @@ class Probe:
 # reached the endpoint); without one, curl itself never ran, as when sudo refused or could not start it.
 HTTP_CODE = re.compile(r"[0-9]{3}")
 # The officer probe's wrapper prints this before it execs subspace-request, so a request that ran is told apart from a
-# runuser or sudo that never started it; a shell that cannot exec it then exits 126 or 127.
+# runuser or sudo that never started it; a shell that cannot exec it then exits 126 or 127. The request's own output
+# goes to /dev/null: only its exit status is read (OFFICER_WRAPPER).
 PROBE_STARTED = "subspace-engineer-probe-started"
+OFFICER_WRAPPER = f'printf "%s\\n" {PROBE_STARTED}; exec "$0" "$@" >/dev/null 2>&1'
 EXEC_FAILED = {126, 127}
 PROBE_NOT_STARTED, WRAPPER_FAILED = "the probe could not be started", "the probe's wrapper could not run its request"
 
@@ -330,8 +331,7 @@ class Probes:
         if installed.enrolment:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
             result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--", "/bin/sh", "-c",
-                               f'printf "%s\\n" {PROBE_STARTED}; exec "$0" "$@"', APP / "bin/subspace-request", "/api/v1/me",
-                               capture=True)
+                               OFFICER_WRAPPER, APP / "bin/subspace-request", "/api/v1/me", capture=True)
             ok, why = officer_answer(result)
         else:
             ok, why = self.http(installed.agent_url + "/api/v1/me",

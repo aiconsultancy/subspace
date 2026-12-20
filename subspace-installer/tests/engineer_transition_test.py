@@ -5,6 +5,7 @@ from dataclasses import replace
 import io
 import json
 import sqlite3
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from engineer_fakes import Fixture, FleetVM, GATEWAY, OTHER, TIMER, fault
 import engineer
 import engineer_journal as keys
 import engineer_model as model
+import engineer_probes
 from engineer_model import Action
 import engineer_report
 
@@ -318,6 +320,52 @@ class TransitionTests(Fixture):
         vm.commands.clear()
         self.assertEqual(fleet.scan().stopped, {GATEWAY}, "without a job, a disabled inactive unit is stopped")
         self.assertFalse(any("list-jobs" in args for args in vm.commands), "and no job is asked about")
+
+    def test_a_job_without_a_direction_keeps_the_transition_show_saw(self):
+        vm = FleetVM(self.path)
+        fleet = self.real_fleet(vm)  # Its clock is three seconds after a state change at one second.
+        base = "LoadState=loaded\nUnitFileState=enabled\nNRestarts=0\nStateChangeTimestampMonotonic=1000000\nJob=77\n"
+        for listed in ((1, ""), (0, f"78 {GATEWAY} start waiting\n")):  # list-jobs failed, or named another job.
+            with self.subTest(listed=listed):
+                vm.job_list = listed
+                # Activating past its own finite start timeout: starting, overdue, so its systemd diagnosis stands.
+                vm.gateway_properties = base + "ActiveState=activating\nTimeoutStartUSec=1s\n"
+                scan = fleet.scan()
+                self.assertEqual((scan.transitioning, scan.overdue), ({GATEWAY: model.Transition.STARTING}, {GATEWAY}))
+                self.assertEqual(scan.faults[GATEWAY].observed, "activation loop")
+                vm.gateway_properties = base + "ActiveState=deactivating\n"
+                self.assertEqual(fleet.scan().transitioning, {GATEWAY: model.Transition.STOPPING})
+
+    def test_stability_is_credited_only_between_two_settled_samples(self):
+        settled = {"ActiveState": "active", "NRestarts": "0", "StateChangeTimestampMonotonic": "1000000"}
+        final = {model.GATEWAY: settled}
+        calm = {model.GATEWAY: model.UnitAssessment()}
+        self.assertEqual(model.sample_stability({model.GATEWAY: settled}, final, [model.GATEWAY], calm),
+                         ({model.GATEWAY}, {}))
+        for baseline in ({**settled, "Job": "77"}, {**settled, "ActiveState": "activating"}):
+            with self.subTest(baseline=baseline):
+                self.assertEqual(model.sample_stability({model.GATEWAY: baseline}, final, [model.GATEWAY], calm),
+                                 (set(), {}), "a baseline in transition earns no credit")
+        # A changed restart counter is still independent evidence of failure.
+        restarted = {model.GATEWAY: {**settled, "NRestarts": "1"}}
+        self.assertEqual(model.sample_stability({model.GATEWAY: {**settled, "Job": "77"}}, restarted, [model.GATEWAY],
+                                                calm), (set(), {model.GATEWAY: "restarted again"}))
+
+    def test_the_officer_probe_keeps_only_its_marker_on_stdout(self):
+        request = self.path / "subspace-request"
+        for code, ok in ((0, True), (3, False)):
+            with self.subTest(code=code):
+                request.write_text(f"#!/bin/sh\necho response body\necho diagnostics >&2\nexit {code}\n")
+                request.chmod(0o755)
+                result = subprocess.run(["/bin/sh", "-c", engineer_probes.OFFICER_WRAPPER, str(request), "/api/v1/me"],
+                                        capture_output=True, text=True)
+                self.assertEqual((result.stdout, result.stderr), (engineer_probes.PROBE_STARTED + "\n", ""))
+                answer = engineer_probes.officer_answer(model.CommandResult(result.returncode, result.stdout))
+                self.assertEqual(answer, (ok, None))
+        missing = subprocess.run(["/bin/sh", "-c", engineer_probes.OFFICER_WRAPPER, str(self.path / "absent")],
+                                 capture_output=True, text=True)
+        self.assertEqual(engineer_probes.officer_answer(model.CommandResult(missing.returncode, missing.stdout)),
+                         (None, engineer_probes.WRAPPER_FAILED))
 
     def test_an_active_gateway_with_a_job_is_neither_probed_nor_credited_as_stable(self):
         vm = FleetVM(self.path)
