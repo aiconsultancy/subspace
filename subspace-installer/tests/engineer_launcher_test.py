@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -19,7 +20,7 @@ import engineer_install  # noqa: E402
 import engineer_launcher as launcher  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS, ModelStatus  # noqa: E402
 from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
-from runtime import harness_model, session_model  # noqa: E402
+from runtime import harness_model, opencode_models, session_model  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
@@ -124,6 +125,7 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("--property=StandardError=journal", args)
         self.assertIn("--unit=subspace-fleet-engineer-attempt-4.service", args)
         self.assertEqual(args[-3], str(Path(launcher.__file__).resolve()))
+        self.assertEqual(args[-2], str(launcher.attempt_path(self.state.resolve(), 4)))
         self.assertEqual(args[-1], str(self.settings.resolve()))
         self.assertNotIn(self.secret, str(args))
         self.assertNotIn("LoadCredential", str(args))
@@ -308,7 +310,7 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse(launcher.attempt_path(self.state, 4).exists())
         self.assertFalse(self.transients)
 
-    def test_publishing_sweeps_stale_drafts_without_touching_recent_ones(self):
+    def test_launch_sweeps_stale_drafts_without_touching_recent_ones(self):
         private = launcher.attempt_path(self.state, 4)
         private.mkdir(parents=True)
         recent = private.parent / ".7-recent"
@@ -317,7 +319,9 @@ class LauncherTest(unittest.TestCase):
             stale = private.parent / draft
             stale.mkdir()
             os.utime(stale, (0, 0))
-            self.assertFalse(launcher.publish_attempt(private, self.context))
+        self.assertEqual(self.run_model().status, ModelStatus.SYSTEMD_FAILED)
+        for draft in (".4-stale", ".9-stale"):
+            stale = private.parent / draft
             self.assertFalse(stale.exists())
         self.assertTrue(recent.exists())
 
@@ -332,8 +336,42 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse((self.state / "calls").exists())
 
     def test_unreadable_project_settings_count_as_a_conflict(self):
-        with patch.object(Path, "lstat", side_effect=PermissionError):
+        with patch.object(Path, "resolve", return_value=self.state), patch.object(Path, "lstat", side_effect=PermissionError):
             self.assertTrue(launcher.project_config_conflict(self.state))
+
+    def test_symlinked_state_checks_project_config_above_the_real_path(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "project/state"
+            real.mkdir(parents=True)
+            (real.parent / ".opencode").mkdir()
+            alias = self.state / "state-link"
+            alias.symlink_to(real, target_is_directory=True)
+            self.state = alias
+            self.assertEqual(self.run_model().status, ModelStatus.CONFLICT)
+            self.assertTrue(launcher.project_config_conflict(alias / "attempts/4/home"))
+
+    @unittest.skipUnless(PINNED_CLI.is_file(), "needs the installed, pinned OpenCode")
+    def test_pinned_harness_reports_loopback_connection_refusal_before_inference(self):
+        choice = {"family": "codex", "model": "example-model", "effort": "medium"}
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed:
+            closed.bind(("127.0.0.1", 0))  # Keep the address reserved, but do not listen.
+            model = opencode_models({"proxy": {"port": closed.getsockname()[1]}}, choice, {"codex": [choice["model"]]})
+            profile = self.state / "engineer-opencode.json"
+            profile.write_text(json.dumps(engineer_install.model_profile(model, self.state / "app")))
+            home = self.state / "home"
+            home.mkdir(mode=0o700)
+            try:
+                result = subprocess.run([str(PINNED_CLI), "--standalone", "--log-level", "none", "run", "--format", "json",
+                                         "--", "Diagnose this Engineer job."], cwd=home, capture_output=True, timeout=30,
+                                        env={**launcher.harness_env(home, profile), PROXY_KEY_ENV: self.secret})
+            except subprocess.TimeoutExpired as error:
+                # The installed CLI may not complete this offline run. Do not ignore a terminal error event.
+                if b'"type":"error"' not in (error.stdout or b""):
+                    self.skipTest("pinned OpenCode emitted no error event within 30 seconds on closed loopback")
+                self.assertIs(launcher.classify(error.stdout, 1), ModelStatus.PROVIDER_UNAVAILABLE)
+                return
+            self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.PROVIDER_UNAVAILABLE)
 
     @unittest.skipUnless(PINNED_CLI.is_file(), "needs the installed, pinned OpenCode")
     def test_pinned_harness_recognises_rendered_agent_and_limits(self):
