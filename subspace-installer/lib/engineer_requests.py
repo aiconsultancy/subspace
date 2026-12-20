@@ -243,6 +243,10 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         except (KeyError, TypeError, ValueError, RecursionError):
             reply(conn, COMMON, Reply.INVALID)
             return False
+        # A revocation while the body arrived must not wait for, or hold, SQLite's writer.
+        if authorised_name(grant_path, uid) != name:
+            reply(conn, COMMON, Reply.RETRY)
+            return False
         try:
             # Do not hold up an install while waiting for SQLite. Publication never acquires the SQLite writer;
             # the reverse wait is bounded by SHARED_WAIT, then our empty SQLite transaction is rolled back.

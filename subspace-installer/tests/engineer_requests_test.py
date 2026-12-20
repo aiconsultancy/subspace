@@ -271,6 +271,7 @@ class RequestsTest(Fixture):
             self.assertFalse(intake.handle(conn, journal, path, credentials=lambda _: OPERATOR))
         self.assertEqual([json.loads(call.args[0]) for call in conn.sendall.call_args_list],
                          [{"reply": "ready"}, {"reply": "retry"}])
+        journal.request_write_slot.assert_not_called()
         journal.enqueue_request.assert_not_called()
 
     def test_request_waiting_for_sqlite_is_refused_when_publication_raises_the_guard(self):

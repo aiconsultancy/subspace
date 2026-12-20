@@ -3312,11 +3312,11 @@ def engine_password(seed, agent_id):
 
 
 def render_engine(cfg, person, home, workspace, engine_port, seed, documents, session_id, fleet_tools=False,
-                  limits=None, *, ownership=None):
+                  limits=None, *, ownership):
     agent_id = person["id"]
     user = f"ss-{agent_id}"
     database_dir = STATE / "sessions" / agent_id
-    directory(database_dir, 0o2750, *(ownership or (user, VIEW)))
+    directory(database_dir, 0o2750, *ownership)
     harness = person["harness"]
     # One provider per model family on this server: the captain's and its crew's.
     catalogue = {harness["family"]: [harness["model"]]}
@@ -5316,9 +5316,12 @@ def after_engineer_render(cfg, install):
     engineer_install.verify_sudo()
 
 
-def resolve_hosts(cfg, *, accounts, strict=True, services=None):
-    """Resolve service and operator identities independently and check only their network role separation."""
+def resolve_hosts(cfg, *, accounts, strict=True, services=None, admit=None):
+    """Resolve service and operator identities independently and check only their network role separation. admit
+    checks the retained Engineer grant against the service identities first, so no dashboard error can skip it."""
     hosts = people.resolve(people.inputs(cfg, services), state=STATE, strict=strict, accounts=accounts)
+    if admit is not None:
+        admit(hosts)
     operators = people.operator_uids(cfg["operators"], accounts)
     people.check_separation(hosts, operators)
     if gateway := cfg["loopbackGateway"]:
@@ -5329,7 +5332,11 @@ def resolve_hosts(cfg, *, accounts, strict=True, services=None):
 def render(cfg, extra, prune=False, *, install=True, stage=None):
     before_engineer_render(cfg, install)
     if install:
-        resolve_hosts(cfg, accounts=people.Accounts())
+        # Refuse operator overlap and unsafe gateway ownership before creating accounts or writing firewall rules.
+        accounts = people.Accounts()
+        admit = None if stage is None else (
+            lambda hosts: engineer_admission.check_retained(engineer_grant.PATH, hosts, accounts=accounts))
+        resolve_hosts(cfg, accounts=accounts, admit=admit)
     render_fleet(cfg, extra, prune, install=install, request_stage=stage)
     after_engineer_render(cfg, install)
 
@@ -5650,12 +5657,12 @@ def render_fleet(cfg, extra, prune, *, install: bool, request_stage=None):
     replaced = []
     if install:
         users = FirewallUsers(**roles, collector=PROXY if collector_uid is not None else None)
-        hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids())
+        admit = None if request_stage is None else (lambda hosts: engineer_admission.check_rendered(
+            request_stage, hosts, engineer_grant.PATH, accounts=accounts))
+        hosts, operators = resolve_hosts(cfg, accounts=accounts, services=owners.uids(), admit=admit)
         replaced = web.migrate(ETC, SYSTEMD)
         units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], owners=owners))
         units.insert(0, render_firewall(cfg, ports, hosts, operators, users))
-        if request_stage is not None:
-            engineer_admission.check_rendered(request_stage, hosts, engineer_grant.PATH, accounts=accounts)
     else:
         # Checkout changes keep the installed listeners and network policy.
         if web_unit in previous_units:
@@ -6062,31 +6069,9 @@ def run_command(verb, tail, *, stage=None):
         # If the read was deferred, do not apply defaults meant for a first install.
         cfg = validate(config, private, installed={} if installed is DEFERRED else saved_config)
         engineer_policy = engineer_preflight(cfg, verb, bootstrap, manifest)
-        slug_path = STATE / "slug"
-        if slug_path.exists() and os.access(slug_path, os.R_OK):
-            require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-        if os.access(SESSIONS, os.R_OK | os.X_OK):
-            # Refuse a changed crew roster or first repository before anything is installed.
-            captain_pins(cfg)
-            rear_pin(cfg)
-        # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
-        # read it leaves the check to the real run.
-        if installed is not DEFERRED:
-            check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
-        require_usage_guard_source(cfg, installed_only=verb == "render")
-        require_fleet_chat_source(cfg, installed_only=verb == "render")
-        if cfg["incidentMonitoring"] and verb != "render":
-            require_incident_monitoring_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"])
-        require_peer_message_source(cfg, installed_only=verb == "render")
-        require_slack_participant_source(cfg, installed_only=verb == "render")
-        require_officer_tool_sources(cfg, installed_only=verb == "render")
-        if verb != "render":
-            require_ready_offer_parent_source(cfg, installed_only=False)
-        if (cfg["agentDispatch"] or {}).get("decisionOutcomeDms"):
-            require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"],
-                                       installed_only=verb == "render")
         if verb == "render":
+            check_inputs(cfg, saved_config, installed_only=True)
             # Say once per install which captains keep a root other than the workspace, and why.
             for root in captain_roots(cfg).values():
                 if root["notice"]:
@@ -6096,10 +6081,13 @@ def run_command(verb, tail, *, stage=None):
         preparing = verb == "prepare"
         users = cfg["engineer"]["requestUsers"] if cfg["engineer"] else None
         accounts = people.Accounts()
-        hosts, _ = resolve_hosts(cfg, accounts=accounts, strict=preparing)
-        if users is not None:
+        def admit(hosts):
             with engineer_admission.pinned(engineer_grant.PATH, lock=preparing, accounts=accounts) as admission:
                 admission.check(users, hosts.identities, reapply=reapply)
+
+        resolve_hosts(cfg, accounts=accounts, strict=preparing, admit=admit)
+        web.check_listeners(cfg["sites"])
+        check_inputs(cfg, saved_config, installed_only=False)
         directory = Path(tail[-2]) if tail[-2] else None
         if saved_config and directory is None:
             print("subspace-fleet: no secrets directory supplied. Keeping installed credentials.", file=sys.stderr)

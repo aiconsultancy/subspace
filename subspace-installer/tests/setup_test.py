@@ -3187,7 +3187,8 @@ class AgentDispatchSetupTests(unittest.TestCase):
             (registry / "ss-vireo").write_text("999\n")
             (registry / "ss-wren").write_text("904\n")
             users["ss-wren"].pw_dir = str(state / "other")
-            with patch.object(runtime, "STATE", state), patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__):
+            with (patch.object(runtime, "STATE", state), patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()),
+                  patch.object(fleet_setup.pwd, "getpwnam", users.__getitem__)):
                 args = fleet_setup.isolation_args(answers, config, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), "5432", str(fleet_setup.AGENT_API_PORT)])
