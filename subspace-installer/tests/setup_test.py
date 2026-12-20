@@ -6669,7 +6669,7 @@ class HostInstallerTests(unittest.TestCase):
         # 103 usable socket bytes: $home/cm, "/", %C's 40 and ssh's 17-byte suffix. Counted in bytes, not characters.
         script = (Path(fleet_setup.HERE).parents[1] / "install.sh").read_text()
         function = re.search(r"^remote_connect\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir="/tmp") as temp:
             spare = 45 - len(os.fsencode(temp)) - len("/") - len("/cm")
             self.assertGreater(spare, 2, "the temporary directory leaves room for a home")
             paths = []
@@ -6771,6 +6771,7 @@ class PublishedTreeTests(unittest.TestCase):
             source = payload / "subspace-api"
             (source / "writable").write_text("\n")
             (source / "writable").chmod(0o666)
+            (source / "entrypoint.sh").chmod(0o6750)
             self.assertEqual(stat.S_IMODE((source / "package.json").stat().st_mode), 0o640)
             target = root / "api"
             fleet_setup.replace_tree(source, target, "node_modules")
@@ -6779,6 +6780,10 @@ class PublishedTreeTests(unittest.TestCase):
             self.assertEqual(modes, {".": 0o755, "src": 0o755, "package.json": 0o644, "src/index.ts": 0o644,
                                      "entrypoint.sh": 0o755, "writable": 0o644})
             # A symbolic link is refused, never followed into a private file it would publish world-readable.
+            link = root / "source-link"
+            link.symlink_to(source)
+            with self.assertRaisesRegex(fleet_setup.SetupError, "symbolic link"):
+                fleet_setup.replace_tree(link, target)
             private = root / "private"
             private.write_text("secret\n")
             private.chmod(0o600)
