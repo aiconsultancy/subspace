@@ -6,12 +6,19 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 scratch=
 impeccable_stage=
 installer_lock_busy=false
+activated=false
 finish_install() {
     local code=$?
     [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
     # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
     if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
+    # Activation is the commit point: a later failure is 76 (runtime.POST_ACTIVATION_EXIT), retried, never undone.
+    if (( code != 0 && code != 75 )) && "$activated"; then
+        printf 'subspace-fleet: the new Stargate gateway is active, but a later step failed; %s\n' \
+            'run the installer again.' >&2
+        code=76
+    fi
     exit "$code"
 }
 trap finish_install EXIT
@@ -49,7 +56,8 @@ Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
-Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
+Exit 75 is reserved for --no-wait when another fleet installer holds the lock. Exit 76: the new
+Stargate gateway is active but a later step failed; run the installer again to finish.
 --stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
 Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT --config FILE --secrets FILE
 [--secrets-dir DIR] [--audit-identity installed]; apply-prepared DIR [LATE]. --audit-identity
@@ -594,14 +602,11 @@ install_fleet() {
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
-    ensure_base_packages
+    ensure_base_packages  # Again after publishing: a prepared install arrives without the earlier call.
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     mapfile -t source < "$inputs/sources"
     install_releases "$inputs"
     install -d -m 0711 "$etc"
-    # Copy and use the validated snapshots so startup never reads a changed input file.
-    install_file "$inputs/secrets.json" "$etc/secrets.json" 0600
-    install_file "$inputs/extra-secrets.json" "$etc/extra-secrets.json" 0600
     ensure_packages openssh-client tmux zip unzip xz-utils build-essential jq ripgrep rsync nftables python3-venv
     # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
     mapfile -t system_packages < "$inputs/system-packages"
@@ -623,8 +628,6 @@ install_fleet() {
         for key in "$inputs/github-apps/"*/github-app.pem; do
             member=${key%/github-app.pem}
             member=${member##*/}
-            openssl rsa -in "$key" -passin pass: -noout -check >/dev/null 2>&1 ||
-                die "Invalid RSA private key for $member."
             install -d -m 0700 "$etc/github-apps/$member"
             install_file "$key" "$etc/github-apps/$member/github-app.pem" 0600
         done
@@ -641,6 +644,9 @@ install_fleet() {
             done
         fi
     done
+    # Copy and use the validated snapshots so startup never reads a changed input file.
+    install_file "$inputs/secrets.json" "$etc/secrets.json" 0600
+    install_file "$inputs/extra-secrets.json" "$etc/extra-secrets.json" 0600
     install_file "$inputs/installed-fleet.json" "$etc/fleet.json" 0600
     # The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
     install -d -m 0700 "$etc/sites"
@@ -700,6 +706,7 @@ install_fleet() {
         fi
         "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
         python3 "$app/lib/runtime.py" activate-stargate "$inputs"
+        activated=true
     fi
     if "$prune_secrets"; then
         python3 "$app/lib/runtime.py" prune-app-keys

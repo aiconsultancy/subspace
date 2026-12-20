@@ -12,7 +12,6 @@ import fcntl
 import grp
 import hashlib
 import hmac
-import http.client
 import ipaddress
 import json
 import os
@@ -39,7 +38,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
 import crew_mapping
-import dashboard as dashboard_proxy
 import fleet_records
 import fleet_checkout
 import irc_accounts
@@ -56,8 +54,8 @@ import sessions
 import standard_channels
 import stargate_source as stargate_source_tools
 import toolchains
-from fleet_validate import (PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id, fleet_slug, host,
-                            irc_account_name, port, require)
+from fleet_validate import (PROBE_TIMEOUT, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
+                            fleet_slug, host, irc_account_name, port, require)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -203,6 +201,8 @@ USAGE_COLLECTOR_FILES = (USAGE_COLLECTOR_CONFIG, QUOTA_MANAGEMENT_KEY)
 MODEL = r"[a-zA-Z0-9][a-zA-Z0-9._/:#-]{0,127}"
 SESSIONS = ETC / "sessions"
 INSTALL_LOCK = Path("/run/lock/subspace-fleet.lock")
+# install.sh's exit once the new Stargate gateway is active and a later step failed: retried, never rolled back.
+POST_ACTIVATION_EXIT = 76
 DEMO_OVERLAY_USER = "subspace-local-network"
 # Where each captain's sessions start: "workspace", the directory above its repositories (the default), or
 # "repository", its checkout of the first repository, as before. ETC/session-roots.json keeps each root.
@@ -5762,13 +5762,37 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     return InstallInputs(keys, extra, bundles, site_files)
 
 
+def write_record(path, data):
+    """Install one of the installer's aggregate records (a stage's fleet.json, secrets.json, extra-secrets.json or
+    installed-fleet.json) atomically with mode 0600, unless it already holds data. Unlike a credential file
+    (agent_files.write_private), a record has no size limit: it holds every credential the fleet keeps."""
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and path.read_bytes() == data:
+            return
+    except FileNotFoundError:
+        pass
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.close()
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 def write_prepare_stage(stage, cfg, config, private, inputs):
     keys, extra, bundles, site_files = inputs.keys, inputs.extra, inputs.bundles, inputs.site_files
     if cfg["irc"]["mode"] == "local":
         config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
-        write_private(stage / name, json_text(value).encode())
+        write_record(stage / name, json_text(value).encode())
     for member_id, key in keys.items():
+        checked = subprocess.run(["openssl", "rsa", "-passin", "pass:", "-noout", "-check"], input=key,
+                                 capture_output=True, text=True, timeout=30)
+        require(checked.returncode == 0, f"Invalid RSA private key for {member_id}.")
         directory = stage / "github-apps" / member_id
         directory.mkdir(parents=True)
         (directory / "github-app.pem").write_text(key)
@@ -6146,7 +6170,7 @@ def finalise_prepared(stage, late_path):
     any other change needs a new prepare."""
     values = completed_inputs(PreparedInstall.parse(stage), read_json(late_path, private=True) if late_path else {})
     for name, value in zip(("fleet.json", "secrets.json", "extra-secrets.json"), values, strict=True):
-        write_private(stage / name, json_text(value).encode())
+        write_record(stage / name, json_text(value).encode())
 
 
 def installed_inputs():
@@ -6170,7 +6194,9 @@ def check_prepared(handoff, *, verify_source=False):
     check_repository_reservations(handoff.repositories)
     if verify_source:
         stargate_source_tools.verify_bun(handoff.directory / "bun", handoff.source.bun_digest)
-        stargate_source_tools.verify_prepared(handoff.source, handoff.generation or handoff.source.path)
+        candidate = handoff.generation or handoff.source.path
+        stargate_source_tools.verify_prepared(handoff.source, candidate,
+                                              published=candidate != handoff.directory / "stargate")
 
 
 def publish_prepared(directory, late=None):
@@ -6186,43 +6212,81 @@ def publish_prepared(directory, late=None):
     stargate_source_tools.unpin(APP, source.path, directory)
     replace(handoff, generation=generation).record()
     config = rebase(handoff.config(), ETC)
-    write_private(directory / "installed-fleet.json", json_text(config).encode())
+    write_record(directory / "installed-fleet.json", json_text(config).encode())
+
+
+# The installer's gateway units, as render names them: the primary and each group's.
+GATEWAY_UNITS = re.compile(rf"{PREFIX}gateway(?:-[a-z0-9-]+)?\.service")
+
+
+def unit_main_pid(unit, bun, timeout):
+    """unit's main PID if it is active with a main process running bun (the selected generation's), else None."""
+    shown = subprocess.run(["systemctl", "show", "--property=ActiveState,MainPID", unit],
+                           capture_output=True, text=True, check=True, timeout=timeout)
+    props = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+    pid = int(props.get("MainPID", "0"))
+    return pid if props.get("ActiveState") == "active" and pid > 0 and os.path.samefile(f"/proc/{pid}/exe", bun) \
+        else None
+
+
+def answers_fleet(sock, deadline):
+    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline
+    (time.monotonic): a response however slowly it arrives is bounded, and its body is not read."""
+    sock.settimeout(max(deadline - time.monotonic(), 0.001))
+    sock.sendall(b"GET /api/fleet HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
+    line = b""
+    while b"\r\n" not in line and len(line) < 256:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        sock.settimeout(remaining)
+        chunk = sock.recv(256 - len(line))
+        if not chunk:
+            return False
+        line += chunk
+    return re.fullmatch(rb"HTTP/1\.[01] 2\d\d(?: .*)?", line.split(b"\r\n", 1)[0]) is not None
 
 
 def gateway_socket_ready(path, bun, timeout):
-    """The primary gateway's listening dashboard socket belongs to the unit's active generation, not a stale peer,
-    and the gateway answers on it: GET /api/fleet, the Engineer probe's endpoint, succeeds within timeout."""
-    connection = dashboard_proxy.UnixConnection(str(path), timeout=timeout)
+    """Within timeout: the primary gateway's listening dashboard socket belongs to the unit's active generation, not
+    a stale peer, and the gateway answers on it (answers_fleet)."""
+    deadline = time.monotonic() + timeout
+    with socket.socket(socket.AF_UNIX) as sock:
+        try:
+            pid = unit_main_pid(f"{PREFIX}gateway.service", bun, timeout)
+            if pid is None:
+                return False
+            sock.settimeout(max(deadline - time.monotonic(), 0.001))
+            sock.connect(str(path))
+            peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                             struct.calcsize("3i")))
+            return peer == pid and answers_fleet(sock, deadline)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+
+
+def gateways_ready(generation, path, timeout):
+    """Within timeout: the primary gateway answers (gateway_socket_ready), and every other gateway unit render
+    installed (the units file's) is active with a main process running the selected generation's Bun."""
+    bun = generation / stargate_source_tools.BUN
+    others = [unit for unit in (ETC / "units").read_text().splitlines()
+              if GATEWAY_UNITS.fullmatch(unit) and unit != f"{PREFIX}gateway.service"]
     try:
-        shown = subprocess.run(["systemctl", "show", "--property=ActiveState,MainPID", f"{PREFIX}gateway.service"],
-                               capture_output=True, text=True, check=True, timeout=timeout)
-        props = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
-        pid = int(props.get("MainPID", "0"))
-        if props.get("ActiveState") != "active" or pid <= 0 or not os.path.samefile(f"/proc/{pid}/exe", bun):
-            return False
-        connection.connect()
-        peer, _, _ = struct.unpack("3i", connection.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                                                   struct.calcsize("3i")))
-        if peer != pid:
-            return False
-        connection.request("GET", "/api/fleet", headers={"Host": "stargate"})
-        response = connection.getresponse()
-        response.read(1 << 16)
-        return 200 <= response.status < 300
-    except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException):
+        return gateway_socket_ready(path, bun, timeout) and all(unit_main_pid(unit, bun, timeout) for unit in others)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    finally:
-        connection.close()
 
 
 def wait_gateway_ready(generation, seconds=30):
+    """Whether every rendered gateway is ready (gateways_ready) before one deadline: each attempt may take the
+    Engineer's probe timeout, or what is left."""
     settings = read_json(ETC / "stargate.json")
     path = Path(settings["dataDirectory"]) / "dashboard.sock"
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
-        if gateway_socket_ready(path, generation / stargate_source_tools.BUN, min(1, remaining / 2)):
+        if gateways_ready(generation, path, min(PROBE_TIMEOUT, remaining)):
             return True
-        time.sleep(min(0.25, remaining / 2))
+        time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
     return False
 
 

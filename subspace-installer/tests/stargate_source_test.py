@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -420,6 +421,30 @@ class SourcePreflightTest(unittest.TestCase):
             runtime.publish_prepared(stage, late)
         self.assertEqual({path: path.read_bytes() for root in (stage, self.etc) for path in root.iterdir()}, before)
 
+    def test_apply_keeps_and_updates_credential_records_over_a_mebibyte(self):
+        stage = self.root / "prepared"
+        stage.mkdir(mode=0o700)
+        handoff = self.stage_handoff(stage, required_late=("enrolmentToken",))
+        fleet = {"irc": {"mode": "remote"}, "api": {"url": "http://127.0.0.1:3000", "enrolment": True}}
+        extra = {"tokens": {}, "cloud": {"ouzel": {"kubeconfig": "c" * (1 << 20)}}}  # One record of every credential.
+        runtime.write_record(stage / "fleet.json", json.dumps(fleet).encode())
+        runtime.write_record(stage / "extra-secrets.json", runtime.json_text(extra).encode())
+        unchanged = (stage / "extra-secrets.json").stat()
+        self.assertGreater(unchanged.st_size, 1 << 20, "over a credential file's limit")
+        # With no late values the record is unchanged, and left as it is.
+        runtime.write_private(handoff.late_path, b"{}")
+        with patch.object(runtime.PreparedInstall, "parse", return_value=runtime.replace(handoff, required_late=())):
+            runtime.finalise_prepared(stage, handoff.late_path)
+        self.assertEqual((stage / "extra-secrets.json").stat().st_ino, unchanged.st_ino)
+        # An enrolment token updates it, atomically and private.
+        token = "senr1." + "a" * 64
+        runtime.write_private(handoff.late_path, json.dumps({"enrolmentToken": token}).encode())
+        runtime.finalise_prepared(stage, handoff.late_path)
+        written = json.loads((stage / "extra-secrets.json").read_text())
+        self.assertEqual((written["tokens"][runtime.ENROLMENT_TOKEN], written["cloud"],
+                          stat.S_IMODE((stage / "extra-secrets.json").stat().st_mode)),
+                         (token, extra["cloud"], 0o600))
+
     def test_apply_refuses_missing_late_values_and_placeholders_before_publication(self):
         stage = self.root / "prepared"
         stage.mkdir(mode=0o700)
@@ -524,28 +549,22 @@ class SourcePreflightTest(unittest.TestCase):
         self.assertFalse(cached.exists())
         self.assertTrue(active.is_dir())
 
-    def test_gateway_socket_must_belong_to_the_active_generation(self):
-        bun = self.root / "generation" / source_tools.BUN
-        path = self.root / "dashboard.sock"
-        with patch.object(runtime.subprocess, "run", return_value=SimpleNamespace(stdout="MainPID=20\nActiveState=active\n")), \
-                patch.object(runtime.os.path, "samefile", return_value=True) as samefile, \
-                patch.object(runtime.dashboard_proxy, "UnixConnection") as connect:
-            connect.return_value.getresponse.return_value.status = 200
-            peer = connect.return_value.sock.getsockopt
-            peer.return_value = runtime.struct.pack("3i", 19, 1000, 1000)
-            self.assertFalse(runtime.gateway_socket_ready(path, bun, 0.1))
-            peer.return_value = runtime.struct.pack("3i", 20, 1000, 1000)
-            self.assertTrue(runtime.gateway_socket_ready(path, bun, 0.1))
-            samefile.return_value = False
-            self.assertFalse(runtime.gateway_socket_ready(path, bun, 0.1))
-            self.assertEqual(connect.return_value.connect.call_count, 2)
-
     def test_a_gateway_is_ready_only_once_it_answers_its_fleet_endpoint(self):
         bun, path = self.root / "generation" / source_tools.BUN, self.root / "ready.sock"
-        replies = {"hangs": None, "fails": b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
-                   "answers": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"}
-        shown = SimpleNamespace(stdout=f"MainPID={os.getpid()}\nActiveState=active\n")  # This process listens.
-        for name, reply in replies.items():
+        ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+
+        def dribble(connection):  # The status line, a byte at a time, slower than the whole attempt may take.
+            for byte in ok[:20]:
+                connection.sendall(bytes([byte]))
+                time.sleep(0.05)
+
+        replies = {"hangs": lambda connection: connection.recv(1),
+                   "fails": lambda connection: connection.sendall(b"HTTP/1.1 500 Internal Server Error\r\n\r\n"),
+                   "dribbles": dribble, "answers": lambda connection: connection.sendall(ok)}
+        cases = [(name, os.getpid(), True, reply) for name, reply in replies.items()]
+        cases += [("another process listens", os.getpid() + 1, True, replies["answers"]),
+                  ("another generation runs", os.getpid(), False, replies["answers"])]
+        for name, main_pid, same_bun, reply in cases:
             with self.subTest(name), socket.socket(socket.AF_UNIX) as server:
                 path.unlink(missing_ok=True)
                 server.bind(str(path))
@@ -553,21 +572,52 @@ class SourcePreflightTest(unittest.TestCase):
                 requests = []
 
                 def answer(server=server, reply=reply, requests=requests):
-                    connection, _ = server.accept()
+                    server.settimeout(2)
+                    try:
+                        connection, _ = server.accept()
+                    except OSError:
+                        return
                     with connection:
                         requests.append(connection.recv(65536).split(b"\r\n", 1)[0])
-                        if reply:
-                            connection.sendall(reply)
-                        else:
-                            connection.recv(1)  # Never answers; returns when the client gives up.
+                        try:
+                            reply(connection)
+                        except OSError:
+                            pass  # The client gave up.
 
                 thread = threading.Thread(target=answer)
                 thread.start()
+                shown = SimpleNamespace(stdout=f"MainPID={main_pid}\nActiveState=active\n")
+                started = time.monotonic()
                 with patch.object(runtime.subprocess, "run", return_value=shown), \
-                        patch.object(runtime.os.path, "samefile", return_value=True):
+                        patch.object(runtime.os.path, "samefile", return_value=same_bun):
                     ready = runtime.gateway_socket_ready(path, bun, 0.5)
+                self.assertLess(time.monotonic() - started, 0.9, "one deadline bounds the whole attempt")
+                if not same_bun:
+                    server.close()  # Never connected to.
                 thread.join(5)
-                self.assertEqual((ready, requests), (name == "answers", [b"GET /api/fleet HTTP/1.1"]))
+                self.assertEqual(ready, name == "answers")
+                if same_bun:  # A stale peer is never asked.
+                    self.assertEqual(requests, [b"GET /api/fleet HTTP/1.1" if main_pid == os.getpid() else b""])
+
+    def test_every_rendered_gateway_runs_the_selected_generation_before_pruning(self):
+        generation = self.root / "generation"
+        primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
+        (self.etc / "units").write_text(f"{primary}\n{secondary}\n{runtime.PREFIX}dashboard.service\n")
+        states = {secondary: "ActiveState=failed\nMainPID=0\n"}
+        asked = []
+
+        def show(command, **_):
+            asked.append(command[-1])
+            return SimpleNamespace(stdout=states[command[-1]])
+
+        with patch.object(runtime, "gateway_socket_ready", return_value=True) as primary_ready, \
+                patch.object(runtime.subprocess, "run", side_effect=show), \
+                patch.object(runtime.os.path, "samefile", return_value=True):
+            self.assertFalse(runtime.gateways_ready(generation, self.root / "dashboard.sock", 1))
+            states[secondary] = "ActiveState=active\nMainPID=42\n"
+            self.assertTrue(runtime.gateways_ready(generation, self.root / "dashboard.sock", 1))
+        self.assertEqual(asked, [secondary, secondary], "the primary has its own check; other units are not gateways")
+        self.assertEqual(primary_ready.call_count, 2)
 
     def test_publication_rechecks_a_warm_generations_worktree_and_dependencies(self):
         first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
@@ -594,6 +644,17 @@ class SourcePreflightTest(unittest.TestCase):
                         self.assertIsNone(runtime.PreparedInstall.parse(stage).generation)
                     finally:
                         file.write_bytes(original)
+            # Mode-only drift: the same bytes, but a dependency no longer readable by the gateway's account.
+            dependency = cached / "node_modules/one/package.json"
+            dependency.chmod(0o600)
+            try:
+                with self.assertRaisesRegex(runtime.Invalid, "owners or modes differ from their publication"):
+                    runtime.publish_prepared(stage)
+                self.assertEqual(source_tools.selected_checkout(runtime.APP, REPO, self.commit), selected)
+                self.assertFalse(source_tools.published_access(cached), "so prepare rebuilds it, never reuses it")
+            finally:
+                dependency.chmod(0o644)
+            self.assertTrue(source_tools.published_access(cached))
 
     def test_prepared_registry_refuses_a_change_from_48_to_54_crew_contexts(self):
         stage = self.root / "prepared"
@@ -700,7 +761,7 @@ class SourcePreflightTest(unittest.TestCase):
         self.assertFalse(checkout.is_relative_to(runtime.APP))
         self.assertEqual(sorted((runtime.APP / "src").iterdir()), sources)
 
-    def test_apply_publishes_the_staged_irc_checkout_under_its_lock_and_releases_the_lock_after(self):
+    def test_apply_publishes_the_staged_irc_checkout_under_its_lock(self):
         checkout = self.root / "stage/irc"
         checkout.mkdir(parents=True)
         ref = real_irc_source(checkout)
@@ -731,12 +792,40 @@ class SourcePreflightTest(unittest.TestCase):
             self.assertEqual(publish(ref).returncode, 0)
             self.assertEqual((compose.read_bytes(), (state / "pending").exists()), (staged, True))
             (state / "pending").unlink()
-        # The guided apply holds the installer lock only until the apply child has finished.
+        # The apply child inherits the installer lock; only its holder releases it.
         cutover, events = SimpleNamespace(fd=7, release=lambda: events.append("released")), []
         prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
-        with patch.object(setup, "run", side_effect=lambda *args, **kwargs: events.append(kwargs["pass_fds"])):
+        with patch.object(setup, "run", side_effect=lambda *args, **kwargs: events.append(kwargs["pass_fds"]) or 0):
             setup.installer_apply(prepared, {}, cutover)
-        self.assertEqual(events, [(7,), "released"])
+        self.assertEqual(events, [(7,)])
+
+    def test_a_failure_after_activation_is_retried_never_rolled_back(self):
+        # install.sh: once activate-stargate has passed readiness and pruned, a failing fleetctl register exits 76.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        finish = re.search(r"(?ms)^finish_install\(\) \{\n.*?^\}\n", script).group(0)
+        self.assertLess(script.index("activate-stargate \"$inputs\"\n        activated=true"),
+                        script.index('"$app/lib/fleetctl.py" register'))
+        for activated, code, notice in (("true", runtime.POST_ACTIVATION_EXIT, True), ("false", 1, False)):
+            program = (f"scratch= impeccable_stage= installer_lock_busy=false activated={activated}\n{finish}"
+                       "trap finish_install EXIT\nfalse  # fleetctl register\n")
+            result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True)
+            self.assertEqual((result.returncode, "gateway is active, but a later step failed" in result.stderr),
+                             (code, notice), result.stderr)
+        # Setup: a PostActivationError, which the cutover's cleanup lets through without stopping the new gateway.
+        cutover = SimpleNamespace(fd=7, release=unittest.mock.Mock())
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        commands = []
+
+        def run(*args, **_):
+            commands.append([str(arg) for arg in args])
+            return runtime.POST_ACTIVATION_EXIT if args[0] == setup.INSTALLER / "install.sh" else 0
+
+        with patch.object(setup, "run", side_effect=run), self.assertRaises(setup.PostActivationError):
+            with setup.gateway_cutover(self.root / "revocations.nft"):
+                setup.installer_apply(prepared, {}, cutover)
+        self.assertEqual([command[0] for command in commands], [str(setup.INSTALLER / "install.sh")],
+                         "no gateway stop and no metadata restore")
+        cutover.release.assert_not_called()
 
     def test_apply_child_inherits_the_contended_installer_lock(self):
         script = (setup.INSTALLER / "install.sh").read_text()

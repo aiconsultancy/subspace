@@ -13,6 +13,8 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
 PROXY_PORT = 8317
+# Seconds one HTTP probe of a fleet endpoint may take: the Engineer's and the installer's gateway readiness alike.
+PROBE_TIMEOUT = 5
 
 
 class Invalid(ValueError):

@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault)
-from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
+from fleet_validate import PROBE_TIMEOUT, PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 
 
@@ -158,8 +158,8 @@ class Probes:
         return None
 
     def http(self, url, *, unix=None, header=None, privileged=False):
-        args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",
-                "--output", "/dev/null", "--write-out", "%{http_code}"]
+        args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent",
+                "--max-time", str(PROBE_TIMEOUT), "--output", "/dev/null", "--write-out", "%{http_code}"]
         if unix:
             args += ["--unix-socket", str(unix)]
         if header:

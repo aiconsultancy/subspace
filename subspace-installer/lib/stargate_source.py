@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-from urllib.error import URLError
 from urllib.request import urlopen
 import zipfile
 
@@ -385,7 +385,7 @@ def acquire_bun(row, cache, stage):
                                         f"The downloaded Bun {row.version} archive is larger than any Bun release.")
                                 output.write(chunk)
                         break
-                    except (OSError, URLError):
+                    except (OSError, http.client.HTTPException):  # URLError is an OSError.
                         if attempt == 2:
                             raise Invalid(f"Could not download Bun {row.version} from {url}.") from None
                 output.close()
@@ -451,6 +451,20 @@ def dependency_inventory(checkout):
     return result
 
 
+def published_access(checkout):
+    """Whether the dependency tree has the access publication gave it (chmod -R a+rX): the generation's owner owns
+    every entry, which no one else may change, every file is readable and every folder searchable by all."""
+    owner = checkout.lstat().st_uid
+    for parent, directories, files in os.walk(checkout / "node_modules", followlinks=False):
+        for name in (*directories, *files):
+            info = (Path(parent) / name).lstat()
+            wanted = 0o055 if stat.S_ISDIR(info.st_mode) else 0o044  # A link's own mode means nothing.
+            if info.st_uid != owner or not stat.S_ISLNK(info.st_mode) and (
+                    info.st_mode & 0o022 or info.st_mode & wanted != wanted):
+                return False
+    return True
+
+
 def check_bundle(bun, checkout, scratch):
     """Prove the gateway loads: pinned Bun bundles its whole import graph offline into scratch, with macros off, so
     no repository code runs."""
@@ -483,7 +497,7 @@ def reusable(app, source, bun_digest, bun_asset):
     try:
         path = selected_checkout(app, source.repo, source.ref)
         installed = verify_installed(source.repo, source.ref, path, bun_digest=bun_digest)
-        if installed.release == source.release and installed.bun_asset == bun_asset:
+        if installed.release == source.release and installed.bun_asset == bun_asset and published_access(path):
             return installed
     except (OSError, Invalid, subprocess.SubprocessError):
         pass
@@ -508,18 +522,22 @@ def unpin(app, generation, stage):
     pin_path(app, generation, stage).unlink(missing_ok=True)
 
 
+def live_pin(path):
+    """Whether a pin file's prepared stage still exists; a pin whose stage is gone is stale."""
+    return (Path(path.read_text().strip()) / "prepared.json").is_file()
+
+
 def pinned(app, generation):
-    """Whether a prepared stage that still exists references generation: a pin whose stage is gone is stale."""
-    for path in (app / "src" / PINS).glob(f"{generation.name}--*"):
-        stage = Path(path.read_text().strip())
-        if (stage / "prepared.json").is_file():
-            return True
-        path.unlink(missing_ok=True)
-    return False
+    """Whether a prepared stage that still exists references generation."""
+    return any(live_pin(path) for path in (app / "src" / PINS).glob(f"{generation.name}--*"))
 
 
 def prune(app, repo, ref):
-    """Once the selected generation is ready, remove only its unpinned peers."""
+    """Once the selected generation is ready, remove stale pins, then only the selected generation's unpinned
+    peers."""
+    for path in (app / "src" / PINS).glob("*--*"):
+        if not live_pin(path):
+            path.unlink(missing_ok=True)
     base = checkout_path(app, repo, ref)
     selected = selected_checkout(app, repo, ref)
     for generation in base.parent.glob(base.name + "-*"):
@@ -528,10 +546,13 @@ def prune(app, repo, ref):
             shutil.rmtree(generation)
 
 
-def verify_prepared(source, candidate):
+def verify_prepared(source, candidate, *, published=False):
+    """candidate is still what prepare built or chose; a published generation keeps its published access too."""
     verified = verify_installed(source.repo, source.ref, candidate, bun_digest=source.bun_digest)
     require(verified.wire() == {**source.wire(), "path": str(candidate)},
             "The Stargate build receipt changed after prepare.")
+    require(not published or published_access(candidate),
+            "Installed Stargate dependency files' owners or modes differ from their publication.")
 
 
 def publish(app, pending, source, *, reuse=False):
@@ -548,7 +569,7 @@ def publish(app, pending, source, *, reuse=False):
         candidate = source.path if reuse else work / "checkout"
         if not reuse:
             copy_checkout(source.ref, source.path, candidate, prepared=True)
-        verify_prepared(source, candidate)
+        verify_prepared(source, candidate, published=reuse)
         destination = candidate
         if not reuse:
             subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)

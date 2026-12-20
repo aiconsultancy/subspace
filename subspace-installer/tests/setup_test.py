@@ -4210,24 +4210,34 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         # installer lock, before it writes anything or registers anyone.
         output.clear()
         checked_ouzel, check_switch = staged["ouzel"].read_text(), fleet_setup.check_switch
-        for path, edit in ((fleet_setup.INPUTS / "fleet.json", lambda text: text + "\n"),
-                           (staged["ouzel"], lambda _text: runtime.new_irc_bundle("ouzel"))):
-            original, answers = path.read_text(), (fleet_setup.INPUTS / "answers.json").read_bytes()
-            requests = list(server.requests)
+        link = fleet_setup.INPUTS / "linked"
 
-            def edit_after_prepare(*args, path=path, edit=edit, original=original, **kwargs):
+        def changes_after_prepare():
+            for path in (fleet_setup.INPUTS / "fleet.json", staged["ouzel"]):
+                original = path.read_text()
+                edited = original + "\n" if path.suffix == ".json" else runtime.new_irc_bundle("ouzel")
+                yield (path.name, r"changed after setup checked", lambda path=path, text=edited:
+                       fleet_setup.write_private(path, text), lambda path=path, text=original:
+                       fleet_setup.write_private(path, text))
+            # An entry the one tree scanner refuses: a symbolic link.
+            yield "a symbolic link", r"is a symbolic link", lambda: link.symlink_to(self.root), link.unlink
+
+        for name, message, change, restore in changes_after_prepare():
+            answers, requests = (fleet_setup.INPUTS / "answers.json").read_bytes(), list(server.requests)
+
+            def change_after_prepare(*args, change=change, **kwargs):
                 result = check_switch(*args, **kwargs)
-                fleet_setup.write_private(path, edit(original))
+                change()
                 return result
 
-            with self.subTest(path.name), patch.object(fleet_setup, "configure") as configure, \
-                    patch.object(fleet_setup, "check_switch", side_effect=edit_after_prepare), \
-                    self.assertRaisesRegex(fleet_setup.SetupError, r"changed after setup checked .* The rename stops"):
+            with self.subTest(name), patch.object(fleet_setup, "configure") as configure, \
+                    patch.object(fleet_setup, "check_switch", side_effect=change_after_prepare), \
+                    self.assertRaisesRegex(fleet_setup.SetupError, rf"{message}.*The rename stops"):
                 fleet_setup.rename_officers(rename)
             configure.assert_not_called()
             changes = [request for request in server.requests[len(requests):] if request[0] != "INFO"]  # Name probes.
             self.assertEqual(((fleet_setup.INPUTS / "answers.json").read_bytes(), changes), (answers, []))
-            fleet_setup.write_private(path, original)
+            restore()
         with patch.object(fleet_setup, "configure", side_effect=fleet_setup.SetupError("setup stopped")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "setup stopped"):
             fleet_setup.rename_officers(rename)
@@ -4278,6 +4288,7 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
             for agent in ("atlas", "ouzel"):
                 shutil.copy(fleet_setup.INPUTS / "fleet.secrets" / agent / "irc-client.pem",
                             fleet_setup.FLEET_ETC / "irc-certs" / f"{agent}.pem")
+            return lambda: None  # configure's finish: the steps after the apply.
         output.clear()
         fleet_setup.rename_officers(["--dry-run", "--inputs", str(fleet_setup.INPUTS)])
         self.assertIn("dry run: the real run runs setup again with the new names", "\n".join(output))
