@@ -19,7 +19,9 @@
 #   subspace-setup demo                seed the fictional demo data again
 #   subspace-setup edit [FILE]         edit a file in /root/fleet (fleet.json) while no setup runs
 #
-# On installed VMs, the launcher outside bootstrap holds the setup lock before opening this file.
+# The host installer copies this payload to /opt/subspace/bootstrap and links /usr/local/sbin/subspace-setup to
+# its launcher, /opt/subspace/bootstrap.setup (vm/setup-launcher.sh), which takes the setup lock first for the
+# commands that read the payload over time.
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -46,8 +48,9 @@ for arg in "$@"; do [[ $arg == --dry-run ]] && dry_run=true; done
 if (( ${#need[@]} )); then
     # Setup cannot run, not even a dry run, without these; the one thing a dry run may change on the VM.
     "$dry_run" && printf 'subspace-setup: the dry run first installs %s, which setup needs to run.\n' "${need[*]}"
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${need[@]}"
+    # The launcher's setup lock (descriptor 8) stays with setup, never with apt.
+    apt-get update -qq 8>&-
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${need[@]}" 8>&-
 fi
 command=${1:-setup}
 case $command in

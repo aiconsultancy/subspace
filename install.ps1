@@ -480,8 +480,9 @@ function New-ReleasePayload([string]$Scratch) {
     [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
 }
 
-function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
-    # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory.
+function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish = 'install') {
+    # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory (dry-run), which leaves the installed
+    # subspace-setup command alone.
     Say "Copying the installer to $PayloadDir on the VM."
     $scratch = Join-Path ([IO.Path]::GetTempPath()) "subspace-payload-$([Guid]::NewGuid())"
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
@@ -490,16 +491,19 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     try {
         Push-Location $Root
         try {
-            # Only a tree with no .git at all is a release; a dangling .git link is a broken checkout.
-            if (-not (Get-Item -LiteralPath '.git' -Force -ErrorAction SilentlyContinue)) {
+            # Only a confirmed absent .git is a release; a dangling .git link is a broken checkout.
+            $checkout = try { Get-Item -LiteralPath (Join-Path $Root '.git') -Force -ErrorAction Stop }
+                catch [Management.Automation.ItemNotFoundException] { $null }
+                catch { Die "Could not tell whether $Root is a Git checkout: $($_.Exception.Message)" }
+            if (-not $checkout) {
                 New-ReleasePayload $scratch
             } else {
-                # A checkout is snapshotted by pack-payload.sh, run by Git's own sh, which MinGit lacks: Git says why.
+                # pack-payload.sh snapshots this installer's own checkout, through Git's own sh: Git says why it cannot.
                 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-                    $help = 'Install full Git for Windows, which includes sh, or install from a clean release archive.'
-                    Die "This is a Git checkout, and Git is not installed. $help"
+                    Die 'This is a Git checkout, and Git is not installed: install Git for Windows, or use a release.'
                 }
-                & git -c 'alias.subspace-pack=!sh' subspace-pack subspace-installer/pack-payload.sh ($scratch -replace '\\', '/')
+                $packer = (Join-Path $Root 'subspace-installer/pack-payload.sh') -replace '\\', '/'
+                & git -C $Root -c 'alias.subspace-pack=!sh' subspace-pack $packer ($scratch -replace '\\', '/') ($Root -replace '\\', '/')
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
             }
         } finally { Pop-Location }
@@ -510,8 +514,8 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
         $sourceB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($record))
         # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive. install.sh's send_payload
         # sends the same loader.
-        $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3'
-        $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64)
+        $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3 $4'
+        $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64, $Publish)
         if ((Send-VmInput $tarball $receiver) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
     } finally {
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
@@ -899,7 +903,7 @@ function Invoke-Install {
 
         # The dry run's installer copy goes beside its files and is removed with them, so the installed
         # /opt/subspace/bootstrap and the subspace-setup command stay as the last real run left them.
-        if ($dryRun) { Send-Payload "$inputs/bootstrap" } else { Send-Payload }
+        if ($dryRun) { Send-Payload "$inputs/bootstrap" 'dry-run' } else { Send-Payload }
         foreach ($pair in $operatorFiles) {
             $option, $file = $pair
             if (-not $file) { continue }

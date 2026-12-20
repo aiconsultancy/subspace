@@ -1,0 +1,332 @@
+"""The payload receiver on the VM (vm/receive-payload.sh) and the setup launcher it publishes (vm/setup-launcher.sh),
+run against a fake VM in a temporary directory."""
+
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import stat
+import subprocess
+import time
+import unittest
+
+from payload_test import PATHS, RECEIVER, REPO, PayloadFixture, receiver_tools
+
+
+class ReceiverTests(PayloadFixture):
+    @receiver_tools
+    def test_the_receiver_replaces_the_payload_only_after_every_step(self):
+        self.init()
+        good = self.archive(publish=True)
+        self.assertEqual(self.receiver.read_text(), RECEIVER)
+        before = self.installed_files()
+        record = base64.b64encode(b'{"repo":null,"commit":null,"localChanges":null}\n').decode()
+        for stdin, encoded in ((good[: len(good) // 2], record), (good, "not*base64")):
+            with self.subTest(stdin=len(stdin), encoded=encoded):
+                result = subprocess.run(self.receiver_argv(encoded), input=stdin,
+                                        capture_output=True, env={**os.environ, "PATH": self.vm_path})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.installed_files(), before)
+                self.assert_no_staging()
+
+    @receiver_tools
+    def test_a_failed_rename_puts_the_live_payload_back(self):
+        good = self.archive(publish=True)
+        before = self.installed_files()
+        self.installed.with_name("bootstrap.new.stale").mkdir()
+        self.vm_mv(f"[[ ${{@: -1}} != {shlex.quote(str(self.installed))} || $3 != *.new.* ]] || exit 72")
+        result = self.receive("replacement", good)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"could not move the payload", result.stderr)
+        self.assertEqual(self.installed_files(), before)
+        self.assert_no_staging()
+        # When even the restore fails, the receiver says so, and the next run restores the aside tree first.
+        self.vm_mv(f"[[ ${{@: -1}} != {shlex.quote(str(self.installed))} || ( $3 != *.new.* && $3 != *.old.* ) ]] || exit 72")
+        result = self.receive("replacement", good)
+        self.assertIn(b"could not put the previous payload back", result.stderr)
+        self.assertFalse(self.installed.exists())
+        self.vm_mv("")
+        self.assertNotEqual(self.receive("again", b"not an archive").returncode, 0)
+        self.assertEqual(self.installed_files(), before)
+        self.assert_no_staging()
+
+    @receiver_tools
+    def test_a_hangup_between_renames_restores_the_live_payload(self):
+        good = self.archive(publish=True)
+        before = self.installed_files()
+        self.vm_mv(f'''if [[ $3 == *.new.* && ${{@: -1}} == {shlex.quote(str(self.installed))} ]]; then
+    kill -HUP "$PPID"
+    exit 1
+fi''')
+        self.assertNotEqual(self.receive("hangup", good).returncode, 0)
+        self.assertEqual(self.installed_files(), before)
+        self.assert_no_staging()
+
+    @receiver_tools
+    def test_real_setup_launcher_waits_before_opening_the_promoted_tree(self):
+        vm = self.setup.parent
+        setup = (REPO / "subspace-installer/vm/setup.sh").read_text().replace(
+            "(( EUID == 0 )) || die 'Run with sudo.'", ": # fixture setup").replace(
+            ". /etc/os-release", "ID=ubuntu VERSION_ID=24.04").replace('apt-get ', 'true ')
+        self.setup.write_text(setup)
+        shutil.copyfile(REPO / "subspace-installer/vm/setup_inputs.py", vm / "setup_inputs.py")
+        (vm / "fleet_setup.py").write_text(f'''
+from pathlib import Path
+import setup_inputs
+with setup_inputs.lock(Path({str(self.lock)!r}), lambda: print("unexpected second lock")):
+    print((Path(__file__).parents[1] / "fixture.txt").read_text().strip())
+''')
+        self.assertEqual(self.receive("original", self.archive()).returncode, 0)
+        self.tracked.write_text("new payload\n")
+        archive = self.work / "replacement.tgz"
+        archive.write_bytes(self.archive())
+        self.vm_mv(f'''if [[ $3 == *.new.* && ${{@: -1}} == {shlex.quote(str(self.installed))} ]]; then
+    touch "$ARRIVED"
+    for ((i=0; i<200; i++)); do [[ ! -e $RELEASE ]] || break; sleep .025; done
+    [[ -e $RELEASE ]] || exit 73
+fi''')
+        arrived, release = self.work / "arrived", self.work / "release"
+        with archive.open("rb") as payload, subprocess.Popen(
+            self.receiver_command("replacement"), stdin=payload,
+            env={**os.environ, "PATH": self.vm_path, "ARRIVED": str(arrived), "RELEASE": str(release)},
+        ) as receiver:
+            try:
+                deadline = time.monotonic() + 4
+                while not arrived.exists() and receiver.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(arrived.exists())
+                self.assertFalse(self.installed.exists())
+                with subprocess.Popen([self.installed.with_suffix(".setup")], stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as setup:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            setup.communicate(timeout=.2)
+                    finally:
+                        release.touch()
+                    try:
+                        stdout, stderr = setup.communicate(timeout=6)
+                    except subprocess.TimeoutExpired:
+                        setup.kill()
+                        raise
+                    self.assertEqual(setup.returncode, 0, stderr)
+                    self.assertIn("waiting for another subspace-setup run", stderr)
+                    self.assertNotIn("unexpected second lock", stdout)
+                    self.assertIn("new payload", stdout)
+            finally:
+                release.touch()
+            self.assertEqual(receiver.wait(timeout=6), 0)
+        self.assert_no_staging()
+
+    @receiver_tools
+    def test_the_live_payload_is_whole_until_it_is_moved_aside(self):
+        old = self.archive(publish=True)
+        self.tracked.write_text("new payload\n")
+        new = self.archive()
+        seen = self.work / "seen"
+        installed = shlex.quote(str(self.installed))
+        self.vm_mv(f'[[ $3 != {installed} ]] || ls {installed}/subspace-installer/vm/setup.sh > {shlex.quote(str(seen))}')
+        result = self.receive("new", new)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(seen.read_text().strip(), "the old tree was live until it was moved aside")
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
+        self.assert_no_staging()
+        # Killed after unpacking, before the renames: the old tree stays live and the next run tidies up.
+        self.vm_mv(f"[[ $3 != {installed} ]] || {{ kill -9 $PPID; exit 1; }}")
+        self.receive("killed", old)
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
+        self.assertTrue((self.installed / "source.json").is_file())
+        # Killed between the two renames: the next run puts the previous tree back before anything else.
+        self.vm_mv("")
+        self.installed.rename(self.installed.with_name("bootstrap.old.4242"))
+        self.assertNotEqual(self.receive("again", b"not an archive").returncode, 0)
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
+        self.assert_no_staging()
+
+    @receiver_tools
+    def test_the_setup_lock_is_opened_safely(self):
+        good = self.archive(publish=True)
+        self.lock.unlink(missing_ok=True)
+        self.lock.write_text("")
+        self.lock.chmod(0o666)
+        inode = self.lock.stat().st_ino
+        result = subprocess.run(self.receiver_command("again"), input=good, capture_output=True, timeout=5,
+                                env={**os.environ, "PATH": self.vm_path})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((stat.S_IMODE(self.lock.stat().st_mode), self.lock.stat().st_ino), (0o600, inode))
+        self.lock.unlink()
+        self.lock.symlink_to(self.work / "elsewhere.lock")
+        result = subprocess.run(self.receiver_command("linked"), input=good, capture_output=True, timeout=5,
+                                env={**os.environ, "PATH": self.vm_path})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"is a symbolic link", result.stderr)
+        self.assertFalse((self.work / "elsewhere.lock").exists())
+        self.assertIn("/again.git", json.loads(self.record.read_text())["repo"])
+
+    @receiver_tools
+    def test_receiver_serialises_overlapping_promotions(self):
+        first_payload = self.archive(publish=True)
+        self.tracked.write_text("second payload\n")
+        second_payload = self.archive()
+        first_archive = self.work / "first.tgz"
+        first_archive.write_bytes(first_payload)
+        self.vm_mv(f'''if [[ $3 == {shlex.quote(str(self.installed))} && ${{HOLD:-}} == yes ]]; then
+    touch "$ARRIVED"
+    for ((i=0; i<200; i++)); do [[ ! -e $RELEASE ]] || break; sleep .025; done
+    [[ -e $RELEASE ]] || exit 73
+fi''')
+        arrived, release = self.work / "arrived", self.work / "release"
+        env = {**os.environ, "PATH": self.vm_path}
+        with first_archive.open("rb") as archive, subprocess.Popen(
+            self.receiver_command("first"), stdin=archive,
+            env={**env, "HOLD": "yes", "ARRIVED": str(arrived), "RELEASE": str(release)},
+        ) as first:
+            try:
+                deadline = time.monotonic() + 4
+                while not arrived.exists() and first.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertTrue(arrived.exists(), "first promotion reached its renames")
+                # The destination stays unchanged by the second job until the first releases its lock.
+                with subprocess.Popen(self.receiver_command("second"), stdin=subprocess.PIPE, env=env) as second:
+                    try:
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            second.communicate(second_payload, timeout=.2)
+                    finally:
+                        release.touch()
+                    second.communicate(timeout=6)
+                    self.assertEqual(second.returncode, 0)
+            finally:
+                release.touch()
+            self.assertEqual(first.wait(timeout=6), 0)
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "second payload\n")
+        self.assertIn("/second.git", json.loads(self.record.read_text())["repo"])
+        self.assert_no_staging()
+
+    @receiver_tools
+    def test_locked_setup_reader_sees_the_old_payload_and_record_until_it_releases(self):
+        self.archive(publish=True)
+        before = self.installed_files()
+        self.tracked.write_text("new payload\n")
+        self.archive()
+        with self.lock.open("rb") as lock, self.capture.open("rb") as archive:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with subprocess.Popen(self.receiver_command("replacement"), stdin=archive, stderr=subprocess.PIPE,
+                                  env={**os.environ, "PATH": self.vm_path}) as receiver:
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        receiver.wait(timeout=.2)
+                    self.assertEqual(self.installed_files(), before)
+                    self.assert_no_staging()
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                self.assertEqual(receiver.wait(timeout=6), 0)
+                self.assertIn(b"waiting for another subspace-setup run on this VM to finish", receiver.stderr.read())
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
+        self.assertIn("/replacement.git", json.loads(self.record.read_text())["repo"])
+
+    @receiver_tools
+    def test_receiver_refuses_a_payload_outside_the_contract_before_changing_anything(self):
+        self.archive(publish=True)
+        before = self.installed_files()
+        launcher = self.installed.with_suffix(".setup").read_bytes()
+        for change, message in ((lambda: self.setup.chmod(0o644), "The payload's setup.sh is not executable."),
+                                (lambda: (self.setup.parent / "setup_inputs.py").unlink(),
+                                 "The payload has no subspace-installer/vm/setup_inputs.py."),
+                                (self.setup.unlink, "The payload has no subspace-installer/vm/setup.sh.")):
+            with self.subTest(message=message):
+                change()
+                self.assertIn(message, self.archive(publish=True, fails=True))
+                self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
+                self.assertEqual(self.installed_files(), before)
+                self.assert_no_staging()
+
+    @receiver_tools
+    def test_receiver_runs_the_archived_script_after_the_worktree_changes(self):
+        self.init()
+        script = self.root / "subspace-installer/vm/receive-payload.sh"
+        git = shlex.quote(shutil.which("git"))
+        shim = self.tools / "git"
+        shim.write_text(f'''#!/bin/sh
+for arg do
+    if [ "$arg" = archive ]; then
+        {git} "$@" || exit $?
+        printf 'exit 71\\n' > {shlex.quote(str(script))}
+        exit 0
+    fi
+done
+exec {git} "$@"
+''')
+        shim.chmod(0o755)
+        self.archive(publish=True)
+        self.assertEqual(script.read_text(), "exit 71\n")
+        self.assertEqual(self.receiver.read_text(), RECEIVER)
+        self.assertTrue(self.record.is_file())
+
+    def launcher(self, *args, timeout=5):
+        """Run the published launcher as the public command does."""
+        return subprocess.run([self.public if self.public.exists() else self.installed.with_suffix(".setup"), *args],
+                              capture_output=True, text=True, timeout=timeout)
+
+    @receiver_tools
+    def test_only_commands_that_read_the_tree_over_time_take_the_lock(self):
+        seen = self.work / "seen"
+        self.setup.write_text(f"#!/bin/sh\n[ -e /proc/$$/fd/8 ] && fd=held || fd=none\n"
+                              f'echo "$1 ${{SUBSPACE_SETUP_LOCK_FD:-unset}} $fd" >> {shlex.quote(str(seen))}\n')
+        self.receive("first", self.archive())
+        with self.lock.open("rb") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            for command in ("lockdown", "status", "audit", "providers", "stargate-token", "help"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.launcher(command, "confirm").returncode, 0, "never waits for the lock")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.launcher("irc-server", "add", "-", timeout=.3)
+        self.assertEqual(self.launcher("setup").returncode, 0)
+        lines = seen.read_text().splitlines()
+        self.assertEqual(lines[:6], [f"{command} unset none" for command in
+                                     ("lockdown", "status", "audit", "providers", "stargate-token", "help")])
+        self.assertEqual(lines[-1], "setup 8 held", "setup gets the lock it took, on descriptor 8")
+
+    @receiver_tools
+    def test_each_step_of_the_switch_leaves_a_usable_command_and_the_next_run_completes_it(self):
+        installed, launcher = shlex.quote(str(self.installed)), shlex.quote(str(self.installed.with_suffix(".setup")))
+        public = shlex.quote(str(self.public))
+        for step, body in (("tree", f"[[ ${{@: -1}} != {installed} || $3 != *.new.* ]] || exit 72"),
+                           ("launcher", f"[[ ${{@: -1}} != {launcher} ]] || exit 72"),
+                           ("command", f"[[ ${{@: -1}} != {public} ]] || exit 72")):
+            with self.subTest(step=step):
+                # As an installation before the launcher: the public command is the tree's own setup.sh.
+                self.vm_mv("")
+                self.tracked.write_text("payload\n")
+                self.assertEqual(self.receive("old", self.archive()).returncode, 0)
+                self.installed.with_suffix(".setup").unlink()
+                self.public.unlink()
+                self.public.symlink_to(self.installed / "subspace-installer/vm/setup.sh")
+                self.tracked.write_text(f"payload after a failed {step} step\n")
+                self.vm_mv(body)
+                self.assertNotEqual(self.receive("new", self.archive()).returncode, 0)
+                target = Path(os.path.realpath(self.public))
+                self.assertTrue(target.is_file() and os.access(target, os.X_OK), f"{target} still runs")
+                self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").is_file(), "a whole tree is live")
+                self.assertEqual(self.launcher("status").returncode, 0)
+                self.vm_mv("")
+                self.assertEqual(self.receive("again", self.archive()).returncode, 0)
+                self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
+                self.assertEqual(self.installed.with_suffix(".setup").read_bytes(),
+                                 (self.installed / "subspace-installer/vm/setup-launcher.sh").read_bytes())
+                self.assert_no_staging()
+
+    @receiver_tools
+    def test_a_dry_run_gets_its_own_launcher_and_leaves_the_installed_command(self):
+        self.assertEqual(self.receive("installed", self.archive()).returncode, 0)
+        dry = self.work / "inputs/bootstrap"
+        dry.parent.mkdir()
+        self.assertEqual(self.receive("dry", self.archive(), mode="dry-run", dest=dry).returncode, 0)
+        self.assertEqual(os.readlink(self.public), str(self.installed.with_suffix(".setup")))
+        self.assertTrue(os.access(dry.with_suffix(".setup"), os.X_OK))
+        self.assertNotEqual(self.receive("unknown", self.archive(), mode="other").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

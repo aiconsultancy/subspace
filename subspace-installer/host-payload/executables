@@ -18,4 +18,5 @@ subspace-installer/vm/irc_server.py
 subspace-installer/vm/local-demo-network.sh
 subspace-installer/vm/lockdown.sh
 subspace-installer/vm/providers.sh
+subspace-installer/vm/setup-launcher.sh
 subspace-installer/vm/setup.sh

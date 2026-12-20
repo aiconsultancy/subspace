@@ -1,7 +1,8 @@
 #!/bin/sh
-# pack-payload.sh OUT: write the installer payload, the directories subspace-installer/host-payload/roots lists, as
-# OUT/payload.tgz and its source record as OUT/source.json, from the current directory. Both host installers run it:
-# install.sh directly, install.ps1 through Git's own sh. POSIX sh and utilities (sed, tr, xargs, find), Git and tar.
+# pack-payload.sh OUT DIR: write the installer payload, the directories DIR/subspace-installer/host-payload/roots
+# lists, as OUT/payload.tgz and its source record as OUT/source.json, from the installer tree DIR. Both host
+# installers run it: install.sh directly, install.ps1 through Git's own sh. POSIX sh and its utilities (awk, find,
+# grep, head, mktemp, sed, tr, uname, xargs), Git and tar.
 #
 # Snapshot like git add -A, without writing the operator's Git index or objects. Only a tree without .git is a release.
 set -eu
@@ -17,14 +18,22 @@ trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 platform=$(uname -s)
 case $platform in MINGW*|MSYS*|CYGWIN*) windows=true ;; *) windows=false ;; esac
+# Git's own message after reason when the command fails; read_git also says how to get a checkout Git can read.
 checked_git() {
+    reason=$1
+    shift
+    "$@" 2> "$work/git-error" || die "$reason: $(cat "$work/git-error")"
+}
+read_git() {
     reason=$1
     shift
     "$@" 2> "$work/git-error" || refuse "$reason: $(cat "$work/git-error")"
 }
 json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-export LC_ALL=C
+# Each root is a literal path, never a pattern.
+export LC_ALL=C GIT_LITERAL_PATHSPECS=1
+cd -- "$2" || die "Could not enter the installer tree $2."
 # The scratch repository, and Git run in the checkout on the scratch index and objects, never splitting that index
 # into a shared one in the checkout's Git directory.
 snap() { git --git-dir="$work/git" "$@"; }
@@ -50,7 +59,7 @@ origin() {
 }
 
 start_snapshot() {
-    prefix=$(checked_git 'Git cannot read this checkout' git rev-parse --show-prefix)
+    prefix=$(read_git 'Git cannot read this checkout' git rev-parse --show-prefix)
     [ -z "$prefix" ] || refuse 'The .git here is not a checkout Git can use.'
     # Git before 2.29 rejects --object-format even for SHA-1.
     format=$(git rev-parse --show-object-format 2>/dev/null) || format=sha1
@@ -61,12 +70,13 @@ start_snapshot() {
         refuse "Git cannot find this checkout's objects."
     mkdir -p "$work/git/objects/info" "$work/git/info"
     printf '%s\n' "$objects" > "$work/git/objects/info/alternates"
-    echo '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' > "$work/git/info/attributes"
+    echo '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' \
+        > "$work/git/info/attributes"
 }
 
 # The snapshot's tree, staged in the checkout as `git add -A` would, from every entry of its own index.
 stage_snapshot() {
-    checked_git "Git cannot read this checkout's index" git ls-files -s -z -- "$@" > "$work/staged"
+    read_git "Git cannot read this checkout's index" git ls-files -s -z -- "$@" > "$work/staged"
     checked_git 'Could not seed the payload snapshot' scratch update-index -z --index-info < "$work/staged"
     checked_git 'Git could not snapshot the installer payload' scratch add -A -- "$@"
     if ! "$windows"; then
@@ -100,13 +110,12 @@ record_checkout() {
 
 pack_checkout() {
     command -v git >/dev/null || refuse 'This is a Git checkout, and Git is not installed.'
-    # Each root is a literal path, never a pattern.
-    for root do set -- "$@" ":(literal)$root"; shift; done
     start_snapshot
-    head=$(checked_git "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
+    head=$(read_git "Git cannot read this checkout's HEAD" git rev-parse --verify 'HEAD^{commit}')
     tree=$(stage_snapshot "$@")
     record_checkout "$tree" "$@"
-    checked_git 'Could not package the installer' snap -c tar.umask=0022 archive --format=tar.gz -o "$work/payload.tgz" "$tree"
+    checked_git 'Could not package the installer' \
+        snap -c tar.umask=0022 archive --format=tar.gz -o "$work/payload.tgz" "$tree"
 }
 
 pack_release() {
@@ -117,8 +126,17 @@ pack_release() {
     COPYFILE_DISABLE=1 tar -czf "$work/payload.tgz" "$@" || die 'Could not package the installer.'
     if ! "$windows"; then
         tar -tvzf "$work/payload.tgz" > "$work/modes" || die 'Could not check the release payload modes.'
-        private=$(awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {print; exit}' "$work/modes")
+        private=$(awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {
+            print; exit }' "$work/modes")
         [ -z "$private" ] || die "Installer payload entry is not world-readable: $private"
+        # The directories above each root, which the archive does not hold, must be readable too.
+        while IFS= read -r root; do
+            while [ "${root%/*}" != "$root" ]; do
+                root=${root%/*}
+                [ -z "$(find "$root" -prune -type d ! -perm -005)" ] ||
+                    die "Installer payload directory is not world-readable: $root"
+            done
+        done < "$work/roots"
     fi
 }
 

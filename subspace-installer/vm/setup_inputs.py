@@ -11,6 +11,12 @@ import stat
 
 # Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
 LOCKED = False
+# The lock subspace-setup's launcher (vm/setup-launcher.sh) took before this process opened the payload, on this
+# descriptor. It is held to the end of the process, and never passed on to a program this process runs.
+INHERITED = os.environ.get("SUBSPACE_SETUP_LOCK_FD")
+if INHERITED is not None and INHERITED.isdecimal():
+    with contextlib.suppress(OSError):
+        os.set_inheritable(int(INHERITED), False)
 
 
 class Refused(Exception):
@@ -38,8 +44,7 @@ def lock(path, waiting):
     if LOCKED:
         yield
         return
-    # The launcher already holds this descriptor from before it opened the payload; leave it held until exit.
-    inherited = os.environ.get("SUBSPACE_SETUP_LOCK_FD")
+    inherited = INHERITED  # Already held, since before the payload was opened: leave it held until exit.
     try:
         if inherited is None:
             descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -49,7 +54,6 @@ def lock(path, waiting):
             current = os.stat(path, follow_symlinks=False)
             if not stat.S_ISREG(current.st_mode) or not os.path.samestat(opened, current):
                 raise ValueError("the inherited descriptor is not the setup lock")
-            os.set_inheritable(descriptor, False)
     except (OSError, ValueError) as error:
         raise Refused(f"Could not take subspace-setup's lock {path} ({error}): run it as root (sudo).") \
             from None
