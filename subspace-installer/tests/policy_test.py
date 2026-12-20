@@ -220,11 +220,11 @@ class SiteTests(unittest.TestCase):
             "fleetId": "00000000-0000-4000-8000-000000000001", "apiOrigin": "https://api.example.com"}}]
         cfg = validate(config, officer_secrets())
         longest, longer = ({"tokens": {"proxy-management-key": "k" * size}} for size in (72, 73))
-        runtime.extra_snapshot(cfg, None, longest, False)
+        runtime.extra_snapshot(cfg, None, lambda: longest, False)
         with self.assertRaisesRegex(Invalid, "supply a proxy-management-key of 20 to 72"):
-            runtime.extra_snapshot(cfg, None, longer, False)
+            runtime.extra_snapshot(cfg, None, lambda: longer, False)
         # Without the paired panel the key is not hashed.
-        runtime.extra_snapshot({**cfg, "sites": []}, None, longer, False)
+        runtime.extra_snapshot({**cfg, "sites": []}, None, lambda: longer, False)
 
     def test_loopback_api_endpoints_are_read_the_same_way_everywhere(self):
         api = {"url": "http://[::1]:3000", "agentUrl": "http://localhost:3101", "agentMcpUrl": "http://127.0.0.1:3101/mcp"}
@@ -2885,40 +2885,40 @@ class OfficerSlackTests(unittest.TestCase):
     def test_tokens_come_from_each_officers_secrets_directory(self):
         cfg = validate(self.config, self.secrets)
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain ouzel's secrets directory"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            runtime.extra_snapshot(cfg, self.directory, lambda: {}, False)
         self.token("ouzel", "slack-bot-token", "xoxb-1-fixture-ouzel")
         # Half of the pair is refused as well.
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain ouzel's secrets directory"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            runtime.extra_snapshot(cfg, self.directory, lambda: {}, False)
         self.token("ouzel", "slack-app-token", "xapp-1-fixture-ouzel", 0o644)
         with self.assertRaisesRegex(ValueError, "owner-only"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            runtime.extra_snapshot(cfg, self.directory, lambda: {}, False)
         self.token("ouzel", "slack-app-token", "xoxb-1-fixture-ouzel")
         with self.assertRaisesRegex(Invalid, "Invalid slack-app-token"):
-            runtime.extra_snapshot(cfg, self.directory, {}, False)
+            runtime.extra_snapshot(cfg, self.directory, lambda: {}, False)
         self.tokens()
-        extra = runtime.extra_snapshot(cfg, self.directory, {}, False)
+        extra = runtime.extra_snapshot(cfg, self.directory, lambda: {}, False)
         self.assertEqual(extra["slack"], {"ouzel": {"slack-app-token": "xapp-1-fixture-ouzel",
                                                     "slack-bot-token": "xoxb-1-fixture-ouzel", "appId": "AFIXTURE1"}})
         # An upgrade without a secrets directory keeps the installed tokens.
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
+        self.assertEqual(runtime.extra_snapshot(cfg, None, lambda: extra, False)["slack"], extra["slack"])
         # Two officers cannot share a bot.
         self.config["rearAdmiral"]["slack"] = slack_settings("AFIXTURE2")
         self.token("atlas", "slack-app-token", "xapp-1-fixture-atlas")
         self.token("atlas", "slack-bot-token", "xoxb-1-fixture-ouzel")
         with self.assertRaisesRegex(Invalid, "own slack-bot-token"):
-            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
+            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, lambda: {}, False)
         # Removing an officer's Slack keeps its tokens until they are pruned, and renders no bot.
         del self.config["rearAdmiral"]["slack"], self.config["captains"][0]["slack"]
         cfg = validate(self.config, self.secrets)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
-        self.assertEqual(runtime.extra_snapshot(cfg, self.directory, extra, True)["slack"], {})
+        self.assertEqual(runtime.extra_snapshot(cfg, None, lambda: extra, False)["slack"], extra["slack"])
+        self.assertEqual(runtime.extra_snapshot(cfg, self.directory, lambda: extra, True)["slack"], {})
         self.assertEqual(runtime.officer_slack_bot(cfg["members"][1], {"backend": {}}, extra["slack"]["ouzel"]),
                          (None, {}))
 
     def test_a_new_slack_app_needs_both_of_its_tokens(self):
         self.tokens()
-        installed = runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
+        installed = runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, lambda: {}, False)
         # The officer moves to another Slack app and supplies only the new app-level token.
         self.config["captains"][0]["slack"] = slack_settings("AFIXTURE9")
         cfg = validate(self.config, self.secrets)
@@ -2928,13 +2928,13 @@ class OfficerSlackTests(unittest.TestCase):
         (fresh / "ouzel/slack-app-token").write_text("xapp-1-fixture-new\n")
         (fresh / "ouzel/slack-app-token").chmod(0o600)
         with self.assertRaisesRegex(Invalid, "slack-bot-token .*Slack app changed to AFIXTURE9, so both"):
-            runtime.extra_snapshot(cfg, fresh, installed, False)
+            runtime.extra_snapshot(cfg, fresh, lambda: installed, False)
         # Without any secrets directory the old app's tokens are not reused either.
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token .*Slack app changed to AFIXTURE9"):
-            runtime.extra_snapshot(cfg, None, installed, False)
+            runtime.extra_snapshot(cfg, None, lambda: installed, False)
         (fresh / "ouzel/slack-bot-token").write_text("xoxb-1-fixture-new\n")
         (fresh / "ouzel/slack-bot-token").chmod(0o600)
-        replaced = runtime.extra_snapshot(cfg, fresh, installed, False)["slack"]["ouzel"]
+        replaced = runtime.extra_snapshot(cfg, fresh, lambda: installed, False)["slack"]["ouzel"]
         self.assertEqual(replaced, {"slack-app-token": "xapp-1-fixture-new", "slack-bot-token": "xoxb-1-fixture-new",
                                     "appId": "AFIXTURE9"})
         # The render never pairs a bot with tokens recorded for another app.
@@ -2946,7 +2946,7 @@ class OfficerSlackTests(unittest.TestCase):
         # Tokens installed before the app was recorded are kept for the configured app on an upgrade.
         legacy = {"slack": {"ouzel": {name: value for name, value in installed["slack"]["ouzel"].items()
                                       if name != "appId"}}}
-        self.assertEqual(runtime.extra_snapshot(cfg, None, legacy, False)["slack"]["ouzel"]["appId"], "AFIXTURE9")
+        self.assertEqual(runtime.extra_snapshot(cfg, None, lambda: legacy, False)["slack"]["ouzel"]["appId"], "AFIXTURE9")
 
     def test_the_bot_uses_the_irc_registrations_backend_and_pinned_session(self):
         self.config["captains"][0]["slack"] = slack_settings(mentionOnly=False)
@@ -2982,8 +2982,8 @@ class OfficerSlackTests(unittest.TestCase):
         self.token("ouzel", "slack-participant-authorization", "Bearer fixture-authorization")
         self.token("ouzel", "slack-decision-relay-token", "fixture-relay-token-123456789012345")
         cfg = validate(self.config, self.secrets)
-        installed = runtime.extra_snapshot(cfg, self.directory, {}, False)
-        self.assertEqual(runtime.extra_snapshot(cfg, None, installed, False), installed)
+        installed = runtime.extra_snapshot(cfg, self.directory, lambda: {}, False)
+        self.assertEqual(runtime.extra_snapshot(cfg, None, lambda: installed, False), installed)
         captain = cfg["members"][1]
         bot, environment = runtime.officer_slack_bot(captain, {"backend": {"url": "http://127.0.0.1:4097"}},
                                                      installed["slack"]["ouzel"])
@@ -2997,14 +2997,14 @@ class OfficerSlackTests(unittest.TestCase):
             with self.subTest(alias=alias), self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
                 runtime.officer_slack_bot(captain, {"backend": {"url": alias}}, installed["slack"]["ouzel"])
         slack["decisionRelay"]["url"] = "https://relay.example.com:443/"
-        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
+        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, lambda: installed, False), installed)
         slack["participants"]["backend"]["url"] = "http://127.0.0.1:4130"
         with self.assertRaisesRegex(Invalid, "Supply slack-participant-authorization"):
-            runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False)
+            runtime.extra_snapshot(validate(self.config, self.secrets), None, lambda: installed, False)
         with self.assertRaisesRegex(Invalid, "Replace slack-participant-authorization"):
-            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+            runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, lambda: installed, False)
         self.token("ouzel", "slack-participant-authorization", "Bearer fixture-rotated-authorization")
-        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
+        self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, lambda: installed, False)
                          ["slack"]["ouzel"]["slack-participant-authorization"]["value"], "Bearer fixture-rotated-authorization")
         slack["participants"]["users"] = ["UFIXTURE1"]
         with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
@@ -4296,6 +4296,39 @@ class IrcCertificateTests(unittest.TestCase):
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
 
+    def test_engineer_activates_after_sudo_verification_even_if_the_fleet_check_fails(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        definition = re.search(r"(?ms)^engineer_units=\([^\n]*\)\n\nstart_engineer\(\) \{\n.*?^\}\n", script).group(0)
+        render = script.index('python3 -B "$app/lib/runtime.py" render ')
+        check = script.index('\npython3 -B "$app/lib/runtime.py" check\n', render)
+        activate = script[render:script.index('\n', check + 1)]
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            (scratch / "engineer-sudo").touch()
+            (scratch / "pending").touch()
+            program = r'''
+app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
+python3() {
+    case $3 in
+        render) echo render; return "$render_status" ;;
+        check) echo fleet-check; return 75 ;;
+    esac
+}
+systemctl() { printf '%s\n' "$*"; }
+''' + definition + activate + '\n'
+            for no_systemd, render_status in ((False, 0), (False, 74), (True, 0)):
+                with self.subTest(no_systemd=no_systemd, render_status=render_status):
+                    result = subprocess.run(["bash", "-euc", program, "activate-test", scratch, str(no_systemd).lower()],
+                                            capture_output=True, text=True, env={**os.environ, "render_status": str(render_status)})
+                    self.assertEqual(result.returncode, render_status or 75, result.stderr)
+                    expected = ["render"]
+                    if not render_status:
+                        if not no_systemd:
+                            units = "subspace-fleet-engineer.service subspace-fleet-engineer-daily.timer"
+                            expected.extend(("daemon-reload", f"enable --no-reload {units}", f"restart {units}"))
+                        expected.append("fleet-check")
+                    self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -4327,7 +4360,8 @@ class PayloadInstallTests(unittest.TestCase):
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             fixture_python = '''
 python3() {
-    if [[ $2 == --verify-installed ]]; then
+    if [[ $3 == --verify-installed ]]; then
+        shift
         command python3 -B -c 'from pathlib import Path; import os, sys
 sys.path.insert(0, str(Path(sys.argv[1]).parent)); import payload
 payload.ROOT_UID = os.getuid(); payload.ROOT_DIRECTORY = Path(sys.argv[4]).parent
@@ -4489,9 +4523,9 @@ install_releases
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
         self.assertLess(dry, script.index('python3 -B "$runtime" "${plan[@]}"'))
         # Both runs check the destination in one place, right after the snapshot.
-        check = 'python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
-        self.assertEqual(script.count(check), 1)
-        self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check.replace('python3 ', 'python3 -B ')}", dry))
+        check = 'python3 -B "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
+        self.assertEqual(script.count(check), 2)
+        self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check}", dry))
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
         self.assertLess(script.index("ensure_packages python3\n"), real)
         for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',

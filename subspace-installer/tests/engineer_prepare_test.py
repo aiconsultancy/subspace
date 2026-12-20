@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer_install  # noqa: E402
+from engineer_install_test import LOCAL_IRC  # noqa: E402
 from engineer_source_test import as_root, copy_payload  # noqa: E402
 from payload import snapshot  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
@@ -31,6 +32,35 @@ class PrepareTests(unittest.TestCase):
         bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
+
+    def test_plan_and_prepare_refuse_reusing_a_retired_engineer_account(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            etc, stage, supplied = (work / name for name in ("etc", "stage", "supplied"))
+            for path in (etc, stage, supplied):
+                path.mkdir(mode=0o700)
+            config = example_config()
+            config["irc"] = {**LOCAL_IRC, "allowedAccounts": ["retired-engineer"]}
+            private = {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"}
+            paths = [work / "fleet.json", work / "fleet.secrets.json"]
+            for path, contents in zip(paths, (config, private)):
+                path.write_text(json.dumps(contents))
+                path.chmod(0o600)
+            record = runtime.engineer_credentials.EngineerCredentials()
+            record.choose_local("retired-engineer")
+            cache = etc / "extra-secrets.json"
+            cache.write_text(json.dumps({"engineer": record.dump()}))
+            cache.chmod(0o600)
+            inputs = list(map(str, paths))
+            with patch.object(runtime, "ETC", etc), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
+                    patch.object(runtime, "require_officer_tool_sources"):
+                for argv in (["plan", *inputs, str(supplied), "true"],
+                             ["prepare", *inputs, str(stage), str(supplied), "true"]):
+                    with self.subTest(verb=argv[0]), self.assertRaisesRegex(
+                            Invalid, "reserved for the Chief Engineer.*retired-engineer"):
+                        runtime.main(argv)
+            self.assertEqual(list(stage.iterdir()), [])
 
     def test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -142,7 +172,7 @@ class PrepareTests(unittest.TestCase):
                         self.assertIn("The real run installs sudo and checks its policy", output.getvalue())
                 self.assertEqual((work / "stage" / "engineer-sudo").exists(), on)
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
-                self.assertEqual(staged.get("remote", {}).get("irc-password"), "fixture-engineer-password" if on else None)
+                self.assertEqual(staged.get("lastRemote", {}).get("password"), "fixture-engineer-password" if on else None)
 
     def test_prepare_does_not_repeat_the_early_guard_and_plan_changes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -226,9 +256,9 @@ class PrepareTests(unittest.TestCase):
                 identity.chmod(0o000)  # 0700 and root's on a VM: unreadable either way.
                 try:
                     runtime.main(plan)
-                    self.assertIn("The real run checks ss-fleet-engineer", output.getvalue())
-                    self.assertIn("The real run checks sudo configuration", output.getvalue())
-                    self.assertIn("The real run checks the bootstrap", output.getvalue())
+                    self.assertIn("The real run checks: Cannot read the registration of Linux user ss-fleet-engineer", output.getvalue())
+                    self.assertIn(f"The real run checks: Cannot read {sudoers}", output.getvalue())
+                    self.assertIn(f"The real run checks: Cannot read {bootstrap}", output.getvalue())
                     # A readable policy without the rule cannot show that it includes the directory: the plan says so.
                     sudoers.chmod(0o600)
                     runtime.main(plan)

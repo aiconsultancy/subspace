@@ -50,7 +50,7 @@ import sessions
 import standard_channels
 import toolchains
 from fleet_validate import (COMMIT_SHA, GIT_URL, IRC_ACCOUNT, PROXY_PORT, Invalid, absolute, channel, checked_name,
-                            fleet_member_id, fleet_slug, host, irc_account_name, mapping, port, require, secret_text)
+                            fleet_member_id, fleet_slug, host, irc_account_name, mapping, port, require, secret_text, string)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -239,16 +239,6 @@ def fields(value, label, allowed, required=(), hint=""):
 
 def pattern(value, expression, label):
     return checked_name(value, expression, label)
-
-
-def string(value, label, maximum=100, minimum=1):
-    require(
-        isinstance(value, str) and minimum <= len(value) <= maximum
-        and all(ord(char) >= 32 and ord(char) != 127 for char in value)
-        and (not value or value.strip()),
-        f"Invalid {label}.",
-    )
-    return value
 
 
 def ergo_password(value):
@@ -2307,25 +2297,16 @@ def service_secrets(root, service, paths, *, optional):
 
 
 def extra_snapshot(cfg, directory, previous, prune):
-    """Resolve supplied and cached service credentials. previous can load the protected cache on demand."""
+    """Resolve supplied and cached service credentials. previous loads the protected cache."""
     files = extra_sources(cfg, directory, partial=not prune) if directory else {}
-    supplied = engineer_credentials.supplied_password(cfg, files.get(engineer_credentials.IRC_PASSWORD))
-    engineer = {}
     try:
-        previous = previous() if callable(previous) else previous
-    except engineer_install.Deferred as deferred:
+        previous = previous()
+        cached = previous.get("engineer", {})
+    except installer_io.Deferred as deferred:
         print(deferred)
         previous = {}
-    else:
-        record = engineer_credentials.EngineerCredentials.load(previous.get("engineer", {}))
-        if prune:
-            record.remote = None
-        if cfg["engineer"]:
-            if cfg["irc"]["mode"] == "local":
-                record.choose_local(cfg["engineer"]["account"])
-            else:
-                record.choose_remote(engineer_credentials.irc_identity(cfg), supplied)
-        engineer = record.dump()
+        cached = engineer_credentials.UNREADABLE
+    engineer = engineer_credentials.resolve(cached, cfg, files.get(engineer_credentials.IRC_PASSWORD), prune)
     tokens = {} if prune else previous.get("tokens", {}).copy()
     # Slack tokens by officer. An upgrade keeps tokens it is not given, as for other credentials; pruning keeps
     # only those of officers whose Slack bot is configured, from the secrets directory.
@@ -2416,6 +2397,15 @@ def directory(path, mode, owner="root", group=None):
         path.chmod(mode)
 
 
+def account_matches(user, home, current):
+    """Whether this Linux account still matches its fleet registration."""
+    try:
+        uid = (STATE / "identity" / user).read_text().strip()
+    except FileNotFoundError:
+        return False
+    return installer_io.registration_matches(uid, home, current)
+
+
 def officer_account(person):
     agent_id = person["id"]
     return f"ss-{agent_id}", STATE / "agents" / agent_id
@@ -2426,14 +2416,6 @@ def gateway_account(person=None):
     if person is not None and person["harness"]["type"] != "opencode":
         return officer_account(person)
     return GATEWAY, STATE / "gateway"
-
-
-def account_matches(user, home, current):
-    try:
-        uid = (STATE / "identity" / user).read_text().strip()
-    except FileNotFoundError:
-        return False
-    return installer_io.registration_matches(uid, home, current)
 
 
 def account(user, home, mode=0o700, group=None):
@@ -4662,7 +4644,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         # The checkout receipt tracks these writes and allows checkout recovery to retry them.
         tracking = TRACK_INSTALL_CHANGES.set(False)
         try:
-            render(candidate, read_json(ETC / "extra-secrets.json", private=True), install=False)
+            render(candidate, credential_cache(ETC / "extra-secrets.json", missing_ok=False), install=False)
         finally:
             TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
@@ -4821,21 +4803,16 @@ def maintain(action):
             raise Invalid("Unknown maintenance task.")
 
 
-def render_irc(cfg, extra, engineer_password):
+def render_irc(cfg, service_passwords):
     local = cfg["irc"]["compose"]
     config_dir = ETC / "irc"
     directory(config_dir, 0o700)
     account_path = config_dir / "accounts.json"
     operator_path = config_dir / "operator-password"
     channel_path = config_dir / "channels.json"
-    passwords = cfg["passwords"].copy()
+    passwords = {**cfg["passwords"], **service_passwords}
     channels = set(local["channels"]) | set(cfg["irc"]["channels"])
-    if medical := cfg["medical"]:
-        passwords[medical["account"]] = extra["medical"][MEDICAL_IRC_PASSWORD[-1]]
-        channels.add(medical["channel"])
-    if engineer := cfg["engineer"]:
-        passwords[engineer["account"]] = engineer_password
-        channels.add(engineer["channel"])
+    channels.update(cfg[role]["channel"] for role in ("medical", "engineer") if cfg[role])
     entries = [{"name": name, "password": password} for name, password in sorted(passwords.items())]
     if cfg["irc"]["auth"] == "certificate":
         for person in cfg["members"]:
@@ -4935,21 +4912,11 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def credential_cache(path):
-    """Read the protected cache, leaving an unreadable one to the real run if this is a non-root plan."""
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return {}
-    except PermissionError:
-        if os.geteuid() == 0:
-            raise
-    if os.geteuid() != 0 and not os.access(path, os.R_OK):
-        raise engineer_install.Deferred("The real run checks the protected credential cache, which this plan cannot read.")
-    return mapping(read_json(path, private=True), "credential cache")
+def credential_cache(path, *, missing_ok=True):
+    return mapping(installer_io.read_protected_cache(path, missing_ok=missing_ok), "credential cache")
 
 
-def engineer_units(cfg, password, others):
+def engineer_units(cfg, service_passwords, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     path = ETC / "engineer.json"
     if not (engineer := cfg["engineer"]):
@@ -4958,7 +4925,8 @@ def engineer_units(cfg, password, others):
     user, home = engineer_install.USER, STATE / "engineer"
     account(user, home)
     files = engineer_install.unit_files(home, path, APP)
-    irc = service_irc(cfg, engineer["account"], engineer["channel"], password)
+    account_name = engineer["account"]
+    irc = service_irc(cfg, account_name, engineer["channel"], service_passwords[account_name])
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
                                          bootstrap=installer_io.BOOTSTRAP_CHECKOUT,
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
@@ -4968,14 +4936,15 @@ def engineer_units(cfg, password, others):
     return list(files)
 
 
-def medical_units(cfg, extra, after):
+def medical_units(cfg, extra, service_passwords, after):
     path = ETC / "medical.json"
     medical = cfg["medical"]
     if medical is None:
         path.unlink(missing_ok=True)
         return []
     credentials = extra["medical"]
-    irc = service_irc(cfg, medical["account"], medical["channel"], credentials[MEDICAL_IRC_PASSWORD[-1]])
+    account_name = medical["account"]
+    irc = service_irc(cfg, account_name, medical["channel"], service_passwords[account_name])
     settings = {key: medical[key] for key in ("baseUrl", "permalinkHost", "organisation", "projects", "environment", "http5xxTag")}
     settings.update(irc=irc, token=credentials[SENTRY_TOKEN[-1]],
                     target=medical["target"]["account"] if medical["target"] else None)
@@ -5266,7 +5235,7 @@ def bootstrap_readable(bootstrap):
         for top, _, files in os.walk(bootstrap, onerror=walk_error):
             unreadable_file |= any(not os.access(Path(top, name), os.R_OK) for name in files)
         if unreadable_directory or unreadable_file:
-            raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
+            raise installer_io.unreadable(f"Cannot read {bootstrap} to check it.")
 
 
 def require_bootstrap(bootstrap, manifest, *, installed=False):
@@ -5307,7 +5276,12 @@ def render(cfg, extra, prune=False, *, install=True):
 def render_fleet(cfg, extra, prune, *, install):
     extra = mapping(extra, "credential cache")
     engineer = engineer_credentials.EngineerCredentials.load(extra.get("engineer", {}))
-    engineer_password = engineer.password(cfg) if cfg["engineer"] else None
+    engineer.check_reservations(cfg)
+    service_passwords = {}
+    if cfg["engineer"]:
+        service_passwords[cfg["engineer"]["account"]] = engineer.password(cfg)
+    if cfg["medical"]:
+        service_passwords[cfg["medical"]["account"]] = extra["medical"][MEDICAL_IRC_PASSWORD[-1]]
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5454,11 +5428,11 @@ def render_fleet(cfg, extra, prune, *, install):
     if cfg["irc"]["auth"] == "certificate":
         irc_certificates(cfg)
     if cfg["irc"]["mode"] == "local":
-        local_unit = render_irc(cfg, extra, engineer_password)
+        local_unit = render_irc(cfg, service_passwords)
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
-    units.extend(medical_units(cfg, extra, medical_after))
+    units.extend(medical_units(cfg, extra, service_passwords, medical_after))
     groups = {}
     rear = cfg["members"][0]
     default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
@@ -5604,7 +5578,7 @@ def render_fleet(cfg, extra, prune, *, install):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, engineer_password, units))
+    units.extend(engineer_units(cfg, service_passwords, units))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
 
@@ -5666,7 +5640,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_json(ETC / "extra-secrets.json", private=True), prune, install=False)
+        render(cfg, credential_cache(ETC / "extra-secrets.json", missing_ok=False), prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5861,18 +5835,18 @@ def main(args):
         if verb == "plan" and cfg["engineer"]:
             try:
                 engineer_install.check_identity(STATE)
-            except engineer_install.Deferred as deferred:
-                print(f"The real run checks {engineer_install.USER}'s registration: {deferred}")
+            except installer_io.Deferred as deferred:
+                print(deferred)
             try:
                 if not engineer_install.preflight():
                     print(f"The real run proves that sudo's policy includes {engineer_install.SUDOERS_D}, which a "
                           "read-only plan cannot.")
-            except engineer_install.Deferred as deferred:
-                print(f"The real run checks sudo configuration: {deferred}")
+            except installer_io.Deferred as deferred:
+                print(deferred)
             try:
                 bootstrap_readable(bootstrap)
-            except engineer_install.Deferred as deferred:
-                print(f"The real run checks the bootstrap: {deferred}")
+            except installer_io.Deferred as deferred:
+                print(deferred)
             else:
                 require_bootstrap(bootstrap, manifest)
         if verb == "prepare" and cfg["engineer"]:
@@ -5908,7 +5882,7 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, read_json(cache, private=True), prune)
+            render(cfg, credential_cache(cache, missing_ok=False), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         if saved_config and directory is None:

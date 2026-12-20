@@ -201,7 +201,7 @@ install_payload_files() {
 # bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
-    python3 "$here/lib/payload.py" --verify-installed "$scratch" "$app" || return
+    python3 -B "$here/lib/payload.py" --verify-installed "$scratch" "$app" || return
     if ! file_metadata "$app/lib/installer-payload.sha256" 0644 ||
         ! cmp -s -- "$manifest" "$app/lib/installer-payload.sha256"; then
         replace_file "$manifest" "$app/lib/installer-payload.sha256" 0644
@@ -466,6 +466,20 @@ checkout_source() {
     touch "$state/pending"
 }
 
+engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.timer)
+
+start_engineer() {
+    # Render grants and verifies sudo last. Activate the independent repair service before checking the fleet.
+    if "$no_systemd" || [[ ! -e $scratch/engineer-sudo ]]; then
+        return
+    fi
+    local activation=start
+    if [[ -e $state/pending ]]; then activation=restart; fi
+    systemctl daemon-reload
+    systemctl enable --no-reload "${engineer_units[@]}"
+    systemctl "$activation" "${engineer_units[@]}"
+}
+
 start_services() {
     local unit
     local -a units=() retired=() removing=()
@@ -477,6 +491,9 @@ start_services() {
         mapfile -t retired < "$etc/retired-units"
     fi
     while IFS= read -r unit; do
+        if [[ -e $scratch/engineer-sudo && ( $unit == "${engineer_units[0]}" || $unit == "${engineer_units[1]}" ) ]]; then
+            continue  # start_engineer already activated these independently.
+        fi
         if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then
             units+=("$unit")
         fi
@@ -503,15 +520,15 @@ start_services() {
         systemctl reload-or-restart subspace-fleet-firewall.service
     fi
     local publisher
-    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
+    publisher=$(python3 -B "$app/lib/runtime.py" preview-publisher)
     # After every fallible step before the units start: the old preview publisher stops while earlier previews become
     # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
     # share only warns: the next install tries again.
-    python3 "$app/lib/runtime.py" share-previews ||
+    python3 -B "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     local activation=start
     if [[ -e $state/pending ]]; then activation=restart; fi
-    if { [[ -f $etc/staged-proxy/proxy.json ]] && ! python3 "$app/lib/runtime.py" activate-proxy; } ||
+    if { [[ -f $etc/staged-proxy/proxy.json ]] && ! python3 -B "$app/lib/runtime.py" activate-proxy; } ||
         ! systemctl "$activation" "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
@@ -524,7 +541,7 @@ if ! command -v python3 >/dev/null; then
 fi
 # Refuse an incomplete payload before prepare or any fleet write.
 payload_snapshot
-python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
+python3 -B "$here/lib/payload.py" --check-destination "$scratch" "$app"
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -532,7 +549,7 @@ fi
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-python3 "$runtime" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+python3 -B "$runtime" prepare --payload-manifest "$manifest" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 if [[ -e $scratch/engineer-sudo ]]; then
     prepare_engineer_sudo
 else
@@ -616,20 +633,21 @@ fi
 if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
     ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
 fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
-python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
-python3 "$app/lib/runtime.py" check
+python3 -B "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+start_engineer
+python3 -B "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
+python3 -B "$app/lib/runtime.py" check
 if ! "$no_systemd"; then
     # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
-    python3 "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
+    python3 -B "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
 fi
 if [[ ${source[2]} == local ]]; then
-    "$app/lib/runtime.py" irc config --quiet
+    python3 -B "$app/lib/runtime.py" irc config --quiet
 fi
 if ! "$no_systemd"; then
     # Update pinned captain sessions' permissions on their running engines before the gateway
     # restarts with the new policy. Best effort: the full commission below reports any failure.
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
+    python3 -B "$app/lib/runtime.py" commission "$prune_secrets" existing
 fi
 start_services
 if "$no_systemd"; then
@@ -638,32 +656,32 @@ else
     # Crew need their captain's root session, created on the running engine. The gateway serves a
     # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.
     commissioned=true
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+    python3 -B "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
     if [[ -e $scratch/restart-after-commission ]]; then
-        python3 "$app/lib/runtime.py" check
+        python3 -B "$app/lib/runtime.py" check
         start_services
     fi
     "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
 fi
 if "$prune_secrets"; then
-    python3 "$app/lib/runtime.py" prune-app-keys
+    python3 -B "$app/lib/runtime.py" prune-app-keys
 fi
 if ! "$no_systemd"; then
-    "$app/lib/fleetctl.py" register
+    python3 -B "$app/lib/fleetctl.py" register
 fi
 # With certificates, the fingerprints an IRC operator binds to the officers' accounts. No key material.
-python3 "$app/lib/runtime.py" irc-fingerprints
+python3 -B "$app/lib/runtime.py" irc-fingerprints
 # A crew member takes one screenshot of a local page; a failure is reported, never fatal.
-python3 "$app/lib/runtime.py" check-screenshots || printf 'subspace-fleet: the screenshot check could not run.\n' >&2
+python3 -B "$app/lib/runtime.py" check-screenshots || printf 'subspace-fleet: the screenshot check could not run.\n' >&2
 if "$verify_toolchains"; then
     # Reports each repository's result; a failed check never fails the install.
-    python3 "$app/lib/runtime.py" verify-toolchains || printf 'subspace-fleet: the toolchain check could not run.\n' >&2
+    python3 -B "$app/lib/runtime.py" verify-toolchains || printf 'subspace-fleet: the toolchain check could not run.\n' >&2
 fi
-python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
+python3 -B "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
 # The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
 summary=(memory-summary)
 if "$no_systemd"; then summary+=(no-systemd); fi
-python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
+python3 -B "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
 fi

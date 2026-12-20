@@ -174,7 +174,7 @@ class SudoTests(unittest.TestCase):
                                 with patch.object(engineer_install.os, "geteuid", return_value=euid), \
                                      self.assertRaisesRegex(Invalid, "unprotected registration") as problem:
                                     engineer_install.check_identity(self.root)
-                                self.assertNotIsInstance(problem.exception, engineer_install.Deferred)
+                                self.assertNotIsInstance(problem.exception, runtime.installer_io.Deferred)
                             self.assertTrue(self.rule.exists(), "a plan or audit changes nothing")
                             with self.assertRaisesRegex(Invalid, "unprotected registration"):
                                 runtime.render(enabled(), {})
@@ -188,11 +188,11 @@ class SudoTests(unittest.TestCase):
         with patch.object(engineer_install.pwd, "getpwnam", return_value=account), \
              patch.object(engineer_install, "read_protected_record", side_effect=PermissionError):
             with patch.object(engineer_install.os, "geteuid", return_value=1000), \
-                 self.assertRaises(engineer_install.Deferred):
+                 self.assertRaises(runtime.installer_io.Deferred):
                 engineer_install.check_identity(self.root)
             with patch.object(engineer_install.os, "geteuid", return_value=0), self.assertRaises(Invalid) as problem:
                 engineer_install.check_identity(self.root)
-            self.assertNotIsInstance(problem.exception, engineer_install.Deferred)
+            self.assertNotIsInstance(problem.exception, runtime.installer_io.Deferred)
 
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
@@ -385,10 +385,10 @@ else:
                         patch.object(engineer_install.os, "geteuid", return_value=0), \
                         self.assertRaisesRegex(Invalid, "Cannot read") as refused:
                     engineer_install.preflight()
-                self.assertNotIsInstance(refused.exception, engineer_install.Deferred, "root refuses it then")
+                self.assertNotIsInstance(refused.exception, runtime.installer_io.Deferred, "root refuses it then")
                 with self.subTest(unreadable=unreadable.name, root=False), \
                         patch.object(engineer_install.os, "geteuid", return_value=1000), \
-                        self.assertRaisesRegex(engineer_install.Deferred, "Cannot read"):
+                        self.assertRaisesRegex(runtime.installer_io.Deferred, "Cannot read"):
                     engineer_install.preflight()
 
     def test_only_while_sudo_is_still_to_be_installed_is_its_policy_left_to_install(self):

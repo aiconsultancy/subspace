@@ -3121,7 +3121,8 @@ The installer keeps one local password per account, even when pruning, changing
 accounts or switching to remote IRC. Remove any `fleet-engineer/irc-password`
 file before using local IRC. To change the local password, choose a new
 `engineer.account`. If the credential cache was lost and the newly generated
-password cannot sign in to the old Ergo account, choose a new account.
+password cannot sign in to the old Ergo account, choose a new account. Names
+kept in the cache remain reserved on local IRC even when the Engineer is off.
 
 On remote IRC, register the account, grant it the channel and supply its password
 in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a distinct remote

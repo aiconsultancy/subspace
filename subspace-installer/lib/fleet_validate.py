@@ -41,6 +41,13 @@ def mapping(value, label, message=None):
     return value
 
 
+def string(value, label, maximum=100, minimum=1, message=None):
+    require(isinstance(value, str) and minimum <= len(value) <= maximum
+            and all(ord(char) >= 32 and ord(char) != 127 for char in value)
+            and (not value or value.strip()), message or f"Invalid {label}.")
+    return value
+
+
 def checked_name(value, expression, label, message=None):
     """value, a string that matches expression, a pattern or its text, in full."""
     require(isinstance(value, str) and re.fullmatch(expression, value), message or f"Invalid {label}.")

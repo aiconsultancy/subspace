@@ -10,7 +10,7 @@ import tempfile
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require
-from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run
+from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
@@ -30,10 +30,6 @@ PROBE = "/bin/true"
 PROBE_TIMEOUT = 30
 # Where guided setup (vm/fleet_setup.py) keeps the fleet's answers.
 SETUP_INPUTS = Path("/root/fleet")
-
-
-class Deferred(Invalid):
-    """A plan cannot read an input that the real run must check."""
 
 
 def rule(drop_ins=None):
@@ -97,8 +93,7 @@ def check_identity(state):
     except FileNotFoundError:
         uid = None
     except PermissionError:
-        error = Deferred if os.geteuid() != 0 else Invalid
-        raise error(f"Cannot read the registration of Linux user {USER} as a protected file.") from None
+        raise unreadable(f"Cannot read the registration of Linux user {USER} as a protected file.") from None
     except (OSError, ValueError):
         raise Invalid(f"Linux user {USER} has an unprotected registration. Resolve it before installing.") from None
     require(registration_matches(uid, state / "engineer", current),
@@ -115,8 +110,7 @@ def preflight():
     # A missing policy is check_sudoers()'s to report, here and after sudo is reinstalled.
     if (SUDOERS.exists() and not os.access(SUDOERS, os.R_OK)
             or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK)):
-        error = Deferred if os.geteuid() != 0 else Invalid
-        raise error(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
+        raise unreadable(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
     return check_sudoers()
 
 
