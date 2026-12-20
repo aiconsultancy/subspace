@@ -7,15 +7,24 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import runtime
 from stargate_source import PreparedStargate, StagedStargate, checkout_path, selected_checkout
+
+real_features = runtime.stargate_features
+
+
+def fixture_features(path):
+    if (path / ".git/HEAD").is_file():
+        return real_features(path)
+    return runtime.scan_stargate_features(path, (file.relative_to(path) for file in path.rglob("*") if file.is_file()))
 
 
 def staged_files(runtime, files=()):
     def stage(repo, ref, directory, release=None):
         directory.mkdir(parents=True, exist_ok=True)
+        (directory / ".git").mkdir(exist_ok=True)
         for name in files:
             path = directory / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -42,16 +51,20 @@ def applied_source():
 
 def write_empty_plan(*_, result=None, **_options):
     if result is not None:
-        result.write_text(json.dumps(runtime.PlanResult(None, (), (), False, False).wire()))
+        result.write_text(json.dumps(runtime.PlanResult(None, (), False, False, False).wire()))
 
 
 class OfflineStargateTest(unittest.TestCase):
     """Isolate unrelated plan/render tests; each test can opt back into real source checks."""
 
     def run(self, result=None):
-        with patch.object(runtime, "stage_stargate", staged_files(runtime)), \
+        def stage(_app, selected, directory, _hint):
+            return staged_files(runtime)(selected.repo, selected.ref, directory, selected.release)
+
+        with patch.object(runtime.stargate_source_tools, "stage_stargate", stage), \
              patch.object(runtime, "selected_stargate", installed_source), \
              patch.object(runtime, "applied_stargate", applied_source), \
+             patch.object(runtime, "stargate_features", fixture_features), \
              patch.object(runtime, "require_stargate_capabilities", lambda *_: None):
             return super().run(result)
 
@@ -64,8 +77,6 @@ STUBS = {
     "latest_stargate": lambda: ("v0.0.0", "d" * 40),
     # A pinned commit's files: none has a Fleet API unless a test says so.
     "stage_source": staged_files(runtime),
-    "read_prepared": lambda path, source: PreparedStargate(**source.pin(), path=source.path, release=source.release,
-                                                           bun_asset="a" * 64, lock_digest="b" * 64),
 }
 
 
@@ -74,9 +85,43 @@ def install(fleet_setup, *names):
     module's tests end."""
     folder = tempfile.TemporaryDirectory(prefix="subspace-setup-test-")
     unittest.addModuleCleanup(folder.cleanup)
+    def select(request, *, dispatch, directory):
+        pin = fleet_setup.resolve_stargate(request, dispatch=dispatch)
+        return fleet_setup.stage_source(pin.repo, pin.ref, directory, release=pin.release)
+
+    def plan(config, staged, *, secrets_dir=None, quiet=False):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = Path(temporary) / "plan.json"
+            fleet_setup.installer(config, stargate=staged, dry_run=True, secrets_dir=secrets_dir, quiet=quiet, result=result)
+            return fleet_setup.DryRun(runtime.PlanResult.parse(json.loads(result.read_text())))
+
+    def prepare(config, staged, output, *, secrets_dir=None, quiet=False):
+        output.mkdir(exist_ok=True)
+        result = output / "plan.json"
+        fleet_setup.installer(config, stargate=staged, dry_run=False, secrets_dir=secrets_dir,
+                              quiet=quiet, prepare=output, result=result)
+        prepared = PreparedStargate(**staged.pin(), path=staged.path, release=staged.release,
+                                    bun_asset="a" * 64, lock_digest="b" * 64)
+        raw = json.loads(config.read_text())
+        return fleet_setup.Preflight(runtime.PlanResult.parse(json.loads(result.read_text())), prepared, output,
+                                    fixture_features(staged.path), raw["irc"].get("compose", {}).get("ref"))
+
+    def apply(config, prepared, *, directory, enrolment=None):
+        fleet_setup.installer(config, stargate=prepared, dry_run=False)
+
+    for module, attribute, value in ((fleet_setup, "stage_source", staged_files(runtime)),
+                                     (fleet_setup, "stage_selected", select),
+                                     (fleet_setup, "installer", Mock(side_effect=write_empty_plan)),
+                                     (fleet_setup, "installer_plan", plan), (fleet_setup, "installer_prepare", prepare),
+                                     (fleet_setup, "installer_apply", apply), (fleet_setup, "recheck_prepared", lambda _: None),
+                                     (fleet_setup, "irc_source", lambda: "a" * 40),
+                                     (runtime, "stargate_features", fixture_features)):
+        patcher = patch.object(module, attribute, value, create=True)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
     for attribute, value in (*((name, STUBS[name]) for name in names),
                              ("SETUP_LOCK", Path(folder.name) / "setup.lock"),
                              ("FLEET_ETC", Path(folder.name) / "installed")):
-        patcher = patch.object(fleet_setup, attribute, value)
+        patcher = patch.object(fleet_setup, attribute, value, create=True)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)

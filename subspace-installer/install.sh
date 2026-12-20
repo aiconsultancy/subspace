@@ -30,10 +30,11 @@ dry_run=false
 no_systemd=false
 verify_toolchains=false
 wait_for_install_lock=true
-stargate_mode=
 stargate_path=
 plan_result=
 stargate_output=
+prepared_install=
+late_enrolment=
 
 usage() {
     cat <<'USAGE'
@@ -46,7 +47,7 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 --stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
-Internal guided setup action: prepare-stargate --stargate-checkout DIR --stargate-output DIR --plan-result FILE.
+Internal guided setup action: prepare-stargate --stargate-checkout DIR --output DIR.
 USAGE
 }
 
@@ -63,10 +64,16 @@ while (( $# )); do
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
         --no-wait) wait_for_install_lock=false; shift ;;
-        --stargate-checkout|--stargate-candidate)
-            [[ -z $stargate_mode ]] || die 'Specify only one Stargate checkout or candidate.'
-            stargate_mode=$1; stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
-        --stargate-output)
+        --stargate-checkout)
+            [[ -z $stargate_path ]] || die 'Specify only one Stargate checkout.'
+            stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
+        --prepared-install)
+            [[ -z $prepared_install ]] || die 'Specify only one prepared install.'
+            prepared_install=$(realpath -- "${2:?missing prepared install}"); shift 2 ;;
+        --late-enrolment)
+            [[ -z $late_enrolment ]] || die 'Specify only one late enrolment file.'
+            late_enrolment=$(realpath -- "${2:?missing late enrolment file}"); shift 2 ;;
+        --output)
             [[ -z $stargate_output ]] || die 'Specify only one Stargate output.'
             stargate_output=$(realpath -m -- "${2:?missing Stargate output}"); shift 2 ;;
         --plan-result)
@@ -77,17 +84,18 @@ while (( $# )); do
     esac
 done
 if [[ $action == prepare-stargate ]]; then
-    [[ $dry_run == false && $stargate_mode == --stargate-checkout && -n $stargate_output && -n $plan_result &&
+    [[ $dry_run == false && -n $stargate_path && -n $stargate_output && -z $prepared_install && -z $plan_result &&
        $no_systemd == false && $verify_toolchains == false && $prune_secrets == false ]] ||
-        die 'prepare-stargate needs a staged checkout, output directory and plan result, not install or dry-run flags.'
-    [[ ! -e $stargate_output && ! -L $stargate_output && ! -e $stargate_output.bun-archive &&
-       ! -L $stargate_output.bun-archive ]] || die 'The prepared Stargate output already exists.'
+        die 'prepare-stargate needs a staged checkout and output directory, not install or dry-run flags.'
+    [[ ! -e $stargate_output && ! -L $stargate_output ]] || die 'The prepared Stargate output already exists.'
 else
     [[ -z $stargate_output && ( -z $plan_result || $dry_run == true ) ]] || die 'Invalid use of a Stargate output or plan result.'
 fi
-[[ $dry_run == false || $stargate_mode != --stargate-candidate ]] || die 'A prepared candidate is for apply, not planning.'
+[[ -z $prepared_install || ( $dry_run == false && $action != uninstall && -z $stargate_path &&
+   -z $app_secrets && $prune_secrets == false ) ]] || die 'A prepared install is for apply, without source or secrets overrides.'
+[[ -z $late_enrolment || -n $prepared_install ]] || die 'Late enrolment is only for a prepared install.'
 stargate_options=()
-if [[ -n $stargate_mode ]]; then stargate_options+=("$stargate_mode" "$stargate_path"); fi
+if [[ -n $stargate_path ]]; then stargate_options+=(--stargate-checkout "$stargate_path"); fi
 if [[ -n $plan_result ]]; then stargate_options+=(--plan-result "$plan_result"); fi
 
 if [[ $action == uninstall ]]; then
@@ -342,13 +350,16 @@ release_row() {
 }
 
 fetch_release_archive() {
-    local tool version repo asset checksum tag row
-    row=$(release_row "$1") || return 1
-    read -r tool _ version repo asset checksum _ <<< "$row"
+    local tool version repo asset checksum tag
+    read -r tool _ version repo asset checksum _ <<< "$1"
     tag=v$version
     [[ $tool != bun ]] || tag=bun-$tag
     if [[ ! -f $scratch/$asset ]]; then
-        curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset" || return
+        if [[ $tool == bun && -f $app/src/bun-$checksum.archive ]]; then
+            cp -- "$app/src/bun-$checksum.archive" "$scratch/$asset" || return
+        else
+            curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset" || return
+        fi
     fi
     (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status) || return
     printf '%s\n' "$scratch/$asset"
@@ -364,17 +375,18 @@ extract_release() {
 }
 
 install_releases() {
-    local tool target_arch version repo asset checksum member record previous archive
-    while read -r tool target_arch version repo asset checksum member; do
+    local row tool target_arch version _repo _asset checksum member record previous archive
+    while IFS= read -r row; do
+        read -r tool target_arch version _repo _asset checksum member <<< "$row"
         [[ $target_arch == "$arch" ]] || continue
-        [[ $tool != agentsview || ! -e $scratch/skip-agentsview ]] || continue
-        [[ $tool != caddy || ! -e $scratch/skip-caddy ]] || continue
+        [[ $tool != agentsview || ! -e $inputs/skip-agentsview ]] || continue
+        [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
         record="$app/bin/.$tool"
         if [[ -x $app/bin/$tool && -f $record ]] &&
             read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
             continue
         fi
-        archive=$(fetch_release_archive "$tool")
+        archive=$(fetch_release_archive "$row")
         extract_release "$archive" "$member" "$scratch/$tool"
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
@@ -383,7 +395,7 @@ install_releases() {
 }
 
 install_impeccable() {
-    [[ ! -e $scratch/skip-impeccable ]] || return 0
+    [[ ! -e $inputs/skip-impeccable ]] || return 0
     local skill=4.11.1 engine=0.1.31 architecture checksum release destination
     case $arch in
         amd64) architecture=x64; checksum=01c642862b0e505277bb8810b1a74aacc42b2b38eb24bc69bc0bcf324089be77 ;;
@@ -492,165 +504,160 @@ start_services() {
 }
 
 prepare_inputs() {
+    local row archive member checksum
     if ! command -v python3 >/dev/null; then ensure_packages python3; fi
-    ensure_packages git ca-certificates
+    ensure_packages git ca-certificates curl unzip
     # prepare checks the sites' certificates with openssl.
     if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
-    python3 "$runtime" prepare "${stargate_options[@]}" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
-    ensure_packages curl unzip
+    row=$(release_row bun)
+    read -r _ _ _ _ _ checksum member <<< "$row"
+    archive=$(fetch_release_archive "$row")
+    extract_release "$archive" "$member" "$scratch/build-bun"
+    chmod 0700 "$scratch/build-bun"
+    python3 "$runtime" prepare "${stargate_options[@]}" "$@" --bun "$scratch/build-bun" --bun-asset "$checksum" \
+        --bun-archive "$archive" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
-    local archive member checksum row
-    prepare_inputs
-    row=$(release_row bun)
-    read -r _ _ _ _ _ checksum member <<< "$row"
-    archive=$(fetch_release_archive bun)
-    extract_release "$archive" "$member" "$scratch/bun"
-    chmod 0700 "$scratch/bun"
-    python3 "$runtime" build-stargate "$scratch" "$scratch/bun" "$checksum" "$stargate_output"
-    cp -- "$archive" "$stargate_output.bun-archive"
+    prepare_inputs --output "$stargate_output"
 }
 
 install_fleet() {
-require_systemd
-prepare_inputs
-mapfile -t source < "$scratch/sources"
-local asset checksum member row archive bun="$app/bin/bun" previous
-row=$(release_row bun)
-read -r _ _ _ _ asset checksum member <<< "$row"
-if [[ $stargate_mode == --stargate-candidate ]]; then
-    cp -- "$stargate_path.bun-archive" "$scratch/$asset"
-elif [[ ! -x $bun || ! -f $app/bin/.bun ]] || ! read -r previous < "$app/bin/.bun" || [[ $previous != "$checksum" ]]; then
-    archive=$(fetch_release_archive bun)
-    bun=$scratch/build-bun
-    extract_release "$archive" "$member" "$bun"
-    chmod 0700 "$bun"
-fi
-python3 "$runtime" build-stargate "$scratch" "$bun" "$checksum"
-install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-install_releases
-python3 "$runtime" publish-stargate "$scratch" "$checksum"
-install -d -m 0711 "$etc"
-# Copy and use the validated snapshots so startup never reads a changed input file.
-install_file "$scratch/fleet.json" "$etc/fleet.json" 0600
-install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
-install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
-ensure_packages openssh-client tmux zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
-# fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
-mapfile -t system_packages < "$scratch/system-packages"
-if (( ${#system_packages[@]} )); then
-    ensure_listed_packages required "${system_packages[@]}"
-fi
-# The base screenshot tools' packages (lib/screenshots/package.json): a virtual display with keyboard maps, fonts
-# and the browser's libraries. Unless fleet.json turns screenshots off; one apt cannot install is reported.
-mapfile -t screenshot_packages < "$scratch/screenshot-packages"
-if (( ${#screenshot_packages[@]} )); then
-    ensure_listed_packages optional "${screenshot_packages[@]}"
-fi
-if [[ ${source[0]} == local ]]; then
-    install_docker
-fi
-if [[ -d $scratch/github-apps ]]; then
-    ensure_packages gh openssl
-    install -d -m 0700 "$etc/github-apps"
-    for key in "$scratch/github-apps/"*/github-app.pem; do
-        member=${key%/github-app.pem}
-        member=${member##*/}
-        openssl rsa -in "$key" -passin pass: -noout -check >/dev/null 2>&1 ||
-            die "Invalid RSA private key for $member."
-        install -d -m 0700 "$etc/github-apps/$member"
-        install_file "$key" "$etc/github-apps/$member/github-app.pem" 0600
-    done
-fi
-# Officers' IRC certificate bundles supplied in the secrets directory. The render gives each to the gateway
-# user that serves its officer, and generates any that are missing with openssl (runtime.py irc_certificates).
-ensure_packages openssl
-install -d -m 0711 "$etc/irc-certs"
-if [[ -d $scratch/irc-certs ]]; then
-    for bundle in "$scratch/irc-certs/"*.pem; do
-        install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
-    done
-fi
-# The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
-install -d -m 0700 "$etc/sites"
-for file in "$etc/sites/"*; do
-    if [[ -f $file && ! -f $scratch/sites/${file##*/} ]]; then
-        rm -f -- "$file"
-        touch "$state/pending"
+    local inputs row rows checksum file member key bundle commissioned
+    local -a publish_options=() source system_packages screenshot_packages summary
+    require_systemd
+    if [[ -n $prepared_install ]]; then
+        inputs=$prepared_install
+        publish_options=(--config "$config" --secrets "$secrets")
+        if [[ -n $late_enrolment ]]; then publish_options+=(--enrolment "$late_enrolment"); fi
+    else
+        prepare_inputs
+        inputs=$scratch
     fi
-done
-if [[ -d $scratch/sites ]]; then
-    for file in "$scratch/sites/"*; do
-        install_file "$file" "$etc/sites/${file##*/}" 0600
-    done
-fi
-install_impeccable
-if [[ ${source[0]} == local ]]; then
-    checkout_source irc "${source[1]}" "${source[2]}"
-    [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
-fi
-rows=$(python3 "$here/lib/payload.py")
-install_payload_files "$rows"
-install_payload_manifest "$rows"
-if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
-    ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
-fi
-if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
-    ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
-fi
-python3 "$app/lib/runtime.py" render "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
-python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
-python3 "$app/lib/runtime.py" check
-if ! "$no_systemd"; then
-    # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
-    python3 "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
-fi
-if [[ ${source[0]} == local ]]; then
-    "$app/lib/runtime.py" irc config --quiet
-fi
-if ! "$no_systemd"; then
-    # Update pinned captain sessions' permissions on their running engines before the gateway
-    # restarts with the new policy. Best effort: the full commission below reports any failure.
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
-fi
-start_services
-if "$no_systemd"; then
-    printf 'Captains with crew pin their root session once their OpenCode engine runs (runtime.py commission).\n'
-else
-    # Crew need their captain's root session, created on the running engine. The gateway serves a
-    # captain with crew only once its pin is rendered, so it keeps serving the rest meanwhile.
-    commissioned=true
-    python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
-    if [[ -e $scratch/restart-after-commission ]]; then
-        python3 "$app/lib/runtime.py" check
-        start_services
+    row=$(release_row bun)
+    read -r _ _ _ _ _ checksum _ <<< "$row"
+    install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
+    python3 "$runtime" publish-stargate "$inputs" "$checksum" "${publish_options[@]}"
+    mapfile -t source < "$inputs/sources"
+    install_releases
+    install -d -m 0711 "$etc"
+    # Copy and use the validated snapshots so startup never reads a changed input file.
+    install_file "$inputs/fleet.json" "$etc/fleet.json" 0600
+    install_file "$inputs/secrets.json" "$etc/secrets.json" 0600
+    install_file "$inputs/extra-secrets.json" "$etc/extra-secrets.json" 0600
+    ensure_packages openssh-client tmux zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
+    # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
+    mapfile -t system_packages < "$inputs/system-packages"
+    if (( ${#system_packages[@]} )); then
+        ensure_listed_packages required "${system_packages[@]}"
     fi
-    "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
-fi
-if "$prune_secrets"; then
-    python3 "$app/lib/runtime.py" prune-app-keys
-fi
-if ! "$no_systemd"; then
-    "$app/lib/fleetctl.py" register
-fi
-# With certificates, the fingerprints an IRC operator binds to the officers' accounts. No key material.
-python3 "$app/lib/runtime.py" irc-fingerprints
-# A crew member takes one screenshot of a local page; a failure is reported, never fatal.
-python3 "$app/lib/runtime.py" check-screenshots || printf 'subspace-fleet: the screenshot check could not run.\n' >&2
-if "$verify_toolchains"; then
-    # Reports each repository's result; a failed check never fails the install.
-    python3 "$app/lib/runtime.py" verify-toolchains || printf 'subspace-fleet: the toolchain check could not run.\n' >&2
-fi
-python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
-# The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
-summary=(memory-summary)
-if "$no_systemd"; then summary+=(no-systemd); fi
-python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
-if ! "$no_systemd"; then
-    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
-fi
-printf 'Fleet installation complete.\n'
+    # The base screenshot tools' packages (lib/screenshots/package.json): a virtual display with keyboard maps, fonts
+    # and the browser's libraries. Unless fleet.json turns screenshots off; one apt cannot install is reported.
+    mapfile -t screenshot_packages < "$inputs/screenshot-packages"
+    if (( ${#screenshot_packages[@]} )); then
+        ensure_listed_packages optional "${screenshot_packages[@]}"
+    fi
+    if [[ ${source[0]} == local ]]; then
+        install_docker
+    fi
+    if [[ -d $inputs/github-apps ]]; then
+        ensure_packages gh openssl
+        install -d -m 0700 "$etc/github-apps"
+        for key in "$inputs/github-apps/"*/github-app.pem; do
+            member=${key%/github-app.pem}
+            member=${member##*/}
+            openssl rsa -in "$key" -passin pass: -noout -check >/dev/null 2>&1 ||
+                die "Invalid RSA private key for $member."
+            install -d -m 0700 "$etc/github-apps/$member"
+            install_file "$key" "$etc/github-apps/$member/github-app.pem" 0600
+        done
+    fi
+    # Officers' IRC certificate bundles supplied in the secrets directory. The render gives each to the gateway
+    # user that serves its officer, and generates any that are missing with openssl (runtime.py irc_certificates).
+    ensure_packages openssl
+    install -d -m 0711 "$etc/irc-certs"
+    if [[ -d $inputs/irc-certs ]]; then
+        for bundle in "$inputs/irc-certs/"*.pem; do
+            install_file "$bundle" "$etc/irc-certs/${bundle##*/}" 0600
+        done
+    fi
+    # The files fleet.json's sites name, which runtime.py prepare checked: this directory holds exactly them.
+    install -d -m 0700 "$etc/sites"
+    for file in "$etc/sites/"*; do
+        if [[ -f $file && ! -f $inputs/sites/${file##*/} ]]; then
+            rm -f -- "$file"
+            touch "$state/pending"
+        fi
+    done
+    if [[ -d $inputs/sites ]]; then
+        for file in "$inputs/sites/"*; do
+            install_file "$file" "$etc/sites/${file##*/}" 0600
+        done
+    fi
+    install_impeccable
+    if [[ ${source[0]} == local ]]; then
+        checkout_source irc "${source[1]}" "${source[2]}"
+        [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
+    fi
+    rows=$(python3 "$here/lib/payload.py")
+    install_payload_files "$rows"
+    install_payload_manifest "$rows"
+    if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
+        ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
+    fi
+    if [[ $(readlink "$app/bin/subspace-github") != "$app/lib/github_app.py" ]]; then
+        ln -sfnT "$app/lib/github_app.py" "$app/bin/subspace-github"
+    fi
+    python3 "$app/lib/runtime.py" render --prepared-stage "$inputs" "$etc/fleet.json" "$etc/secrets.json" "$prune_secrets"
+    python3 "$app/lib/runtime.py" prepare-builds || printf 'subspace-fleet: inspect the build preparation failures above.\n' >&2
+    python3 "$app/lib/runtime.py" check
+    if ! "$no_systemd"; then
+        # Swap for the engines' swap allowances, before they start (lib/memory.py). A problem is reported, never fatal.
+        python3 "$app/lib/runtime.py" swap || printf 'subspace-fleet: swap could not be checked; the install carries on.\n' >&2
+    fi
+    if [[ ${source[0]} == local ]]; then
+        "$app/lib/runtime.py" irc config --quiet
+    fi
+    if ! "$no_systemd"; then
+        # Update pinned captain sessions' permissions before the gateway restarts with the new policy.
+        python3 "$app/lib/runtime.py" commission "$prune_secrets" existing
+    fi
+    start_services
+    if "$no_systemd"; then
+        printf 'Captains with crew pin their root session once their OpenCode engine runs (runtime.py commission).\n'
+    else
+        # A gateway serves a captain with crew only once its pin is rendered; it serves the rest meanwhile.
+        commissioned=true
+        python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
+        if [[ -e $scratch/restart-after-commission ]]; then
+            python3 "$app/lib/runtime.py" check
+            start_services
+        fi
+        "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
+    fi
+    if "$prune_secrets"; then
+        python3 "$app/lib/runtime.py" prune-app-keys
+    fi
+    if ! "$no_systemd"; then
+        "$app/lib/fleetctl.py" register
+    fi
+    # With certificates, the fingerprints an IRC operator binds to the officers' accounts. No key material.
+    python3 "$app/lib/runtime.py" irc-fingerprints
+    # A crew member takes one screenshot of a local page; a failure is reported, never fatal.
+    python3 "$app/lib/runtime.py" check-screenshots || printf 'subspace-fleet: the screenshot check could not run.\n' >&2
+    if "$verify_toolchains"; then
+        # Reports each repository's result; a failed check never fails the install.
+        python3 "$app/lib/runtime.py" verify-toolchains || printf 'subspace-fleet: the toolchain check could not run.\n' >&2
+    fi
+    python3 "$app/lib/runtime.py" usage-guard-summary || printf 'subspace-fleet: the usage guard summary could not run.\n' >&2
+    # The VM's memory, each engine's limits and why, limits set by hand, and swap: for the operator and their agent.
+    summary=(memory-summary)
+    if "$no_systemd"; then summary+=(no-systemd); fi
+    python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
+    if ! "$no_systemd"; then
+        rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
+    fi
+    printf 'Fleet installation complete.\n'
 }
 
 if "$dry_run"; then

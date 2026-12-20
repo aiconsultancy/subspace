@@ -174,6 +174,8 @@ class FleetCheckoutTests(unittest.TestCase):
                   patch.object(runtime, "validate", validate), patch.object(runtime, "write", write),
                   patch.object(runtime, "read_json", lambda path, **_: json.loads(path.read_text())),
                   patch.object(runtime, "subspace_request", return_value=[]),
+                  patch.object(runtime, "applied_stargate", return_value=root),
+                  patch.object(runtime, "stargate_features"),
                   patch.object(runtime.subprocess, "run", return_value=lookup),
                   patch.object(runtime, "run") as service,
                   patch.object(runtime, "render") as render,

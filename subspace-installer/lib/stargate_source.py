@@ -1,7 +1,6 @@
 """Verify a Stargate source, then publish its checkout without changing another source's files."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -11,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import NamedTuple
+import stat
 
 from fleet_validate import Invalid, require
 
@@ -20,41 +19,13 @@ CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 BUILD_RECEIPT = ".git/subspace-build.json"
+BUN_ARCHIVE = ".git/subspace-bun-archive"
+FEATURE_RECEIPT = ".git/subspace-features.json"
 ENTRYPOINT = "src/main.ts"
 
 
 class StargateSourceUnavailable(Invalid):
     """The selected Stargate revision could not be inspected."""
-
-
-class Feature(NamedTuple):
-    path: str
-    marker: str | None = None
-    alternates: tuple = ()
-    also: tuple = ()
-    absent: str | None = None
-
-
-@dataclass(frozen=True)
-class StargateFeatures:
-    path: Path
-    supported: frozenset[str]
-    scripts: frozenset[str] = frozenset()
-    contract: Mapping[str, int] = field(default_factory=dict)
-    known: frozenset[str] = frozenset()
-    bun: Path = Path("/opt/subspace-fleet/bin/bun")
-
-    @property
-    def entry(self):
-        return self.path / ENTRYPOINT
-
-    def tool(self, script):
-        return [str(self.bun), "--config=/dev/null", "--no-env-file", "--no-install",
-                str(self.path / "scripts" / script)]
-
-    def has(self, name):
-        require(name in self.known or name in self.supported, f"Unknown Stargate feature: {name}.")
-        return name in self.supported
 
 
 @dataclass(frozen=True)
@@ -67,8 +38,14 @@ class StargatePin:
 
 
 @dataclass(frozen=True)
-class StargateRequest(StargatePin):
+class StargateRequest:
     """The saved request may still name the public latest release."""
+
+    repo: str
+    ref: str | None
+
+    def saved(self):
+        return {"repo": self.repo, "ref": self.ref if self.ref is not None else "latest"}
 
 
 @dataclass(frozen=True)
@@ -109,8 +86,30 @@ def selected_checkout(app, repo, ref):
     return base.parent / target
 
 
+def applied_checkout(app, entry):
+    """Locate the gateway's actual generation, including pre-receipt installations."""
+    path = entry.parent.parent
+    require(entry == path / ENTRYPOINT and path.parent == app / "src" and not path.is_symlink(),
+            "Invalid installed Stargate gateway entrypoint.")
+    legacy = re.fullmatch(r"stargate-([0-9a-f]{40})", path.name)
+    if legacy:
+        require(git(path, "rev-parse", "HEAD") == legacy[1], "The old Stargate checkout has the wrong revision.")
+        require_entrypoint(path)
+    else:
+        source = read_checkout(path)
+        verify_installed(source.repo, source.ref, path)
+    return path
+
+
 def git(directory, *args, timeout=30):
     return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True).stdout.strip()
+
+
+def tracked_files(directory):
+    for row in git(directory, "ls-tree", "-rz", "HEAD").rstrip("\0").split("\0"):
+        metadata, _, path = row.partition("\t")
+        if metadata.startswith(("100644 blob ", "100755 blob ")):
+            yield Path(path)
 
 
 def require_git():
@@ -133,11 +132,11 @@ def read_checkout(directory):
         raise Invalid("The Stargate checkout does not match its verified source receipt. Re-run the installer.") from None
 
 
-def verify_checkout(repo, ref, directory, *check, label):
+def verify_checkout(repo, ref, directory, *, status_flags, label):
     try:
         source = read_checkout(directory)
         require(source.pin() == {"repo": repo, "ref": ref}, "the checkout does not match the selected source")
-        require(not git(directory, *check), "the checkout has changed since preflight")
+        require(not git(directory, "status", "--porcelain", *status_flags), "the checkout has changed since preflight")
         return source
     except (OSError, Invalid, subprocess.SubprocessError) as error:
         detail = str(error) if isinstance(error, Invalid) else "the checkout is unavailable or damaged"
@@ -145,7 +144,7 @@ def verify_checkout(repo, ref, directory, *check, label):
 
 
 def verify_staged(repo, ref, directory):
-    source = verify_checkout(repo, ref, directory, "status", "--porcelain", "--untracked-files=all", "--ignored",
+    source = verify_checkout(repo, ref, directory, status_flags=("--untracked-files=all", "--ignored"),
                              label="Staged Stargate source")
     require_entrypoint(directory)
     return source
@@ -158,7 +157,7 @@ def require_entrypoint(directory):
 
 
 def verify_installed(repo, ref, directory, *, bun_asset=None):
-    source = verify_checkout(repo, ref, directory, "status", "--porcelain", "--untracked-files=no",
+    source = verify_checkout(repo, ref, directory, status_flags=("--untracked-files=no",),
                              label="Installed Stargate source")
     require_entrypoint(directory)
     try:
@@ -171,6 +170,8 @@ def verify_installed(repo, ref, directory, *, bun_asset=None):
                 and (bun_asset is None or asset == bun_asset), "The Stargate build receipt has a different source or Bun pin.")
         require(isinstance(packages, list) and all(package_present(directory, name) for name in packages),
                 "The installed Stargate generation is missing a locked package.")
+        require(record["files"] == dependency_inventory(directory),
+                "Installed Stargate dependency files differ from the build receipt.")
     except (OSError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise Invalid("The installed Stargate generation has no readable build receipt.") from error
     files = git(directory, "-c", "core.quotePath=false", "ls-files", "--others", "--directory", "--no-empty-directory")
@@ -191,11 +192,16 @@ def cached_source(repo, ref, directory):
     return None
 
 
-def import_checkout(repo, ref, original, directory, *, complete=False):
+def import_checkout(repo, ref, original, directory, *, extra_receipts=(), verify=verify_staged):
     # Import the worktree and Git data, not caller-provided Git configuration, hooks or index state.
+    parent = original.parent.lstat()
+    trusted_snapshot = parent.st_uid == os.geteuid() and stat.S_ISDIR(parent.st_mode) and not parent.st_mode & 0o077
+
     def ignore(path, names):
         relative = Path(path).relative_to(original)
-        receipts = {"subspace-source", "subspace-build.json"} if complete else {"subspace-source"}
+        receipts = {"subspace-source", *extra_receipts}
+        if trusted_snapshot or extra_receipts:
+            receipts.add(Path(FEATURE_RECEIPT).name)
         keep = {Path(".git"): {"objects", "refs", "packed-refs", "shallow", "HEAD", *receipts},
                 Path(".git/refs"): {"tags"}}.get(relative)
         if keep is not None:
@@ -209,7 +215,7 @@ def import_checkout(repo, ref, original, directory, *, complete=False):
     require((metadata / "HEAD").read_text().strip() == ref, "The staged Stargate checkout does not match the selected source.")
     git(directory, "init", "--quiet")
     git(directory, "read-tree", ref)
-    return (verify_installed if complete else verify_staged)(repo, ref, directory)
+    return verify(repo, ref, directory)
 
 
 def release_tags(repo):
@@ -244,7 +250,12 @@ def matching_release(repo, ref):
     return max((tag for tag, sha in release_tags(repo).items() if sha == ref), default="", key=version)
 
 
-def stage_stargate(repo, ref, directory, cached, hint, release=None):
+def stage_stargate(app, selection, directory, hint):
+    repo, ref, release = selection.repo, selection.ref, selection.release
+    try:
+        cached = selected_checkout(app, repo, ref)
+    except (OSError, Invalid):
+        cached = None
     require_git()
     previous = cached_source(repo, ref, cached)
     if not previous or release and release != previous.release:
@@ -290,6 +301,29 @@ def package_present(checkout, name):
     return (not path.is_absolute() and ".." not in path.parts and "node_modules" in path.parts
             and path.name == "package.json" and (checkout / path).resolve().is_relative_to(checkout.resolve())
             and (checkout / path).is_file())
+
+
+def dependency_inventory(checkout):
+    """Capture dependency contents by shape, never following symlinks or reading package code."""
+    result = {}
+    for parent, directories, files in os.walk(checkout, followlinks=False):
+        root = Path(parent).relative_to(checkout)
+        if root == Path("."):
+            directories[:] = [name for name in directories if name != ".git"]
+        for name in (*directories, *files):
+            relative = root / name
+            if "node_modules" not in relative.parts:
+                continue
+            path = checkout / relative
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                result[relative.as_posix()] = ["link", os.readlink(path)]
+            elif stat.S_ISREG(info.st_mode):
+                result[relative.as_posix()] = ["file", info.st_size]
+            else:
+                require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
+                result[relative.as_posix()] = ["directory"]
+    return result
 
 
 def inspect_build(bun, checkout):
@@ -352,14 +386,17 @@ def locked_packages(checkout, observation):
     return sorted(files)
 
 
-def build_candidate(bun, source, cache, bun_asset):
+def build_candidate(bun, source, cache, bun_asset, archive=None):
     verify_staged(source.repo, source.ref, source.path)
     digest = lock_digest(source.path)
     install_dependencies(bun, source.path, cache)
     require(lock_digest(source.path) == digest, "The Stargate lockfile changed during the frozen install.")
     packages = locked_packages(source.path, inspect_build(bun, source.path))
+    if archive is not None:
+        shutil.copyfile(archive, source.path / BUN_ARCHIVE)
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
-        "bunAsset": bun_asset, "lockDigest": digest, "packages": packages}) + "\n")
+        "bunAsset": bun_asset, "lockDigest": digest, "packages": packages,
+        "files": dependency_inventory(source.path)}) + "\n")
     return verify_installed(source.repo, source.ref, source.path, bun_asset=bun_asset)
 
 
@@ -385,7 +422,8 @@ def publish(app, pending, source):
     with tempfile.TemporaryDirectory(prefix=".stargate-", dir=base.parent) as stage:
         work = Path(stage)
         candidate = work / "checkout"
-        import_checkout(source.repo, source.ref, source.path, candidate, complete=True)
+        import_checkout(source.repo, source.ref, source.path, candidate,
+                        extra_receipts=(Path(BUILD_RECEIPT).name,), verify=verify_installed)
         subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
         destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
         candidate.rename(destination)

@@ -56,7 +56,8 @@ def stargate_path(cfg=None):
 def stargate_features(cfg=None):
     import runtime
 
-    return runtime.stargate_features(stargate_path(cfg))
+    path = stargate_path(cfg)
+    return runtime.scan_stargate_features(path, (file.relative_to(path) for file in path.rglob("*") if file.is_file()))
 
 
 def feature(name, value):
@@ -69,10 +70,13 @@ def feature(name, value):
 def require_feature(cfg, source, *names):
     import runtime
 
-    features = source if isinstance(source, runtime.StargateFeatures) else runtime.stargate_features(source)
-    for enabled, name, message, _ in runtime.stargate_requirements(cfg):
-        if enabled and name in names:
-            runtime.require(features.has(name), message)
+    if isinstance(source, runtime.StargateFeatures):
+        features = source
+    elif (source / ".git/HEAD").is_file():
+        features = runtime.stargate_features(source)
+    else:
+        features = runtime.scan_stargate_features(source, (path.relative_to(source) for path in source.rglob("*")))
+    runtime.require_stargate_features(cfg, features, only=names)
 
 
 def legacy_names(config):

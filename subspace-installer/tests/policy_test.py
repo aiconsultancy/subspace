@@ -2456,7 +2456,7 @@ class AgentDispatchTests(unittest.TestCase):
         cfg = validate(self.config, self.secrets)
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(fixture, "stargate_path", return_value=Path(directory)):
-            schema = Path(directory) / runtime.ASSIGNMENT_REQUESTS_SOURCE
+            schema = Path(directory) / runtime.COMPOSITION
             schema.parent.mkdir(parents=True)
             schema.write_text(runtime.ASSIGNMENT_REQUESTS_MARKER)
             with self.assertRaisesRegex(Invalid, "Tracker-scoped"):
@@ -3480,7 +3480,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                         patch.object(runtime, "SESSIONS", work / "none"), patch.object(runtime, "APP", work / "app"), \
                         patch.object(runtime, "check_new_crew_named"), \
-                        patch.object(runtime, "stage_stargate", return_value=StagedStargate(
+                        patch.object(runtime.stargate_source_tools, "stage_stargate", return_value=StagedStargate(
                             runtime.STARGATE_REPO, ref, work / "staged")), \
                         patch.object(runtime, "require_stargate_capabilities", side_effect=lambda cfg, source:
                                      fixture.require_feature(cfg, source, "crew_names_free")), contextlib.redirect_stdout(io.StringIO()):

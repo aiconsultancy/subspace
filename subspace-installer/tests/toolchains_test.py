@@ -34,7 +34,7 @@ import setup_stubs  # noqa: E402
 
 def setUpModule():
     # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate", "read_prepared")
+    setup_stubs.install(fleet_setup, "stage_source", "latest_stargate")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1160,8 +1160,10 @@ class ScreenshotTests(unittest.TestCase):
             stage.mkdir()
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
+                    patch.object(runtime, "prepare_stargate_install"), \
                     contextlib.redirect_stdout(io.StringIO()):
-                runtime.main(["prepare", str(work / "fleet.json"), str(work / "fleet.secrets.json"), str(stage), "",
+                runtime.main(["prepare", "--bun", "fixture-bun", "--bun-asset", "a" * 64, "--bun-archive", "fixture.zip",
+                              str(work / "fleet.json"), str(work / "fleet.secrets.json"), str(stage), "",
                               "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
 
