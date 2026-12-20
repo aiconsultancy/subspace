@@ -3133,6 +3133,9 @@ to inspect the result.
 
 ## Chief Engineer
 
+The [Chief Engineer guide](docs/chief-engineer.md) walks through turning it
+on, checking it, the source inventory, turning it off and troubleshooting.
+
 The Chief Engineer is a supervised service that keeps its fleet VM running,
 including when Stargate, IRC or the API is down. It is off by default.
 Every `checkIntervalSeconds` it checks the fleet's units and endpoints. It
