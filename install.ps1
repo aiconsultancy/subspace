@@ -459,26 +459,85 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function Get-PayloadSource([string]$Commit, [string[]]$Paths) {
+function Invoke-GitBytes([string[]]$Arguments, [byte[]]$InputBytes = $null) {
+    # Run git and return its exit code and raw standard output. Windows PowerShell would decode native output with the
+    # console code page, which can turn bytes it cannot map into '?', so payload provenance reads bytes instead.
+    # Every argument here is a fixed word, a commit ID or a payload path, none with spaces or quotes.
+    $start = New-Object Diagnostics.ProcessStartInfo 'git', ($Arguments -join ' ')
+    $start.WorkingDirectory = (Get-Location).ProviderPath  # Push-Location does not move the process.
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.RedirectStandardInput = $null -ne $InputBytes
+    try { $process = [Diagnostics.Process]::Start($start) } catch { return [pscustomobject]@{ Code = -1; Bytes = [byte[]]@() } }
+    try {
+        $output = [IO.MemoryStream]::new()
+        $copy = $process.StandardOutput.BaseStream.CopyToAsync($output)
+        $errors = $process.StandardError.ReadToEndAsync()
+        if ($null -ne $InputBytes) {
+            $process.StandardInput.BaseStream.Write($InputBytes, 0, $InputBytes.Length)
+            $process.StandardInput.Close()
+        }
+        $copy.Wait(); [void]$errors.Result
+        $process.WaitForExit()
+        return [pscustomobject]@{ Code = $process.ExitCode; Bytes = $output.ToArray() }
+    } finally { $process.Dispose() }
+}
+
+function Get-PayloadChanges([string]$Commit, [byte[]]$List, [string[]]$Paths) {
+    # As install.sh's payload_changes: whether the NUL-separated files in $List, which are what gets packed, differ in
+    # content from $Commit's files under $Paths, hashing each file from disk; $null when it cannot tell. Latin-1 maps
+    # each byte to one character, so paths compare exactly.
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    if ($List -contains 10) { return $null }
+    $paths = @($latin1.GetString($List).Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries))
+    $actual = @()
+    if ($paths.Count) {
+        $hashed = Invoke-GitBytes @('hash-object', '--stdin-paths') $latin1.GetBytes(($paths -join "`n") + "`n")
+        $hashes = @($latin1.GetString($hashed.Bytes).Split([char[]]@([char]10), [StringSplitOptions]::RemoveEmptyEntries))
+        if ($hashed.Code -ne 0 -or $hashes.Count -ne $paths.Count) { return $null }
+        $actual = for ($i = 0; $i -lt $paths.Count; $i++) { "$($hashes[$i])`t$($paths[$i])" }
+    }
+    $tree = Invoke-GitBytes (@('ls-tree', '-r', '-z', $Commit, '--') + $Paths)
+    if ($tree.Code -ne 0) { return $null }
+    # ls-tree writes "mode type object<TAB>path"; keep "object<TAB>path".
+    $expected = $latin1.GetString($tree.Bytes).Split([char[]]@([char]0), [StringSplitOptions]::RemoveEmptyEntries) |
+        ForEach-Object { ($_ -split ' ', 3)[2] }
+    $sorted = { param($Lines) $array = [string[]]@($Lines); [Array]::Sort($array, [StringComparer]::Ordinal); $array -join "`n" }
+    return (& $sorted $actual) -cne (& $sorted $expected)
+}
+
+function Get-PayloadOrigin {
+    # The first declared origin, as install.sh's payload_source reads it, judged on Git's raw bytes: no C0 control or
+    # DEL anywhere, and only visible ASCII up to any query or fragment, which are dropped. Otherwise $null.
+    $config = Invoke-GitBytes @('config', '--null', '--get-all', 'remote.origin.url')
+    $end = [Array]::IndexOf($config.Bytes, [byte]0)
+    if ($config.Code -ne 0 -or $end -lt 1) { return $null }
+    $url = [byte[]]$config.Bytes[0..($end - 1)]
+    if (@($url | Where-Object { $_ -lt 0x20 -or $_ -eq 0x7F }).Count) { return $null }
+    $cut = @(0..($url.Length - 1) | Where-Object { $url[$_] -eq 0x3F -or $url[$_] -eq 0x23 })
+    if ($cut.Count) { $url = if ($cut[0]) { [byte[]]$url[0..($cut[0] - 1)] } else { [byte[]]@() } }
+    if (-not $url.Length -or @($url | Where-Object { $_ -gt 0x7E }).Count) { return $null }
+    $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
+    if ([Text.Encoding]::ASCII.GetString($url) -cmatch $https) { return 'https://' + $Matches[2] }
+    return $null
+}
+
+function Get-PayloadSource([string]$Commit, [byte[]]$List, [string[]]$Paths) {
     $source = [ordered]@{ repo = $null; commit = $null; localChanges = $null }
     if ($Commit) {
         $source.commit = $Commit
-        # Keep control characters distinct from Git's delimiter, and use the first declared URL.
-        $urls = (Invoke-Quiet { & git config --null --get-all remote.origin.url }) -join "`n"
-        $origin = if ($urls.Contains("`0")) { ($urls -split "`0", 2)[0] } else { '' }
-        # Only visible ASCII after the host: Windows PowerShell decodes Git's output with the console code page.
-        $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
-        if ($origin -notmatch '\p{Cc}' -and ($origin -replace '[?#].*', '') -cmatch $https) {
-            $source.repo = 'https://' + $Matches[2]
-        }
-        $source.localChanges = Invoke-Quiet {
-            $changes = @(& git --no-optional-locks status --porcelain --untracked-files=normal -- @Paths)
-            if ($LASTEXITCODE -eq 0) { $changes.Count -gt 0 }
-        }
+        $source.repo = Get-PayloadOrigin
+        $source.localChanges = Get-PayloadChanges $Commit $List $Paths
     }
     # The complete record, with its trailing newline, as install.sh's payload_source writes it.
     return ($source | ConvertTo-Json -Compress) + "`n"
 }
+
+# The VM's receiver for a payload, the same text as install.sh's PAYLOAD_RECEIVER: $1 is the destination, $2 the
+# Base64 source record and standard input the archive. It unpacks into its own staging directory and replaces the
+# destination only once every step has succeeded. It holds no quotes, which Format-Arguments could not pass.
+$PayloadReceiver = 'set -eu; mkdir -p ${1%/*}; s=$(mktemp -d $1.new.XXXXXX); if tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $s && printf %s $2 | base64 -d > $s/source.json && chmod 644 $s/source.json && find $s -name \*.sh -exec chmod 755 {} + && chmod 755 $s $s/subspace-installer/vm/*.py $s/subspace-installer/lib/*.py && chown -R root:root $s && chmod -R go-w $s; then rm -rf $1 && mv $s $1; else rm -rf $s; exit 1; fi'
 
 function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory.
@@ -491,6 +550,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
         try {
             $paths = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
             $commit = ''
+            $list = [byte[]]@()
             # A release archive can sit inside somebody else's checkout.
             $checkout = (Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue) -and
                 ((Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true')
@@ -499,24 +559,23 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
                     $head = & git rev-parse --verify 'HEAD^{commit}'
                     if ($LASTEXITCODE -eq 0) { $head }
                 })
-            }
-            $json = Get-PayloadSource $commit $paths
-            $sourceB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
-            if ($checkout) {
-                $listFile = Join-Path $scratch 'files.txt'
-                & git ls-files --cached --others --exclude-standard -- @paths | Set-Content -Encoding ascii $listFile
-                & tar.exe -czf $tarball -T $listFile
+                # The raw NUL-separated list, so tar and the source record see exactly the same files.
+                $listed = Invoke-GitBytes (@('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--') + $paths)
+                if ($listed.Code -ne 0) { Die 'Could not list the installer files.' }
+                $list = $listed.Bytes
+                $listFile = Join-Path $scratch 'files'
+                [IO.File]::WriteAllBytes($listFile, $list)
+                & tar.exe --null -T $listFile -czf $tarball
             } else {
                 & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @paths
             }
             if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
+            $json = Get-PayloadSource $commit $list $paths
+            $sourceB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
         } finally { Pop-Location }
         # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
-        $script = "rm -rf $PayloadDir.new && mkdir -p $PayloadDir.new && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $PayloadDir.new && " +
-            "printf %s $sourceB64 | base64 -d > $PayloadDir.new/source.json && chmod 644 $PayloadDir.new/source.json && " +
-            "chown -R root:root $PayloadDir.new && chmod -R go-w $PayloadDir.new && find $PayloadDir.new -name '*.sh' -exec chmod 755 {} + && " +
-            "chmod 755 $PayloadDir.new/subspace-installer/vm/*.py $PayloadDir.new/subspace-installer/lib/*.py && rm -rf $PayloadDir && mv $PayloadDir.new $PayloadDir"
-        if ((Send-VmInput $tarball @('sudo', '-n', 'sh', '-c', (Quote-Posix $script))) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
+        $receiver = @('sudo', '-n', 'sh', '-c', (Quote-Posix $PayloadReceiver), 'sh', $PayloadDir, $sourceB64)
+        if ((Send-VmInput $tarball $receiver) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
     } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }
 

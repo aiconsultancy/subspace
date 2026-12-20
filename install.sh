@@ -528,24 +528,51 @@ remote_connect() {
 
 # Payload --------------------------------------------------------------------
 
-payload_source() {
+# The VM's receiver for a payload: $1 is the destination, $2 the Base64 source record, standard input the archive.
+# It unpacks into its own staging directory and replaces the destination only once every step has succeeded.
+# install.ps1 sends the same text; it holds no quotes, so it survives sh, ssh and Windows argument quoting.
+# shellcheck disable=SC2016
+PAYLOAD_RECEIVER='set -eu; mkdir -p ${1%/*}; s=$(mktemp -d $1.new.XXXXXX); if tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $s && printf %s $2 | base64 -d > $s/source.json && chmod 644 $s/source.json && find $s -name \*.sh -exec chmod 755 {} + && chmod 755 $s $s/subspace-installer/vm/*.py $s/subspace-installer/lib/*.py && chown -R root:root $s && chmod -R go-w $s; then rm -rf $1 && mv $s $1; else rm -rf $s; exit 1; fi'
+
+payload_changes() {
+    # payload_changes COMMIT LIST PATHS...: true or false for whether the NUL-separated files in LIST, which are what
+    # gets packed, differ in content from COMMIT's files under PATHS. Each file is hashed from disk, so assume-unchanged
+    # and skip-worktree entries are compared too. Fails when it cannot tell, such as for a path with a newline.
     local LC_ALL=C
-    local commit=$1 commit_json=null origin repo=null dirty=null changes
-    shift
+    local commit=$1 list=$2 paths actual='' expected
+    shift 2
+    [ "$(tr -cd '\n' < "$list" | wc -c)" -eq 0 ] || return 1
+    paths=$(tr '\0' '\n' < "$list")
+    if [ -n "$paths" ]; then
+        actual=$(paste <(printf '%s\n' "$paths" | git hash-object --stdin-paths) <(printf '%s\n' "$paths") | sort) || return 1
+    fi
+    # ls-tree prints "mode type object<TAB>path"; keep "object<TAB>path", as paste wrote it.
+    expected=$(git ls-tree -r -z "$commit" -- "$@" | tr '\0' '\n' | cut -d' ' -f3- | sort) || return 1
+    if [ "$actual" = "$expected" ]; then echo false; else echo true; fi
+}
+
+payload_source() {
+    # payload_source COMMIT LIST PATHS...: the source record for an archive of the files in LIST.
+    local commit=$1 list=$2 commit_json=null origin repo=null dirty=null
+    shift 2
     if [ -n "$commit" ]; then
         commit_json=$(json_string "$commit")
         # Read the first declared URL with a NUL delimiter, so Git does not mask a trailing newline in it.
         IFS= read -r -d '' origin < <(git config --null --get-all remote.origin.url 2>/dev/null) || origin=
-        # Only visible ASCII after the host: a non-ASCII origin is recorded as unknown, as install.ps1 does.
+        # Bytes, not characters: no C0 control or DEL anywhere, and only visible ASCII after the host, so a non-ASCII
+        # origin is recorded as unknown. install.ps1 applies the same rule to Git's raw output.
         local https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
-        if [[ $origin != *[[:cntrl:]]* && ${origin%%[?#]*} =~ $https ]]; then
+        if LC_ALL=C payload_origin_ok "$origin" "$https"; then
             repo=$(json_string "https://${BASH_REMATCH[2]}")
         fi
-        if changes=$(git --no-optional-locks status --porcelain --untracked-files=normal -- "$@" 2>/dev/null); then
-            if [ -n "$changes" ]; then dirty=true; else dirty=false; fi
-        fi
+        dirty=$(payload_changes "$commit" "$list" "$@") || dirty=null
     fi
     printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit_json" "$dirty"
+}
+
+payload_origin_ok() {
+    # Run under LC_ALL=C, so both classes are byte ranges: [:cntrl:] is 0x00-0x1F and 0x7F.
+    [[ $1 != *[[:cntrl:]]* && ${1%%[?#]*} =~ $2 ]]
 }
 
 send_payload() {
@@ -557,28 +584,31 @@ send_payload() {
     if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
     if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
     (
-        local checkout=false commit='' source_b64
+        local checkout=false commit='' source_b64 scratch
+        scratch=$(mktemp -d)
+        # shellcheck disable=SC2064
+        trap "rm -rf -- '$scratch'" EXIT
         cd "$root"
         # A release archive can sit inside somebody else's checkout.
         if [ -e .git ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
             checkout=true
             commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || commit=
         fi
+        # The archive is built in full before anything reaches the VM, so a failed tar can never be promoted.
+        if "$checkout"; then
+            git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" > "$scratch/files" ||
+                die 'Could not list the installer files.'
+            COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T "$scratch/files" -czf "$scratch/payload.tgz" ||
+                die 'Could not package the installer.'
+        else
+            : > "$scratch/files"
+            COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
+                --exclude subspace-web/dist -czf "$scratch/payload.tgz" "${paths[@]}" || die 'Could not package the installer.'
+        fi
         # Base64 keeps the JSON a single shell-safe word across SSH and sh -c: its alphabet needs no quoting.
-        source_b64=$(payload_source "$commit" "${paths[@]}" | base64 | tr -d '\n')
-        {
-            if "$checkout"; then
-                git ls-files -z --cached --others --exclude-standard -- "${paths[@]}" |
-                    COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --null -T - -czf -
-            else
-                COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
-                    --exclude subspace-web/dist -czf - "${paths[@]}"
-            fi
-        } | vm sudo -n sh -c "'rm -rf $destination.new && mkdir -p $destination.new && \
-tar --warning=no-unknown-keyword --no-same-owner -xzf - -C $destination.new && \
-printf %s $source_b64 | base64 -d > $destination.new/source.json && chmod 644 $destination.new/source.json && \
-chown -R root:root $destination.new && chmod -R go-w $destination.new && \
-rm -rf $destination && mv $destination.new $destination'"
+        source_b64=$(payload_source "$commit" "$scratch/files" "${paths[@]}" | base64 | tr -d '\n')
+        vm sudo -n sh -c "'$PAYLOAD_RECEIVER'" sh "$destination" "$source_b64" < "$scratch/payload.tgz" ||
+            die 'Could not copy the installer to the VM and unpack it.'
     )
 }
 
