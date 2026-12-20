@@ -24,7 +24,7 @@ from irc_client import IrcSettings  # noqa: E402
 
 VERIFIED = ModelResult(ModelStatus.VERIFIED, "Gateway diagnosis is complete.")
 CONFIG = {"fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
-          "checkIntervalSeconds": 300, "units": [GATEWAY],
+          "checkIntervalSeconds": 300, "units": [GATEWAY], "requestOperatorUids": [0],
           "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
           "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
                   "channel": "#example-fleet", "password": "synthetic-password"}}

@@ -24,7 +24,7 @@ import engineer_journal  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
 import engineer_requests as requests  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
-from engineer_model import ModelStatus  # noqa: E402
+from engineer_model import PROXY_CHECK, ModelStatus  # noqa: E402
 
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"
@@ -249,7 +249,7 @@ class RequestsTest(Fixture):
         accepted = requests.exchange(submission(), path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
                                 recent_error_ids=lambda _target: [],
-                                scan=lambda: engineer.ScanResult({}, {}, True, {}), root=Mock(),
+                                scan=lambda: engineer.ScanResult({}, {PROXY_CHECK: True}, True, {}), root=Mock(),
                                 run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\n"))
         config = SimpleNamespace(state_dir=self.path, pins={}, irc=SimpleNamespace(channel="#example-engineering"))
 

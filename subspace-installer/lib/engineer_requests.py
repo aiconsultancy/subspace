@@ -75,7 +75,11 @@ def answer(journal, uid, request):
         if not valid_request_number(id_):
             raise ValueError("Invalid request number")
         # Every caller, root included, sees only their own requests.
-        return journal.request_result(caller(uid), id_) or {"error": "Request not found"}
+        receipt = journal.request_result(caller(uid), id_)
+        if receipt is None:
+            return {"error": "Request not found"}
+        return {"id": receipt.id, "state": receipt.state.value, "attempts": receipt.attempts, "due": receipt.due,
+                "answer": receipt.answer, "cause": receipt.cause}
     if request.get("op") == "request":
         key = canonical_request_id(request.get("requestID"))
         return {"id": journal.enqueue_request(Request(caller(uid), key, request.get("text")))}
