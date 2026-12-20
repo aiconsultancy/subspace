@@ -1,8 +1,10 @@
 """Verify a Stargate source, then publish its checkout without changing another source's files."""
 
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+import errno
+import fcntl
 import hashlib
 import http.client
 import json
@@ -35,7 +37,9 @@ ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64
 MAX_BUN_ARCHIVE = 256 << 20
 # The most a receipt may hold: a source receipt is three short lines; a build receipt lists every dependency file.
 # A real generation's build receipt is about 5.1 MiB; 16 MiB is three times that, room for Stargate's dependencies to
-# grow, while malformed JSON at the cap still parses into a few hundred MiB of objects at most, not gigabytes.
+# grow, while malformed JSON at the cap still parses into a few hundred MiB of objects at most, not gigabytes. It is a
+# hard limit for both sides: prepare refuses to write a larger build receipt (build_candidate), which a generation
+# reader would refuse as a cache miss or at publication.
 RECEIPT_LIMITS = {RECEIPT: 4096, BUILD_RECEIPT: 16 << 20}
 
 
@@ -558,9 +562,13 @@ def build_candidate(bun, source, cache, bun_digest, bun_asset):
     check_bundle(bun, source.path, cache.parent)
     shutil.copy2(bun, source.path / BUN)
     normalise_generation(source.path)
-    (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
-        "bunAsset": bun_asset, "bunDigest": bun_digest, "lockDigest": digest, "lockName": lock.name,
-        "files": inspect_generation(source.path)[0]}) + "\n")
+    receipt = json.dumps({"source": source.pin(), "release": source.release, "bunAsset": bun_asset,
+                          "bunDigest": bun_digest, "lockDigest": digest, "lockName": lock.name,
+                          "files": inspect_generation(source.path)[0]}) + "\n"
+    size, limit = len(receipt.encode()), RECEIPT_LIMITS[BUILD_RECEIPT]
+    require(size <= limit, f"The Stargate build receipt would be {size} bytes, over the installer's limit of "
+            f"{limit} bytes: this revision has more dependency files than the installer supports.")
+    (source.path / BUILD_RECEIPT).write_text(receipt)
     return PreparedStargate(**source.pin(), path=source.path, release=source.release,
                             bun_asset=bun_asset, bun_digest=bun_digest, lock_digest=digest, lock_name=lock.name)
 
@@ -577,21 +585,68 @@ def reusable(app, source, bun_digest, bun_asset):
 
 
 PINS = ".pins"  # Under app/src: generations a prepared stage still references, which pruning keeps.
+# Beside it: held while prepare selects a generation to reuse, pins it and records its handoff, and while apply checks
+# the pins and publishes, and prune decides. Taken after the installer lock when both are held (prepare-stargate
+# holds only this one), and no other lock is taken while it is held.
+PINS_LOCK = ".pins.lock"
 
 
-def pin_path(app, generation, stage):
-    return app / "src" / PINS / f"{generation.name}--{hashlib.sha256(str(stage).encode()).hexdigest()[:16]}"
+@contextmanager
+def pins_lock(app):
+    """Hold the pins lock (PINS_LOCK) in app/src, a directory only root can change; without app/src there is nothing
+    to reuse, pin or prune, so nothing to hold."""
+    handle, why = engineer_trust.walk(app / "src", engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
+    if handle is None:
+        require(why is None, f"The installed sources cannot be trusted: {why}")
+        yield
+        return
+    try:
+        lock = os.open(PINS_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=handle)
+    finally:
+        os.close(handle)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+def pins_directory(app, *, create=False):
+    """An O_PATH descriptor of app/src/.pins, made when create; None when it is absent; Invalid unless only root can
+    change it and it is a directory, not a link. The one trust check for pinning, unpinning and pruning."""
+    pins = app / "src" / PINS
+    if create:
+        with suppress(FileExistsError):
+            os.mkdir(pins, 0o700)  # Refuses to follow a link in the name's place.
+    handle, why = engineer_trust.walk(pins, engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
+    require(handle is not None or why is None, f"The Stargate pins cannot be trusted: {why}")
+    return handle
+
+
+def pin_name(generation, stage):
+    return f"{generation.name}--{hashlib.sha256(str(stage).encode()).hexdigest()[:16]}"
 
 
 def pin(app, generation, stage):
-    """Keep generation, which the prepared stage reuses, until that stage is applied or gone."""
-    path = pin_path(app, generation, stage)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    path.write_text(f"{stage}\n")
+    """Keep generation, which the prepared stage reuses, until that stage is applied or gone (under pins_lock)."""
+    handle = pins_directory(app, create=True)
+    try:
+        fd = os.open(pin_name(generation, stage), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=handle)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(f"{stage}\n")
+    finally:
+        os.close(handle)
 
 
 def unpin(app, generation, stage):
-    pin_path(app, generation, stage).unlink(missing_ok=True)
+    handle = pins_directory(app)
+    if handle is not None:
+        try:
+            with suppress(FileNotFoundError):
+                os.unlink(pin_name(generation, stage), dir_fd=handle)
+        finally:
+            os.close(handle)
 
 
 PIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,200}--[0-9a-f]{16}")
@@ -612,9 +667,12 @@ def pin_entries(app, *, remove_stale=False):
     if .pins itself cannot be trusted. Anything else named like a pin is not one, and is left alone. remove_stale
     unlinks, relative to the same directory, each pin file whose stage is gone."""
     pins = app / "src" / PINS
-    handle, why = engineer_trust.walk(pins, engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
+    try:
+        handle = pins_directory(app)
+    except Invalid as error:
+        return None, str(error)
     if handle is None:
-        return (None, why) if why else ({}, None)
+        return {}, None
     entries = {}
     try:
         listing = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=handle)
@@ -624,8 +682,10 @@ def pin_entries(app, *, remove_stale=False):
                     continue
                 try:
                     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=listing)
-                except OSError:
-                    continue  # A link, or gone.
+                except OSError as error:
+                    if error.errno in (errno.ENOENT, errno.ELOOP, errno.EMLINK, errno.ENXIO):
+                        continue  # Gone, a link or a socket: not a pin.
+                    raise  # A pin that may be valid but cannot be read keeps every generation (below).
                 info = os.fstat(fd)
                 if (not stat.S_ISREG(info.st_mode) or info.st_uid not in engineer_trust.INSTALLER_OWNERS
                         or info.st_mode & 0o022 or info.st_size > engineer_trust.MAX_LINE_FILE):
@@ -650,25 +710,22 @@ def pin_entries(app, *, remove_stale=False):
     return entries, None
 
 
-def pinned(app, generation):
-    """Whether a prepared stage that still exists references generation; True if the pins cannot be trusted."""
-    entries, _ = pin_entries(app)
-    return entries is None or any(live and name.startswith(f"{generation.name}--") for name, live in entries.items())
-
-
 def prune(app, repo, ref):
     """Once the selected generation is ready, remove stale pin files, then only the selected generation's unpinned
-    peers. If the pins cannot be trusted (.pins a link, say), nothing is removed, and it says why."""
-    entries, why = pin_entries(app, remove_stale=True)
-    if entries is None:
-        print(f"subspace-fleet: kept every Stargate generation: {why}", file=sys.stderr)
-        return
-    base = checkout_path(app, repo, ref)
-    selected = selected_checkout(app, repo, ref)
-    for generation in base.parent.glob(base.name + "-*"):
-        if (generation != selected and generation.is_dir() and not generation.is_symlink()
-                and not pinned(app, generation)):
-            shutil.rmtree(generation)
+    peers, decided from one scan under pins_lock. If the pins cannot be trusted or read, nothing is removed, and it
+    says why."""
+    with pins_lock(app):
+        entries, why = pin_entries(app, remove_stale=True)
+        if entries is None:
+            print(f"subspace-fleet: kept every Stargate generation: {why}", file=sys.stderr)
+            return
+        live = {name.rsplit("--", 1)[0] for name, alive in entries.items() if alive}
+        base = checkout_path(app, repo, ref)
+        selected = selected_checkout(app, repo, ref)
+        for generation in base.parent.glob(base.name + "-*"):
+            if (generation != selected and generation.is_dir() and not generation.is_symlink()
+                    and generation.name not in live):
+                shutil.rmtree(generation)
 
 
 def verify_prepared(source, candidate, *, published=False):

@@ -2,6 +2,7 @@
 publication and feature evidence."""
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -375,6 +376,60 @@ class SourceTest(SourcePreflightCase):
             source_tools.import_checkout(REPO, self.commit, staged.path, imported)
         self.assertFalse((imported / source_tools.RECEIPT).exists(), "no receipt is created in the refused copy")
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_pin_that_cannot_be_opened_keeps_its_generation(self):
+        first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        stage = self.root / "live-stage"
+        stage.mkdir()
+        (stage / "prepared.json").write_text("{}\n")
+        source_tools.pin(runtime.APP, first, stage)
+        self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "second")))
+        name, real_open = source_tools.pin_name(first, stage), os.open
+
+        def failing(path, *args, **kwargs):
+            if path == name:
+                raise OSError(errno.EIO, "fixture I/O error")
+            return real_open(path, *args, **kwargs)
+
+        stderr = io.StringIO()
+        with patch.object(source_tools.os, "open", side_effect=failing), contextlib.redirect_stderr(stderr):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertTrue(first.is_dir())
+        self.assertIn("kept every Stargate generation", stderr.getvalue())
+
+    def test_pin_and_unpin_refuse_a_linked_pin_directory(self):
+        generation = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        stage = self.root / "stage"
+        lure = elsewhere / source_tools.pin_name(generation, stage)
+        lure.write_text(f"{stage}\n")
+        (runtime.APP / "src" / source_tools.PINS).symlink_to(elsewhere)
+        with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+            source_tools.unpin(runtime.APP, generation, stage)
+        self.assertTrue(lure.is_file(), "unpin removes nothing through the link")
+        lure.unlink()
+        with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+            source_tools.pin(runtime.APP, generation, stage)
+        self.assertEqual(list(elsewhere.iterdir()), [], "pin writes nothing through the link")
+
+    def test_the_build_receipt_limit_is_the_same_for_writing_and_reading(self):
+        built = self.build(stage_stargate(REPO, self.commit, self.root / "measured"))
+        size = (built.path / source_tools.BUILD_RECEIPT).stat().st_size
+        owners = source_tools.engineer_trust.trusted_uids()
+        for limit, accepted in ((size, True), (size - 1, False)):
+            with self.subTest(limit=limit), patch.dict(source_tools.RECEIPT_LIMITS,
+                                                       {source_tools.BUILD_RECEIPT: limit}):
+                staged = stage_stargate(REPO, self.commit, self.root / f"limit-{limit}")
+                if accepted:
+                    self.assertEqual((self.build(staged).path / source_tools.BUILD_RECEIPT).stat().st_size, size)
+                    self.assertTrue(source_tools.read_receipt(built.path, source_tools.BUILD_RECEIPT, owners))
+                else:
+                    with self.assertRaisesRegex(runtime.Invalid, f"would be {size} bytes, over the installer's limit"):
+                        self.build(staged)
+                    self.assertFalse((staged.path / source_tools.BUILD_RECEIPT).exists())
+                    with self.assertRaisesRegex(runtime.Invalid, "Unreadable Stargate receipt"):
+                        source_tools.read_receipt(built.path, source_tools.BUILD_RECEIPT, owners)
 
     def test_pruning_never_follows_or_breaks_on_pins_it_cannot_trust(self):
         first = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))

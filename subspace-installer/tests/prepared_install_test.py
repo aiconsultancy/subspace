@@ -347,6 +347,48 @@ class PreparedInstallTest(SourcePreflightCase):
             self.assertEqual(runtime.PreparedInstall.parse(stage).generation, generation)
         self.assertEqual(legacy.read_bytes(), b"old running gateway Bun\n")
 
+    def test_prune_waits_while_prepare_pins_and_records_a_reused_generation(self):
+        first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
+        cached = self.publish(first)
+        replacement = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "other"),
+                                              binary=b"other fixture Bun\n"))
+        # The cached generation is selected again, so prepare can reuse it for its own Bun.
+        selector = runtime.stargate_source_tools.checkout_path(runtime.APP, REPO, self.commit).with_suffix(".current")
+        selector.unlink()
+        selector.symlink_to(cached.name)
+        stage = self.root / "overlap"
+        stage.mkdir(mode=0o700)
+        (stage / "bun").write_bytes(BUN_BINARY)
+        pinned, release, real_pin = threading.Event(), threading.Event(), source_tools.pin
+
+        def pin_then_pause(*args):
+            real_pin(*args)
+            pinned.set()
+            release.wait(10)  # Prepare still holds the pins lock and has not recorded its handoff.
+
+        def prepare():
+            runtime.prepare_stargate_install(stage, first, {"repositories": {}}, BUN_ASSET, (), (),
+                                             runtime.installed_inputs())
+
+        with patch.object(source_tools, "pin", side_effect=pin_then_pause), \
+                patch.object(runtime, "plan_result", return_value=runtime.PlanResult(None, (), False, False, False)):
+            preparing = threading.Thread(target=prepare, daemon=True)
+            preparing.start()
+            self.assertTrue(pinned.wait(10))
+            # Another install selects the replacement and prunes meanwhile: it must wait for prepare's handoff.
+            selector.unlink()
+            selector.symlink_to(replacement.name)
+            pruning = threading.Thread(target=source_tools.prune, args=(runtime.APP, REPO, self.commit), daemon=True)
+            pruning.start()
+            pruning.join(0.5)
+            self.assertTrue(pruning.is_alive(), "prune waits for the pins lock")
+            release.set()
+            preparing.join(10)
+            pruning.join(10)
+        self.assertFalse(preparing.is_alive() or pruning.is_alive())
+        self.assertTrue((stage / "prepared.json").is_file())
+        self.assertTrue(cached.is_dir(), "the generation prepare pinned survives the prune")
+
     def test_a_warm_stage_keeps_its_generation_through_another_installs_prune(self):
         first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
         cached = self.publish(first)
