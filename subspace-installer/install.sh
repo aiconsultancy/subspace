@@ -104,12 +104,14 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
+payload_rows() { python3 "$here/lib/payload.py"; }
 
 if "$dry_run"; then
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
+        payload_rows >/dev/null
         plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
@@ -201,14 +203,18 @@ disable_units() {
     fi
 }
 
-revoke_engineer_sudo() { rm -f -- /etc/sudoers.d/ss-fleet-engineer; }
+revoke_engineer_sudo() {
+    local path=/etc/sudoers.d/ss-fleet-engineer
+    [[ -L $path || ! -d $path ]] || die "$path is a directory, not the Chief Engineer's rule."
+    rm -f -- "$path"
+}
 
 uninstall() {
     local unit
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    rm -f -- "$etc/engineer.json"
+    rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 -B "$here/vm/private_network.py" "${ingress_cleanup[@]}"
@@ -462,6 +468,8 @@ start_services() {
 if ! command -v python3 >/dev/null; then
     ensure_packages python3
 fi
+# Refuse an incomplete payload before prepare or any fleet write.
+rows=$(payload_rows)
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -480,7 +488,7 @@ install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
 mapfile -t source < "$scratch/sources"
 ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
 # The Chief Engineer's sudoers rule needs sudo, which a minimal image can leave out; only a fleet with it gets sudo.
-if [[ -e $scratch/engineer-sudo ]]; then
+if [[ -e $scratch/engineer-sudo && ! -x /usr/bin/sudo ]]; then
     ensure_packages sudo
 fi
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
@@ -545,7 +553,6 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-rows=$(python3 "$here/lib/payload.py")
 install_payload_files "$rows"
 install_payload_manifest "$rows"
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then

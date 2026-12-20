@@ -1,7 +1,6 @@
 """The Chief Engineer's shared vocabulary: its units, the names of its checks, and the types of a pass and a repair.
 
-The service (engineer.py), its probes, its journal and the installer's side (engineer_install.py) all use these, so
-none of them depends on another for them. Standard library only.
+The service, its probes, journal, installer and engineer_settlement all use these. Standard library only.
 """
 
 from dataclasses import dataclass, replace
@@ -9,10 +8,12 @@ from enum import Enum
 from pathlib import Path
 import re
 
+from fleet_validate import UNIT
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
-PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
+MODEL_AGENT = "engineer"
+MODEL_STEPS = 8
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 REAPPLY = "subspace-fleet-engineer-reapply.service"
@@ -20,7 +21,9 @@ ENGINEER_SERVICE = "subspace-fleet-engineer.service"
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_RUNTIME = "subspace-fleet-engineer"
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
+ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
+DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 # Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SUDO = ("/usr/bin/sudo", "-n")
@@ -33,6 +36,8 @@ BAD_INPUT = (KeyError, TypeError, ValueError)
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
+# A failed check of those locks, with its own record, so it never silences a later report of a held lock.
+INSTALLER_CHECK = "installer lock check"
 GATEWAY_CHECK = "gateway endpoint"
 PROXY_CHECK = "model proxy"
 API_CHECK = "Subspace API"
@@ -40,7 +45,7 @@ OFFICER_CHECK = "officer request"
 IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
-# Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
+# Checks a unit is restored only once they pass, too: its own endpoint, and for the gateway the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK,)}
 
 
@@ -84,14 +89,20 @@ class Outcome(str, Enum):
     CLEARED = "cleared"
     BACKOFF = "backoff"
     MODEL_CONFLICT = "model_conflict"
+    HELD = "held"
+    FAILED = "failed"
 
 
-# What a report says comes next after each outcome.
-REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
-              Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
-              Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
-              Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff",
-              Outcome.MODEL_CONFLICT: "retry after model attempt exits"}
+# Unsettled runs, skipped repairs and private request answers are not reported to IRC.
+REPORT_NEXT_STEP = {Outcome.RESTORED: "monitor", Outcome.UNRESOLVED: "inspect after backoff",
+                    Outcome.OBSERVED: "check dependency", Outcome.CLEARED: "monitor",
+                    Outcome.BACKOFF: "retry after model backoff", Outcome.HELD: "inspect now",
+                    Outcome.FAILED: "inspect now"}
+
+
+class JobKind(str, Enum):
+    FAULT = "fault"  # an escalated fault, one open job per target
+    REQUEST = "request"  # an operator request, one per caller and request ID
 
 
 class JobState(str, Enum):
@@ -99,31 +110,63 @@ class JobState(str, Enum):
     RUNNING = "running"
     HELD = "held"
     DONE = "done"
+    FAILED = "failed"  # a request that cannot be answered; final, like DONE
+
+
+FINAL = frozenset({JobState.DONE, JobState.FAILED})
+OPEN = frozenset(JobState) - FINAL
+RETIRABLE = OPEN - {JobState.RUNNING}
+JOB_STATE = {Outcome.ANSWERED: JobState.DONE, Outcome.RESTORED: JobState.DONE, Outcome.CLEARED: JobState.DONE,
+             Outcome.BACKOFF: JobState.QUEUED, Outcome.HELD: JobState.HELD, Outcome.FAILED: JobState.FAILED}
+
+
+def _text(value, limit) -> bool:
+    try:
+        return isinstance(value, str) and bool(value.strip()) and "\0" not in value and len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
+
+@dataclass(frozen=True)
+class Request:
+    caller: str
+    request_id: str
+    text: str
+    target: str | None = None
+
+    def __post_init__(self):
+        for field, value, limit in (("caller", self.caller, 128), ("ID", self.request_id, 128), ("text", self.text, 2000)):
+            if not _text(value, limit):
+                raise ValueError(f"Invalid Engineer request {field}")
+        if self.target is not None and (not isinstance(self.target, str) or not UNIT.fullmatch(self.target)):
+            raise ValueError("Invalid Engineer request target")
 
 
 @dataclass(frozen=True)
 class Job:
     id: int
+    kind: JobKind
     target: str | None
     request: str | None
     state: JobState
     attempts: int
     started: int | None
-    scan_failures: int = 0
-
-    @classmethod
-    def row(cls, cursor, values):
-        fields = dict(zip((column[0] for column in cursor.description), values))
-        return cls(**{**fields, "state": JobState(fields["state"])})
+    scan_failures: int
+    version: int
 
 
 @dataclass(frozen=True)
 class Settlement:
-    state: JobState
+    """A model run's outcome and retry delay, observation, cause and optional answer."""
     delay: int
     outcome: Outcome
-    message: str
-    record_started: bool = True
+    observed: str
+    cause: str
+    answer: str | None = None
+
+    @property
+    def state(self):
+        return JOB_STATE[self.outcome]
 
 
 class RepairStatus(Enum):
@@ -140,6 +183,7 @@ class ModelStatus(str, Enum):
     SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
     CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
     STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+    INTERRUPTED = "interrupted"  # An attempt that left nothing to recover; never replayed.
 
     @property
     def retryable(self):
@@ -182,5 +226,6 @@ class ScanResult:
         return key in self.units or key in self.endpoints or key in self.faults
 
     def restored(self, key):
+        """Require health plus a pass for each applicable dependent check."""
         return (key not in self.faults and self.checks().get(key) is True
-                and all(self.endpoints.get(check) is not False for check in DEPENDENT_CHECKS.get(key, ())))
+                and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))

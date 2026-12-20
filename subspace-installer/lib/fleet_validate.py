@@ -11,8 +11,15 @@ MEMBER_ID = re.compile(r"[a-z][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,34}")
 UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer)")
+GIT_URL = re.compile(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9._/-]+")
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 # The fleet's model proxy port unless fleet.json's proxy.port names another.
 PROXY_PORT = 8317
+
+
+def model_reference(provider, model, variant=None):
+    """The OpenCode selector for a provider, model and optional reasoning variant."""
+    return f"{provider}/{model}" + (f"#{variant}" if variant else "")
 
 
 class Invalid(ValueError):
@@ -22,6 +29,14 @@ class Invalid(ValueError):
 def require(condition, message="Invalid input."):
     if not condition:
         raise Invalid(message)
+
+
+def secret_text(contents, label):
+    """A secret file's text without its final line break, refused, naming label, if it is not UTF-8."""
+    try:
+        return contents.decode("utf-8").removesuffix("\n").removesuffix("\r")
+    except UnicodeDecodeError:
+        raise Invalid(f"{label} is not UTF-8 text.") from None
 
 
 def mapping(value, label, message=None):

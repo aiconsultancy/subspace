@@ -31,9 +31,13 @@ def parse(text):
 
 
 def payload_entries(text=None, *, optional=True, base=PACKAGE):
-    """(source, installed path, mode) rows to install: every required entry, and with optional, each optional one
-    present under base."""
-    return [(source, path, mode) for source, path, mode, maybe in parse(payload_text(text, base))
+    """(source, installed path, mode) rows to install: every required entry, refused if it is not a file under base,
+    and with optional, each optional one present."""
+    entries = parse(payload_text(text, base))
+    missing = [source for source, _, _, maybe in entries if not maybe and not (base / source).is_file()]
+    if missing:
+        raise ValueError(f"The installer payload is incomplete: {', '.join(missing)} missing from {base}.")
+    return [(source, path, mode) for source, path, mode, maybe in entries
             if not maybe or optional and (base / source).is_file()]
 
 

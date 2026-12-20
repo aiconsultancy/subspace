@@ -18,6 +18,7 @@ from unittest.mock import patch
 VM = Path(__file__).resolve().parents[1] / "vm"
 sys.path.insert(0, str(VM))
 sys.path.insert(0, str(VM.parent / "lib"))
+from engineer_model import ENGINEER_USER  # noqa: E402
 import fleet_setup  # noqa: E402
 import network  # noqa: E402
 import private_network  # noqa: E402
@@ -1076,9 +1077,9 @@ esac
         self.assertEqual(literal + "\n", runtime.engineer_install.SUDO_RULE)
         self.assertEqual(rule, runtime.engineer_install.SUDO_RULE)
         # install.sh revokes, and the audit checks, the drop-in the installer writes.
-        drop_in = str(runtime.engineer_install.SUDOERS_D / runtime.ENGINEER_USER)
+        drop_in = str(runtime.engineer_install.SUDOERS_D / ENGINEER_USER)
         install = (VM.parent / "install.sh").read_text()
-        self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{ rm -f -- (\S+); \}$", install, re.M).group(1), drop_in)
+        self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{\n +local path=(\S+)$", install, re.M).group(1), drop_in)
         self.assertEqual(re.search(r"^engineer_sudoers=(\S+)$", (VM / "audit.sh").read_text(), re.M).group(1), drop_in)
         expected = "PASS  The Chief Engineer has the passwordless sudo its role needs, from its own drop-in."
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
@@ -1107,7 +1108,7 @@ esac
 
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*\}$", script, re.M).group(0)
+        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         with tempfile.TemporaryDirectory() as folder:
@@ -1117,7 +1118,7 @@ esac
             (root / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n")
             (root / "bin" / "python3").chmod(0o755)
             for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
-                         root / "sudoers.d" / "90-other"):
+                         root / "etc" / "engineer-opencode.json", root / "sudoers.d" / "90-other"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
                                   "no_systemd=true", revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
@@ -1129,7 +1130,7 @@ esac
 
     def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*\}$", script, re.M).group(0)
+        revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         prepare = script.index('python3 "$runtime" prepare ')
         later = script.index('install -d -m 0755 "$app"', prepare)
         fragment = script[prepare:script.index("\n", later)]
@@ -1137,6 +1138,7 @@ esac
             rule = Path(folder) / "ss-fleet-engineer"
             rule.write_text("fixture rule\n")
             program = "\n".join((revoke.replace("/etc/sudoers.d", folder),
+                                 'die() { printf "%s\\n" "$*" >&2; exit 1; }',
                                  'python3() { [[ $2 == prepare ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
@@ -1145,6 +1147,11 @@ esac
             self.assertEqual(result.returncode, 71, result.stderr)
             self.assertIn("fixture install failure", result.stderr)
             self.assertFalse(rule.exists())
+            rule.mkdir()
+            result = subprocess.run(["bash", "-euc", program], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"{rule} is a directory, not the Chief Engineer's rule.", result.stderr)
+            self.assertTrue(rule.is_dir())
 
     def test_metadata_requires_the_live_jump_and_every_endpoint_rule(self):
         isolation = network.isolation_rules([], metadata_users=[])

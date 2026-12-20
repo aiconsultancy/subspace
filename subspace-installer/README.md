@@ -3125,7 +3125,7 @@ generated password is never used there. The `engineer` member ID is reserved.
 
 `requestAccounts` lists the IRC accounts that may send the Engineer
 requests once IRC intake is available. It is empty by default. It cannot
-name an officer, the medical ship or the Engineer.
+name an officer, the medical ship, the Engineer or the local IRC operator.
 With standalone IRC permissions, each must be in `irc.allowedAccounts`.
 Like IRC, both lists compare accounts without case.
 On the VM, the local intake lets root and `operatorUsers` submit requests
@@ -3149,18 +3149,19 @@ ones. Do not include credentials in a request.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
-proxy and no other fleet service. The fleet's proxy client key is in
+proxy and no other service the fleet's firewall guards. The fleet's proxy client key is in
 `/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
 `0640`, readable by the Engineer's group), and each install rewrites it, so
-a rotated key reaches the Engineer. `engineer.json` also names the
-environment variable its model profile reads the key from.
+a rotated key reaches the Engineer.
 `/etc/subspace-fleet/engineer-opencode.json` holds its model, provider
 settings and repair agent, with no key, MCP servers or plugins. The launcher
 keeps receipts for recovery; systemd enforces the deadline with `RuntimeMaxSec`.
 It refuses managed OpenCode config and project files in its directory or parents.
-A provider failure before any tools ran backs off for 5, 15 and 60 minutes,
-then holds. Active attempts are recovered, not replayed. Health status lists
-repairs skipped because they overlap a model attempt.
+Provider failures before any model output or tools, unavailable settings or
+credentials (`UNAVAILABLE`), and systemd failures that never started inference
+(`SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold. Active attempts
+are recovered, not replayed. Health status lists repairs skipped because they
+overlap a model attempt.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
@@ -3176,10 +3177,9 @@ preparation succeeds, before installing fleet packages or fetching checkouts.
 `install.sh uninstall` removes the rule first. The installer adds no account
 to sudo groups. Installing `sudo` activates the distribution's stock
 `%sudo` and `%admin` rules for existing members. The
-[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) fails if the
-rule has changed, if sudo does not apply it, or if the Engineer is off or its
-service is absent. `/etc/subspace-fleet/engineer.json` gives the Engineer its
-components' sources, its units and its IRC sign-in.
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
+rule if it has changed, sudo does not apply it, or the Engineer is off or its
+service is absent.
 `subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
 and depends on no other fleet service. `subspace-fleet-engineer-daily.timer`
 runs the same check daily, even if the service has stopped.

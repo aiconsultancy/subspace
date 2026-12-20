@@ -11,7 +11,7 @@ def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, r
     """The run's report: target, what was seen and why, what was done and how it ended, the checks that passed,
     the impact and next_step, within one IRC line to channel. unverified names checks the pass could not make."""
     label = {Action.REAPPLY: "installer reapply", Action.ESCALATE: "novel fault"}.get(fault.action, fault.action.value)
-    impact = ", ".join(name for name, ok in scan.checks().items() if not ok)[:IMPACT_LIMIT] or "none observed"
+    impact = ", ".join(name for name, ok in scan.checks().items() if ok is False)[:IMPACT_LIMIT] or "none observed"
     impact += "".join(f"; {check} unverified" for check in unverified)
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT]
     detail = "; ".join(part for part in (fault.cause, repair_error) if part)
@@ -23,5 +23,5 @@ def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, r
 
 
 def report(run, fault, outcome, after, scan, channel, reason=None):
-    unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if check not in scan.endpoints]
+    unverified = [check for check in DEPENDENT_CHECKS.get(fault.key, ()) if scan.endpoints.get(check) is None]
     return report_line(run, fault, outcome, after, scan, channel, REPORT_NEXT_STEP[outcome], reason, unverified)

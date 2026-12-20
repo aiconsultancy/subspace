@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -18,14 +19,15 @@ import uuid
 import engineer_jobs as jobs
 import engineer_requests as requests
 from engineer_journal import LOCAL_INTAKE, Journal, connect
-from engineer_lock import pass_lock
-from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, ETC, GATEWAY, INSTALLER, IRC_ACCOUNT,
-                            IRC_CHECK, LADDER, OBSERVED, PROXY, PROXY_KEY_ENV, REAPPLY, REPORTED_CHECKS, SELF, SUDO,
-                            SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair, RepairStatus, ScanResult)
+from engineer_launcher import check_model_settings
+from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY,
+                            INSTALLER, INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY,
+                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome, Repair,
+                            RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
-from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, transient, unit_state
-from fleet_validate import UNIT, Invalid, absolute, checked_name, mapping, require
+from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
+from fleet_validate import COMMIT_SHA, UNIT, Invalid, absolute, checked_name, mapping, require
 from irc_client import IrcError, IrcSettings, connection
 
 
@@ -44,15 +46,10 @@ LOCKED_REPAIR = ('reset=$1; shift; if [ -n "$reset" ]; then "$1" reset-failed --
                  '"$@"; code=$?; if [ "$code" -eq 75 ]; then exit 1; fi; exit "$code"')
 PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,"
               "NeedDaemonReload,UnitFileState,TimeoutStartUSec")
-SHA = re.compile(r"[0-9a-f]{40}")  # As runtime.py writes a pin.
 # How long a repaired unit must keep its restart count and state-change time before it counts as restored.
 SETTLE_SECONDS = 10
 # After this long with an installer's lock held across passes, the Engineer reports it once.
 HELD_LIMIT = 30 * 60
-
-
-def flags(output):
-    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
 @dataclass(frozen=True)
@@ -62,16 +59,12 @@ class EngineerConfig:
     fleet_config: str
     interval: int
     irc: IrcSettings
-    components: dict
+    checkout: Path | None  # components.subspace.checkout, for a reapply.
     units: tuple
     skipped_units: tuple
+    pins: dict[str, str | None]
     # Who may make local requests, as the installer decides: root among them.
     request_operator_uids: frozenset
-
-    @property
-    def checkout(self):
-        value = self.components["subspace"].get("checkout")
-        return Path(value) if value is not None else None
 
 
 class Fleet:
@@ -88,9 +81,25 @@ class Fleet:
         return self.run(*SUDO, *map(str, args), **kwargs)
 
     def unit_properties(self, name):
-        result = self.run(SYSTEMCTL, "show", "--property=" + PROPERTIES, "--", name, capture=True)
+        result = show(name, PROPERTIES, self.run)
         props = flags(result.stdout)
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
+
+    def recent_error_ids(self, unit):
+        if not unit or not UNIT.fullmatch(unit):
+            return []
+        result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
+                           "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
+        ids = []
+        if result.returncode == 0:
+            for line in (result.stdout or "").splitlines():
+                try:
+                    value = json.loads(line).get("MESSAGE_ID", "")
+                    if re.fullmatch(r"[a-f0-9]{32}", value):
+                        ids.append(value)
+                except (AttributeError, TypeError, ValueError):
+                    pass
+        return ids
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -159,15 +168,20 @@ class Fleet:
             self.sleep(2)
         scan = self.scan()
         target = fault.key
-        if applied and scan.units.get(target) and target not in scan.faults and not self.stays_up(target):
-            scan = scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair",
-                                         fault.action))
+        if applied and target in scan.units and (scan.units[target] or target in DEPENDENT_CHECKS):
+            if self.stays_up(target):
+                if target in DEPENDENT_CHECKS:
+                    return self.scan()  # Its socket may have opened during the settle window.
+            elif scan.units[target]:
+                return scan.with_fault(Fault(target, "restarted again", "unit did not stay up after the repair", fault.action))
         return scan
 
     def stays_up(self, unit):
         """Whether a just-repaired unit keeps running: its restart count and state-change time hold still."""
         keys = ("ActiveState", "NRestarts", "StateChangeTimestampMonotonic")
         before = self.unit_properties(unit)
+        if before.get("ActiveState") != "active":
+            return False
         self.sleep(SETTLE_SECONDS)
         after = self.unit_properties(unit)
         return after.get("ActiveState") == "active" and all(before.get(key) == after.get(key) for key in keys)
@@ -225,6 +239,23 @@ def backoff(fault, outcome, attempts, recovered):
     return min(3600, 60 * 2 ** min(attempts, 6))
 
 
+def verdict(fault, scan, repair=None):
+    """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
+    target = fault.key
+    remaining = scan.faults.get(target)
+    not_checked = not scan.covers(target)
+    deferred = repair is not None and repair.status is RepairStatus.BUSY
+    # One definition of restored, which the model job policy uses too.
+    outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
+               Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
+    after = remaining.observed if remaining else "not checked" if not_checked else "responding"
+    applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
+    verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
+    if repair and repair.reason:
+        verification["repairError"] = repair.reason
+    return outcome, after, verification
+
+
 class Engineer:
     """The repair policy: which action each fault gets, when a repair counts as done, and what is reported. The
     journal (engineer_journal.py) keeps the record and the Fleet does the work."""
@@ -234,28 +265,14 @@ class Engineer:
         self.connect, self.clock = connect, clock
         self.journal = Journal(db, clock)
 
-    def verdict(self, fault, scan, repair=None):
-        """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
-        target = fault.key
-        remaining = scan.faults.get(target)
-        not_checked = not scan.covers(target)
-        deferred = repair is not None and repair.status is RepairStatus.BUSY
-        outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
-                   Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
-        after = remaining.observed if remaining else "not checked" if not_checked else "responding"
-        applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
-        verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
-        if repair and repair.reason:
-            verification["repairError"] = repair.reason
-        return outcome, after, verification
 
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
-            outcome, after, verification = self.verdict(fault, scan)
+            outcome, after, verification = verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
-            line = report(run, fault, outcome, after, scan, self.config.irc.channel)
-            self.journal.settle(run, fault, outcome, verification, report=line,
+            self.journal.settle(run, fault, outcome, verification,
+                                report=report(run, fault, outcome, after, scan, self.config.irc.channel),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def next_fault(self, fault):
@@ -276,22 +293,24 @@ class Engineer:
         shared = Action.REAPPLY.value if action is Action.REAPPLY else None
         if self.journal.blocked(target, shared) or observe and attempts:
             return scan, None
-        run = self.journal.begin(fault)
+        run = (self.journal.begin_escalation if action is Action.ESCALATE else self.journal.begin)(fault)
         # A claim committed before begin wins; later claims see the started repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet, fault):
             outcome = Outcome.MODEL_CONFLICT
-            self.journal.settle(run, fault, outcome, {"checks": scan.checks(), "actionSucceeded": None}, retry_after=None)
+            _, _, verification = verdict(fault, scan)
+            self.journal.settle(run, fault, outcome, verification, retry_after=None)
             return scan, outcome
         repair = None
         if not observe:
             repair = self.fleet.repair(fault)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.verify(fault, repair)
-        outcome, after, verification = self.verdict(fault, scan, repair)
+        outcome, after, verification = verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
-        line = None if deferred else report(run, fault, outcome, after, scan, self.config.irc.channel,
-                                             repair.reason if repair else None)
-        self.journal.settle(run, fault, outcome, verification, report=line,
+        self.journal.settle(run, fault, outcome, verification,
+                            report=None if deferred else report(
+                                run, fault, outcome, after, scan, self.config.irc.channel,
+                                repair.reason if repair else None),
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, outcome
 
@@ -340,14 +359,14 @@ class Engineer:
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
-            self.observe_only(Fault(INSTALLER, "check failed", "could not check the installer locks"))
+            self.observe_only(Fault(INSTALLER_CHECK, "failed", "could not check the installer locks"))
             return
         if lock is LockState.HELD or self.fleet.reapply_busy():
             self.defer()
             return
         scan = self.fleet.scan()
         self.reconcile(scan)
-        skipped = []
+        extra, skipped = {}, []
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
         # attempt each later fault as the latest scan sees it.
@@ -356,72 +375,75 @@ class Engineer:
                 scan, outcome = self.attempt(self.next_fault(current), scan)
                 if outcome is Outcome.MODEL_CONFLICT:
                     skipped.append(key)
+                    extra["skippedRepairs"] = skipped
                 elif outcome is Outcome.DEFERRED:
-                    self.defer(**({"skippedRepairs": skipped} if skipped else {}))
+                    self.defer(**extra)
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
-        self.journal.retire_jobs(scan)
-        self.record_pass(scan, **({"skippedRepairs": skipped} if skipped else {}))
+        jobs.retire(self.journal, scan)
+        self.record_pass(scan, **extra)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
 
 def load_config(path):
-    """Read installed health settings and validate the model group without keeping its proxy key in memory."""
+    """The Engineer's health settings. Model settings are checked only by the worker."""
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
     state_dir, fleet_config = (absolute(data.get(key), key) for key in ("stateDir", "fleetConfig"))
     components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
+    checkout, pins = None, {}
     for name, component in components.items():
         component = mapping(component, f"components.{name}")
         ref = component.get("ref", "")
-        require(ref is None or isinstance(ref, str) and SHA.fullmatch(ref),
+        require(ref is None or isinstance(ref, str) and COMMIT_SHA.fullmatch(ref),
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
+        pins[name] = ref
         if component.get("checkout") is not None:
-            checkout = Path(absolute(component["checkout"], f"components.{name}.checkout"))
+            component_checkout = Path(absolute(component["checkout"], f"components.{name}.checkout"))
             if name == "subspace":
-                require(checkout != checkout.parent and ".." not in checkout.parts,
+                require(component_checkout != component_checkout.parent and ".." not in component_checkout.parts,
                         "components.subspace.checkout must name a non-root directory without '..'")
+                checkout = component_checkout
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
     checked_name(irc_settings.account, IRC_ACCOUNT, "irc.account")
     units = data.get("units")
     require(isinstance(units, list), "units must be a list")
     supported = [unit for unit in units if isinstance(unit, str) and UNIT.fullmatch(unit)]
     skipped = tuple(unit if isinstance(unit, str) else "<invalid unit name>" for unit in units if unit not in supported)
-    absolute(data.get("opencodeConfig"), "opencodeConfig")
-    require(isinstance(data.get("proxyKey"), str) and data["proxyKey"].strip(), "proxyKey must be set")
-    require(data.get("proxyKeyEnv") == PROXY_KEY_ENV, "proxyKeyEnv must name the proxy key variable")
-    session = mapping(data.get("sessionModel"), "sessionModel")
-    part = re.compile(r"[^/\s#\x00-\x1f\x7f]+")
-    require(all(isinstance(value, str) and part.fullmatch(value)
-                for value in (session.get("providerID"), session.get("id"), session.get("variant", "default"))),
-            "sessionModel must identify a provider and model, with an optional variant")
-    model = f"{session['providerID']}/{session['id']}" + (f"#{session['variant']}" if "variant" in session else "")
-    require(data.get("model") == model, "model must match sessionModel")
     operators = data.get("requestOperatorUids")
     require(isinstance(operators, list) and all(type(uid) is int and 0 <= uid < 2**32 - 1 for uid in operators),
             "requestOperatorUids must be a list of Linux user IDs")
-    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, components,
-                          tuple(unit for unit in supported if unit not in SELF), skipped, frozenset(operators))
+    return EngineerConfig(Path(state_dir), fleet_config, interval, irc_settings, checkout,
+                          tuple(unit for unit in supported if unit not in SELF), skipped, pins, frozenset(operators))
 
 
 def run_passes(engineer, lock, once=False, sleep=time.sleep):
     while True:
-        with pass_lock(lock) as acquired:
-            if acquired:
-                try:
-                    engineer.check()
-                except BAD_INPUT:
-                    engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
-                                          config_ok=False)
-            elif once:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if once:
                 print("Engineer pass already running.")
-        if once:
-            return
-        sleep(engineer.config.interval if acquired else 1)
+                return
+            sleep(1)
+            continue
+        else:
+            try:
+                engineer.check()
+            except BAD_INPUT:
+                # Never expose malformed input or let it end supervision. As any other fault, it is reported once
+                # and then backs off until a pass succeeds.
+                engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
+                                      config_ok=False)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+            if once:
+                return
+        sleep(engineer.config.interval)
 
 
 @contextmanager
@@ -459,6 +481,7 @@ def check(args):
 
 
 def model_worker(args):
+    check_model_settings(args.config.resolve())  # Only the worker needs the model settings.
     with opened(args, lock=False) as state:
         jobs.ModelWorker(Journal(state.db), Fleet(state.config), state.config, state.settings).loop()
 

@@ -3,7 +3,7 @@
 import subprocess
 
 SYSTEMCTL = "/usr/bin/systemctl"
-ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading"}
+ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
 STOPPED_UNIT_STATES = {"inactive", "failed"}
 
 
@@ -17,12 +17,19 @@ def command(*args, timeout=8, capture=False, input=None):
         return subprocess.CompletedProcess(args, 125, "")
 
 
-def unit_state(unit, run=command):
-    shown = run(SYSTEMCTL, "show", "--property=ActiveState,LoadState", "--", unit, capture=True)
-    fields = dict(line.split("=", 1) for line in (shown.stdout or "").splitlines() if "=" in line)
-    if fields.get("LoadState") == "not-found":
-        return "inactive"  # --collect can remove a finished unit before a restarted worker queries it.
-    return fields.get("ActiveState") if shown.returncode == 0 else None
+def flags(output):
+    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
+
+
+def show(unit, properties, run):
+    return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
+
+
+def unit_state(unit, run):
+    shown = show(unit, "ActiveState,LoadState", run)
+    fields = flags(shown.stdout) if shown.returncode == 0 else {}
+    # --collect can remove a finished unit before a restarted worker queries it.
+    return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
 
 
 def transient(root, unit, argv, *properties):
