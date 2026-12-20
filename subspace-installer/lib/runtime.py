@@ -4842,6 +4842,28 @@ def record_provisioned_accounts(extra, names):
     write(ETC / "extra-secrets.json", json_text(extra), 0o600, pending=False, durable=True)
 
 
+def irc_build_verified(checkout, ref):
+    """Whether the IRC source at checkout builds its irc service (a build: key in that service of
+    subspace-irc/compose.yaml) from a work tree clean at ref, so a revision label states its build input."""
+    try:
+        lines = (checkout / "subspace-irc/compose.yaml").read_text().splitlines()
+    except OSError:
+        return False
+    service, builds = None, False
+    for line in lines:
+        if re.fullmatch(r"  [A-Za-z0-9_.-]+:\s*", line):
+            service = line.strip()[:-1]
+        elif not line.startswith(" ") and line.strip():
+            service = None
+        builds |= service == "irc" and re.fullmatch(r"    build:.*", line) is not None
+    if not builds:
+        return False
+    git = ["git", "-C", str(checkout)]
+    head = subprocess.run([*git, "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True, text=True)
+    status = subprocess.run([*git, "status", "--porcelain", "--untracked-files=normal"], capture_output=True, text=True)
+    return head.returncode == status.returncode == 0 and head.stdout.strip() == ref and not status.stdout
+
+
 def render_irc(cfg, service_passwords, extra):
     local = cfg["irc"]["compose"]
     config_dir = ETC / "irc"
@@ -4895,9 +4917,13 @@ def render_irc(cfg, service_passwords, extra):
             volumes.append(f"{location}:/run/subspace/{filename}:ro")
             service_env[var] = f"/run/subspace/{filename}"
     history = local["history"]
-    # The Engineer's survey observes the container by this name and its image by the revision it was built from.
-    service = {"environment": service_env, "volumes": volumes, "container_name": engineer_model.IRC_CONTAINER,
-               "build": {"labels": {"org.opencontainers.image.revision": local["ref"]}}}
+    service = {"environment": service_env, "volumes": volumes}
+    if cfg["engineer"]:
+        # The Engineer's survey observes the container by this name, and its image's revision only when it is verified
+        # build input: a build the source defines, from a checkout clean at the pin. Else the revision stays unknown.
+        service["container_name"] = engineer_model.IRC_CONTAINER
+        if irc_build_verified(source_checkout(APP, "irc", local["ref"]), local["ref"]):
+            service["build"] = {"labels": {"org.opencontainers.image.revision": local["ref"]}}
     override = {"services": {"irc": service}}
     service_env["IRC_HISTORY_DATABASE"] = history["database"]
     history_path = config_dir / "history-password"

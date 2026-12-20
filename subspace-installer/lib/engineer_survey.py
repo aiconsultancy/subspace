@@ -46,13 +46,15 @@ def latest(directory):
 
 
 def findings(result):
+    """{key: (target, observed, cause)}, one per component and kind of finding, so drift already reported never hides
+    a new unknown (the inventory's status still puts drift first)."""
     found = {}
     if result.get("deploymentRepositoryFetch"):
-        found["deployment repository"] = ("not fetched", result["deploymentRepositoryFetch"])
+        found["deployment repository"] = ("deployment repository", "not fetched", result["deploymentRepositoryFetch"])
     for name, report in result["components"].items():
-        status = report["status"]
-        if status in {"drift", "unknown"}:
-            found[f"{name} source"] = (status, "; ".join(report["findings"][status]) or "see the stored inventory")
+        for kind in ("drift", "unknown"):
+            if report["findings"][kind]:
+                found[f"{name} source {kind}"] = (f"{name} source", kind, "; ".join(report["findings"][kind]))
     return found
 
 
@@ -64,8 +66,8 @@ def report_changes(journal, room, found, *, partial=False):
     limit = LINE_LIMIT - len(f"PRIVMSG {room} :\r\n{suffix}".encode())
     with journal.transaction():
         previous = journal.status(SIGNATURE) or {}
-        for target, (observed, cause) in found.items():
-            if previous.get(target) == [observed, cause]:
+        for key, (target, observed, cause) in found.items():
+            if previous.get(key) == [observed, cause]:
                 continue
             fault = Fault(target, observed, cause, Action.OBSERVE)
             run = journal.insert_run(fault, [])
@@ -74,7 +76,7 @@ def report_changes(journal, room, found, *, partial=False):
             message = clean.encode()[:limit].decode(errors="ignore") + suffix
             journal.write_settlement(run.id, observed_settlement(run, observed, {}, message))
         journal.put_status(SIGNATURE, {**(previous if partial else {}),
-                                       **{target: list(finding) for target, finding in found.items()}})
+                                       **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
 
 
 def collect(config, host, now):
@@ -91,8 +93,13 @@ def collect(config, host, now):
     return {**result, "at": now(), "deploymentRepositoryFetch": failure}
 
 
+BUSY = "busy"  # Another survey holds the lock: nothing to do.
+
+
 def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=("https",)):
-    """Refresh the inventory once, with its own lock and journal connection. Failures never stop repairs."""
+    """Refresh the inventory once, with its own lock and journal connection, which it creates if the first repair
+    pass has not yet (Journal's idempotent initialiser). The result, BUSY, or None if it failed. Failures never stop
+    repairs."""
     try:
         config = read_inventory_config(config_path)
         directory = Path(config["stateDir"])
@@ -101,19 +108,21 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return None
+                return BUSY
             with closing(sqlite3.connect(directory / "engineer.sqlite3")) as db:
-                journal = Journal(db, clock, create=False)
+                journal = Journal(db, clock)
                 try:
                     host = inventory.host_for(config, runner, schemes=schemes,
                                               credentials=credential_config() if credentials is None else credentials)
                     result = collect(config, host, journal.now)
                     store(directory, result)
-                    report_changes(journal, room, findings(result))
+                    # Without the deployment pins, what was reported before stays reported, not announced again.
+                    report_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]))
                     return result
                 except Exception as error:
                     with suppress(Exception):
-                        report_changes(journal, room, {"inventory": ("failed", type(error).__name__)}, partial=True)
+                        report_changes(journal, room, {"inventory": ("inventory", "failed", type(error).__name__)},
+                                       partial=True)
                     raise
     except Exception as error:  # noqa: BLE001 - this is a best-effort survey, not a repair.
         print(f"Engineer survey failed: {type(error).__name__}", file=sys.stderr, flush=True)
@@ -122,4 +131,4 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
 
 if __name__ == "__main__":
     os.umask(0o077)
-    survey(Path(sys.argv[1]))
+    sys.exit(1 if survey(Path(sys.argv[1])) is None else 0)

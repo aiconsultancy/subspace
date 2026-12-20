@@ -1018,6 +1018,13 @@ class InstalledFleet(unittest.TestCase):
             loads = [line for line in unit.splitlines() if line.startswith(("LoadCredential=", "SetCredential="))]
             self.assertEqual(loads, [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
                              if name == runtime.engineer_model.SURVEY else [], name)
+        # A credential the survey may not use (readable by others) is left out with a warning; the render goes on.
+        credential.chmod(0o644)
+        with contextlib.redirect_stderr(io.StringIO()) as warned:
+            runtime.render(cfg, extra)
+        self.assertIn("survey runs without its Git credential", warned.getvalue())
+        self.assertNotIn("Credential=", (self.systemd / runtime.engineer_model.SURVEY).read_text())
+        credential.chmod(0o600)
         self.assertNotIn("synthetic-token", (self.etc / "engineer.json").read_text())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         # A missing drop-in directory stops the next render before it writes anything.

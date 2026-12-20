@@ -124,10 +124,36 @@ class SurveyTests(InventoryTestCase):
     def test_the_survey_lock_deduplicates_writers_not_repairs(self):
         with (self.state / "survey.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.assertIsNone(self.check())
+            self.assertEqual(self.check(), survey.BUSY)
+            # As a unit: lock contention is a successful no-op, a real failure is a failed start.
+            command = [sys.executable, "-B", survey.__file__]
+            self.assertEqual(subprocess.run([*command, str(self.config)], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run([*command, str(self.fx.root / "missing.json")],
+                                        capture_output=True).returncode, 1)
         with (self.state / "check.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertIsNotNone(self.check())
+
+    def test_a_first_survey_on_a_fresh_install_creates_the_journal(self):
+        self.database.unlink()  # No repair pass has run yet.
+        result = self.check()
+        self.assertIsNotNone(result)
+        with closing(sqlite3.connect(self.database)) as db:
+            Journal(db, create=False)  # The full schema, as repairs expect it.
+
+    def test_existing_drift_never_hides_a_new_unknown_finding(self):
+        def result(unknown):
+            return {"deploymentRepositoryFetch": None, "components": {"stargate": {
+                "status": "drift", "findings": {"drift": ["gateway-a runs st1"], "unknown": unknown}}}}
+
+        with closing(sqlite3.connect(self.database)) as db:
+            journal = Journal(db)
+            survey.report_changes(journal, "#fixture", survey.findings(result([])))
+            survey.report_changes(journal, "#fixture", survey.findings(result(["gateway-b cannot be read"])))
+        reports = self.reports()
+        self.assertEqual(len(reports), 2, reports)
+        self.assertIn("stargate source drift; gateway-a runs st1", reports[0])
+        self.assertIn("stargate source unknown; gateway-b cannot be read", reports[1])
 
     def test_survey_crashes_stay_out_of_repairs_and_are_reported_once(self):
         with patch.object(survey, "collect", side_effect=RuntimeError("fixture")):

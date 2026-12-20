@@ -273,19 +273,23 @@ def unit_files(home, etc, app):
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
     # Only the survey loads the optional Git credential, with an empty fallback (SetCredential) for one removed after
-    # render: no credential the survey cannot load stops repairs, or the survey itself.
+    # render. One it may not use is left out with a warning: the survey then runs without it, and the render goes on.
     survey = []
     credential = etc / "engineer/git-credentials"
     if os.path.lexists(credential):
         fd, why = walk(credential, {0, installer_io.ROOT_UID})
-        require(fd is not None, f"Cannot load the Chief Engineer's Git credential: {why or 'file disappeared'}.")
-        try:
-            info = os.fstat(fd)
-            require(info.st_uid == installer_io.ROOT_UID and not info.st_mode & 0o077,
-                    f"Expected a root-owned credential at {credential}, with mode 0600 or stricter.")
-        finally:
-            os.close(fd)
-        survey += [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+        if fd is not None:
+            try:
+                info = os.fstat(fd)
+            finally:
+                os.close(fd)
+            if info.st_uid != installer_io.ROOT_UID or info.st_mode & 0o077:
+                why = "it must be root's own, with mode 0600 or stricter"
+        if why or fd is None:
+            print(f"subspace-fleet: warning: the Chief Engineer's survey runs without its Git credential {credential}: "
+                  f"{why or 'it disappeared'}.", file=sys.stderr)
+        else:
+            survey += [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
 
     def service(description, verb, *extra):
         return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
@@ -301,9 +305,12 @@ def unit_files(home, etc, app):
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),
-        SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey", "", "[Service]", "Type=exec",
-                           *common, *survey, f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", "",
-                           "[Install]", "WantedBy=multi-user.target", ""]),
+        # Never enabled, so activation leaves it alone: install.sh starts it, best effort, after the fleet cutover,
+        # and the daily check wants it. Retirement still lists it (UNITS).
+        SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey",
+                           "Wants=network-online.target docker.service", "After=network-online.target docker.service",
+                           "", "[Service]", "Type=exec", *common, *survey,
+                           f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
     }
 
 
