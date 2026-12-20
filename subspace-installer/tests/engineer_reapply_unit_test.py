@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -368,6 +369,39 @@ class ReapplyUnitTest(unittest.TestCase):
                 spawn.assert_called_once()
                 wait.assert_not_called()
                 self.assertEqual(self.receipt_record(), {"started": fail_record})
+
+    def test_spawn_uses_root_home_and_passes_on_only_the_proxy(self):
+        home = str(self.path / "root-home")
+        argv = [reapply.BASH, "fixture.sh"]
+        proxy = {name: f"http://proxy.example.com:3128/{name}" for name in reapply.PROXY_VARIABLES}
+        dropped = {"HOME": "/wrong-home", "PATH": "/wrong-bin", "BASH_ENV": "/wrong-startup", "ENV": "/wrong-env",
+                   "GIT_CONFIG_GLOBAL": "/wrong-gitconfig", "PYTHONPATH": "/wrong-python", "LD_PRELOAD": "/wrong.so",
+                   "LANG": "C.UTF-8", "USER": "fixture-operator"}
+        self.assertEqual(len(proxy), 8, "upper and lower case")
+        for parent, passed in (({}, {}), (dropped, {}), ({**dropped, **proxy}, proxy)):
+            with self.subTest(parent=sorted(parent)), patch.dict(os.environ, parent, clear=True), \
+                    patch.object(reapply.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=home)) as passwd, \
+                    patch.object(os, "posix_spawn", return_value=100) as spawn, \
+                    patch.object(os, "waitpid", return_value=(100, 0)):
+                self.assertEqual(reapply.run_install(argv, 17), 0)
+                passwd.assert_called_once_with(0)
+                spawn.assert_called_once_with(argv[0], argv, {"HOME": home, "PATH": model.ENGINEER_PATH, **passed},
+                                              file_actions=[(os.POSIX_SPAWN_DUP2, 17, reapply.LOCK_FD)])
+
+    def test_reapply_git_reads_the_credential_helper_from_root_home(self):
+        home = self.path / "root-home"
+        home.mkdir(mode=0o700)
+        (home / ".gitconfig").write_text("[credential]\n\thelper = store\n")
+        output = self.path / "git-output"
+        # Bounded: the reapply waits for install.sh, so the fixture's own command carries the time limit.
+        argv = [reapply.BASH, "-c", 'timeout 10 git config --global --get credential.helper >"$1"', "fixture",
+                str(output)]
+        bare = subprocess.run(argv, env={"PATH": model.ENGINEER_PATH}, timeout=15)
+        self.assertNotEqual(bare.returncode, 0, "without a home Git has no credential helper")
+        with open(self.path / "lock", "w") as lock, patch.dict(os.environ, {"HOME": str(self.path)}, clear=True), \
+                patch.object(reapply.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(home))):
+            self.assertEqual(reapply.run_install(argv, lock.fileno()), 0)
+        self.assertEqual(output.read_text(), "store\n")
 
     def test_only_explicit_pruning_removes_other_receipts(self):
         reapply.write_receipt(self.receipt, {"started": True})
