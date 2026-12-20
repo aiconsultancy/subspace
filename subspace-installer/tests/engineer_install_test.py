@@ -99,7 +99,7 @@ class CredentialTests(unittest.TestCase):
         path.write_text(password + "\n")
         path.chmod(0o600)
 
-    def snapshot(self, cfg, previous=None, *, prune=False, supplied=False, installed=frozenset()):
+    def snapshot(self, cfg, previous=None, *, prune=False, supplied=False, installed=None):
         return runtime.extra_snapshot(cfg, self.secrets if supplied else None, {"engineer": previous or {}}, prune,
                                       installed)["engineer"]
 
@@ -230,13 +230,20 @@ class CredentialTests(unittest.TestCase):
                 runtime.installed_irc_claims(broken)
         medical = enabled(LOCAL_IRC, account="example-medical")
         with self.assertRaisesRegex(Invalid, "already held by another account of this fleet. Choose an unused"):
-            self.snapshot(medical, installed=claims)
+            self.snapshot(medical, installed=installed)
         # A name the Engineer already holds keeps its password, whatever the installed fleet says.
         held = self.snapshot(medical)
-        self.assertEqual(self.snapshot(medical, held, installed=claims), held)
+        self.assertEqual(self.snapshot(medical, held, installed=installed), held)
         # Remote IRC has its own accounts.
         self.supply("fixture-remote-password")
-        self.snapshot(enabled(account="example-medical"), supplied=True, installed=claims)
+        self.snapshot(enabled(account="example-medical"), supplied=True, installed=installed)
+        # The claims are read only to decide a first local claim: a malformed installed roster stays fatal there,
+        # and never blocks an upgrade with the Engineer off, or one keeping a name the Engineer already holds.
+        broken = {**installed, "captains": {}}
+        with self.assertRaisesRegex(Invalid, "does not say which local IRC accounts"):
+            self.snapshot(medical, installed=broken)
+        self.assertEqual(self.snapshot({**medical, "engineer": None}, installed=broken), {})
+        self.assertEqual(self.snapshot(medical, held, installed=broken), held)
 
     def test_installed_config_distinguishes_absence_unreadability_and_json_null(self):
         with tempfile.TemporaryDirectory() as folder:

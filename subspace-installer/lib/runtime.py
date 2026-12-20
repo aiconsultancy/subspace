@@ -338,9 +338,13 @@ def installed_irc_claims(installed):
 def provisioned_local_accounts(previous):
     """The add-only record, in the protected cache, of every local IRC account a render has seeded (lower case)."""
     names = previous.get("provisionedLocalAccounts", [])
-    require(isinstance(names, list) and all(isinstance(name, str) and name and name == name.lower()
-                                            and name.isprintable() and " " not in name for name in names),
-            "Invalid provisioned local IRC accounts in the credential cache.")
+    message = "Invalid provisioned local IRC accounts in the credential cache."
+    require(isinstance(names, list), message)
+    for name in names:
+        try:
+            require(irc_account_name(name, "provisioned local IRC account") == name.lower(), message)
+        except Invalid:
+            raise Invalid(message) from None
     return set(names)
 
 
@@ -1502,7 +1506,7 @@ def officer_names(officers, naming):
     ID are one name; a fleet with fleet-prefixed names keeps the accounts its fleet.json gives."""
     for person in officers:
         if naming == "plain":
-            account = person.setdefault("account", person["id"])
+            account = person.setdefault("account", officer_irc_account(person, naming))
             require(account == person["id"],
                     f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
                     "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
@@ -2395,10 +2399,10 @@ def service_secrets(root, service, paths, *, optional):
     return files
 
 
-def extra_snapshot(cfg, directory, previous, prune, installed_claims=frozenset()):
+def extra_snapshot(cfg, directory, previous, prune, installed=None):
     """Resolve supplied and cached service credentials. previous is the decoded protected cache, or None when a
-    non-root plan cannot read it (deferred: only supplied files are checked); installed_claims, the IRC accounts the
-    installed fleet's roles hold (installed_irc_claims)."""
+    non-root plan cannot read it (deferred: only supplied files are checked); installed, the installed fleet.json,
+    whose roles' IRC accounts (installed_irc_claims) are resolved only to decide a first local Engineer claim."""
     files = extra_sources(cfg, directory, partial=not prune) if directory else {}
     supplied = files.get(engineer_credentials.IRC_PASSWORD)
     deferred = previous is None
@@ -2410,7 +2414,7 @@ def extra_snapshot(cfg, directory, previous, prune, installed_claims=frozenset()
     else:
         claimed = claimed_irc_accounts(cfg["irc"], cfg["members"], cfg["medical"])
         engineer = engineer_credentials.resolve(previous.get("engineer", {}), cfg, supplied, prune, claimed,
-                                                set(installed_claims) | provisioned)
+                                                lambda: installed_irc_claims(installed) | provisioned)
     tokens = {} if prune else previous.get("tokens", {}).copy()
     # Slack tokens by officer. An upgrade keeps tokens it is not given, as for other credentials; pruning keeps
     # only those of officers whose Slack bot is configured, from the secrets directory.
@@ -5956,7 +5960,6 @@ def main(args):
                 raise
             print(deferred)
             saved_config, prior = None, {}  # Preserve installed defaults; a real run must read the claims.
-        installed_claims = installed_irc_claims(saved_config)
         cfg = validate(config, private, installed=prior)
         if verb == "plan" and cfg["engineer"]:
             try:
@@ -6032,7 +6035,7 @@ def main(args):
         except installer_io.Deferred as deferred:
             print(deferred)
             previous = None
-        extra = extra_snapshot(cfg, directory, previous, prune, installed_claims)
+        extra = extra_snapshot(cfg, directory, previous, prune, saved_config)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)

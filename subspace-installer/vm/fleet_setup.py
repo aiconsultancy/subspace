@@ -59,7 +59,7 @@ INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
 import engineer_install  # noqa: E402
-from installer_io import INSTALL_LOCK as INSTALLER_LOCK  # noqa: E402
+from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
 import fleet_records  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
@@ -2450,7 +2450,7 @@ def check_officer_tool_source(answers, members, stargate: StargateSource):
             )
             try:
                 installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
-            except runtime.installer_io.Deferred:
+            except Deferred:
                 installed = {}  # The installer plan reports the deferred read; the real install requires it.
             audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, installed)
             runtime.require_reply_dispatch(requested_dispatch, audit)

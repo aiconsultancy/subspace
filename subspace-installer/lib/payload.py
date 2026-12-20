@@ -1,7 +1,6 @@
 """Read the fleet installer's payload list, snapshot its manifest and check the installed files."""
 
 import hashlib
-import os
 from pathlib import Path
 import stat
 import sys
@@ -106,12 +105,21 @@ def targets(stage, destination):
 
 def check_destination(stage, destination):
     """Refuse an application directory, payload directory or installer-made directory (INSTALLER_DIRECTORIES) that
-    is not a protected directory, before anything is installed."""
+    is not a protected directory, or a real directory at a managed file path (every payload file, present or absent,
+    and the manifest), before anything is installed. A symlink there is replaced or removed, never followed."""
     protected_directory(destination, missing_ok=True)
     for name in INSTALLER_DIRECTORIES:
         protected_directory(destination / name, missing_ok=True)
-    for _, installed, _, _ in targets(stage, destination):
+    managed = [installed for _, installed, _, _ in targets(stage, destination)]
+    for installed in managed:
         protected_directory(installed.parent, missing_ok=True)
+    for installed in (*managed, destination / "lib" / MANIFEST):
+        try:
+            directory = stat.S_ISDIR(installed.lstat().st_mode)
+        except FileNotFoundError:
+            continue
+        if directory:
+            raise ValueError(f"A directory is in the way of an installer payload file: {installed}.")
 
 
 def verify_installed(stage, destination):
@@ -144,15 +152,14 @@ def main(argv):
                 check_destination(Path(argv[1]), Path(argv[2]))
             except PermissionError as error:
                 # A dry run without root leaves only a path it cannot read to the real run.
-                if os.geteuid() == 0:
-                    raise ValueError(f"Cannot check the installer payload destination: cannot read "
-                                     f"{error.filename}.") from None
-                print(f"The real run checks: Cannot check the installer payload destination: cannot read "
-                      f"{error.filename}.")
+                raise installer_io.unreadable("Cannot check the installer payload destination: cannot read "
+                                              f"{error.filename}.") from None
         elif len(argv) == 3 and argv[0] == "--verify-installed":
             verify_installed(Path(argv[1]), Path(argv[2]))
         else:
             raise ValueError("Usage: payload.py [--snapshot STAGE | --check-destination STAGE APP | --verify-installed STAGE APP]")
+    except installer_io.Deferred as deferred:
+        print(deferred)
     except (OSError, ValueError) as error:
         sys.exit(f"subspace-fleet: {error}")
 

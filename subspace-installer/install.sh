@@ -248,29 +248,32 @@ unit_enablement_links() {
     done
 }
 
-# Retire by name: sockets and timers first, and a template's instances with it.
+# Retire by name, a template's instances with it, each phase in one batch: stop what systemd has loaded, sockets
+# and timers first; disable the units whose files are present; remove dangling enablement links for the rest, which
+# systemd may refuse to disable once their files are gone.
 retire_unit_files() {
-    local unit status
-    local -a ordered=() links=()
-    for unit; do [[ $unit == *.socket || $unit == *.timer ]] && ordered+=("$unit"); done
-    for unit; do [[ $unit == *.socket || $unit == *.timer ]] || ordered+=("$unit"); done
-    for unit in "${ordered[@]}"; do
-        if ! "$no_systemd"; then
-            status=0
-            systemctl stop -- "${unit/@./@*.}" || status=$?
-            # 5: no unit is loaded under that name, so nothing runs as it.
-            (( status == 0 || status == 5 )) || return "$status"
+    (( $# )) || return 0
+    local unit
+    local -a patterns=() loaded=() triggers=() services=() present=() links=()
+    if ! "$no_systemd"; then
+        for unit; do patterns+=("${unit/@./@*.}"); done
+        mapfile -t loaded < <(systemctl list-units --all --plain --no-legend -- "${patterns[@]}" | awk '{ print $1 }')
+        for unit in "${loaded[@]}"; do
+            if [[ $unit == *.socket || $unit == *.timer ]]; then triggers+=("$unit"); else services+=("$unit"); fi
+        done
+        if (( ${#triggers[@]} )); then systemctl stop -- "${triggers[@]}" || return; fi
+        if (( ${#services[@]} )); then systemctl stop -- "${services[@]}" || return; fi
+        for unit; do
             if [[ -f /etc/systemd/system/$unit ]]; then
-                systemctl disable --no-reload -- "$unit" || return
+                present+=("$unit")
             else
-                # With the file gone, systemd can reject disable and leave dangling enablement links.
-                systemctl disable --no-reload -- "$unit" 2>/dev/null || true
-                mapfile -t links < <(unit_enablement_links "$unit")
-                if (( ${#links[@]} )); then rm -f -- "${links[@]}"; fi
+                mapfile -t -O "${#links[@]}" links < <(unit_enablement_links "$unit")
             fi
-        fi
-        rm -f -- "/etc/systemd/system/$unit"
-    done
+        done
+        if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
+        if (( ${#links[@]} )); then rm -f -- "${links[@]}"; fi
+    fi
+    for unit; do rm -f -- "/etc/systemd/system/$unit"; done
 }
 
 # The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.

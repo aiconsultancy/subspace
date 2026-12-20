@@ -126,8 +126,9 @@ class EngineerCredentials:
 def resolve(cached, cfg, contents, prune, claimed, held):
     """The credential cache's engineer entry, from cached (the decoded cache's own value, which must be an object),
     the supplied password file's contents (supplied_password checks it first) and the roles' claimed accounts. On
-    local IRC, a first claim of an account another local account may hold (held: the installed fleet's roles and
-    every name a render provisioned) is refused: the server keeps that account's password."""
+    local IRC, a first claim of an account another local account may hold (held(): the installed fleet's roles and
+    every name a render provisioned, read only for a first claim) is refused: the server keeps that account's
+    password."""
     supplied = supplied_password(cfg, contents)
     record = EngineerCredentials.load(cached)
     record.check_reservations(claimed, cfg)
@@ -136,7 +137,7 @@ def resolve(cached, cfg, contents, prune, claimed, held):
     if cfg["engineer"]:
         if cfg["irc"]["mode"] == "local":
             account = cfg["engineer"]["account"]
-            require(account in record.local_passwords or account.lower() not in held,
+            require(account in record.local_passwords or account.lower() not in held(),
                     f"Local IRC account {account} is already held by another account of this fleet. Choose an "
                     "unused engineer.account.")
             record.choose_local(account)

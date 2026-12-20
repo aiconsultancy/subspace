@@ -4325,11 +4325,13 @@ python3() {
     esac
 }
 systemctl() {
-    printf '%s\n' "$*"
     case $1 in
-        stop) [[ -f $SYSTEMD/$3 ]] || return 5 ;;
-        disable) [[ -f $SYSTEMD/$4 ]] || return 1 ;;
+        list-units)  # The loaded units: here, those whose files are present.
+            shift 5
+            for unit; do [[ -f $SYSTEMD/$unit ]] && printf '%s loaded inactive dead fixture\n' "$unit"; done
+            return 0 ;;
     esac
+    printf '%s\n' "$*"
 }
 ''' + inventory + '\n' + functions.replace("/etc/systemd/system", str(systemd)) + activate + '\n'
             cases = ((True, False, 0, (), True), (True, False, 74, (), True), (True, True, 0, (), True),
@@ -4363,10 +4365,13 @@ systemctl() {
                             expected += ["daemon-reload", f"enable --no-reload {' '.join(started)}",
                                          f"restart {' '.join(started)}"]
                         elif not no_systemd and gone != tuple(units):
-                            # Off: every retired unit is stopped and disabled by name, even without its file.
-                            for unit in (units[2], units[0], units[1]):
-                                expected.append(f"stop -- {unit}")
-                                expected.append(f"disable --no-reload -- {unit}")
+                            # Off: the loaded retired units stop in two batches, sockets and timers first, and those
+                            # whose files are present are disabled in one; a dangling link is removed.
+                            loaded = [unit for unit in units if unit not in gone]
+                            triggers = [unit for unit in loaded if unit.endswith(".timer")]
+                            services = [unit for unit in loaded if not unit.endswith(".timer")]
+                            expected += [f"stop -- {' '.join(batch)}" for batch in (triggers, services) if batch]
+                            expected.append(f"disable --no-reload -- {' '.join(loaded)}")
                             expected.append("daemon-reload")
                         expected.append("fleet-check")
                     self.assertEqual(result.stdout.splitlines(), expected)
@@ -4529,7 +4534,8 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             (app / "lib").mkdir(parents=True)
             app.chmod(0o755)
             (app / "lib").chmod(0o755)
-            (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755 present\n")
+            (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755 present\n"
+                                              "lib/extra.js lib/extra.js 0644 absent\n")
             check = ["--check-destination", str(stage), str(app)]
             with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
                 payload.main(check)
@@ -4542,6 +4548,17 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
                 with self.assertRaisesRegex(SystemExit, "Installer payload directory is not protected: .*/bin"):
                     payload.main(check)
                 (app / "bin").unlink()
+                # A real directory at any managed file path, absent ones and the manifest included, is refused; a
+                # symlink there is replaced or removed without being followed.
+                for name in ("runtime.py", "extra.js", payload.MANIFEST):
+                    with self.subTest(directory=name):
+                        (app / "lib" / name).mkdir()
+                        with self.assertRaisesRegex(SystemExit, f"A directory is in the way .*/lib/{re.escape(name)}"):
+                            payload.main(check)
+                        (app / "lib" / name).rmdir()
+                        (app / "lib" / name).symlink_to(root, target_is_directory=True)
+                        payload.main(check)
+                        (app / "lib" / name).unlink()
                 (app / "lib").chmod(0o775)
                 denied = PermissionError(13, "Permission denied", str(app / "lib"))
                 with patch.object(payload, "check_destination", side_effect=denied), \
