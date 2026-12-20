@@ -4694,6 +4694,9 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                 self.assertRegex(folder, r"\A/tmp/subspace-dryrun-[a-z0-9_]+\Z")
                 root = Path(folder)
                 source = (installer / "install.sh").read_text()
+                # Keep the caller's fixture-only PATH instead of the installer's real system search path.
+                source, path_assignments = re.subn(r"^export PATH=.*$", "export PATH", source, flags=re.M)
+                self.assertEqual(path_assignments, 1)
                 host_paths = ("/etc/subspace-fleet", "/var/lib/subspace-fleet", "/opt/subspace-fleet", "/etc/sudoers.d",
                               "/etc/systemd/system", "/usr/local/bin", "/usr/local/sbin", "/run/lock/subspace-fleet.lock",
                               "/usr/sbin/nft", "/usr/bin/sudo", "/usr/sbin/visudo",
@@ -4716,29 +4719,41 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                     target.write_text(text)
                 scratch = root / "scratch"
                 scratch.mkdir()
-                environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": str(scratch),
+                bin_, guarded = root / "bin", root / "guarded"
+                bin_.mkdir()
+                guarded.mkdir()
+                for directory, commands in ((bin_, ("bash", "dirname", "dpkg", "grep", "mktemp", "realpath")),
+                                            (guarded, ("cp", "mkdir", "rm"))):
+                    for name in commands:
+                        executable = shutil.which(name, path=os.defpath)
+                        self.assertIsNotNone(executable, f"dry-run fixture needs {name}")
+                        (directory / name).symlink_to(executable)
+                environment = {"PATH": str(bin_), "LC_ALL": "C", "TMPDIR": str(scratch),
                                "FIXTURE": folder, "STUB_LOG": str(root / "calls")}
                 record = 'printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"; return 91'
-                for name in ("systemctl", "nft", "sudo", "visudo", "apt-get", "sync", "flock", "useradd", "perl"):
-                    environment[f"BASH_FUNC_{name}%%"] = f"() {{ {record}; }}"
+                recorder = root / "record"
+                recorder.write_text(f'#!{bin_}/bash\nprintf "%s %s\\n" "${{0##*/}}" "$*" >> "$STUB_LOG"\nexit 91\n')
+                recorder.chmod(0o700)
+                for name in ("systemctl", "nft", "sudo", "visudo", "apt-get", "sync", "flock", "useradd", "perl",
+                             "python3", "cp", "mkdir", "rm"):
+                    (bin_ / name).symlink_to(recorder)
+                for path in (root / "usr/sbin/nft", root / "usr/bin/sudo", root / "usr/sbin/visudo"):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.symlink_to(bin_ / path.name)
                 # Only ordinary mktemp scratch creation and removal may reach the real commands.
                 for name, options, path in (("rm", '-rf --', "$3"), ("mkdir", '-m 0700 --', "$4")):
                     count = len(options.split()) + 1
                     args = " ".join(f"${index}" for index in range(1, count))
                     environment[f"BASH_FUNC_{name}%%"] = (
                         f'() {{ if [[ $# == {count} && "{args}" == "{options}" ]] && '
-                        f'[[ $(realpath -m -- "{path}") == "$TMPDIR"/* ]]; then command {name} "$@"; '
+                        f'[[ $(realpath -m -- "{path}") == "$TMPDIR"/* ]]; then "$FIXTURE/guarded/{name}" "$@"; '
                         f'else {record}; fi; }}')
-                nft = root / "usr/sbin/nft"
-                nft.parent.mkdir(parents=True)
-                nft.write_text('#!/bin/sh\nprintf "nft %s\\n" "$*" >> "$STUB_LOG"\nexit 91\n')
-                nft.chmod(0o700)
                 environment["BASH_FUNC_python3%%"] = r'''() {
     case "$1" in
         "$FIXTURE/lib/installer_io.py")
             if [[ $# == 4 && $2 == snapshot-input && $3 == "$FIXTURE/fleet.json" &&
                   $(realpath -m -- "$4") == "$TMPDIR"/*/input-fleet.json ]]; then
-                command cp -- "$3" "$4"
+                "$FIXTURE/guarded/cp" -- "$3" "$4"
                 return
             fi ;;
         "$FIXTURE/lib/payload.py")
@@ -4756,7 +4771,7 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
 
                 before = tree()
                 args = flags if action == "uninstall" else ["--config", root / "fleet.json"]
-                result = subprocess.run(["/bin/bash", "--noprofile", "--norc", script, action, "--dry-run", *args],
+                result = subprocess.run([bin_ / "bash", "--noprofile", "--norc", script, action, "--dry-run", *args],
                                         env=environment, capture_output=True, text=True, timeout=20)
                 self.assertEqual(tree(), before, "no mutating calls, state changes or scratch left behind")
                 self.assertEqual(result.returncode, 0, result.stderr)
