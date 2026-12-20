@@ -2260,16 +2260,14 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, boot
     run(*args, capture=quiet)
 
 
-def guard_engineer_grant(config):
+def guard_engineer_grant():
     """Under the installer lock, keep a grant only for this fleet's verified Engineer."""
-    settings = config.get("engineer") if isinstance(config, dict) else None
-    if isinstance(settings, dict) and settings.get("enabled") is True:
-        try:
-            # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
-            with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
-                runtime.keep_engineer_sudo()
-        except runtime.Invalid as error:
-            raise SetupError(str(error)) from None
+    try:
+        # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
+        with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
+            runtime.engineer_install.guard_existing(runtime.STATE)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
 
 
 def preflight(config, private, before="the API changes", quiet=False):
@@ -4296,6 +4294,8 @@ def setup(args):
 
 def configure(args, staging):
     global INPUTS, GUARD
+    if not args.dry_run:
+        guard_engineer_grant()
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
     saved = read_json(INPUTS / "answers.json", {})
@@ -4444,7 +4444,6 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    guard_engineer_grant(planned_config)
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
@@ -4894,6 +4893,8 @@ def rename_officers(argv):
 
 def rename(args):
     """rename-officers, with the setup lock held."""
+    if not args.dry_run:
+        guard_engineer_grant()
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}
@@ -4935,9 +4936,6 @@ def rename(args):
         say(f"fleet {answers['slug']}'s officers have their plain names on IRC and in the API, but setup has not yet "
             "finished a run with them: this run does that, then checks the installed certificates")
     # Check what the switch hands the installer before renaming any account or writing any input.
-    if not args.dry_run:
-        # The switch carries forward the existing installer inputs' Engineer settings.
-        guard_engineer_grant(read_json(INPUTS / FLEET_CONFIG, {}))
     for line in check_switch(plain):
         say(line)
     if officers:

@@ -1056,14 +1056,18 @@ esac
                 (state / "identity").mkdir(parents=True)
                 if registered_uid is not None:
                     (state / "identity/ss-fleet-engineer").write_text(f"{registered_uid}\n")
-                implementation = (lib / "engineer_install.py").read_text().replace(
-                    "ROOT_UID = ROOT_GID = 0", f"ROOT_UID, ROOT_GID = {os.getuid()}, {os.getgid()}")
-                helper.write_text(f"import sys\nsys.path.insert(0, {str(lib)!r})\n" + implementation.replace(
-                    'if __name__ == "__main__":',
-                    f'STATE = Path({str(state)!r})\n'
-                    'from types import SimpleNamespace\n'
-                    'pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=990, pw_dir=str(STATE / "engineer"))\n'
-                    'if __name__ == "__main__":'))
+                helper.write_text(f"""import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+sys.path.insert(0, {str(lib)!r})
+import engineer_install as engineer
+state = Path({str(state)!r})
+engineer.ROOT_UID, engineer.ROOT_GID = os.getuid(), os.getgid()
+engineer.pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
+engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[2]) / engineer.USER)}} if {sudo_includes!r} else set()
+engineer.main(sys.argv[1:], state=state)
+""")
             for name, text in (sudoers or {}).items():
                 (root / "sudoers.d" / name).write_text(text)
                 (root / "sudoers.d" / name).chmod(0o440)
@@ -1108,7 +1112,7 @@ esac
         directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
         self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
-        self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in a directory \S+ "
+        self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in the policy \S+ "
                                         r"includes\.")
         self.assertIn("PASS  ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).",
                       result.stdout)

@@ -3118,8 +3118,9 @@ running fleet, add the section and run the installer or `subspace-setup`.
 
 Local Ergo seeds the account and channel, with a password the installer
 generates. On remote IRC, register the account, grant it the channel and put
-its password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`); a
-generated password is never used there. The `engineer` member ID is reserved.
+its password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). A
+saved password belongs to its IRC endpoint and SASL account; supply a fresh
+remote password when either changes or the saved password has no recorded endpoint.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

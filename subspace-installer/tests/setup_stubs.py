@@ -34,3 +34,6 @@ def install(fleet_setup, *names):
         patcher = patch.object(fleet_setup, attribute, value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
+    patcher = patch.object(fleet_setup.runtime.engineer_install, "SUDOERS_D", Path(folder.name) / "sudoers.d")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)

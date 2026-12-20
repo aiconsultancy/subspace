@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault)
+from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, RUNUSER, SELF,
+                            Action, Fault)
 from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 
@@ -141,7 +141,7 @@ def irc_reachable(config):
 
 
 def as_officer(officer_id, *command):
-    return ("/usr/sbin/runuser", "-u", "ss-" + officer_id, "--", *command)
+    return (RUNUSER, "-u", "ss-" + officer_id, "--", *command)
 
 
 class Probes:

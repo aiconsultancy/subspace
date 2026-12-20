@@ -23,9 +23,10 @@ DAILY_TIMER = "subspace-fleet-engineer-daily.timer"
 # Guided setup's copy of the setup payload: the installer tree a reapply runs unless engineer.json names another.
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 SUDO = ("/usr/bin/sudo", "-n")
+RUNUSER = "/usr/sbin/runuser"
 # The Engineer's IRC SASL account: an IRC account that is also a fleet slug, so lower case and no underscore.
 IRC_ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,31}")
-# The Engineer's own units, which it never repairs.
+# Its daily timer is watched; the Engineer's own services are not repaired by it.
 SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"

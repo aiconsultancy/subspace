@@ -28,6 +28,7 @@ import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
 from network import ip_address, rules
 import officer_code
+import payload
 from payload import payload_entries
 import roles
 from roles import default_permissions
@@ -42,6 +43,14 @@ import workspaces
 # checks the real one.
 readable_without_credentials = runtime.readable_without_credentials
 runtime.readable_without_credentials = lambda url: True
+
+
+def setUpModule():
+    temporary = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(temporary.cleanup)
+    patcher = patch.object(runtime.engineer_install, "SUDOERS_D", Path(temporary.name) / "sudoers.d")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def stargate_team_problems(team):
@@ -4307,7 +4316,7 @@ class PayloadInstallTests(unittest.TestCase):
         package = Path(__file__).resolve().parents[1]
         script = (package / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("payload_manifest", "replace_file", "install_file", "install_payload_files",
+                            for name in ("payload_snapshot", "replace_file", "file_metadata", "install_file", "install_payload_files",
                                          "install_payload_manifest"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -4316,11 +4325,23 @@ class PayloadInstallTests(unittest.TestCase):
                 directory.mkdir(parents=True)
             copy_installer_payload(here)
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
+            fixture_python = '''
+python3() {
+    if [[ $2 == --verify-installed ]]; then
+        command python3 -B -c 'from pathlib import Path; import os, sys
+sys.path.insert(0, str(Path(sys.argv[1]).parent)); import payload
+payload.ROOT_UID = os.getuid(); payload.ROOT_DIRECTORY = Path(sys.argv[4]).parent
+payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
+    else
+        command python3 "$@"
+    fi
+}
+'''
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
-                       f'{functions}rows=$(python3 "$here/lib/payload.py")\n'
+                       f'{fixture_python}{functions}'
                        'manifest=$scratch/installer-payload.sha256\n'
-                       'payload_manifest\n'
-                       'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
+                       'payload_snapshot\n'
+                       'install_payload_files\ninstall_payload_manifest\n')
             manifest = app / "lib/installer-payload.sha256"
 
             def install():
@@ -4346,6 +4367,13 @@ class PayloadInstallTests(unittest.TestCase):
                     install()
                     self.assertNotEqual(manifest.read_text(), before)
                     self.assertFalse((state / "pending").exists())
+            installed_runtime = app / "lib/runtime.py"
+            installed_runtime.chmod(0o644)
+            with installed_runtime.open("rb") as old_file:
+                install()
+                self.assertNotEqual(installed_runtime.stat().st_ino, os.fstat(old_file.fileno()).st_ino)
+            self.assertEqual(stat.S_IMODE(installed_runtime.stat().st_mode), 0o755)
+            self.assertTrue((state / "pending").exists())
             with (here / "lib/runtime.py").open("a") as stream:
                 stream.write("# a change to an installed program\n")
             install()
@@ -4360,18 +4388,47 @@ class PayloadInstallTests(unittest.TestCase):
             before = manifest.read_bytes()
             with (here / "lib/releases.tsv").open("a") as stream:
                 stream.write("# distinguish the candidate from the published manifest\n")
-            raced = program.replace('install_payload_files "$rows"',
+            raced = program.replace('install_payload_files\n',
+                                    'sed -i \'/^lib\\/web.py /d\' "$here/lib/payload.list"\n'
                                     'printf "# changed after manifest generation\\n" >> "$here/lib/web.py"\n'
-                                    'install_payload_files "$rows"')
+                                    'install_payload_files\n')
             result = subprocess.run(["bash", "-c", raced], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Installed payload differs from the candidate manifest: lib/web.py", result.stderr)
             self.assertEqual(manifest.read_bytes(), before, "a failed comparison never publishes the candidate")
 
+    def test_manifest_verification_refuses_matching_bytes_with_the_wrong_owner(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage, app = root / "stage", root / "app"
+            stage.mkdir()
+            app.mkdir()
+            installed = app / "fixture"
+            installed.write_text("unchanged\n")
+            installed.chmod(0o644)
+            (stage / payload.ROWS).write_text("fixture fixture 0644\n")
+            digest = hashlib.sha256(installed.read_bytes()).hexdigest()
+            (stage / payload.MANIFEST).write_text(f"{payload.MANIFEST_HEADER}\n{digest}  fixture\n")
+            lstat = Path.lstat
+
+            def wrong_owner(path):
+                info = lstat(path)
+                if path == installed:
+                    return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
+                return info
+
+            with patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
+                payload.verify_installed(stage, app)
+                with patch.object(Path, "lstat", wrong_owner), self.assertRaisesRegex(ValueError, "manifest: fixture"):
+                    payload.verify_installed(stage, app)
+                app.chmod(0o775)
+                with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected"):
+                    payload.verify_installed(stage, app)
+
     def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
-                            for name in ("payload_manifest", "install_releases"))
+                            for name in ("payload_snapshot", "install_releases"))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             here, app, scratch = (root / name for name in ("here", "app", "scratch"))
@@ -4382,12 +4439,12 @@ class PayloadInstallTests(unittest.TestCase):
             checksum = hashlib.sha256(b"fixture binary\n").hexdigest()
             table = f"fixture arm64 1.0.0 example/tool binary {checksum} -\n"
             release.write_text(table)
-            manifest = scratch / "candidate"
+            manifest = scratch / payload.MANIFEST
             program = functions + '''
 here=$1 app=$2 scratch=$3 manifest=$4 arch=arm64
 curl() { printf '%s\\n' "$4"; printf 'fixture binary\\n' > "${@: -1}"; }
 install_file() { install -m "$3" -- "$1" "$2"; }
-payload_manifest
+payload_snapshot
 sed -i s/1.0.0/2.0.0/ "$here/lib/releases.tsv"
 install_releases
 '''
@@ -4401,13 +4458,13 @@ install_releases
 
     def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        dry = script.index("\n        payload_manifest\n")
-        real = script.index("rows=$(payload_rows)")
+        dry = script.index("\n        payload_snapshot\n")
+        real = script.index("\npayload_snapshot\n")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
         self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
         self.assertLess(script.index("ensure_packages python3\n"), real)
         for later in ("ensure_packages git\n", "ensure_packages openssl\n", '"$runtime" prepare',
-                      '|| revoke_engineer_sudo', 'install_payload_files "$rows"'):
+                      '|| revoke_engineer_sudo', '\ninstall_payload_files\n'):
             self.assertLess(real, script.index(later), later)
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "subspace-installer"
@@ -4459,7 +4516,7 @@ install_releases
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
-        self.assertIn('payload_rows() { python3 "$here/lib/payload.py"; }', (package / "install.sh").read_text())
+        self.assertIn('"$here/lib/payload.py" --snapshot "$scratch"', (package / "install.sh").read_text())
         text = ("# A comment\n\n    # an indented comment\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:

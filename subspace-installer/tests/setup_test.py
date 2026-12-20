@@ -476,7 +476,7 @@ class GuidedEngineerPreflightTest(unittest.TestCase):
             try:
                 with setup_inputs.lock(root / "setup.lock", lambda: None):
                     config = {"engineer": {"enabled": True}}
-                    fleet_setup.guard_engineer_grant(config)
+                    fleet_setup.guard_engineer_grant()
                     fleet_setup.preflight(config, {})
             except BaseException as error:
                 errors.append(error)
@@ -4514,6 +4514,38 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual((error, order), (str(refused), []))
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
 
+    def test_disabled_candidate_guards_existing_rule_before_a_later_preflight_failure(self):
+        self.hosted_rerun()
+        state, directory = self.root / "state", self.root / "sudoers.d"
+        identity = state / "identity/ss-fleet-engineer"
+        identity.parent.mkdir(parents=True)
+        identity.write_text("990\n")
+        directory.mkdir(mode=0o755)
+        rule = directory / runtime.engineer_install.USER
+        account = SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
+
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                rule.write_text(runtime.engineer_install.SUDO_RULE)
+                rule.chmod(0o440)
+
+                def pwnam(name):
+                    if name == runtime.engineer_install.USER and not verified:
+                        raise KeyError(name)
+                    return account
+
+                def preflight(config, *_):
+                    self.assertFalse((config.get("engineer") or {}).get("enabled", False))
+                    self.assertEqual(rule.exists(), verified)
+                    raise fleet_setup.SetupError("later preflight failure")
+
+                with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
+                     patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
+                     patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()):
+                    error, order = self.hosted_rerun(preflight=preflight, pwnam=pwnam)
+                self.assertEqual((error, order), ("later preflight failure", []))
+                self.assertEqual(rule.exists(), verified)
+
     def test_an_edit_after_the_check_stops_the_run_before_it_is_used_or_installed(self):
         self.hosted_rerun()
         publish = fleet_setup.setup_inputs.Staging.publish
@@ -5096,12 +5128,15 @@ class HostedApiSetupTests(unittest.TestCase):
         return {person["id"]: [(worker["id"], worker["name"]) for worker in person["crew"]]
                 for person in cfg["members"][1:]}
 
-    def test_only_real_rename_revokes_when_the_engineer_identity_collides(self):
+    def test_only_real_rename_revokes_an_unverified_installed_grant_missing_from_saved_inputs(self):
         api, _, _ = self.installed_crew_fleet()
         for root in (fleet_setup.INPUTS, fleet_setup.FLEET_ETC):
             path = root / "fleet.json"
             config = fleet_setup.read_json(path)
-            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            if root == fleet_setup.FLEET_ETC:
+                config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            else:
+                config.pop("engineer", None)
             fleet_setup.write_json(path, config)
         state, directory = self.root / "state", self.root / "sudoers.d"
         identity = state / "identity/ss-fleet-engineer"

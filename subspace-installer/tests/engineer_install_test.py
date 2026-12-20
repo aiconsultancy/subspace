@@ -131,10 +131,10 @@ class CredentialTests(unittest.TestCase):
     def test_a_supplied_password_is_read_here_kept_and_dropped_by_a_prune(self):
         self.supply("fixture-supplied-password")
         supplied = self.snapshot(self.remote, {}, directory=self.secrets)
-        self.assertEqual(supplied, {"irc-password": "fixture-supplied-password", "generated": False})
-        # Kept by an upgrade without the secrets directory, local or remote.
+        self.assertEqual(supplied["irc-password"], "fixture-supplied-password")
+        self.assertFalse(supplied["generated"])
         self.assertEqual(self.snapshot(self.remote, supplied), supplied)
-        self.assertEqual(self.snapshot(self.local, supplied), supplied)
+        self.assertTrue(self.snapshot(self.local, supplied)["generated"])
         # A prune keeps only a generated password: a supplied one must be supplied again.
         with self.assertRaisesRegex(Invalid, "Supply irc-password"):
             self.snapshot(self.remote, supplied, prune=True)
@@ -144,6 +144,25 @@ class CredentialTests(unittest.TestCase):
         self.supply("x" * 300)
         with self.assertRaisesRegex(Invalid, "engineer IRC password"):
             self.snapshot(self.remote, {}, directory=self.secrets)
+
+    def test_password_is_bound_to_host_port_and_sasl_account(self):
+        self.supply("fixture-old-password")
+        local = self.snapshot(self.local, None, directory=self.secrets)
+        with self.assertRaisesRegex(Invalid, "Supply irc-password"):
+            self.snapshot(self.remote, local, directory=self.secrets)
+        saved = self.snapshot(self.remote, None, directory=self.secrets)
+        same = {**self.remote, "irc": {**self.remote["irc"], "host": self.remote["irc"]["host"].upper() + "."}}
+        self.assertEqual(self.snapshot(same, saved), saved)
+        variants = ({**self.remote, "irc": {**self.remote["irc"], "host": "other.example.com"}},
+                    {**self.remote, "irc": {**self.remote["irc"], "port": 6700}},
+                    {**self.remote, "engineer": {**self.remote["engineer"], "account": "other-engineer"}})
+        for variant in variants:
+            with self.subTest(identity=variant["engineer"]["account"]), self.assertRaisesRegex(Invalid, "Supply irc-password"):
+                self.snapshot(variant, saved, directory=self.secrets)
+            with self.assertRaisesRegex(Invalid, "does not match"):
+                engineer_install.cached_password(variant, saved)
+        self.supply("fixture-new-password")
+        self.assertEqual(self.snapshot(variants[-1], saved, directory=self.secrets)["identity"]["account"], "other-engineer")
 
 
 class SettingsTests(unittest.TestCase):
@@ -240,14 +259,15 @@ class SettingsTests(unittest.TestCase):
         written = {}
         with patch.object(runtime, "write", lambda path, content, *_a, **_k: written.__setitem__(path.name, content)), \
                 patch.object(runtime, "directory", lambda *_args: None):
-            runtime.render_irc(cfg, {"engineer": {"irc-password": "fixture-engineer-password"}})
+            saved = engineer_install.credentials(cfg, b"fixture-engineer-password", {}, False)
+            runtime.render_irc(cfg, {"engineer": saved})
         self.assertIn({"name": "example-engineer", "password": "fixture-engineer-password"},
                       json.loads(written["accounts.json"]))
         self.assertIn({"name": "#example-fleet-repairs"}, json.loads(written["channels.json"]))
         cfg["medical"] = {"account": "example-medical", "channel": cfg["engineer"]["channel"]}
         with patch.object(runtime, "write", lambda path, text, *_a, **_k: written.__setitem__(path.name, text)), \
              patch.object(runtime, "directory"):
-            runtime.render_irc(cfg, {"engineer": {"irc-password": "fixture-engineer-password"},
+            runtime.render_irc(cfg, {"engineer": saved,
                                      "medical": {"irc-password": "fixture-medical-password"}})
         names = [entry["name"] for entry in json.loads(written["channels.json"])]
         self.assertEqual(len(names), len(set(names)))
@@ -294,11 +314,25 @@ class SudoTests(unittest.TestCase):
             engineer_install.grant_sudo(self.write)
         self.assertEqual(os.listdir(self.drop_ins), ["README"])
 
+    @unittest.skipUnless(HAS_VISUDO, "needs visudo")
+    def test_visudo_accepts_a_layered_include_and_refuses_an_unread_drop_in(self):
+        site = self.root / "site-policy"
+        policy = self.root / "sudoers"
+        policy.write_text(f"@include {site}\n")
+        site.write_text(f"@includedir {self.drop_ins}\n")
+        engineer_install.check_sudo()
+        self.assertEqual(list(self.drop_ins.iterdir()), [])
+        engineer_install.grant_sudo(self.write)
+        self.assertIn("is the installer's rule", engineer_install.inspect_sudo(policy, self.drop_ins))
+        site.write_text("# no drop-ins\n")
+        with self.assertRaisesRegex(Invalid, "needs .* to include"):
+            engineer_install.inspect_sudo(policy, self.drop_ins)
+
     def test_each_missing_prerequisite_stops_before_anything_is_written(self):
         cases = (("SUDO", ("/nonexistent/sudo",), "needs sudo: /nonexistent/sudo is not executable"),
                  ("VISUDO", "/nonexistent/visudo", "needs sudo: /nonexistent/visudo is not executable"),
                  ("SUDOERS_D", self.root / "absent", r"needs the directory \S+/absent"),
-                 ("SUDOERS", self.root / "absent-sudoers", r"needs \S+/absent-sudoers to include \S+/sudoers\.d"))
+                 ("SUDOERS", self.root / "absent-sudoers", r"visudo -c refused the sudo policy"))
         for name, value, message in cases:
             with self.subTest(name=name), patch.object(engineer_install, name, value), \
                     self.assertRaisesRegex(Invalid, message):
@@ -354,7 +388,7 @@ class SudoTests(unittest.TestCase):
         order = []
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda: order.append("identity") or True), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
-             patch.object(runtime, "require_bootstrap", side_effect=lambda *_: order.append("bootstrap")), \
+             patch.object(runtime, "require_bootstrap", side_effect=lambda *_, **__: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
              patch.object(engineer_install, "verify_sudo", side_effect=lambda: order.append("verify")):
@@ -435,6 +469,7 @@ class SudoTests(unittest.TestCase):
                 with self.subTest(mutation=mutation, directory_mode=directory_mode, rule_mode=rule_mode), \
                      patch.object(runtime, "ETC", self.root / "etc"), patch.object(runtime, "validate", return_value=cfg), \
                      patch.object(runtime, "check_engineer_identity", return_value=True), \
+                     patch.object(engineer_install, "check_identity", return_value=True), \
                      patch.object(runtime, "render_fleet", side_effect=Invalid("after keep check")), \
                      patch.object(runtime, "require_bootstrap", side_effect=Invalid("after keep check")):
                     self.drop_ins.chmod(directory_mode)
@@ -542,7 +577,7 @@ class PrepareTests(unittest.TestCase):
                     patch.object(runtime.installer_io, "run", as_root(work)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 for change, message in ((lambda: (bootstrap / "subspace-installer/lib/web.py").write_text("# old\n"),
-                                         "does not match the installed payload: lib/web.py differs"),
+                                         "does not match the incoming installer payload: lib/web.py differs"),
                                         (lambda: (bootstrap / "subspace-installer/install.sh").chmod(0o644),
                                          "install.sh is not executable")):
                     with self.subTest(message=message):

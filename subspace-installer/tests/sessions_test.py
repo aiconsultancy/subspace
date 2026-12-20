@@ -796,9 +796,11 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()))
         self.start(patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()))
         self.start(patch.object(runtime.engineer_install, "verify_sudo"))
+        self.start(patch.object(runtime.engineer_install, "parsed_policy", side_effect=lambda _: set(map(str, drop_ins.iterdir()))))
         self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
         cfg = runtime.validate(config, secrets)
-        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
+                 "engineer": runtime.engineer_install.credentials(cfg, b"fixture-engineer-password", {}, False)}
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
@@ -1633,7 +1635,8 @@ class InstalledFleet(unittest.TestCase):
         (self.state / "pending").unlink()
         # A checkout activation must not put back a rule the operator removed.
         config["engineer"] = {"enabled": True, "account": "example-engineer"}
-        extra["engineer"] = {"irc-password": "fixture-engineer-password"}
+        cfg = runtime.validate(config, private, checkout_rows=staged)
+        extra["engineer"] = runtime.engineer_install.credentials(cfg, b"fixture-engineer-password", {}, False)
         runtime.write(self.etc / "extra-secrets.json", runtime.json_text(extra))
         (self.state / "pending").unlink(missing_ok=True)
         rule = runtime.engineer_install.rule()

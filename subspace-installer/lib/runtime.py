@@ -4825,7 +4825,7 @@ def render_irc(cfg, extra):
         passwords[medical["account"]] = extra["medical"][MEDICAL_IRC_PASSWORD[-1]]
         channels.add(medical["channel"])
     if engineer := cfg["engineer"]:
-        passwords[engineer["account"]] = extra["engineer"][engineer_install.IRC_PASSWORD[-1]]
+        passwords[engineer["account"]] = engineer_install.cached_password(cfg, extra.get("engineer", {}))
         channels.add(engineer["channel"])
     entries = [{"name": name, "password": password} for name, password in sorted(passwords.items())]
     if cfg["irc"]["auth"] == "certificate":
@@ -4940,7 +4940,7 @@ def engineer_units(cfg, extra, others):
     account(user, home)
     files = engineer_install.unit_files(home, path, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
-                      extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
+                      engineer_install.cached_password(cfg, extra.get("engineer", {})))
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
                                          bootstrap=engineer_model.BOOTSTRAP_CHECKOUT,
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
@@ -5269,10 +5269,13 @@ def bootstrap_readable(bootstrap):
             raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
 
 
-def require_bootstrap(bootstrap, manifest):
+def require_bootstrap(bootstrap, manifest, *, installed=False):
     require(manifest is not None, "Run install.sh to check the candidate installer payload.")
     problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True)
     if problem:
+        if not installed:
+            problem = problem.replace(engineer_source.MISMATCH,
+                                      "installer checkout does not match the incoming installer payload", 1)
         raise Invalid(f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching root-owned "
                       f"bootstrap copy at {bootstrap}, including the same optional files as the installer payload. "
                       "Dispatch omits the optional agent skill.")
@@ -5296,7 +5299,7 @@ def after_engineer_render(cfg, install):
     if not (cfg["engineer"] and install):
         return
     require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
-    require_bootstrap(engineer_model.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256")
+    require_bootstrap(engineer_model.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256", installed=True)
     # Keep a published grant even if a later step fails, so the Engineer can repair that install.
     engineer_install.grant_sudo(write)
     engineer_install.verify_sudo()
@@ -5840,10 +5843,10 @@ def main(args):
     if verb in {"plan", "prepare"}:
         parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", add_help=False, allow_abbrev=False)
         parser.add_argument("--payload-manifest", type=Path)
-        if verb == "plan":
-            parser.add_argument("--bootstrap-preview", type=Path, default=bootstrap)
+        parser.add_argument("--bootstrap-preview", type=Path)
         options, tail = parser.parse_known_args(tail)
-        manifest, bootstrap = options.payload_manifest, getattr(options, "bootstrap_preview", bootstrap)
+        require(verb == "plan" or options.bootstrap_preview is None, "--bootstrap-preview is only for plan.")
+        manifest, bootstrap = options.payload_manifest, options.bootstrap_preview or bootstrap
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
@@ -5854,6 +5857,8 @@ def main(args):
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan", "render"}:
+        if verb == "prepare":
+            engineer_install.guard_existing(STATE)
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
@@ -5875,7 +5880,7 @@ def main(args):
             else:
                 require_bootstrap(bootstrap, manifest)
         if verb == "prepare" and cfg["engineer"]:
-            keep_engineer_sudo()
+            check_engineer_identity()
             engineer_install.preflight()
             require_bootstrap(bootstrap, manifest)
         slug_path = STATE / "slug"

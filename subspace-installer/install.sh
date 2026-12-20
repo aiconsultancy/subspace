@@ -112,11 +112,10 @@ esac
 arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
-payload_rows() { python3 "$here/lib/payload.py"; }
 new_scratch() { scratch=$(mktemp -d); manifest=$scratch/installer-payload.sha256; }
-payload_manifest() {
+payload_snapshot() {
     cp -- "$here/lib/releases.tsv" "$scratch/releases.tsv"
-    python3 "$here/lib/payload.py" --manifest "$scratch/releases.tsv" > "$manifest"
+    python3 "$here/lib/payload.py" --snapshot "$scratch"
 }
 
 if "$dry_run"; then
@@ -125,7 +124,7 @@ if "$dry_run"; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
         new_scratch
-        payload_manifest
+        payload_snapshot
         plan=(plan --payload-manifest "$manifest")
         if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
         plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
@@ -141,7 +140,7 @@ if "$dry_run"; then
 fi
 
 # Take the installer's lock on file descriptor 9, which it holds until it exits: wait for it, or with --no-wait
-# exit 75 when another fleet installer holds it.
+# exit 75 when another fleet installer holds it. The Engineer and guided setup use the same path.
 acquire_install_lock() {
     local code
     exec 9>"$1"
@@ -159,20 +158,25 @@ acquire_install_lock() {
     fi
 }
 acquire_install_lock /run/lock/subspace-fleet.lock
-if ! "$no_systemd"; then
-    [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
-fi
 
 new_scratch
 
 replace_file() {
-    install -m "$3" -- "$1" "$2.tmp"
-    mv -Tf -- "$2.tmp" "$2"
+    local temporary
+    temporary=$(mktemp -- "$2.XXXXXXXX")
+    if ! install -m "$3" -- "$1" "$temporary" || ! mv -Tf -- "$temporary" "$2"; then
+        rm -f -- "$temporary"
+        return 1
+    fi
+}
+
+file_metadata() {
+    [[ -f $1 && ! -L $1 && $(stat -c %u:%a -- "$1") == "$EUID:${2#0}" ]]
 }
 
 install_file() {
     local source=$1 destination=$2 mode=$3
-    if ! cmp -s -- "$source" "$destination" || [[ $(stat -c %a -- "$destination") != "${mode#0}" ]]; then
+    if ! file_metadata "$destination" "$mode" || ! cmp -s -- "$source" "$destination"; then
         replace_file "$source" "$destination" "$mode"
         touch "$state/pending"
     fi
@@ -185,15 +189,16 @@ install_payload_files() {
         [[ $destination == - ]] && continue
         install -d -m 0755 "$(dirname -- "$app/$destination")"
         install_file "$here/$file" "$app/$destination" "$mode"
-    done <<< "$1"
+    done < "$scratch/payload.rows"
 }
 
 # The manifest lists every payload file, so an unattended repair can check a bootstrap against it before reusing that
 # bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
-    python3 "$here/lib/payload.py" --verify-installed "$manifest" "$app" <<< "$1" || return
-    if ! cmp -s -- "$manifest" "$app/lib/installer-payload.sha256"; then
+    python3 "$here/lib/payload.py" --verify-installed "$scratch" "$app" || return
+    if ! file_metadata "$app/lib/installer-payload.sha256" 0644 ||
+        ! cmp -s -- "$manifest" "$app/lib/installer-payload.sha256"; then
         replace_file "$manifest" "$app/lib/installer-payload.sha256" 0644
     fi
 }
@@ -226,6 +231,17 @@ revoke_engineer_sudo() {
         sync -f -- "${path%/*}"
     fi
 }
+
+if [[ $action != uninstall && ( -e /etc/sudoers.d/ss-fleet-engineer || -L /etc/sudoers.d/ss-fleet-engineer ) ]]; then
+    if command -v python3 >/dev/null; then
+        python3 -B "$here/lib/engineer_install.py" guard
+    else
+        revoke_engineer_sudo
+    fi
+fi
+if ! "$no_systemd"; then
+    [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
+fi
 
 uninstall() {
     local unit
@@ -488,8 +504,8 @@ if ! command -v python3 >/dev/null; then
     ensure_packages python3
 fi
 # Refuse an incomplete payload before prepare or any fleet write.
-rows=$(payload_rows)
-payload_manifest
+payload_snapshot
+python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -573,8 +589,8 @@ if [[ ${source[2]} == local ]]; then
     checkout_source irc "${source[3]}" "${source[4]}"
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
-install_payload_files "$rows"
-install_payload_manifest "$rows"
+install_payload_files
+install_payload_manifest
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
     ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
 fi

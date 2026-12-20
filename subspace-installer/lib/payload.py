@@ -1,8 +1,9 @@
 """Parse the fleet installer's payload list without loading the installer. Standard library only. Run as a program,
-it prints the rows to install or the manifest; --verify-installed checks the installed bytes before publication."""
+it prints selected rows for dispatch, or snapshots the rows and the manifest for install."""
 
 import hashlib
 from pathlib import Path
+import stat
 import sys
 
 from engineer_source import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
@@ -10,6 +11,10 @@ from engineer_source import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
 PAYLOAD_MODES = {"-", "0644", "0755"}
 # The installer's own directory, subspace-installer/, which every source is relative to.
 PACKAGE = Path(__file__).resolve().parents[1]
+ROOT_UID = 0
+ROOT_DIRECTORY = Path("/")
+MANIFEST = "installer-payload.sha256"
+ROWS = "payload.rows"
 
 
 def payload_text(text, base):
@@ -47,39 +52,81 @@ def present_entries(entries, optional, base):
             if not maybe or optional and (base / source).is_file()]
 
 
-def candidate_manifest(base=PACKAGE, releases=None):
-    entries = parse(payload_text(None, base))
-    present = {source for source, _, _ in present_entries(entries, True, base)}
+def snapshot(base=PACKAGE, releases=None):
+    listing = (base / "lib/payload.list").read_bytes()
+    entries = parse(listing.decode())
+    rows = present_entries(entries, True, base)
+    present = {source for source, _, _ in rows}
 
     def digest(source):
+        if source == "lib/payload.list":
+            return hashlib.sha256(listing).hexdigest()
         path = releases if releases is not None and source == "lib/releases.tsv" else base / source
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    return MANIFEST_HEADER + "\n" + "".join(
+    manifest = MANIFEST_HEADER + "\n" + "".join(
         f"{digest(source)}  {source}\n" if source in present
         else f"{ABSENT_PREFIX}{source}\n" for source, *_ in entries)
+    return rows, manifest
 
 
-def verify_installed(manifest, destination, copied, base=PACKAGE):
-    hashes, absent = parse_manifest(manifest.read_text())
-    listing = (base / "lib/payload.list").read_bytes()
-    if hashes.get("lib/payload.list") != hashlib.sha256(listing).hexdigest():
-        raise ValueError("The installer payload list changed during installation.")
-    copied_sources = {line.split()[0] for line in copied.splitlines() if line.strip()}
-    for source, path, _, optional in parse(listing.decode()):
-        if path == "-" or (optional and source not in copied_sources and source in absent):
-            continue  # This payload did not install the optional file or source-only input.
-        installed = destination / path
-        if not installed.is_file() or hashlib.sha256(installed.read_bytes()).hexdigest() != hashes.get(source):
-            raise ValueError(f"Installed payload differs from the candidate manifest: {path}. Re-run from an unchanged source.")
+def candidate_manifest(base=PACKAGE, releases=None):
+    return snapshot(base, releases)[1]
+
+
+def protected_directory(path, *, missing_ok=False):
+    """Never install through a symlink or a directory another account can replace or modify."""
+    for parent in reversed((path, *path.parents)):
+        if not parent.is_relative_to(ROOT_DIRECTORY):
+            continue
+        try:
+            info = parent.lstat()
+        except FileNotFoundError:
+            if missing_ok:
+                return
+            raise
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT_UID or info.st_mode & 0o022:
+            raise ValueError(f"Installer payload directory is not protected: {parent}.")
+
+
+def targets(stage, destination):
+    for source, path, mode, _ in parse((stage / ROWS).read_text()):
+        if path != "-":
+            installed = destination / path
+            if not installed.is_relative_to(destination) or ".." in installed.parts:
+                raise ValueError("Installer payload destination leaves the application directory.")
+            yield source, installed, int(mode, 8)
+
+
+def check_destination(stage, destination):
+    protected_directory(destination, missing_ok=True)
+    for _, installed, _ in targets(stage, destination):
+        protected_directory(installed.parent, missing_ok=True)
+
+
+def verify_installed(stage, destination):
+    hashes, _ = parse_manifest((stage / MANIFEST).read_text())
+    for source, installed, mode in targets(stage, destination):
+        protected_directory(installed.parent)
+        info = installed.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or stat.S_IMODE(info.st_mode) != mode
+                or hashlib.sha256(installed.read_bytes()).hexdigest() != hashes.get(source)):
+            path = installed.relative_to(destination)
+            raise ValueError(f"Installed payload differs from the candidate manifest: {path}. "
+                             "Re-run from an unchanged source.")
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == "--manifest":
-            print(candidate_manifest(releases=Path(sys.argv[2])), end="")
+        if len(sys.argv) == 3 and sys.argv[1] == "--snapshot":
+            stage = Path(sys.argv[2])
+            rows, manifest = snapshot(releases=stage / "releases.tsv")
+            (stage / ROWS).write_text("".join(" ".join(row) + "\n" for row in rows))
+            (stage / MANIFEST).write_text(manifest)
+        elif len(sys.argv) == 4 and sys.argv[1] == "--check-destination":
+            check_destination(Path(sys.argv[2]), Path(sys.argv[3]))
         elif len(sys.argv) == 4 and sys.argv[1] == "--verify-installed":
-            verify_installed(Path(sys.argv[2]), Path(sys.argv[3]), sys.stdin.read())
+            verify_installed(Path(sys.argv[2]), Path(sys.argv[3]))
         else:
             for row in payload_entries():
                 print(*row)
