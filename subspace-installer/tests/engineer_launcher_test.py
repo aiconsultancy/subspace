@@ -82,6 +82,10 @@ class LauncherTest(unittest.TestCase):
         app = self.state / "app"
         (app / "bin").mkdir(parents=True)
         (app / "lib").mkdir()
+        # The subprocess fixture supplies the installer broker's successful lease.
+        (app / "lib/engineer_reapplier.py").write_text(
+            "from contextlib import nullcontext\nfrom types import SimpleNamespace\n"
+            "from engineer_model import LockState\ndef Lease(spawn): return nullcontext(SimpleNamespace(lock=LockState.FREE))\n")
         self.script = app / "lib/engineer_launcher.py"
         shutil.copyfile(LIB / self.script.name, self.script)
         self.shell = app / "lib/engineer-shell"
@@ -90,6 +94,10 @@ class LauncherTest(unittest.TestCase):
         cli = app / "bin/opencode"
         cli.write_text(f"#!{sys.executable}\nPROXY_KEY_ENV = {PROXY_KEY_ENV!r}\nMODEL_STEPS = {MODEL_STEPS}\n" + STUB)
         cli.chmod(0o700)
+        lease = patch.object(launcher, "Lease")
+        self.lease = lease.start().return_value
+        self.addCleanup(lease.stop)
+        self.lease.__enter__.return_value.lock = launcher.LockState.FREE
         self.secret = "synthetic-example-provider-secret"
         template = self.state / "engineer-opencode.json"
         choice = {"family": "codex", "model": "example-model", "effort": "medium"}
@@ -213,7 +221,7 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(launcher.sanitise(text, self.secret), "API key; token expired. password=[redacted]")
 
     def test_quoted_json_credentials_and_receipt_fifo(self):
-        diagnostic = json.dumps({"password": "fixture-value", "token": "another-value"})
+        diagnostic = json.dumps({"password": 'fixture-"escaped-value', "token": "another-value"})
         self.assertNotIn("value", launcher.sanitise(diagnostic, self.secret))
         private = launcher.attempt_path(self.state, 4)
         private.mkdir(parents=True)
@@ -313,6 +321,16 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(launcher.read_receipt(directory).status, ModelStatus.UNVERIFIED)
         self.assertNotIn(self.secret, stderr.getvalue())
 
+    def test_installer_winning_the_race_after_claim_prevents_inference(self):
+        private = launcher.attempt_path(self.state, 4)
+        private.mkdir(parents=True)
+        self.lease.__enter__.return_value.lock = launcher.LockState.HELD
+        with patch.object(launcher, "attempt") as attempt:
+            launcher.main(private, self.settings)
+        attempt.assert_not_called()
+        self.assertEqual(launcher.recover(private).status, ModelStatus.UNAVAILABLE)
+        self.lease.__exit__.assert_called_once()
+
     def test_receipt_link_failure_logs_only_its_type(self):
         directory = launcher.attempt_path(self.state, 4)
         directory.mkdir(parents=True)
@@ -391,7 +409,15 @@ class LauncherTest(unittest.TestCase):
                     self.skipTest("pinned OpenCode emitted no error event within 30 seconds on closed loopback")
                 self.assertIs(launcher.classify(error.stdout, 1), ModelStatus.PROVIDER_UNAVAILABLE)
                 return
-            self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.PROVIDER_UNAVAILABLE)
+            events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b"{")]
+            errors = [event["error"] for event in events if event["type"] == "error"]
+            self.assertTrue(errors)
+            # The pinned arm64 transport can report an untyped failure on a closed port.
+            # Only an explicit provider error is sufficient evidence for automatic replay.
+            if all(e["type"] == "unknown" and e.get("message") == "Transport: Out of memory" for e in errors):
+                self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.UNVERIFIED)
+            else:
+                self.assertIs(launcher.classify(result.stdout, result.returncode), ModelStatus.PROVIDER_UNAVAILABLE)
 
     @unittest.skipUnless(PINNED_CLI.is_file(), "needs the installed, pinned OpenCode")
     def test_pinned_harness_recognises_rendered_agent_and_limits(self):

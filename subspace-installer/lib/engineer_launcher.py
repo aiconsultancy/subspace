@@ -17,6 +17,8 @@ import time
 from engineer_model import (ANSWER_BYTES, ATTEMPT_RECEIPT_BYTES, ENGINEER_PATH, ENGINEER_USER, MODEL_STEPS, ModelStatus,
                             clip)
 from engineer_systemd import ACTIVE_UNIT_STATES, STOPPED_UNIT_STATES, command, transient, unit_state
+from engineer_model import LockState
+from engineer_reapplier import Lease
 from fleet_proxy import PROXY_KEY_ENV
 from fleet_validate import absolute, mapping, require
 
@@ -70,7 +72,7 @@ def sanitise(text, key):
     text = re.sub(r"(https?://)[^\s/@]+@", r"\1", text.replace(key, "[redacted]"))
     text = re.sub(r"(?i)\b(?:Bearer|Basic)\s+\S+", "[redacted]", text)
     text = re.sub(r'''(?i)\b((?:secret|token|password|credential|api.?key|authorization|private.?key|bearer)\b["']?\s*[:=]\s*)'''
-                  r'''(?:"[^"]*"|'[^']*'|[^\s,;]+)''', r"\1[redacted]", text)
+                  r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)''', r"\1[redacted]", text)
     text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return clip(text, ANSWER_BYTES) or None
 
@@ -305,7 +307,12 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
 def main(directory, settings):
     if claim(directory):
         try:
-            write_receipt(directory, attempt(directory, settings))
+            # Hold both installer locks in the transient service itself, so a worker
+            # restart cannot let an installer race a repair still running in this unit.
+            with Lease(subprocess.Popen) as lease:
+                result = (attempt(directory, settings) if lease.lock is LockState.FREE
+                          else ModelResult(ModelStatus.UNAVAILABLE))
+                write_receipt(directory, result)
         except OSError as error:
             print(f"Engineer model receipt could not be written ({type(error).__name__}).", file=sys.stderr)
 

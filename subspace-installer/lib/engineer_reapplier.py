@@ -30,10 +30,11 @@ LOST = Repair(RepairStatus.UNCONFIRMED, "systemd showed the unit, which then wen
 NOT_STARTED = Repair(RepairStatus.FAILED, "stopped before the installer ran")
 SPAWN_FAILED = Repair(RepairStatus.FAILED, "installer did not start")
 INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted", may_have_changed=True)
-# The pending reapply holds the pass while it runs, with why if it is not simply running and how long it has run on
-# the boot it launched from (elapsed seconds, None from another boot or without a launch clock); or it is to be
-# settled with this Repair.
-Hold = namedtuple("Hold", "run reason elapsed", defaults=(None, None))
+# The pending reapply holds the pass while it runs, with why if it is not simply running, how long it has run on the
+# boot it launched from (elapsed seconds, None from another boot or without a launch clock; Reapplier.held) and
+# whether a settlement's lease found both installer locks free before it held (freed); or it is to be settled with
+# this Repair.
+Hold = namedtuple("Hold", "run reason elapsed freed", defaults=(None, None, False))
 Settle = namedtuple("Settle", "run repair")
 # A reapply unit queued or running; or one systemctl could not show (UNREADABLE): either may still run. One ENDED
 # without a normal exit of its helper, as when it was killed while cleaning up: its receipt may still say how
@@ -232,6 +233,12 @@ class Reapplier:
         run = self.journal.pending(Action.REAPPLY)
         return None if run is None else self.resolve(run)
 
+    def held(self, run, reason=None):
+        """The Hold of run, with reason: the one reading of how long it has run, on the boot clock it launched from."""
+        checked_at, launch = self.fleet.boot_clock(), run.launch_at
+        elapsed = checked_at.seconds - launch.seconds if launch and launch.boot_id == checked_at.boot_id else None
+        return Hold(run, reason, elapsed)
+
     def resolve(self, run):
         """Hold while run's unit waits or cannot be shown; otherwise use the receipt.
         A unit absent without a receipt can still appear during LAUNCH_GRACE on the boot it launched from.
@@ -242,22 +249,20 @@ class Reapplier:
         run), else NEVER_SHOWN. With a recorded start, a normal zero exit proves success; otherwise the run is
         INCOMPLETE for a unit that finished or INTERRUPTED for one gone."""
         name = unit(run)
-        checked_at = self.fleet.boot_clock()
-        launch = run.launch_at
-        elapsed = checked_at.seconds - launch.seconds if launch and launch.boot_id == checked_at.boot_id else None
+        waiting = self.held(run)
         state = self.state(name)
         shown = state in (WAITING, ENDED) or isinstance(state, Repair)  # What systemctl showed, never its silence.
         if shown and self.journal.status(REAPPLY_SHOWN) != name:
             self.journal.set_status(REAPPLY_SHOWN, name)
         if state in (WAITING, UNREADABLE):
-            return Hold(run, elapsed=elapsed)
+            return waiting
         found = self.receipt(name)
         if found == RECEIPT_UNREADABLE:
-            return Hold(run, RECEIPT_UNREADABLE, elapsed)
+            return waiting._replace(reason=RECEIPT_UNREADABLE)
         if found == MISSING:
             if state is None:
-                if elapsed is not None and elapsed < LAUNCH_GRACE:
-                    return Hold(run, elapsed=elapsed)
+                if waiting.elapsed is not None and waiting.elapsed < LAUNCH_GRACE:
+                    return waiting
                 return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
             return Settle(run, state if isinstance(state, Repair) and refused(state) else NOT_STARTED)
         if found != RECEIPT_STARTED:

@@ -12,7 +12,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-from textwrap import dedent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch

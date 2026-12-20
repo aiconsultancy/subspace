@@ -1,6 +1,7 @@
 """Model worker policy; the Journal owns durable admission and the launcher owns attempts."""
 
 from dataclasses import asdict
+import fcntl
 import sqlite3
 import sys
 import time
@@ -50,7 +51,17 @@ def attempt_live(journal, run, job):
 
 def conflicts(journal, fleet):
     """Any live attempt blocks any repair, as the model has general sudo; Journal.claim does the converse."""
-    return any(attempt_live(journal, fleet.run, job) for job in journal.running_jobs())
+    running = journal.running_jobs()
+    if not running:
+        return False
+    # A worker may have stalled after claiming and before systemd saw its unit.
+    # Only use the elapsed-time fallback after that worker has released its lock.
+    with (fleet.config.state_dir / "model-launch.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return any(attempt_live(journal, fleet.run, job) for job in running)
 
 
 class ModelWorker:
@@ -106,19 +117,30 @@ class ModelWorker:
     def reconcile(self, job):
         """Once the running job's unit has stopped and the fleet is quiet, settle it from the attempt's durable
         receipt, or return it uncharged if the attempt never published."""
-        if self.journal.repair_in_progress() or active_attempt(self.fleet.run, job.id) or not self.fleet_free():
+        if active_attempt(self.fleet.run, job.id) or not self.fleet_free():
             return
-        if (result := recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)) is None:
-            self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
-        else:
-            self.complete(job, result, self.scan())
+        with self.fleet.lease() as lease:
+            if lease.lock is not LockState.FREE or self.journal.repair_in_progress():
+                return
+            if (result := recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)) is None:
+                self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
+            else:
+                self.complete(job, result, self.scan())
 
     def step(self):
+        with (self.config.state_dir / "model-launch.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.process_one()
+
+    def process_one(self):
         if running := self.journal.running_jobs():
             self.reconcile(running[0])
             return
         job = self.journal.due_job()
-        if job is None or self.journal.repair_in_progress() or not self.fleet_free():
+        if job is None:
+            return
+        if not self.fleet_free():
+            self.note(job, "installer or repair in progress")
             return
         scan = self.scan()
         match admission(job, scan, stale_attempt=scan is not None and not self.discard(job)):
@@ -131,6 +153,9 @@ class ModelWorker:
                 context = self.context(job, scan)  # Before the claim: a claim is live from that moment.
                 if (claimed := self.journal.claim(job)) is not None:
                     self.note(job, None)
+                    if not self.fleet_free():
+                        self.journal.requeue_unstarted(claimed, PRELAUNCH_DELAY)
+                        return
                     # The next pass settles it from its receipt, once the fleet is quiet (reconcile).
                     self.invoke(self.settings, self.config.state_dir, context, claimed.id, self.fleet.root)
 
