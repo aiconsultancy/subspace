@@ -33,6 +33,7 @@ from engineer_model import (ANSWER_BYTES, PROXY_CHECK, REQUEST_TEXT_LIMIT, Model
 from fleet_validate import UNIT_NAME_LIMIT  # noqa: E402
 import engineer_requests as intake  # noqa: E402
 from fixture import passwd  # noqa: E402
+from irc_client import IrcSettings  # noqa: E402
 import people  # noqa: E402
 
 
@@ -102,7 +103,10 @@ class Fixture(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name)
-        self.database = self.path / "engineer.sqlite3"
+        irc = IrcSettings(host="irc.example.com", port=6697, tls=True, account="example-engineer",
+                          password="fixture-password", channel="#example-fleet")
+        self.status_config = engineer.EngineerConfig(self.path, str(self.path / "fleet.json"), 15, irc, (), ())
+        self.database = self.status_config.database
         self.socket = self.path / "request.sock"
         with closing(sqlite3.connect(self.database)) as db:
             engineer_journal.prepare(db)
@@ -570,9 +574,9 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
 
     def test_status_still_shows_local_intake_when_the_summary_fails(self):
         self.database.write_bytes(b"not a journal")
-        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         self.granted("engineer-requests.json", {0: "root"})
-        with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                patch.object(intake, "SOCKET", self.socket), \
                 redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
@@ -582,12 +586,11 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
 
     def test_status_shows_local_intake_whatever_the_config_path_or_summary_raises(self):
         self.granted("engineer-requests.json", {0: "root"})
-        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         looping = Mock()
         looping.resolve.side_effect = RuntimeError("Symlink loop")
         for args, summary in ((SimpleNamespace(config=looping), None),
                               (SimpleNamespace(config=self.path / "engineer.json"), RecursionError())):
-            with self.subTest(summary=summary), patch.object(engineer, "load_config", return_value=config), \
+            with self.subTest(summary=summary), patch.object(engineer, "load_config", return_value=self.status_config), \
                     patch.object(engineer.jobs, "summary_at", side_effect=summary), \
                     patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
                 engineer.status(args)
@@ -598,8 +601,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
 
     def test_status_preserves_local_intake_when_the_summary_cannot_be_serialised(self):
         self.granted("engineer-requests.json", {0: "root"})
-        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
-        with patch.object(engineer, "load_config", return_value=config), \
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
                 patch.object(engineer.jobs, "summary_at", return_value={"lastRun": object()}), \
                 patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
@@ -626,9 +628,8 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         server = self.start_server()
         listener = server.server
         path = self.grant_file
-        config = SimpleNamespace(skipped_units=[], database=self.database, state_dir=self.path)
         with patch.object(intake, "SOCKET", self.socket), \
-                patch.object(engineer, "load_config", return_value=config):
+                patch.object(engineer, "load_config", return_value=self.status_config):
             for bad in (b"[" * 2000, b"\xff", None):
                 with self.subTest(bad=str(bad)[:8]):
                     if bad is None:
