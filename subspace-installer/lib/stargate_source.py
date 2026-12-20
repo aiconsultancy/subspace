@@ -19,8 +19,6 @@ CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 BUILD_RECEIPT = ".git/subspace-build.json"
-BUN_ARCHIVE = ".git/subspace-bun-archive"
-FEATURE_RECEIPT = ".git/subspace-features.json"
 ENTRYPOINT = "src/main.ts"
 
 
@@ -192,17 +190,16 @@ def cached_source(repo, ref, directory):
     return None
 
 
-def import_checkout(repo, ref, original, directory, *, extra_receipts=(), verify=verify_staged):
-    # Import the worktree and Git data, not caller-provided Git configuration, hooks or index state.
-    parent = original.parent.lstat()
-    trusted_snapshot = parent.st_uid == os.geteuid() and stat.S_ISDIR(parent.st_mode) and not parent.st_mode & 0o077
+def import_checkout(repo, ref, original, directory):
+    copy_checkout(ref, original, directory)
+    return verify_staged(repo, ref, directory)
 
+
+def copy_checkout(ref, original, directory):
+    # Import the worktree and Git data, not caller-provided Git configuration, hooks or index state.
     def ignore(path, names):
         relative = Path(path).relative_to(original)
-        receipts = {"subspace-source", *extra_receipts}
-        if trusted_snapshot or extra_receipts:
-            receipts.add(Path(FEATURE_RECEIPT).name)
-        keep = {Path(".git"): {"objects", "refs", "packed-refs", "shallow", "HEAD", *receipts},
+        keep = {Path(".git"): {"objects", "refs", "packed-refs", "shallow", "HEAD", Path(RECEIPT).name},
                 Path(".git/refs"): {"tags"}}.get(relative)
         if keep is not None:
             return set(names) - keep
@@ -215,7 +212,6 @@ def import_checkout(repo, ref, original, directory, *, extra_receipts=(), verify
     require((metadata / "HEAD").read_text().strip() == ref, "The staged Stargate checkout does not match the selected source.")
     git(directory, "init", "--quiet")
     git(directory, "read-tree", ref)
-    return verify(repo, ref, directory)
 
 
 def release_tags(repo):
@@ -386,14 +382,12 @@ def locked_packages(checkout, observation):
     return sorted(files)
 
 
-def build_candidate(bun, source, cache, bun_asset, archive=None):
+def build_candidate(bun, source, cache, bun_asset):
     verify_staged(source.repo, source.ref, source.path)
     digest = lock_digest(source.path)
     install_dependencies(bun, source.path, cache)
     require(lock_digest(source.path) == digest, "The Stargate lockfile changed during the frozen install.")
     packages = locked_packages(source.path, inspect_build(bun, source.path))
-    if archive is not None:
-        shutil.copyfile(archive, source.path / BUN_ARCHIVE)
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
         "bunAsset": bun_asset, "lockDigest": digest, "packages": packages,
         "files": dependency_inventory(source.path)}) + "\n")
@@ -422,8 +416,11 @@ def publish(app, pending, source):
     with tempfile.TemporaryDirectory(prefix=".stargate-", dir=base.parent) as stage:
         work = Path(stage)
         candidate = work / "checkout"
-        import_checkout(source.repo, source.ref, source.path, candidate,
-                        extra_receipts=(Path(BUILD_RECEIPT).name,), verify=verify_installed)
+        copy_checkout(source.ref, source.path, candidate)
+        receipt = source.path / BUILD_RECEIPT
+        require(receipt.is_file() and not receipt.is_symlink(), "The Stargate build receipt is missing.")
+        shutil.copyfile(receipt, candidate / BUILD_RECEIPT)
+        verify_installed(source.repo, source.ref, candidate, bun_asset=source.bun_asset)
         subprocess.run(["chmod", "-R", "a+rX", candidate], check=True)
         destination = base.with_name(f"{base.name}-{work.name.removeprefix('.stargate-')}")
         candidate.rename(destination)

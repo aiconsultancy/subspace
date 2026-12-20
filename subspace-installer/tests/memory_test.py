@@ -19,6 +19,7 @@ import memory  # noqa: E402
 from memory import GIB, OFF  # noqa: E402
 import runtime  # noqa: E402
 import setup_stubs  # noqa: E402
+import fixture  # noqa: E402
 
 runtime.readable_without_credentials = lambda url: True
 
@@ -282,7 +283,7 @@ class ReportTests(setup_stubs.OfflineStargateTest):
                 patch.object(memory, "total_memory", return_value=VMS[64]), \
                 patch.object(memory, "swap_state", return_value=state()), \
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false"])
+            fixture.run_plan([str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false"])
         lines = [line for line in output.getvalue().splitlines() if line.startswith(("Memory", "Swap", "  "))]
         self.assertIn("  captains ouzel, rigel, deneb and mira, crew included: hard cap 20 GiB, soft limit 18 GiB, swap "
                       "4 GiB, at most 4096 tasks.", lines)
@@ -295,7 +296,7 @@ class ReportTests(setup_stubs.OfflineStargateTest):
                 patch.object(memory, "total_memory", return_value=VMS[64]), \
                 patch.object(memory, "swap_state", return_value=state()), \
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false", "no-systemd"])
+            fixture.run_plan([str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false", "--no-systemd"])
         self.assertEqual([line for line in output.getvalue().splitlines() if line.startswith("Swap")],
                          ["Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is."])
         # The install summary reads the installed fleet: the swap it has now.
@@ -368,7 +369,7 @@ class ReportTests(setup_stubs.OfflineStargateTest):
         (installer / "install.sh").write_text(script)
         (installer / "lib/runtime.py").write_text("import sys\nprint(' '.join(sys.argv[1:]))\n")
         (root / "fleet.json").write_text(EXAMPLE.read_text())
-        for flags, last in (([], "false"), (["--no-systemd"], "no-systemd")):
+        for flags, last in (([], "false"), (["--no-systemd"], "--no-systemd")):
             with self.subTest(flags):
                 result = subprocess.run(["bash", str(installer / "install.sh"), "--config", str(root / "fleet.json"),
                                          "--dry-run", *flags], capture_output=True, text=True)

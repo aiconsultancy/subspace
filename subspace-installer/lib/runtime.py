@@ -3,9 +3,8 @@
 
 import base64
 import argparse
-import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import difflib
 import fcntl
 from functools import cache
@@ -2566,7 +2565,8 @@ class StargateFeatures:
                 str(self.path / "scripts" / script)]
 
     def has(self, name):
-        require(name in STARGATE_FEATURES, f"Unknown Stargate feature: {name}.")
+        if name not in STARGATE_FEATURES:
+            raise KeyError(name)
         return name in self.supported
 
     def wire(self):
@@ -2586,17 +2586,11 @@ class StargateFeatures:
 
 
 def stargate_features(source):
-    receipt = source / stargate_source_tools.FEATURE_RECEIPT
-    if receipt.is_file() and not receipt.is_symlink():
-        raw = read_json(receipt)
-        require(isinstance(raw, dict) and set(raw) == {"ref", "features"}, "Invalid Stargate feature snapshot receipt.")
-        require(raw["ref"] == stargate_source_tools.read_checkout(source).ref, "Stargate feature snapshot has the wrong revision.")
-        return StargateFeatures.parse(raw["features"], source)
     return scan_stargate_features(source, stargate_source_tools.tracked_files(source),
                                    read=lambda path: stargate_source_tools.git(source, "show", f"HEAD:{path.relative_to(source)}"))
 
 
-def scan_stargate_features(source, paths, *, read=Path.read_text):
+def scan_stargate_features(source, paths, *, read):
     root = source.resolve()
     # Even tracked paths are not evidence if the worktree substitutes a symlink.
     files = {path for path in paths if (source / path).is_file() and (source / path).resolve() == root / path}
@@ -2632,25 +2626,16 @@ def scan_stargate_features(source, paths, *, read=Path.read_text):
     return StargateFeatures(source, supported, scripts, MappingProxyType(contract), APP / "bin/bun")
 
 
-def snapshot_stargate_features(source):
-    features = stargate_features(source.path)
-    write_private(source.path / stargate_source_tools.FEATURE_RECEIPT,
-                  json_text({"ref": source.ref, "features": features.wire()}).encode())
-    return features
-
-
 def needs_assignment_requests(dispatch):
     return (dispatch.get("token") is None or dispatch.get("commentReplyWake") or not dispatch.get("readyOffers", True)
             or not dispatch.get("assignmentRequests", True) or bool(dispatch.get("readyOfferParentId")))
 
 
-def decision_dms_supported(features, summary=None):
-    # This is the dispatch portion of the plan with DMs on, checked by the same requirements as prepare.
-    dispatch = {"decisionOutcomeDms": True}
-    if summary is not None:
-        dispatch["morningSummary"] = summary
-    return all(features.has(feature) for enabled, feature, _, _ in dispatch_requirements(dispatch)
-               if enabled and feature not in {"assignment_requests"})  # Already required by the decision_dms feature.
+def decision_dms_supported(features, dispatch):
+    def enabled(dms):
+        return {row.feature for row in dispatch_requirements({**dispatch, "decisionOutcomeDms": dms}) if row.enabled}
+
+    return all(features.has(feature) for feature in enabled(True) - enabled(False))
 
 
 class Requirement(NamedTuple):
@@ -3525,7 +3510,7 @@ def irc_sign_in(cfg, bundles=None, installed=True):
     return lines
 
 
-def check_remote_audit(cfg, bundles):
+def check_remote_audit(cfg, bundles, installed=None):
     irc = cfg["irc"]
     officer = cfg["members"][0]
     endpoint = irc["host"], irc["port"], irc.get("caFile"), irc["auditChannel"]
@@ -3534,7 +3519,15 @@ def check_remote_audit(cfg, bundles):
             account = officer["account"]
             irc_accounts.require_private_channel(*endpoint, account=(account, cfg["passwords"][account]))
         else:
-            pem = bundles.get(officer["id"]) or read_irc_bundle(irc_client_pem(officer["id"]))
+            previous = (installed or {}).get("irc", {})
+            current_officer = (installed or {}).get("rearAdmiral", {})
+            same_server = (previous.get("mode") == "remote" and previous.get("auth", "certificate") == "certificate"
+                           and previous.get("host", "").lower().rstrip(".") == irc["host"]
+                           and previous.get("port", 6697) == irc["port"] and current_officer.get("id") == officer["id"])
+            # A rename stages tomorrow's credentials. Audit the current authorised identity on this server.
+            pem = bundles.get(officer["id"])
+            if same_server or pem is None:
+                pem = read_irc_bundle(irc_client_pem(officer["id"])) or pem
             require(pem, "Bind the rear admiral's IRC certificate before enabling Fleet Audit.")
             with tempfile.NamedTemporaryFile(mode="w") as certificate:
                 certificate.write(pem)
@@ -5601,7 +5594,7 @@ def collect_install_inputs(cfg, directory, saved_config, prune):
         protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
         web.gateway_uid(local_gateway, cfg["sites"], protected)
     if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
-        check_remote_audit(cfg, bundles)
+        check_remote_audit(cfg, bundles, saved_config)
     for person in cfg["members"]:
         check_sign_in(irc_agent(cfg, person, {})[0], cfg["irc"])
     # The real run would stop before it clones anything, so the dry run stops too, saying how to go on.
@@ -5797,7 +5790,7 @@ class PreparedInstall:
     def wire(self):
         return {"source": {**self.source.pin(), "path": str(self.source.path), "release": self.source.release,
                            "bunAsset": self.source.bun_asset, "lockDigest": self.source.lock_digest},
-                "features": self.features.wire(), "plan": self.plan.wire(), "tlsFiles": dict(self.tls_files),
+                "features": self.features.wire(), "plan": self.plan.wire(), "ircFiles": dict(self.tls_files),
                 "repositories": dict(self.repositories)}
 
     @classmethod
@@ -5806,7 +5799,7 @@ class PreparedInstall:
         require(stat.S_ISDIR(owner.st_mode) and owner.st_uid == os.geteuid() and not owner.st_mode & 0o077,
                 "The prepared install must be in a private installer directory.")
         raw = read_json(directory / "prepared.json", private=True)
-        require(isinstance(raw, dict) and set(raw) == {"source", "features", "plan", "tlsFiles", "repositories"},
+        require(isinstance(raw, dict) and set(raw) == {"source", "features", "plan", "ircFiles", "repositories"},
                 "Invalid prepared install record.")
         pin = raw["source"]
         require(isinstance(pin, dict) and set(pin) == {"repo", "ref", "path", "release", "bunAsset", "lockDigest"}
@@ -5822,10 +5815,10 @@ class PreparedInstall:
         require(source.release == pin["release"] and source.lock_digest == pin["lockDigest"],
                 "Prepared Stargate build does not match the recorded selection.")
         features = StargateFeatures.parse(raw["features"], path)
-        tls = raw["tlsFiles"]
-        require(isinstance(tls, dict) and set(tls) <= {"caFile", "tlsCert", "tlsKey"}
+        tls = raw["ircFiles"]
+        require(isinstance(tls, dict) and set(tls) <= {"caFile", "tlsCert", "tlsKey", "localApiIrcHook"}
                 and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in tls.values()),
-                "Invalid prepared IRC TLS fingerprints.")
+                "Invalid prepared IRC file fingerprints.")
         repositories = raw["repositories"]
         require(isinstance(repositories, dict) and all(isinstance(repo, dict)
                 and type(repo.get("private")) is bool and isinstance(repo.get("url"), str)
@@ -5838,8 +5831,9 @@ def irc_tls_paths(config):
     irc = config["irc"]
     if irc["mode"] != "local":
         return {}
-    return {key: block for key, block in (("caFile", irc), ("tlsCert", irc.get("compose", {})),
-                                        ("tlsKey", irc.get("compose", {}))) if key in block}
+    compose = irc.get("compose", {})
+    return {key: block for key, block in (("caFile", irc), ("tlsCert", compose), ("tlsKey", compose),
+                                        ("localApiIrcHook", compose)) if key in block}
 
 
 def file_digest(path):
@@ -5847,15 +5841,17 @@ def file_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def prepare_stargate_install(stage, source, features, cfg, bun, bun_asset, archive, *, reuse=stargate_source_tools.reusable):
-    require(re.fullmatch(r"[0-9a-f]{64}", bun_asset) and file_digest(archive) == bun_asset,
-            "The Bun archive does not match the selected release.")
-    selected = reuse(APP, source, bun_asset)
+def prepare_stargate_install(stage, source, features, cfg, bun, bun_asset, archive=None):
+    require(re.fullmatch(r"[0-9a-f]{64}", bun_asset), "Invalid Bun release checksum.")
+    if archive is not None:
+        require(file_digest(archive) == bun_asset, "The Bun archive does not match the selected release.")
+        shutil.copyfile(archive, stage / "bun.archive")
+    selected = stargate_source_tools.reusable(APP, source, bun_asset)
     if selected is None:
-        selected = stargate_source_tools.build_candidate(bun, source, stage / "bun-cache", bun_asset, archive)
+        selected = stargate_source_tools.build_candidate(bun, source, stage / "bun-cache", bun_asset)
     raw = read_json(stage / "fleet.json", private=True)
     tls = {key: file_digest(block[key]) for key, block in irc_tls_paths(raw).items()}
-    handoff = PreparedInstall(stage, selected, StargateFeatures.parse(features.wire(), selected.path),
+    handoff = PreparedInstall(stage, selected, replace(features, path=selected.path),
                               plan_result(cfg), tls, cfg["repositories"])
     write_private(stage / "prepared.json", json_text(handoff.wire()).encode())
     return handoff
@@ -5876,19 +5872,11 @@ def finalise_prepared(handoff, config_path, secrets_path, enrolment_path):
                                                      for value in initiatives), "Invalid local API initiatives.")
         api["initiatives"] = initiatives
     final_tls = irc_tls_paths(final)
-    require(set(final_tls) == set(handoff.tls_files), "The prepared IRC TLS inputs changed after preflight.")
+    require(set(final_tls) == set(handoff.tls_files), "The prepared IRC input files changed after preflight.")
     for key, target in irc_tls_paths(config).items():
         path = absolute(final_tls[key][key], "IRC TLS file")
-        require(file_digest(path) == handoff.tls_files[key], "An IRC TLS file changed after preflight.")
+        require(file_digest(path) == handoff.tls_files[key], "A prepared IRC file changed after preflight.")
         target[key] = str(path)
-    if config["irc"]["mode"] == "local":
-        final["irc"].setdefault("fleetAudit", config["irc"]["fleetAudit"])
-        compose, current = config["irc"]["compose"], final["irc"]["compose"]
-        if local_api and "localApiIrcHook" in current:
-            hook = Path(absolute(current["localApiIrcHook"], "local API IRC hook"))
-            require(hook.is_file() and hook.name == "hook-token" and hook.parent.name == "api-irc-auth",
-                    "Invalid local IRC hook path.")
-            compose["localApiIrcHook"] = str(hook)
     if local_api:
         for key in ("apiToken", "rearAdmiralApiToken"):
             if key in supplied and key in private:
@@ -5919,30 +5907,99 @@ def publish_prepared(directory, asset, *, config=None, secrets=None, enrolment=N
     require(asset == handoff.source.bun_asset, "Bun's release changed after prepare; prepare the install again.")
     if config is not None:
         finalise_prepared(handoff, config, secrets, enrolment)
-    archive = handoff.source.path / stargate_source_tools.BUN_ARCHIVE
-    if archive.is_file():
-        require(file_digest(archive) == asset, "Prepared Bun archive changed after verification.")
-        with tempfile.TemporaryDirectory(prefix=".bun-cache-", dir=APP / "src") as temporary:
-            copy = Path(temporary) / "archive"
-            shutil.copyfile(archive, copy)
-            copy.replace(APP / "src" / f"bun-{asset}.archive")
     stargate_source_tools.publish(APP, STATE / "pending", handoff.source)
+
+
+def stage_and_check(cfg, checkout, *, stage, directory, saved, prune):
+    repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
+    target = stage / "stargate"
+    stargate_source_tools.require_git()
+    if checkout is None:
+        source = stargate_source_tools.stage_stargate(APP, stargate_source_tools.StargateSelection(repo, ref),
+                                                     target, stargate_fetch_hint(repo))
+    else:
+        source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
+    features = stargate_features(source.path)
+    require_stargate_capabilities(cfg, features)
+    return source, features, collect_install_inputs(cfg, directory, saved, prune)
+
+
+def checked_fleet_inputs(cfg, saved, installed, *, prepared=False):
+    slug_path = STATE / "slug"
+    if slug_path.exists() and os.access(slug_path, os.R_OK):
+        require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    if prepared:
+        return
+    if os.access(SESSIONS, os.R_OK | os.X_OK):
+        captain_pins(cfg)
+        rear_pin(cfg)
+    # A plan without access to the installed inputs leaves the new-crew check to the real run.
+    if saved is not None or not installed.exists():
+        check_new_crew_named(cfg, saved or {})
+
+
+def install_plan(verb, args):
+    parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", allow_abbrev=False)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("secrets", type=Path)
+    parser.add_argument("directory")
+    parser.add_argument("prune", choices=("true", "false"))
+    parser.add_argument("--stage", type=Path, required=True)
+    parser.add_argument("--stargate-checkout", type=Path)
+    if verb == "plan":
+        parser.add_argument("--plan-result", type=Path)
+        parser.add_argument("--no-systemd", action="store_true")
+    else:
+        parser.add_argument("--bun", type=Path, required=True)
+        parser.add_argument("--bun-asset", required=True)
+        parser.add_argument("--bun-archive", type=Path)
+    options = parser.parse_args(args)
+    config = read_json(options.config)
+    private = read_json(options.secrets, private=True)
+    installed = ETC / "fleet.json"
+    saved, prior = installed_fleet_config(installed)
+    cfg = validate(config, private, installed=prior)
+    checked_fleet_inputs(cfg, saved, installed)
+    directory = Path(options.directory) if options.directory else None
+    source, features, inputs = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
+                                               directory=directory, saved=saved, prune=options.prune == "true")
+    if verb == "plan":
+        print_plan(cfg, saved, inputs.bundles, features, not options.no_systemd)
+        if options.plan_result:
+            options.plan_result.write_text(json_text(plan_result(cfg).wire()))
+    else:
+        write_prepare_stage(options.stage, cfg, config, private, inputs)
+        prepare_stargate_install(options.stage, source, features, cfg, options.bun, options.bun_asset, options.bun_archive)
+
+
+def render_install(args):
+    parser = argparse.ArgumentParser(prog="subspace-fleet render", allow_abbrev=False)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("secrets", type=Path)
+    parser.add_argument("prune", choices=("true", "false"))
+    parser.add_argument("--prepared-stage", type=Path)
+    options = parser.parse_args(args)
+    installed = ETC / "fleet.json"
+    saved, prior = installed_fleet_config(installed)
+    cfg = validate(read_json(options.config), read_json(options.secrets, private=True), installed=prior,
+                   check_files=options.prepared_stage is None)
+    checked_fleet_inputs(cfg, saved, installed, prepared=options.prepared_stage is not None)
+    selected = selected_stargate(cfg)
+    if options.prepared_stage is not None:
+        prepared = PreparedInstall.parse(options.prepared_stage)
+        require(prepared.source.pin() == selected.pin(), "The rendered gateway differs from the prepared source.")
+    for root in captain_roots(cfg).values():
+        if root["notice"]:
+            print(root["notice"])
+    render(cfg, read_json(ETC / "extra-secrets.json", private=True), stargate_features(selected.path), options.prune == "true")
 
 
 def main(args):
     verb, *tail = args
-    options = None
     if verb in {"plan", "prepare"}:
-        parser = argparse.ArgumentParser(prog=f"subspace-fleet {verb}", allow_abbrev=False)
-        parser.add_argument("--stargate-checkout", type=Path)
-        if verb == "plan":
-            parser.add_argument("--plan-result", type=Path)
-        else:
-            parser.add_argument("--output", type=Path)
-            parser.add_argument("--bun", type=Path)
-            parser.add_argument("--bun-asset")
-            parser.add_argument("--bun-archive", type=Path)
-        options, tail = parser.parse_known_args(tail)
+        return install_plan(verb, tail)
+    if verb == "render":
+        return render_install(tail)
     if verb == "recheck-prepared":
         recheck_prepared(Path(tail[0]))
         return
@@ -5960,74 +6017,7 @@ def main(args):
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
         print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
         return
-    # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
-    managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
-    if not managed:
-        tail = tail[:-1]
-    render_record = None
-    if verb == "render" and tail[:1] == ["--prepared-stage"]:
-        render_record = PreparedInstall.parse(Path(tail[1]))
-        tail = tail[2:]
-    if verb in {"prepare", "plan", "render"}:
-        config, private = read_json(tail[0]), read_json(tail[1], private=True)
-        cache = ETC / "extra-secrets.json"
-        installed = ETC / "fleet.json"
-        saved_config, prior = installed_fleet_config(installed)
-        cfg = validate(config, private, installed=prior, check_files=render_record is None)
-        slug_path = STATE / "slug"
-        if slug_path.exists() and os.access(slug_path, os.R_OK):
-            require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-        if render_record is None and os.access(SESSIONS, os.R_OK | os.X_OK):
-            # Refuse a changed crew roster or first repository before anything is installed.
-            captain_pins(cfg)
-            rear_pin(cfg)
-        # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
-        # read it leaves the check to the real run.
-        if render_record is None and (saved_config is not None or not installed.exists()):
-            check_new_crew_named(cfg, saved_config or {})
-        prune = tail[-1] == "true"
-        if verb == "render":
-            # Say once per install which captains keep a root other than the workspace, and why.
-            for root in captain_roots(cfg).values():
-                if root["notice"]:
-                    print(root["notice"])
-            selected = selected_stargate(cfg)
-            if render_record is not None:
-                require(render_record.source.pin() == selected.pin(), "The rendered gateway differs from the prepared source.")
-                features = StargateFeatures.parse(render_record.features.wire(), selected.path)
-            else:
-                features = stargate_features(selected.path)
-            render(cfg, read_json(cache, private=True), features, prune)
-            return
-        repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
-        stargate_source_tools.require_git()
-        working_stage = (options.output or Path(tail[2])) if verb == "prepare" else None
-        if working_stage is not None and options.output is not None:
-            working_stage.mkdir(mode=0o700)
-        directory = Path(tail[-2]) if tail[-2] else None
-        with contextlib.ExitStack() as stack:
-            scratch = (working_stage if working_stage else
-                       Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="subspace-stargate-plan-"))))
-            target = scratch / "stargate"
-            if options.stargate_checkout is not None:
-                source = stargate_source_tools.import_checkout(repo, ref, options.stargate_checkout, target)
-            else:
-                source = stargate_source_tools.stage_stargate(APP, stargate_source_tools.StargateSelection(repo, ref),
-                                                            target, stargate_fetch_hint(repo))
-            features = stargate_features(source.path)
-            require_stargate_capabilities(cfg, features)
-            inputs = collect_install_inputs(cfg, directory, saved_config, prune)
-            if working_stage:
-                write_prepare_stage(working_stage, cfg, config, private, inputs)
-                require(options.bun and options.bun_asset and options.bun_archive, "Prepare needs the selected Bun release.")
-                write_private(source.path / stargate_source_tools.FEATURE_RECEIPT,
-                              json_text({"ref": ref, "features": features.wire()}).encode())
-                prepare_stargate_install(working_stage, source, features, cfg, options.bun, options.bun_asset, options.bun_archive)
-            else:
-                print_plan(cfg, saved_config, inputs.bundles, features, managed)
-                if options.plan_result:
-                    options.plan_result.write_text(json_text(plan_result(cfg).wire()))
-    elif verb == "commission":
+    if verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,
                    restart_marker=Path(tail[1]) if len(tail) == 2 and not existing else None)

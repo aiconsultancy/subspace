@@ -18,7 +18,8 @@ real_features = runtime.stargate_features
 def fixture_features(path):
     if (path / ".git/HEAD").is_file():
         return real_features(path)
-    return runtime.scan_stargate_features(path, (file.relative_to(path) for file in path.rglob("*") if file.is_file()))
+    return runtime.scan_stargate_features(path, (file.relative_to(path) for file in path.rglob("*") if file.is_file()),
+                                          read=Path.read_text)
 
 
 def staged_files(runtime, files=()):
@@ -103,8 +104,9 @@ def install(fleet_setup, *names):
         prepared = PreparedStargate(**staged.pin(), path=staged.path, release=staged.release,
                                     bun_asset="a" * 64, lock_digest="b" * 64)
         raw = json.loads(config.read_text())
+        private = json.loads(config.with_name("fleet.secrets.json").read_text())
         return fleet_setup.Preflight(runtime.PlanResult.parse(json.loads(result.read_text())), prepared, output,
-                                    fixture_features(staged.path), raw["irc"].get("compose", {}).get("ref"))
+                                    fixture_features(staged.path), raw, private)
 
     def apply(config, prepared, *, directory, enrolment=None):
         fleet_setup.installer(config, stargate=prepared, dry_run=False)

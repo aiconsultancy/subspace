@@ -47,15 +47,32 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
 --stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
-Internal guided setup action: prepare-stargate --stargate-checkout DIR --output DIR.
+Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT; apply-prepared DIR [ENROLMENT].
 USAGE
 }
 
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 
+case ${1:-} in
+    prepare-stargate)
+        (( $# == 3 )) || die 'prepare-stargate needs CHECKOUT and OUTPUT.'
+        action=$1
+        stargate_path=$(realpath -- "${2:?missing staged checkout}")
+        stargate_output=$(realpath -m -- "${3:?missing prepare directory}")
+        config=$PWD/fleet.json
+        shift "$#" ;;
+    apply-prepared)
+        (( $# == 2 || $# == 3 )) || die 'apply-prepared needs DIR and, optionally, ENROLMENT.'
+        action=$1
+        prepared_install=$(realpath -- "$2")
+        if (( $# == 3 )); then late_enrolment=$(realpath -- "$3"); fi
+        config=$prepared_install/final-fleet.json
+        secrets=$prepared_install/final-secrets.json
+        shift "$#" ;;
+esac
 while (( $# )); do
     case $1 in
-        install|upgrade|uninstall|prepare-stargate) action=$1; shift ;;
+        install|upgrade|uninstall) action=$1; shift ;;
         --config) config=${2:?missing config file}; shift 2 ;;
         --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
         --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
@@ -67,15 +84,6 @@ while (( $# )); do
         --stargate-checkout)
             [[ -z $stargate_path ]] || die 'Specify only one Stargate checkout.'
             stargate_path=$(realpath -- "${2:?missing Stargate path}"); shift 2 ;;
-        --prepared-install)
-            [[ -z $prepared_install ]] || die 'Specify only one prepared install.'
-            prepared_install=$(realpath -- "${2:?missing prepared install}"); shift 2 ;;
-        --late-enrolment)
-            [[ -z $late_enrolment ]] || die 'Specify only one late enrolment file.'
-            late_enrolment=$(realpath -- "${2:?missing late enrolment file}"); shift 2 ;;
-        --output)
-            [[ -z $stargate_output ]] || die 'Specify only one Stargate output.'
-            stargate_output=$(realpath -m -- "${2:?missing Stargate output}"); shift 2 ;;
         --plan-result)
             [[ -z $plan_result ]] || die 'Specify only one plan result.'
             plan_result=$(realpath -m -- "${2:?missing plan result}"); shift 2 ;;
@@ -83,17 +91,7 @@ while (( $# )); do
         *) die "Unknown argument $1" ;;
     esac
 done
-if [[ $action == prepare-stargate ]]; then
-    [[ $dry_run == false && -n $stargate_path && -n $stargate_output && -z $prepared_install && -z $plan_result &&
-       $no_systemd == false && $verify_toolchains == false && $prune_secrets == false ]] ||
-        die 'prepare-stargate needs a staged checkout and output directory, not install or dry-run flags.'
-    [[ ! -e $stargate_output && ! -L $stargate_output ]] || die 'The prepared Stargate output already exists.'
-else
-    [[ -z $stargate_output && ( -z $plan_result || $dry_run == true ) ]] || die 'Invalid use of a Stargate output or plan result.'
-fi
-[[ -z $prepared_install || ( $dry_run == false && $action != uninstall && -z $stargate_path &&
-   -z $app_secrets && $prune_secrets == false ) ]] || die 'A prepared install is for apply, without source or secrets overrides.'
-[[ -z $late_enrolment || -n $prepared_install ]] || die 'Late enrolment is only for a prepared install.'
+[[ -z $plan_result || $dry_run == true ]] || die 'A plan result needs a dry run.'
 stargate_options=()
 if [[ -n $stargate_path ]]; then stargate_options+=(--stargate-checkout "$stargate_path"); fi
 if [[ -n $plan_result ]]; then stargate_options+=(--plan-result "$plan_result"); fi
@@ -114,7 +112,7 @@ else
             fi
         fi
         if [[ -z $app_secrets && -e ${config%.json}.secrets ]]; then
-            app_secrets=${config%.json}.secrets
+            app_secrets=$(realpath -- "${config%.json}.secrets")
         fi
     fi
     [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
@@ -147,9 +145,10 @@ dry_plan() {
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        plan=(plan "${stargate_options[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets")
+        scratch=$(mktemp -d)
+        plan=(plan "${stargate_options[@]}" --stage "$scratch" "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
-        if "$no_systemd"; then plan+=(no-systemd); fi
+        if "$no_systemd"; then plan+=(--no-systemd); fi
         python3 "$runtime" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
@@ -352,14 +351,9 @@ release_row() {
 fetch_release_archive() {
     local tool version repo asset checksum tag
     read -r tool _ version repo asset checksum _ <<< "$1"
-    tag=v$version
-    [[ $tool != bun ]] || tag=bun-$tag
+    tag=${2:-v$version}
     if [[ ! -f $scratch/$asset ]]; then
-        if [[ $tool == bun && -f $app/src/bun-$checksum.archive ]]; then
-            cp -- "$app/src/bun-$checksum.archive" "$scratch/$asset" || return
-        else
-            curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset" || return
-        fi
+        curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset" || return
     fi
     (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status) || return
     printf '%s\n' "$scratch/$asset"
@@ -367,7 +361,7 @@ fetch_release_archive() {
 
 extract_release() {
     local archive=$1 member=$2 destination=$3
-    case $archive in
+    case ${4:-$archive} in
         *.zip) unzip -p "$archive" "$member" > "$destination" ;;
         *.tar.gz) tar -xOzf "$archive" "$member" > "$destination" ;;
         *) [[ $member == - ]] || die 'Unknown release asset format.'; cp -- "$archive" "$destination" ;;
@@ -375,9 +369,9 @@ extract_release() {
 }
 
 install_releases() {
-    local row tool target_arch version _repo _asset checksum member record previous archive
+    local inputs=$1 row tool target_arch version _repo asset checksum member record previous archive
     while IFS= read -r row; do
-        read -r tool target_arch version _repo _asset checksum member <<< "$row"
+        read -r tool target_arch version _repo asset checksum member <<< "$row"
         [[ $target_arch == "$arch" ]] || continue
         [[ $tool != agentsview || ! -e $inputs/skip-agentsview ]] || continue
         [[ $tool != caddy || ! -e $inputs/skip-caddy ]] || continue
@@ -386,8 +380,12 @@ install_releases() {
             read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
             continue
         fi
-        archive=$(fetch_release_archive "$row")
-        extract_release "$archive" "$member" "$scratch/$tool"
+        if [[ $tool == bun ]]; then
+            archive=$inputs/bun.archive
+        else
+            archive=$(fetch_release_archive "$row")
+        fi
+        extract_release "$archive" "$member" "$scratch/$tool" "$asset"
         install_file "$scratch/$tool" "$app/bin/$tool" 0755
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
@@ -395,6 +393,7 @@ install_releases() {
 }
 
 install_impeccable() {
+    local inputs=$1
     [[ ! -e $inputs/skip-impeccable ]] || return 0
     local skill=4.11.1 engine=0.1.31 architecture checksum release destination
     case $arch in
@@ -503,23 +502,35 @@ start_services() {
     rm -f -- "$etc/retired-units"
 }
 
+bun_current() {
+    local previous
+    [[ -x $app/bin/bun && -f $app/bin/.bun ]] && read -r previous < "$app/bin/.bun" && [[ $previous == "$1" ]]
+}
+
 prepare_inputs() {
-    local row archive member checksum
+    local stage=$1 row archive member checksum bun version
+    local -a bun_options=()
     if ! command -v python3 >/dev/null; then ensure_packages python3; fi
     ensure_packages git ca-certificates curl unzip
     # prepare checks the sites' certificates with openssl.
     if ! command -v openssl >/dev/null; then ensure_packages openssl; fi
     row=$(release_row bun)
-    read -r _ _ _ _ _ checksum member <<< "$row"
-    archive=$(fetch_release_archive "$row")
-    extract_release "$archive" "$member" "$scratch/build-bun"
-    chmod 0700 "$scratch/build-bun"
-    python3 "$runtime" prepare "${stargate_options[@]}" "$@" --bun "$scratch/build-bun" --bun-asset "$checksum" \
-        --bun-archive "$archive" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+    read -r _ _ version _ _ checksum member <<< "$row"
+    bun=$app/bin/bun
+    if ! bun_current "$checksum"; then
+        archive=$(fetch_release_archive "$row" "bun-v$version")
+        bun=$scratch/build-bun
+        extract_release "$archive" "$member" "$bun"
+        chmod 0700 "$bun"
+        bun_options=(--bun-archive "$archive")
+    fi
+    python3 "$runtime" prepare "${stargate_options[@]}" --stage "$stage" --bun "$bun" --bun-asset "$checksum" \
+        "${bun_options[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
-    prepare_inputs --output "$stargate_output"
+    mkdir -m 0700 -- "$stargate_output"
+    prepare_inputs "$stargate_output"
 }
 
 install_fleet() {
@@ -531,15 +542,20 @@ install_fleet() {
         publish_options=(--config "$config" --secrets "$secrets")
         if [[ -n $late_enrolment ]]; then publish_options+=(--enrolment "$late_enrolment"); fi
     else
-        prepare_inputs
+        prepare_inputs "$scratch"
         inputs=$scratch
     fi
     row=$(release_row bun)
     read -r _ _ _ _ _ checksum _ <<< "$row"
+    if ! bun_current "$checksum"; then
+        if [[ ! -f $inputs/bun.archive ]] || ! printf '%s  %s\n' "$checksum" "$inputs/bun.archive" | sha256sum --check --status; then
+            die 'The prepared Bun archive is missing or changed. Prepare the install again.'
+        fi
+    fi
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     python3 "$runtime" publish-stargate "$inputs" "$checksum" "${publish_options[@]}"
     mapfile -t source < "$inputs/sources"
-    install_releases
+    install_releases "$inputs"
     install -d -m 0711 "$etc"
     # Copy and use the validated snapshots so startup never reads a changed input file.
     install_file "$inputs/fleet.json" "$etc/fleet.json" 0600
@@ -594,7 +610,7 @@ install_fleet() {
             install_file "$file" "$etc/sites/${file##*/}" 0600
         done
     fi
-    install_impeccable
+    install_impeccable "$inputs"
     if [[ ${source[0]} == local ]]; then
         checkout_source irc "${source[1]}" "${source[2]}"
         [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'

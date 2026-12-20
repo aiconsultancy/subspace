@@ -902,7 +902,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             paths[-1].write_text(json.dumps(value))
             paths[-1].chmod(0o600)
         with patch.object(runtime, "require_officer_tool_sources"), patch.object(sys, "stdout", io.StringIO()) as output:
-            runtime.main(["plan", *map(str, paths), "", "false"])
+            fixture.run_plan([*map(str, paths), "", "false"])
         text = output.getvalue()
         self.assertIn(f"Captain ouzel's root session is pinned in {self.workspace}, its checkout of the first "
                       "repository.", text)

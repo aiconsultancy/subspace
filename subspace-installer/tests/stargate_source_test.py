@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -111,7 +110,7 @@ class SourcePreflightTest(unittest.TestCase):
     def build(self, source, asset=BUN_ASSET):
         with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
              patch.object(source_tools, "inspect_build", return_value=self.lock_fixture()):
-            return source_tools.build_candidate(self.root / "bun", source, self.root / "bun-cache", asset, self.archive)
+            return source_tools.build_candidate(self.root / "bun", source, self.root / "bun-cache", asset)
 
     def prepare_runtime(self, args):
         with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
@@ -275,8 +274,9 @@ class SourcePreflightTest(unittest.TestCase):
                 stage.mkdir()
                 with patch.object(runtime, "STARGATE_REF", ref):
                     stage.chmod(0o700)
-                    self.prepare_runtime([str(config), str(secrets), str(stage), "", "false"])
+                    self.prepare_runtime([str(config), str(secrets), "--stage", str(stage), "", "false"])
                 staged = source_tools.read_checkout(stage / "stargate")
+                self.assertEqual((stage / "bun.archive").read_bytes(), BUN_BYTES)
                 self.assertEqual(staged.pin(), {"repo": runtime.STARGATE_REPO, "ref": ref})
                 installed = self.etc / "fleet.json"
                 installed.write_bytes((stage / "fleet.json").read_bytes())
@@ -290,7 +290,7 @@ class SourcePreflightTest(unittest.TestCase):
             with patch.object(runtime, "STARGATE_REF", newer):
                 receipt.chmod(0o700)
                 self.prepare_runtime(["--stargate-checkout", str(checked_out), str(config), str(secrets),
-                                      str(receipt), "", "false"])
+                                      "--stage", str(receipt), "", "false"])
             self.assertEqual(source_tools.read_checkout(receipt / "stargate").ref, newer)
             self.assertEqual(len(self.fetches), count)
 
@@ -299,30 +299,26 @@ class SourcePreflightTest(unittest.TestCase):
         scratch.mkdir(mode=0o700)
         source = stage_stargate(REPO, self.commit, scratch / "stargate")
         applied = self.publish(self.build(source))
-        cached = runtime.APP / "src" / f"bun-{BUN_ASSET}.archive"
-        shutil.copyfile(self.archive, cached)
+        self.assertFalse(runtime.stargate_features(applied).has("fleet_api"))
         stage = self.root / "repeat"
         stage.mkdir(mode=0o700)
-        script = (Path(setup.INSTALLER) / "install.sh").read_text()
-        fetch = re.search(r"(?ms)^fetch_release_archive\(\) \{\n.*?^}\n", script).group(0)
-        wrapper = 'curl() { echo "network download attempted" >&2; return 90; }\n' + fetch + '\nfetch_release_archive "$1"'
-        archive = subprocess.check_output(["bash", "-euc", wrapper, "fixture",
-                                           f"bun amd64 1.0.0 example/package fixture.zip {BUN_ASSET} -"],
-                                          env={**os.environ, "app": str(runtime.APP), "scratch": str(stage)}, text=True).strip()
-        self.assertEqual(Path(archive).read_bytes(), self.archive.read_bytes())
         config = example_config()
         config.update(stargate=source.pin(), usageGuard={"enabled": False})
         runtime.write_private(scratch / "fleet.json", json.dumps(config).encode())
         runtime.write_private(scratch / "secrets.json", json.dumps(officer_secrets()).encode())
         with patch.object(source_tools, "install_dependencies", side_effect=AssertionError("dependency install")), \
              patch.object(source_tools, "release_tags", side_effect=AssertionError("network tag lookup")), \
+             patch.dict(runtime.STARGATE_FEATURES, fleet_api=runtime.Feature("fixture")), \
              patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
              patch.object(runtime, "unreadable_repositories", return_value=[]), patch.object(runtime, "proxy_accounts", return_value=[]):
-            runtime.main(["prepare", "--output", str(stage / "output"), "--bun", str(self.root / "bun"),
-                          "--bun-asset", BUN_ASSET, "--bun-archive", archive,
-                          str(scratch / "fleet.json"), str(scratch / "secrets.json"), str(stage), "", "false"])
+            runtime.main(["prepare", "--stage", str(stage), "--bun", str(self.root / "bun"),
+                          "--bun-asset", BUN_ASSET, str(scratch / "fleet.json"), str(scratch / "secrets.json"), "", "false"])
+            self.assertTrue(runtime.stargate_features(applied).has("fleet_api"))
         with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
-            self.assertEqual(runtime.PreparedInstall.parse(stage / "output").source.path, applied)
+            prepared = runtime.PreparedInstall.parse(stage)
+            self.assertEqual(prepared.source.path, applied)
+            self.assertTrue(prepared.features.has("fleet_api"))
+            self.assertFalse((stage / "bun.archive").exists())
 
     def test_recheck_refuses_a_repository_that_became_unavailable(self):
         prepared = SimpleNamespace(repositories={"project": {"private": False, "url": "https://git.example.com/team/project.git"}})
@@ -388,14 +384,12 @@ class SourcePreflightTest(unittest.TestCase):
 
     def test_prepare_cli_does_not_accept_apply_or_dry_run_flags(self):
         script = Path(setup.INSTALLER) / "install.sh"
-        for args in (["prepare-stargate", "--dry-run"],
-                     ["prepare-stargate", "--prepared-install", str(self.root)],
-                     ["--dry-run", "--prepared-install", str(self.root)],
-                     ["--stargate-checkout", str(self.root), "--prepared-install", str(self.root)]):
+        for args in (["prepare-stargate", str(self.repo), str(self.root / "prepared"), "--dry-run"],
+                     ["apply-prepared"], ["apply-prepared", str(self.root), "--dry-run", "--no-systemd"]):
             with self.subTest(args=args):
                 failed = subprocess.run(["bash", script, *args], capture_output=True, text=True, timeout=5)
                 self.assertEqual(failed.returncode, 1)
-                self.assertRegex(failed.stderr, "needs a staged checkout|prepared install is for apply")
+                self.assertRegex(failed.stderr, "prepare-stargate needs CHECKOUT|apply-prepared needs DIR")
 
     def test_rename_checks_assignment_requests_before_writing(self):
         bridge = self.repo / runtime.SUBSPACE_AGENTS_FILE
@@ -469,7 +463,7 @@ class SourcePreflightTest(unittest.TestCase):
 
         self.install.side_effect = installer
         with patch.object(setup, "planned_api_block", return_value={"url": "http://127.0.0.1:8000", "enrolment": True}):
-            setup.check_switch(answers, self.root / "switch")
+            setup.check_switch(answers, self.root / "switch", dry_run=True)
         self.assertEqual(self.snapshot(), before)
         self.save.assert_not_called()
         self.install.assert_called_once()
@@ -495,7 +489,8 @@ class SourcePreflightTest(unittest.TestCase):
         with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
              patch.object(runtime, "SESSIONS", self.root / "sessions"), \
              self.assertRaisesRegex(runtime.Invalid, "needs a Stargate revision with assignment requests"):
-            runtime.main(["plan", "--stargate-checkout", str(stage.path), str(config), str(secrets), "", "false"])
+            runtime.main(["plan", "--stage", str(self.root / "plan"), "--stargate-checkout", str(stage.path),
+                          str(config), str(secrets), "", "false"])
 
     def test_interrupted_dependency_install_does_not_change_the_active_checkout(self):
         fork = self.root / "fork"
