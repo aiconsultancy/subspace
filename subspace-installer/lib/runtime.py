@@ -4878,7 +4878,8 @@ def irc_build_verified(checkout, ref):
         return False
     git = ["git", "-C", str(checkout)]
     head = subprocess.run([*git, "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True, text=True)
-    status = subprocess.run([*git, "status", "--porcelain", "--untracked-files=normal"], capture_output=True, text=True)
+    status = subprocess.run([*git, "status", "--porcelain", "--untracked-files=normal", "--ignored"],
+                            capture_output=True, text=True)
     return head.returncode == status.returncode == 0 and head.stdout.strip() == ref and not status.stdout
 
 

@@ -308,7 +308,7 @@ def unit_files(home, etc, app):
         # Never enabled, so activation leaves it alone: install.sh starts it, best effort, after the fleet cutover,
         # and the daily check wants it. Retirement still lists it (UNITS).
         SURVEY: "\n".join(["[Unit]", "Description=Subspace Chief Engineer source survey",
-                           "Wants=network-online.target docker.service", "After=network-online.target docker.service",
+                           "Wants=network-online.target", "After=network-online.target docker.service",
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
     }

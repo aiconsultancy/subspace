@@ -438,7 +438,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_survey.py "
                       "/srv/example/etc/engineer.json", survey.splitlines())
         # The optional survey is never enabled, so activation leaves it to install.sh's start after the cutover.
-        self.assertTrue({"Type=exec", "Wants=network-online.target docker.service",
+        self.assertTrue({"Type=exec", "Wants=network-online.target",
                          "After=network-online.target docker.service"} <= set(survey.splitlines()))
         self.assertNotIn("[Install]", survey)
         self.assertNotIn("Restart=always", survey)
@@ -1037,7 +1037,10 @@ systemctl() {
                 subprocess.run([*git, "commit", "-qm", "fixture"], check=True)
                 ref = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
                                      text=True).stdout.strip()
-                if dirty:
+                if dirty == "ignored":
+                    (checkout / ".git/info/exclude").write_text("extra.txt\n")
+                    (checkout / "subspace-irc/extra.txt").write_text("local input")
+                elif dirty:
                     (checkout / "subspace-irc/compose.yaml").write_text(compose + "# local change\n")
                 checkout.rename(runtime.source_checkout(app, "irc", ref))
                 config = example_config()
@@ -1062,7 +1065,8 @@ systemctl() {
                          ("subspace-fleet-irc-irc-1", {"labels": {"org.opencontainers.image.revision": ref}}))
         external = built.replace("context: .", "context: ../outside")
         extension = image + built.replace("services:", "x-example:")
-        for enabled, compose, dirty in ((True, external, False), (True, extension, False),
+        for enabled, compose, dirty in ((True, built, "ignored"), (True, external, False),
+                                        (True, extension, False),
                                         (True, built, True), (True, image, False), (False, image, False),
                                         (False, built, False)):
             with self.subTest(enabled=enabled, compose=compose, dirty=dirty):
