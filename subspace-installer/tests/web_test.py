@@ -525,7 +525,7 @@ class MigrationTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
-    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False):
+    def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, retired=0):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -553,7 +553,7 @@ python3() {{
     if [[ $2 == activate-proxy ]]; then [[ $2 != "{failing}" ]]; else return {share}; fi
 }}
 grep() {{ return 0; }}
-retire_unit_files() {{ :; }}
+retire_unit_files() {{ retired_on_disk={retired}; }}
 {function}
 start_services
 echo activated
@@ -569,6 +569,12 @@ echo activated
             "systemctl reload-or-restart subspace-fleet-firewall.service", "python3 share-previews",
             "systemctl start subspace-fleet-firewall.service subspace-fleet-web.service", "activated"])
         self.assertIn("warning: earlier previews could not be shared", result.stderr)
+
+    def test_retired_unit_files_reload_systemd_without_a_pending_change(self):
+        result = self.activate(share=0, retired=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "systemctl daemon-reload")
+        self.assertNotIn("systemctl enable", result.stdout, "nothing pending: only units not yet enabled are")
 
     def test_a_failed_firewall_reload_stops_an_unchanged_install(self):
         result = self.activate(failing="reload-or-restart", share=0)

@@ -248,25 +248,42 @@ unit_enablement_links() {
     done
 }
 
-# Retire by name, a template's instances with it, each phase in one batch: stop what systemd has loaded and is not
-# inactive (a not-found unit kept by a dangling link cannot be stopped), sockets and timers first; disable the units
-# whose files are present; remove dangling enablement links for the rest, which systemd may refuse to disable once
-# their files are gone. Nothing changes unless systemd's unit list was read.
+# The units systemd has loaded for the patterns given, as list-units prints them, then those with a queued job (a
+# start a trigger queued may still be waiting), as list-jobs prints them; each query's failure stops retirement.
+loaded_units() {
+    local listing jobs
+    if ! listing=$(systemctl list-units --all --plain --no-legend -- "$@") ||
+        ! jobs=$(systemctl list-jobs --plain --no-legend -- "$@"); then
+        printf 'install: could not list the units systemd has loaded, so none was retired.\n' >&2
+        return 1
+    fi
+    # Not inactive (a not-found unit kept by a dangling link cannot be stopped), or with a job queued.
+    { awk 'NF && $3 != "inactive" { print $1 }' <<< "$listing"; awk 'NF { print $2 }' <<< "$jobs"; } | LC_ALL=C sort -u
+}
+
+# Retire by name, each phase in one batch: stop what systemd has loaded (a template's loaded instances with it),
+# sockets and timers first, then whatever else is loaded or queued once they are stopped, so a service a trigger
+# started meanwhile stops too; disable the units whose files are present; remove the dangling enablement links named
+# for the rest, which systemd may refuse to disable once their files are gone. Nothing changes unless systemd's units
+# were read. retired_on_disk says whether anything on disk went.
 retire_unit_files() {
+    retired_on_disk=0
     (( $# )) || return 0
     local unit listing
     local -a patterns=() loaded=() triggers=() services=() present=() links=()
     if ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
-        if ! listing=$(systemctl list-units --all --plain --no-legend -- "${patterns[@]}"); then
-            printf 'install: could not list the units systemd has loaded, so none was retired.\n' >&2
-            return 1
-        fi
-        mapfile -t loaded < <(awk 'NF && $3 != "inactive" { print $1 }' <<< "$listing")
+        listing=$(loaded_units "${patterns[@]}") || return
+        mapfile -t loaded <<< "$listing"
         for unit in "${loaded[@]}"; do
-            if [[ $unit == *.socket || $unit == *.timer ]]; then triggers+=("$unit"); else services+=("$unit"); fi
+            if [[ $unit == *.socket || $unit == *.timer ]]; then triggers+=("$unit"); fi
         done
         if (( ${#triggers[@]} )); then systemctl stop -- "${triggers[@]}" || return; fi
+        listing=$(loaded_units "${patterns[@]}") || return
+        mapfile -t loaded <<< "$listing"
+        for unit in "${loaded[@]}"; do
+            if [[ -n $unit && $unit != *.socket && $unit != *.timer ]]; then services+=("$unit"); fi
+        done
         if (( ${#services[@]} )); then systemctl stop -- "${services[@]}" || return; fi
         for unit; do
             if [[ -f /etc/systemd/system/$unit ]]; then
@@ -277,8 +294,14 @@ retire_unit_files() {
         done
         if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
         if (( ${#links[@]} )); then rm -f -- "${links[@]}"; fi
+        if (( ${#present[@]} + ${#links[@]} )); then retired_on_disk=1; fi
     fi
-    for unit; do rm -f -- "/etc/systemd/system/$unit"; done
+    for unit; do
+        if [[ -e /etc/systemd/system/$unit || -L /etc/systemd/system/$unit ]]; then
+            rm -f -- "/etc/systemd/system/$unit"
+            retired_on_disk=1
+        fi
+    done
 }
 
 # The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
@@ -499,28 +522,22 @@ checkout_source() {
 }
 
 start_engineer() {
-    # Render grants and verifies the Engineer's sudo last, or revoked it before anything else. Reconcile its units
-    # from the rendered inventory before checking the fleet, so the independent repair service runs, or is gone,
-    # whatever fails later.
-    # Every unrendered Engineer unit is retired, so one PID 1 still has loaded with no file, entry or link is found;
-    # only a file, link or retired-units entry gone (changed) needs a reload.
-    local unit changed=0
+    # Render grants and verifies the Engineer's sudo last, or has revoked it first. Before the fleet check, so the
+    # repair service runs, or is gone, whatever fails later: the rendered Engineer units are enabled and started, and
+    # every other one is retired, which finds one systemd still has loaded with nothing on disk. Reload only when
+    # retirement changed something on disk, or units are enabled with a pending change.
+    local unit
     local -a enableable=() retiring=()
     for unit in "${engineer_units[@]}"; do
         if [[ -f $etc/units ]] && grep -qxF -- "$unit" "$etc/units"; then
             if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
-            continue
-        fi
-        retiring+=("$unit")
-        if [[ -e /etc/systemd/system/$unit || -L /etc/systemd/system/$unit ]] ||
-            { [[ -f $etc/retired-units ]] && grep -qxF -- "$unit" "$etc/retired-units"; } ||
-            [[ -n $(unit_enablement_links "$unit") ]]; then
-            changed=1
+        else
+            retiring+=("$unit")
         fi
     done
     retire_unit_files "${retiring[@]}"
     if "$no_systemd"; then return; fi
-    if (( changed )) || { (( ${#enableable[@]} )) && [[ -e $state/pending ]]; }; then
+    if (( retired_on_disk )) || { (( ${#enableable[@]} )) && [[ -e $state/pending ]]; }; then
         systemctl daemon-reload
     fi
     if (( ${#enableable[@]} )); then
@@ -557,8 +574,8 @@ start_services() {
         is_engineer_unit "$unit" || removing+=("$unit")
     done
     retire_unit_files "${removing[@]}"
+    if [[ -e $state/pending ]] || (( retired_on_disk )); then systemctl daemon-reload; fi
     if [[ -e $state/pending ]]; then
-        systemctl daemon-reload
         systemctl enable "${units[@]}"
     else
         for unit in "${units[@]}"; do

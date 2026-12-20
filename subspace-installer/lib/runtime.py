@@ -316,7 +316,7 @@ def installed_irc_claims(installed):
         mode = pattern(irc["mode"], r"local|remote", "installed IRC mode")
         if mode == "remote":
             return set()
-        allowed = irc.get("allowedAccounts", [])
+        allowed = irc["allowedAccounts"]
         # As irc_config() requires of the candidate roster: local IRC allows 1 to 50 accounts.
         require(isinstance(allowed, list) and 0 < len(allowed) <= 50, "Expected 1 to 50 allowed IRC accounts.")
         for account in allowed:
@@ -331,7 +331,7 @@ def installed_irc_claims(installed):
         medical = medical if boolean(medical.get("enabled", False)) else None
         if medical:
             pattern(medical["account"], ERGO_ACCOUNT, "installed medical IRC account")
-        return claimed_irc_accounts({**irc, "allowedAccounts": allowed}, members, medical)
+        return claimed_irc_accounts(irc, members, medical)
     except (AttributeError, KeyError, TypeError, Invalid):
         raise Invalid("The installed fleet.json does not say which local IRC accounts its roles hold.") from None
 
@@ -1493,9 +1493,17 @@ def history_password(irc, private):
 
 
 def officer_irc_account(person, naming):
-    """An officer's IRC account by the fleet's naming: its ID in a fleet with plain names unless it names one, else
-    the account its fleet.json gives."""
-    return person.get("account", person["id"]) if naming == "plain" else person["account"]
+    """An officer's IRC account by the fleet's naming: in a fleet with plain names its ID, which an account it names
+    must equal; else the account its fleet.json gives."""
+    if naming != "plain":
+        return person["account"]
+    account = person.get("account", person["id"])
+    require(account == person["id"],
+            f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
+            "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
+            "Stargate ID are one name. Leave account out, or set officerNames to prefixed for a fleet "
+            "installed with fleet-prefixed accounts (installer README, 'Officer names').")
+    return account
 
 
 def officer_names(officers, naming):
@@ -1505,13 +1513,7 @@ def officer_names(officers, naming):
     for person in officers:
         require(naming == "plain" or "account" in person, f"Officer {person['id']} needs an IRC account (account), "
                 "or set officerNames to plain so that its account is its ID.")
-        account = person.setdefault("account", officer_irc_account(person, naming))
-        if naming == "plain":
-            require(account == person["id"],
-                    f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
-                    "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
-                    "Stargate ID are one name. Leave account out, or set officerNames to prefixed for a fleet "
-                    "installed with fleet-prefixed accounts (installer README, 'Officer names').")
+        person.setdefault("account", officer_irc_account(person, naming))
 
 
 def require_usage_guard_source(cfg, installed_only=False):

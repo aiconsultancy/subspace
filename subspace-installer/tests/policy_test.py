@@ -4300,7 +4300,8 @@ class PayloadInstallTests(unittest.TestCase):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
-                            for name in ("unit_enablement_links", "retire_unit_files", "start_engineer"))
+                            for name in ("unit_enablement_links", "loaded_units", "retire_unit_files",
+                                         "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
@@ -4308,15 +4309,12 @@ class PayloadInstallTests(unittest.TestCase):
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                     Path("/etc/subspace-fleet/engineer.json"),
                                                     Path("/opt/subspace-fleet"))
-        units = sorted(files, key=["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
-                                   "subspace-fleet-engineer-daily.timer"].index)
+        service, daily, timer = units = ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+                                         "subspace-fleet-engineer-daily.timer"]
         self.assertEqual(f"engineer_units=({' '.join(units)})", inventory)
-        started = [unit for unit in units if "[Install]" in files[unit].splitlines()]
-        self.assertEqual(started, ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.timer"])
-        with tempfile.TemporaryDirectory() as folder:
-            scratch = Path(folder)
-            systemd = scratch / "systemd"
-            program = r'''
+        self.assertEqual(sorted(files), sorted(units))
+        self.assertEqual([unit for unit in units if "[Install]" in files[unit].splitlines()], [service, timer])
+        program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
 python3() {
     case $2 in
@@ -4324,82 +4322,104 @@ python3() {
         check) echo fleet-check; return 75 ;;
     esac
 }
-systemctl() {
+systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files on disk.
     case $1 in
-        list-units)  # PID 1's loaded units, kept apart from the files on disk: one row each in $SYSTEMD.loaded.
+        list-units)
             [[ ! -e $SYSTEMD.fail ]] || { echo 'Failed to connect to bus' >&2; return 1; }
             shift 5
             for unit; do grep -m1 -- "^$unit " "$SYSTEMD.loaded" || true; done
             return 0 ;;
+        list-jobs)
+            shift 4
+            for unit; do grep -- " $unit " "$SYSTEMD.jobs" || true; done
+            return 0 ;;
+        stop)  # A trigger that fires before it stops changes what PID 1 has loaded and queued.
+            if [[ $* == *.timer* && -e $SYSTEMD.fired ]]; then
+                mv -f -- "$SYSTEMD.fired" "$SYSTEMD.loaded"
+                mv -f -- "$SYSTEMD.fired-jobs" "$SYSTEMD.jobs"
+            fi ;;
     esac
     printf '%s\n' "$*"
 }
-''' + inventory + '\n' + functions.replace("/etc/systemd/system", str(systemd)) + activate + '\n'
-            cases = ((True, False, 0, (), True), (True, False, 74, (), True), (True, True, 0, (), True),
-                     (False, False, 0, (), True), (False, True, 0, (), True), (False, False, 0, (units[2],), False),
-                     (False, False, 0, (), False), (False, False, 0, tuple(units), False))
-            # Engineer off: a unit PID 1 still has loaded and running with no file, entry or link (loaded-only),
-            # and a manager query that fails (unqueried), which changes nothing.
-            cases += ((False, False, 0, tuple(units), "loaded-only"), (False, False, 0, (), "unqueried"))
-            for on, no_systemd, render_status, gone, recorded in cases:
-                with self.subTest(on=on, no_systemd=no_systemd, render_status=render_status, gone=gone, recorded=recorded):
+""" + inventory + '\n' + "{functions}" + activate + '\n'
+        active = [f"{unit} loaded active running" for unit in units]
+        retire_all = [f"stop -- {timer}", f"stop -- {daily} {service}",
+                      f"disable --no-reload -- {service} {daily} {timer}", "daemon-reload"]
+        scenarios = {
+            "on: enabled and restarted": dict(
+                on=True, loaded=active,
+                expected=["render", "daemon-reload", f"enable --no-reload {service} {timer}",
+                          f"restart {service} {timer}", "fleet-check"]),
+            "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
+            "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"]),
+            "off: retired, sockets and timers first": dict(
+                loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
+            "off, --no-systemd: only the files go": dict(
+                no_systemd=True, retired_entry=True, expected=["render", "fleet-check"], gone_after=units),
+            # Its file gone, a dangling link keeps the timer loaded but inactive: never stopped, and the link goes.
+            "off: a dangling link's inactive unit": dict(
+                gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
+                expected=["render", f"stop -- {daily} {service}", f"disable --no-reload -- {service} {daily}",
+                          "daemon-reload", "fleet-check"], gone_after=units),
+            "off: nothing loaded or on disk": dict(gone=units, expected=["render", "fleet-check"], gone_after=units),
+            "off: loaded with nothing on disk": dict(
+                gone=units, loaded=[f"{service} not-found active running"],
+                expected=["render", f"stop -- {service}", "fleet-check"], gone_after=units),
+            "off: a failed query retires nothing": dict(fail=True, loaded=active, expected=["render"], code=1),
+            # The timer starts the daily check between the first query and its own stop, and a start of the service
+            # is queued: the second query finds both.
+            "off: a trigger fires during retirement": dict(
+                loaded=[f"{service} loaded inactive dead", f"{daily} loaded inactive dead",
+                        f"{timer} loaded active waiting"],
+                fired=[f"{service} loaded inactive dead", f"{daily} loaded activating start",
+                       f"{timer} loaded inactive dead"], fired_jobs=[f"7 {service} start waiting"],
+                expected=["render", *retire_all, "fleet-check"], gone_after=units),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            systemd = scratch / "systemd"
+            runnable = program.replace("{functions}", functions.replace("/etc/systemd/system", str(systemd)))
+            for name, scenario in scenarios.items():
+                with self.subTest(name):
+                    on, gone = scenario.get("on", False), scenario.get("gone", [])
                     (scratch / "pending").touch()
-                    # Running while its file is present; a gone unit's dangling link keeps it loaded but inactive,
-                    # which no stop may touch.
-                    rows = [f"{unit} loaded active running" for unit in units if unit not in gone]
-                    rows += [f"{units[2]} not-found inactive dead"] if gone == (units[2],) else []
-                    rows += [f"{units[0]} not-found active running"] if recorded == "loaded-only" else []
-                    Path(f"{systemd}.loaded").write_text("".join(f"{row} fixture\n" for row in rows))
-                    Path(f"{systemd}.fail").unlink(missing_ok=True)
-                    if recorded == "unqueried":
-                        Path(f"{systemd}.fail").touch()
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
                         (systemd / unit).write_text(files[unit])
                     for unit in gone:  # Its file already removed by an earlier run that stopped short.
                         (systemd / unit).unlink()
-                    link = systemd / "timers.target.wants" / units[2]
+                    link = systemd / "timers.target.wants" / timer
                     link.parent.mkdir(exist_ok=True)
                     link.unlink(missing_ok=True)
-                    if gone == (units[2],):
-                        link.symlink_to(systemd / units[2])
+                    if scenario.get("link"):
+                        link.symlink_to(systemd / timer)
+                    for suffix, rows in ((".loaded", scenario.get("loaded", [])), (".jobs", []),
+                                         (".fired", scenario.get("fired")),
+                                         (".fired-jobs", scenario.get("fired_jobs"))):
+                        path = Path(f"{systemd}{suffix}")
+                        path.unlink(missing_ok=True)
+                        if rows is not None:
+                            path.write_text("".join(f"{row} fixture\n" for row in rows))
+                    Path(f"{systemd}.fail").unlink(missing_ok=True)
+                    if scenario.get("fail"):
+                        Path(f"{systemd}.fail").touch()
                     # An interrupted first render can leave files without an inventory; an off render does not list them.
                     (scratch / "units").write_text("subspace-fleet-web.service\n" + ("".join(
                         f"{unit}\n" for unit in units) if on else ""))
-                    (scratch / "retired-units").write_text("" if on or recorded is not True else "".join(
-                        f"{unit}\n" for unit in units))
-                    result = subprocess.run(["bash", "-euc", program, "activate-test", scratch, str(no_systemd).lower()],
-                                            capture_output=True, text=True,
-                                            env={**os.environ, "render_status": str(render_status),
-                                                 "SYSTEMD": str(systemd)})
-                    if recorded == "unqueried":
-                        self.assertEqual((result.returncode, result.stdout.splitlines()), (1, ["render"]))
+                    (scratch / "retired-units").write_text("".join(f"{unit}\n" for unit in units)
+                                                           if scenario.get("retired_entry") else "")
+                    result = subprocess.run(
+                        ["bash", "-euc", runnable, "activate-test", scratch,
+                         str(scenario.get("no_systemd", False)).lower()], capture_output=True, text=True,
+                        env={**os.environ, "render_status": str(scenario.get("render_status", 0)),
+                             "SYSTEMD": str(systemd)})
+                    self.assertEqual(result.stdout.splitlines(), scenario["expected"], result.stderr)
+                    self.assertEqual(result.returncode, scenario.get("code", 75), result.stderr)
+                    if scenario.get("fail"):
                         self.assertIn("could not list the units systemd has loaded", result.stderr)
-                        self.assertTrue(all((systemd / unit).exists() for unit in units), "nothing retired")
-                        self.assertTrue(link.is_symlink() or gone != (units[2],))
-                        continue
-                    self.assertEqual(result.returncode, render_status or 75, result.stderr)
-                    expected = ["render"]
-                    if recorded == "loaded-only":
-                        expected += [f"stop -- {units[0]}", "fleet-check"]  # Found with nothing on disk; no reload.
-                    elif not render_status:
-                        if not no_systemd and on:
-                            expected += ["daemon-reload", f"enable --no-reload {' '.join(started)}",
-                                         f"restart {' '.join(started)}"]
-                        elif not no_systemd and gone != tuple(units):
-                            # Off: the loaded retired units stop in two batches, sockets and timers first, and those
-                            # whose files are present are disabled in one; a dangling link is removed.
-                            loaded = [unit for unit in units if unit not in gone]
-                            triggers = [unit for unit in loaded if unit.endswith(".timer")]
-                            services = [unit for unit in loaded if not unit.endswith(".timer")]
-                            expected += [f"stop -- {' '.join(batch)}" for batch in (triggers, services) if batch]
-                            expected.append(f"disable --no-reload -- {' '.join(loaded)}")
-                            expected.append("daemon-reload")
-                        expected.append("fleet-check")
-                    self.assertEqual(result.stdout.splitlines(), expected)
-                    retired = not on and not render_status
+                    gone_after = scenario.get("gone_after", gone)
                     self.assertEqual([(systemd / unit).exists() for unit in units],
-                                     [not retired and unit not in gone for unit in units])
+                                     [unit not in gone_after for unit in units])
                     self.assertFalse(link.is_symlink())
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):

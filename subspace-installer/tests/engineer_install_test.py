@@ -211,10 +211,10 @@ class CredentialTests(unittest.TestCase):
     def test_a_first_claim_of_a_name_the_installed_fleet_holds_is_refused(self):
         # The medical ship's account, retired in the same upgrade, still holds its password on the local server.
         installed = {"irc": {**LOCAL_IRC, "compose": {"operator": "ircop", "ref": "0" * 40}}, "officerNames": "plain",
-                     "rearAdmiral": {"id": "atlas", "account": "example-atlas"}, "captains": [{"id": "ouzel"}],
+                     "rearAdmiral": {"id": "atlas", "account": "atlas"}, "captains": [{"id": "ouzel"}],
                      "medical": {"enabled": True, "account": "example-medical"}}
         claims = runtime.installed_irc_claims(installed)
-        self.assertEqual(claims, {"example-atlas", "ouzel", "example-medical", "ircop",
+        self.assertEqual(claims, {"atlas", "ouzel", "example-medical", "ircop",
                                   *(name.lower() for name in LOCAL_IRC["allowedAccounts"])})
         self.assertEqual(runtime.installed_irc_claims({**installed, "irc": self.remote["irc"]}), set())
         self.assertEqual(runtime.installed_irc_claims(None), set(), "nothing installed")
@@ -224,6 +224,10 @@ class CredentialTests(unittest.TestCase):
                        {**installed, "irc": {**installed["irc"], "allowedAccounts": "operator"}},
                        {**installed, "irc": {**installed["irc"], "allowedAccounts": ["not a name"]}},
                        {**installed, "irc": {**installed["irc"], "allowedAccounts": []}},
+                       {**installed, "irc": {**installed["irc"],
+                                             "allowedAccounts": [f"example-human-{n}" for n in range(51)]}},
+                       # Plain names, which the installer never writes with an account other than the ID.
+                       {**installed, "rearAdmiral": {"id": "atlas", "account": "example-atlas"}},
                        {**installed, "irc": {key: value for key, value in installed["irc"].items()
                                              if key != "allowedAccounts"}},
                        {**installed, "irc": {**installed["irc"], "mode": "unknown"}},
