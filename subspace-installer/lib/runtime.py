@@ -1440,10 +1440,18 @@ def applied_stargate():
 
 
 def installed_stargate():
-    """The applied gateway's checkout, or None before one is applied: only its repository is staged offline."""
+    """The pin (repository and commit) the primary gateway runs now, or None if that cannot be established: from the
+    launch record of its current start (systemd's InvocationID) and that checkout's verified receipt, never from the
+    rendered settings, which name the next start. Only this exact pin is staged offline."""
     try:
-        return applied_stargate()
-    except Invalid:
+        invocation = invocation_id(PRIMARY_GATEWAY)
+        launch = fleet_sections.decode_launch(fleet_sections.launch_record(PRIMARY_GATEWAY).read_text())
+        require(invocation and launch.invocation == invocation and launch.clean, "No current gateway launch.")
+        checkout = stargate_source_tools.applied_checkout(APP, Path(launch.path) / STARGATE_MAIN)
+        source = stargate_source_tools.read_checkout(checkout)
+        require(source.ref == launch.head, "The gateway launched another commit.")
+        return stargate_source_tools.StargatePin(source.repo, source.ref)
+    except (OSError, UnicodeError, Invalid):
         return None
 
 

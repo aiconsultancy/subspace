@@ -44,11 +44,11 @@ def install_stubs():
 
 def stage_stargate(repo, ref, directory, release=None):
     """Stage repo at ref into directory, as the installer does, looking a pinned commit's release up: offline only
-    from a generation of the applied gateway's repository (runtime.installed_stargate)."""
-    hint, applied = runtime.stargate_fetch_hint(repo), runtime.installed_stargate()
+    for the pin the gateway runs (runtime.installed_stargate)."""
+    hint, running = runtime.stargate_fetch_hint(repo), runtime.installed_stargate()
     if release is None:
-        release = source_tools.lookup_release(runtime.APP, repo, ref, hint, applied)
-    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint, applied=applied)
+        release = source_tools.lookup_release(runtime.APP, repo, ref, hint, running)
+    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint, running=running)
 
 
 def installer_copy(root, etc):
@@ -148,6 +148,11 @@ class SourcePreflightCase(unittest.TestCase):
         self.tag = self.git(self.repo, "rev-parse", "fixture")
         self.enterContext(patch.object(runtime, "APP", self.root / "app"))
         self.enterContext(patch.object(runtime, "ETC", self.etc))
+        # Once apply() starts it, the primary gateway's current start (systemd's InvocationID); its launch records.
+        self.invocation, invocation_id = None, runtime.invocation_id
+        self.enterContext(patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.root / "launch"))
+        self.enterContext(patch.object(runtime, "invocation_id", lambda unit: self.invocation
+                                       if self.invocation and unit == runtime.PRIMARY_GATEWAY else invocation_id(unit)))
         self.enterContext(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
         self.enterContext(patch.object(setup, "FLEET_ETC", self.etc))
         self.enterContext(patch.object(setup, "INPUTS", self.inputs))
@@ -212,9 +217,20 @@ class SourcePreflightCase(unittest.TestCase):
         source_tools.publish(runtime.APP, self.pending, source)
         return source_tools.selected_checkout(runtime.APP, source.repo, source.ref)
 
-    def apply(self, generation):
-        """Render the gateway on generation, as an applied install does (runtime.applied_stargate)."""
+    def render(self, generation):
+        """Render the gateway's settings on generation, which its next start runs (runtime.applied_stargate)."""
         (self.etc / "gateway.json").write_text(json.dumps({"entrypoint": str(generation / source_tools.ENTRYPOINT)}))
+
+    def apply(self, generation):
+        """Render and start the gateway on generation: its launch record of the current start, as ExecStartPre
+        writes it (runtime.installed_stargate)."""
+        self.render(generation)
+        self.invocation = self.invocation or "1" * 32
+        record = runtime.fleet_sections.launch_record(runtime.PRIMARY_GATEWAY)
+        record.parent.mkdir(exist_ok=True)
+        head = source_tools.read_checkout(generation).ref
+        record.write_text(runtime.fleet_sections.encode_launch(runtime.fleet_sections.Launch(
+            self.invocation, str(generation), head, True, (0, 0, 0, 0))))
 
     def stage_handoff(self, stage, source=None, required_late=()):
         source = source or source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,

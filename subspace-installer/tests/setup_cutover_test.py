@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -98,6 +99,56 @@ class SetupCutoverTest(SourcePreflightCase):
         self.assertEqual((source.repo, source.ref), (REPO, self.commit))
         self.assertEqual(self.fetches, [REPO])
         self.assertNotIn(first.as_uri(), self.fetches)
+
+    def test_returning_to_an_older_commit_of_the_same_repository_proves_it_is_still_served(self):
+        # X, then Y of the same repository: X's selector and generation stay (prune removes only Y's peers).
+        self.installed_fleet(self.commit)
+        older = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "older")))
+        self.apply(older)
+        (self.repo / "fixture").write_text("Newer source\n")
+        self.git(self.repo, "commit", "--quiet", "-am", "Newer source")
+        newer = self.publish(self.build(stage_stargate(REPO, self.git(self.repo, "rev-parse", "HEAD"),
+                                                       self.root / "newer")))
+        self.apply(newer)
+        self.assertTrue(older.is_dir())
+        # The repository no longer serves X: its history was replaced.
+        replaced = self.root / "replaced"
+        shutil.copytree(self.repo, replaced, ignore=shutil.ignore_patterns(".git"))
+        self.git(replaced, "init", "--quiet")
+        self.git(replaced, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit",
+                 "--quiet", "--allow-empty", "-m", "Replaced history")
+        self.remotes[REPO] = replaced
+        del self.fetches[:]
+        before, selectors = self.snapshot(), sorted((runtime.APP / "src").glob("*.current"))
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.commit])
+        with self.assertRaisesRegex(setup.SetupError, f"Could not fetch Stargate .*{re.escape(REPO)}"):
+            setup.setup(args)
+        self.assertNotIn(older.as_uri(), self.fetches, "the older generation is not the proof")
+        self.assertEqual((self.snapshot(), sorted((runtime.APP / "src").glob("*.current"))), (before, selectors))
+        self.install.assert_not_called()
+        self.save.assert_not_called()
+
+    def test_rendered_settings_alone_do_not_vouch_for_the_running_source(self):
+        # A failed REPO -> FORK install: FORK's generation is published and rendered, but REPO's still runs.
+        self.installed_fleet(self.commit)
+        running = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "running")))
+        self.apply(running)
+        self.remotes[FORK] = self.repo
+        rendered = self.publish(self.build(stage_stargate(FORK, self.commit, self.root / "rendered")))
+        self.render(rendered)
+        self.assertEqual(runtime.installed_stargate(), source_tools.StargatePin(REPO, self.commit))
+        self.remotes[FORK] = self.root / "unreachable"
+        del self.fetches[:]
+        with self.assertRaisesRegex(setup.SetupError, f"Could not fetch Stargate .*{re.escape(FORK)}"):
+            setup.stage_selected(source_tools.StargateRequest(FORK, self.commit), dispatch=False,
+                                 directory=self.root / "next")
+        self.assertNotIn(rendered.as_uri(), self.fetches)
+        # A launch record from an earlier start, or none, establishes nothing either.
+        self.invocation = "2" * 32
+        self.assertIsNone(runtime.installed_stargate())
+        runtime.fleet_sections.launch_record(runtime.PRIMARY_GATEWAY).unlink()
+        self.invocation = "1" * 32
+        self.assertIsNone(runtime.installed_stargate())
 
     def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
         self.installed_fleet("a" * 40)
