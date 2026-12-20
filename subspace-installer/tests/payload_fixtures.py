@@ -267,7 +267,14 @@ elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and 'cat ' in remote[4] and '/lock
             path.write_text(text + '\n')
 
     # Follow the host's own order of the two reads.
-    if remote[4].startswith('if test -f '):
+    if '/demo-network-started' in remote[4]:
+        if os.environ.get('FIXTURE_DEMO_RECEIPT_STALL'):
+            sys.stdout.buffer.write(b'none\n')
+            sys.stdout.buffer.flush()
+            time.sleep(48)
+        if path.with_name('demo-network-started').exists():
+            sys.stdout.buffer.write(b'demo-network-started\n')
+    if '/setup-stopped' in remote[4].split('cat ', 1)[0]:
         if marker.exists():
             sys.stdout.buffer.write(b'watchdog-stopped\n')
         race()
@@ -278,6 +285,8 @@ elif remote[:4] == ['sudo', '-n', 'sh', '-c'] and 'cat ' in remote[4] and '/lock
         if marker.exists():
             sys.stdout.buffer.write(b'watchdog-stopped\n')
 elif remote[:5] == ['sudo', '-n', 'test', '!', '-e'] and remote[-1].endswith('/demo-network-started'):
+    if os.environ.get('FIXTURE_DEMO_RECEIPT_STALL'):
+        time.sleep(48)
     sys.exit(Path(os.environ['FIXTURE_VM'] + remote[-1]).exists())
 elif remote[:3] in (['sudo', '-n', 'cat'], ['sudo', '-n', 'base64']) and remote[-1].endswith(('/result.tgz', '/lockdown-confirmation')):
     if remote[-1].endswith('/result.tgz') and (case := os.environ.get('FIXTURE_RESULT_STREAM')):
