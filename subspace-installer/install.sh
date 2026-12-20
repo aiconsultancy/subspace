@@ -293,34 +293,24 @@ fi
 apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }
 package_installed() { [[ $(cd / && dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
 
-# ensure_packages [-o OPTION]... PACKAGE...: install the packages not yet installed, passing each -o to apt-get.
 ensure_packages() {
     local package
-    local -a missing=() options=()
-    while [[ ${1:-} == -o ]]; do
-        options+=("$1" "$2")
-        shift 2
-    done
+    local -a missing=()
     for package in "$@"; do
         package_installed "$package" || missing+=("$package")
     done
     if (( ${#missing[@]} )); then
         apt_get update -qq
-        apt_get "${options[@]}" install -y --no-install-recommends "${missing[@]}"
+        apt_get install -y --no-install-recommends "${missing[@]}"
     fi
 }
 
 # Keep a retained conffile; if dpkg thinks a damaged sudo package is installed, restore its tools as well.
 # Called only with the installer lock held, before copying any fleet inputs.
 prepare_engineer_sudo() {
-    local -a options=(-o Dpkg::Options::=--force-confold)
     if [[ ! -x /usr/bin/sudo || ! -x /usr/sbin/visudo ]]; then
-        if package_installed sudo; then
-            apt_get update -qq
-            apt_get "${options[@]}" install --reinstall -y --no-install-recommends sudo
-        else
-            ensure_packages "${options[@]}" sudo
-        fi
+        apt_get update -qq
+        apt_get -o Dpkg::Options::=--force-confold install --reinstall -y --no-install-recommends sudo
     fi
     python3 -B "$here/lib/engineer_install.py" check-sudo
 }

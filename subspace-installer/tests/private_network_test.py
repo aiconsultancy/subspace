@@ -1113,7 +1113,7 @@ engineer.main(sys.argv[1:], state=state)
         audit = (VM / "audit.sh").read_text()
         directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
         self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
-        self.assertIn(f"timeout --signal=KILL {runtime.engineer_install.PROBE_TIMEOUT}s runuser", audit)
+        self.assertIn(f"setsid -w timeout --signal=KILL {runtime.engineer_install.PROBE_TIMEOUT}s runuser", audit)
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
         self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in the policy \S+ "
                                         r"includes\.")

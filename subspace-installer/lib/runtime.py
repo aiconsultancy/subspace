@@ -2381,7 +2381,7 @@ def extra_snapshot(cfg, directory, previous, prune):
     path = engineer_install.IRC_PASSWORD
     engineer = engineer_install.credentials(cfg, files.get(path), previous.get("engineer", {}), prune)
     if cfg["engineer"]:
-        irc_password(engineer[path[-1]], cfg["irc"], "engineer IRC password")
+        irc_password(engineer_install.cached_password(cfg, engineer), cfg["irc"], "engineer IRC password")
     active = {person["id"] for person in cfg["members"]}
     cloud = {agent: entries.copy() for agent, entries in previous.get("cloud", {}).items() if not prune or agent not in active}
     for parts, contents in files.items():

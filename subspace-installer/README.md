@@ -3124,7 +3124,11 @@ Use a distinct remote password: the installer rejects passwords previously used
 on local IRC, even after a credential change or a prune. When switching between
 remote IRC endpoints or SASL accounts, replace the saved password with this
 server's credential. The installer refuses a supplied password that matches the
-one saved for the previous endpoint or account.
+one saved for the previous endpoint or account. It keeps local and remote
+credentials separately, so switching to remote IRC does not lose the local
+credential. When switching back, remove a leftover remote password file.
+For an already seeded local account, a different supplied password must first
+work in Ergo. Pruning keeps generated credentials and the history of local use.
 
 The installer creates the `ss-fleet-engineer` account, with its state in
 `/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.

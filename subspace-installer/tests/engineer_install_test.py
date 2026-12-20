@@ -3,14 +3,17 @@
 IRC credential, units and sudoers rule, against temporary paths. sessions_test.py renders a whole fleet with it."""
 
 import contextlib
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
+import pty
 import stat
 import subprocess
 import sys
 import tempfile
+import termios
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -122,26 +125,24 @@ class CredentialTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the fleet-engineer secrets directory"):
             self.snapshot(self.remote, None)
         first = self.snapshot(self.local, None)
-        self.assertTrue(first["generated"])
+        self.assertTrue(first["local"]["generated"])
         self.assertEqual(self.snapshot(self.local, first, prune=True), first)
-        self.assertEqual(self.snapshot({**self.local, "engineer": None}, first, prune=True),
-                         {"localPasswordHashes": first["localPasswordHashes"],
-                          "seededLocalAccounts": first["seededLocalAccounts"]})
-        # A move to a remote server drops the generated password, which that server never registered.
+        self.assertEqual(self.snapshot({**self.local, "engineer": None}, first, prune=True), first)
+        # The local slot is not a remote credential.
         with self.assertRaisesRegex(Invalid, "Supply irc-password in the fleet-engineer secrets directory"):
             self.snapshot(self.remote, first)
 
     def test_a_supplied_password_is_read_here_kept_and_dropped_by_a_prune(self):
         self.supply("fixture-supplied-password")
         supplied = self.snapshot(self.remote, {}, directory=self.secrets)
-        self.assertEqual(supplied["irc-password"], "fixture-supplied-password")
-        self.assertFalse(supplied["generated"])
+        self.assertEqual(supplied["remote"]["irc-password"], "fixture-supplied-password")
+        self.assertFalse(supplied["remote"]["generated"])
         self.assertEqual(self.snapshot(self.remote, supplied), supplied)
-        self.assertTrue(self.snapshot(self.local, supplied)["generated"])
+        self.assertTrue(self.snapshot(self.local, supplied)["local"]["generated"])
         # A prune keeps only a generated password: a supplied one must be supplied again.
         with self.assertRaisesRegex(Invalid, "Supply irc-password"):
             self.snapshot(self.remote, supplied, prune=True)
-        self.assertTrue(self.snapshot(self.local, supplied, prune=True)["generated"])
+        self.assertTrue(self.snapshot(self.local, supplied, prune=True)["local"]["generated"])
         self.assertEqual(self.snapshot(self.remote, supplied, prune=True, directory=self.secrets), supplied)
         # The server's own rules still apply to it.
         self.supply("x" * 300)
@@ -151,14 +152,14 @@ class CredentialTests(unittest.TestCase):
     def test_a_prune_never_rotates_a_seeded_local_password(self):
         self.supply("fixture-local-password")
         seeded = self.snapshot(self.local, {}, directory=self.secrets)
-        self.assertFalse(seeded["generated"])
+        self.assertFalse(seeded["local"]["generated"])
         # Ergo keeps the password it seeded the account with: a prune without the file must not replace it.
-        with self.assertRaisesRegex(Invalid, "local IRC does not rotate: keep irc-password"):
+        with self.assertRaisesRegex(Invalid, "local IRC account was already seeded; keep fleet-engineer/irc-password"):
             self.snapshot(self.local, seeded, prune=True)
         self.assertEqual(self.snapshot(self.local, seeded, prune=True, directory=self.secrets), seeded)
         # A new local account has nothing seeded yet, so it gets a generated password.
         renamed = {**self.local, "engineer": {**self.local["engineer"], "account": "renamed-engineer"}}
-        self.assertTrue(self.snapshot(renamed, seeded, prune=True)["generated"])
+        self.assertTrue(self.snapshot(renamed, seeded, prune=True)["local"]["generated"])
 
     def test_seeded_local_password_survives_port_and_tls_changes(self):
         self.supply("fixture-local-password")
@@ -169,22 +170,63 @@ class CredentialTests(unittest.TestCase):
                 changed = {**self.local, "irc": {**self.local["irc"], field: value}}
                 for prior, prune in ((supplied, False), (generated, True)):
                     kept = self.snapshot(changed, prior, prune=prune)
-                    self.assertEqual(kept["identity"][field], value)
-                    self.assertEqual(engineer_install.cached_password(changed, kept), prior["irc-password"])
-                with self.assertRaisesRegex(Invalid, "local IRC does not rotate"):
+                    self.assertEqual(kept["local"]["identity"][field], value)
+                    self.assertEqual(engineer_install.cached_password(changed, kept), prior["local"]["irc-password"])
+                with self.assertRaisesRegex(Invalid, "already seeded"):
                     self.snapshot(changed, supplied, prune=True)
 
-    def test_a_disabled_and_pruned_account_is_still_seeded_when_reenabled(self):
+    def test_disable_with_prune_keeps_a_generated_local_credential_for_reenable(self):
         seeded = self.snapshot(self.local, {})
-        disabled = {**self.local, "engineer": None}
-        pruned = self.snapshot(disabled, seeded, prune=True)
-        self.assertNotIn("irc-password", pruned)
-        self.assertEqual(pruned["seededLocalAccounts"], [seeded["identity"]["account"]])
-        with self.assertRaisesRegex(Invalid, "local IRC does not rotate"):
-            self.snapshot(self.local, pruned)
-        self.supply(seeded["irc-password"])
-        restored = self.snapshot(self.local, pruned, directory=self.secrets)
-        self.assertEqual(engineer_install.cached_password(self.local, restored), seeded["irc-password"])
+        pruned = self.snapshot({**self.local, "engineer": None}, seeded, prune=True)
+        self.assertEqual(pruned, seeded)
+        self.assertEqual(self.snapshot(self.local, pruned), seeded)
+
+    def test_identity_bound_single_slot_is_migrated_with_its_seed_history(self):
+        current = self.snapshot(self.local, {})
+        old = {**current["local"], "seededLocalAccounts": ["another-engineer", "example-engineer"]}
+        new = self.snapshot(self.local, old, prune=True)
+        self.assertEqual(new["local"], current["local"])
+        self.assertEqual(new["localPasswordHashes"], current["localPasswordHashes"])
+        self.assertEqual(new["seededLocalAccounts"], {**current["seededLocalAccounts"], "another-engineer": None})
+
+    def test_local_to_remote_to_local_refuses_the_leftover_remote_password_then_restores_local(self):
+        self.supply("fixture-local-password")
+        local = self.snapshot(self.local, {}, directory=self.secrets)
+        self.supply("fixture-remote-password")
+        remote = self.snapshot(self.remote, local, directory=self.secrets)
+        self.assertEqual(remote["local"], local["local"])
+        self.assertEqual(engineer_install.cached_password(self.remote, remote), "fixture-remote-password")
+        with patch.object(engineer_install, "local_password_works") as login, \
+             self.assertRaisesRegex(Invalid, "belongs to remote IRC"):
+            self.snapshot(self.local, remote, directory=self.secrets)
+        login.assert_not_called()
+        (self.secrets / "fleet-engineer/irc-password").unlink()
+        restored = self.snapshot(self.local, remote, directory=self.secrets)
+        self.assertEqual(restored["remote"], remote["remote"])
+        self.assertEqual(engineer_install.cached_password(self.local, restored), "fixture-local-password")
+        pruned = self.snapshot({**self.local, "engineer": None}, restored, prune=True)
+        self.assertEqual(set(pruned), {"localPasswordHashes", "seededLocalAccounts", "lastRemotePasswordHash"})
+        self.supply("fixture-remote-password")
+        with self.assertRaisesRegex(Invalid, "belongs to remote IRC"):
+            self.snapshot(self.local, pruned, directory=self.secrets)
+
+    def test_password_probe_uses_the_installed_loopback_endpoint_and_does_not_join(self):
+        with tempfile.TemporaryDirectory() as folder:
+            etc = Path(folder)
+            live = etc / "fleet.json"
+            live.write_text(json.dumps({"irc": {"mode": "local", "port": 6700}}))
+            with patch.object(engineer_install, "ETC", etc), \
+                    patch.object(engineer_install, "run", return_value=subprocess.CompletedProcess([], 0)), \
+                    patch.object(engineer_install, "server_socket") as transport, patch.object(engineer_install, "IRC") as client:
+                self.assertTrue(engineer_install.local_password_works(self.local, "fixture-rotated"))
+                settings = transport.call_args.args[0]
+                self.assertEqual((settings.host, settings.port, settings.tls), ("127.0.0.1", 6700, False))
+                self.assertEqual(client.return_value.authenticate.call_args.args[:2], ("example-engineer", "fixture-rotated"))
+                client.return_value.register.assert_not_called()
+                client.return_value.send.assert_not_called()
+                live.write_text(json.dumps({"irc": {"mode": "remote", "host": "irc.example.com"}}))
+                self.assertFalse(engineer_install.local_password_works(self.local, "fixture-rotated"))
+                transport.assert_called_once()
 
     def test_password_is_bound_to_host_port_and_sasl_account(self):
         self.supply("fixture-old-password")
@@ -206,7 +248,7 @@ class CredentialTests(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "does not match"):
                 engineer_install.cached_password(variant, saved)
         self.supply("fixture-new-password")
-        self.assertEqual(self.snapshot(variants[-1], saved, directory=self.secrets)["identity"]["account"], "other-engineer")
+        self.assertEqual(self.snapshot(variants[-1], saved, directory=self.secrets)["remote"]["identity"]["account"], "other-engineer")
 
 
     def test_local_supplied_password_stays_stable_across_rename_and_never_crosses_to_remote(self):
@@ -214,22 +256,27 @@ class CredentialTests(unittest.TestCase):
         first = self.snapshot(self.local, None, directory=self.secrets)
         renamed = {**self.local, "engineer": {**self.local["engineer"], "account": "renamed-engineer"}}
         second = self.snapshot(renamed, first, directory=self.secrets)
-        self.assertEqual(second["irc-password"], first["irc-password"])
-        self.assertFalse(second["generated"])
+        self.assertEqual(second["local"]["irc-password"], first["local"]["irc-password"])
+        self.assertFalse(second["local"]["generated"])
         self.assertEqual(self.snapshot(renamed, second, directory=self.secrets), second)
         self.supply("fixture-second-local-password")
-        changed = self.snapshot(renamed, second, directory=self.secrets)
-        self.assertEqual(changed["irc-password"], "fixture-second-local-password")
+        with patch.object(engineer_install, "local_password_works", return_value=False), \
+                self.assertRaisesRegex(Invalid, "Change the password in Ergo.*choose a new engineer.account"):
+            self.snapshot(renamed, second, directory=self.secrets)
+        with patch.object(engineer_install, "local_password_works", return_value=True) as login:
+            changed = self.snapshot(renamed, second, directory=self.secrets)
+        login.assert_called_once_with(renamed, "fixture-second-local-password")
+        self.assertEqual(changed["local"]["irc-password"], "fixture-second-local-password")
         self.assertEqual(len(changed["localPasswordHashes"]), 2)
         # Pruning a disabled Engineer clears the credential, not the record of local use.
         pruned = self.snapshot({**renamed, "engineer": None}, changed, prune=True)
-        for password in (first["irc-password"], changed["irc-password"]):
+        for password in (first["local"]["irc-password"], changed["local"]["irc-password"]):
             with self.subTest(password=password):
                 self.supply(password)
                 with self.assertRaisesRegex(Invalid, "used on local IRC.*remote server's credential"):
                     self.snapshot(self.remote, pruned, directory=self.secrets)
         self.supply("fixture-valid-remote-password")
-        self.assertEqual(self.snapshot(self.remote, pruned, directory=self.secrets)["irc-password"],
+        self.assertEqual(self.snapshot(self.remote, pruned, directory=self.secrets)["remote"]["irc-password"],
                          "fixture-valid-remote-password")
 
 
@@ -611,7 +658,7 @@ class SudoTests(unittest.TestCase):
         (self.drop_ins / "zz-override").write_text("ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n")
         with patch.object(engineer_install, "RUNUSER", str(probe)), \
              patch.object(engineer_install, "parsed_policy", return_value={str(self.rule)}), \
-             self.assertRaisesRegex(Invalid, "cannot run sudo -n /bin/true: a later sudoers rule may require"):
+             self.assertRaisesRegex(Invalid, "cannot run sudo -n /bin/true without a terminal"):
             engineer_install.verify_sudo()
         self.assertEqual(self.rule.read_text(), RULE)
         probe.write_text("#!/bin/sh\n[ \"$*\" = \"-u ss-fleet-engineer -- $SUDO /bin/true\" ]\n")
@@ -625,6 +672,43 @@ class SudoTests(unittest.TestCase):
                  self.assertRaisesRegex(Invalid, "visudo -c refused the sudo policy"):
                 engineer_install.verify_sudo()
         self.assertEqual(self.rule.read_text(), RULE)
+
+    def test_requiretty_fails_the_probe_even_when_setup_has_a_terminal(self):
+        probe = self.root / "runuser"
+        # Stand in for sudo with Defaults requiretty: accepting a command depends on the controlling terminal,
+        # not on whether stdin happens to be a terminal.
+        probe.write_text("#!/bin/sh\n( : </dev/tty ) 2>/dev/null\n")
+        probe.chmod(0o755)
+        program = f'''import os
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(Path(engineer_install.__file__).parent)!r})
+import engineer_install as engineer
+os.close(os.open("/dev/tty", os.O_RDONLY))
+engineer.RUNUSER = {str(probe)!r}
+engineer.SUDOERS_D = Path({str(self.drop_ins)!r})
+engineer.require_included = lambda *_: None
+try:
+    engineer.verify_sudo()
+except engineer.Invalid as error:
+    print(error)
+else:
+    raise AssertionError("the probe unexpectedly satisfied requiretty")
+'''
+        master, slave = pty.openpty()
+
+        def terminal():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        try:
+            result = subprocess.run([sys.executable, "-B", "-c", program], stdin=slave, preexec_fn=terminal,
+                                    capture_output=True, text=True, timeout=5)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cannot run sudo -n /bin/true", result.stdout)
 
     def test_noninstall_render_keeps_only_an_identical_rule(self):
         cfg = enabled()
@@ -808,7 +892,7 @@ class PrepareTests(unittest.TestCase):
                         self.assertIn("The real run installs sudo and checks its policy", output.getvalue())
                 self.assertEqual((work / "stage" / "engineer-sudo").exists(), on)
                 staged = json.loads((work / "stage" / "extra-secrets.json").read_text())["engineer"]
-                self.assertEqual(staged.get("irc-password"), "fixture-engineer-password" if on else None)
+                self.assertEqual(staged.get("remote", {}).get("irc-password"), "fixture-engineer-password" if on else None)
 
     def test_prepare_does_not_repeat_the_early_guard_and_plan_changes_nothing(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -12,7 +12,8 @@ import tempfile
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
-from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, run
+from installer_io import ACCOUNT_COLLISION, ETC, STATE, installed_exactly, read_protected_record, run
+from irc_client import IRC, IrcSettings, server_socket
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
@@ -41,66 +42,114 @@ def irc_identity(cfg):
             "tls": irc["tls"], "account": cfg["engineer"]["account"].lower()}
 
 
-def credentials(cfg, supplied, previous, prune):
-    """Bind cached sign-in to its IRC identity and never send a local password to a remote server."""
+def password_hash(password):
+    return hashlib.sha256(password.encode()).hexdigest()
+
+
+def local_password_works(cfg, password):
+    """Prove the password by SASL against the installed loopback Ergo, without completing registration."""
+    if run("/usr/bin/systemctl", "is-active", "--quiet", "subspace-fleet-irc.service").returncode:
+        return False
+    try:
+        live = json.loads((ETC / "fleet.json").read_text())["irc"]
+        if live.get("mode") != "local" or live.get("host", "127.0.0.1") != "127.0.0.1":
+            return False
+        tls = live.get("tls", False)
+        account = cfg["engineer"]["account"]
+        settings = IrcSettings.from_mapping({
+            "host": "127.0.0.1", "port": live.get("port", 6697 if tls else 6667), "tls": tls,
+            "account": account, "password": password, "channel": cfg["engineer"]["channel"],
+            **({"caFile": str(ETC / "irc-ca.pem")} if "caFile" in live else {}),
+        })
+        with server_socket(settings) as sock:
+            irc = IRC(sock)
+            with irc.stream:
+                irc.authenticate(account, password, "Chief Engineer password check", nick="ss-check-" + secrets.token_hex(4))
+        return True
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def choose_local(cfg, identity, supplied, old, kept, seeded, last_remote):
+    key, account = IRC_PASSWORD[-1], identity["account"]
+    if supplied is not None:
+        digest = password_hash(supplied)
+        require(digest != last_remote, "The supplied Chief Engineer password belongs to remote IRC. "
+                f"Remove or replace {'/'.join(IRC_PASSWORD)} to use local IRC again.")
+        require(account not in seeded or seeded[account] == digest or local_password_works(cfg, supplied),
+                "The supplied Chief Engineer password does not match the seeded local account. Change the password "
+                "in Ergo first so a login succeeds, or choose a new engineer.account.")
+        return {key: supplied, "generated": False, "identity": identity}
+    if kept and old["identity"]["account"] == account:
+        return {**old, "identity": identity}
+    require(account not in seeded,
+            f"The Chief Engineer's local IRC account was already seeded; keep {'/'.join(IRC_PASSWORD)} "
+            "with its existing password when pruning, or choose a new engineer.account.")
+    return {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
+
+
+def choose_remote(identity, supplied, old, kept, local_hashes):
     key = IRC_PASSWORD[-1]
-    old, old_identity = previous.get(key), previous.get("identity") or {}
-    old_account = old_identity.get("account")
-    local = set(previous.get("localPasswordHashes", ()))
-    local_accounts = set(previous.get("seededLocalAccounts", ()))
+    same_endpoint = old.get("identity") == identity
+    candidate = supplied if supplied is not None else old[key] if kept and same_endpoint else None
+    require(candidate is not None,
+            f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
+    require(password_hash(candidate) not in local_hashes,
+            f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
+            "secrets directory with the remote server's credential.")
+    require(same_endpoint or candidate != old.get(key),
+            "The supplied Chief Engineer IRC password matches the credential saved for the previous "
+            f"endpoint; supply this server's password in {'/'.join(IRC_PASSWORD)}.")
+    return old if supplied is None else {key: candidate, "generated": False, "identity": identity}
 
-    def digest(password):
-        return hashlib.sha256(password.encode()).hexdigest()
 
-    if old is not None and old_identity.get("mode") != "remote":
-        local.add(digest(old))  # Before provenance was recorded, treat any unbound cache entry as local.
-    if old is not None and old_identity.get("mode") == "local" and old_account:
-        local_accounts.add(old_account)
-    if not cfg["engineer"]:
-        saved = {} if prune else dict(previous)
-    else:
+def credentials(cfg, supplied, previous, prune):
+    """Keep local and remote credentials separately. Prune never forgets which credentials served each mode."""
+    key = IRC_PASSWORD[-1]
+    slots = {name: previous[name] for name in ("local", "remote") if name in previous}
+    local_hashes = set(previous.get("localPasswordHashes", ()))
+    recorded = previous.get("seededLocalAccounts", {})
+    seeded = dict(recorded) if isinstance(recorded, dict) else dict.fromkeys(recorded)
+    last_remote = previous.get("lastRemotePasswordHash")
+    # Carry forward the earlier, identity-bound single slot, without trusting a password of unknown provenance.
+    legacy = previous.get("identity") or {}
+    if key in previous and legacy.get("mode") in ("local", "remote"):
+        slots.setdefault(legacy["mode"], {field: previous[field] for field in (key, "identity", "generated")})
+    if old_local := slots.get("local"):
+        old_digest = password_hash(old_local[key])
+        local_hashes.add(old_digest)
+        seeded[old_local["identity"]["account"]] = old_digest
+    if old_remote := slots.get("remote"):
+        last_remote = password_hash(old_remote[key])
+    saved = {name: slot for name, slot in slots.items() if not prune or slot["generated"]}
+    if cfg["engineer"]:
         identity = irc_identity(cfg)
-        same_endpoint, is_local = old_identity == identity, identity["mode"] == "local"
-        seeded = is_local and old_identity.get("mode") == "local" and old_account == identity["account"]
+        mode = identity["mode"]
         password = secret_text(supplied, "/".join(IRC_PASSWORD)) if supplied is not None else None
-        # A remote server never gets a password used on local IRC, nor one saved for another endpoint.
-        if not is_local:
-            candidate = password if password is not None else old if same_endpoint else None
-            require(candidate is None or digest(candidate) not in local,
-                    f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
-                    "secrets directory with the remote server's credential.")
-            require(candidate is None or same_endpoint or candidate != old,
-                    "The supplied Chief Engineer IRC password matches the credential saved for the previous "
-                    f"endpoint; supply this server's password in {'/'.join(IRC_PASSWORD)}.")
-        # The record: supplied, kept, generated for local IRC, or refused.
-        kept = (seeded if is_local else same_endpoint) and old is not None and (not prune or previous.get("generated"))
-        if password is not None:
-            saved = {key: password, "generated": False, "identity": identity}
-        elif kept:
-            saved = {**previous, "identity": identity}
-        elif is_local:
-            # Ergo seeds an account once and never rotates its password, so only a new local account gets one.
-            require(not seeded and identity["account"] not in local_accounts,
-                    "The Chief Engineer's local IRC account was already seeded, and local IRC does not rotate: "
-                    f"keep {key} in the {IRC_PASSWORD[0]} secrets directory when pruning, or supply its existing password.")
-            saved = {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
+        old, kept = slots.get(mode, {}), mode in saved
+        if mode == "local":
+            saved[mode] = choose_local(cfg, identity, password, old, kept, seeded, last_remote)
+            digest = password_hash(saved[mode][key])
+            local_hashes.add(digest)
+            seeded[identity["account"]] = digest
         else:
-            raise Invalid(f"Supply {key} in the {IRC_PASSWORD[0]} secrets directory for this IRC endpoint and account.")
-        if is_local:
-            local.add(digest(saved[key]))
-            local_accounts.add(identity["account"])
-    if local:
-        saved["localPasswordHashes"] = sorted(local)
-    if local_accounts:
-        saved["seededLocalAccounts"] = sorted(local_accounts)
+            saved[mode] = choose_remote(identity, password, old, kept, local_hashes)
+            last_remote = password_hash(saved[mode][key])
+    if local_hashes:
+        saved["localPasswordHashes"] = sorted(local_hashes)
+    if seeded:
+        saved["seededLocalAccounts"] = seeded
+    if last_remote:
+        saved["lastRemotePasswordHash"] = last_remote
     return saved
 
 
 def cached_password(cfg, saved):
-    key = IRC_PASSWORD[-1]
-    require(saved.get("identity") == irc_identity(cfg) and isinstance(saved.get(key), str),
+    key, identity = IRC_PASSWORD[-1], irc_identity(cfg)
+    selected = saved.get(identity["mode"], {})
+    require(selected.get("identity") == identity and isinstance(selected.get(key), str),
             "The saved Chief Engineer IRC credential does not match this endpoint and account. Re-run install.sh.")
-    return saved[key]
+    return selected[key]
 
 
 def rule(drop_ins=None):
@@ -278,9 +327,10 @@ def verify_sudo():
         require_included(SUDOERS, rule())
     except Invalid as error:
         raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
-    require(run(RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT).returncode == 0,
-            f"{USER} cannot run sudo -n {PROBE}: a later sudoers rule may require a password. Its rule stays. Fix the "
-            "policy, then re-run the installer.")
+    require(run("/usr/bin/setsid", "-w", "/usr/bin/timeout", "--signal=KILL", f"{PROBE_TIMEOUT}s",
+                RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0,
+            f"{USER} cannot run sudo -n {PROBE} without a terminal: a later sudoers rule may require a password "
+            "or a terminal. Its rule stays. Fix the policy, then re-run the installer.")
 
 
 def unit_files(home, config, app):

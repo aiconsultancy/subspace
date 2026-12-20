@@ -134,9 +134,6 @@ def main(argv):
                 print(f"The real run checks the installer payload destination: cannot read {error.filename}.")
         elif len(argv) == 3 and argv[0] == "--verify-installed":
             verify_installed(Path(argv[1]), Path(argv[2]))
-        elif not argv:
-            for row in payload_entries():
-                print(*row)
         else:
             raise ValueError("Usage: payload.py [--snapshot STAGE | --check-destination STAGE APP | --verify-installed STAGE APP]")
     except (OSError, ValueError) as error:

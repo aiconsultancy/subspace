@@ -4487,7 +4487,7 @@ class HostedApiSetupTests(unittest.TestCase):
                               side_effect=AssertionError("published before the proof")):
                 error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion)
             self.assertIn(f"needs {policy} to include", error)
-            self.assertEqual(order, [])
+            self.assertEqual(order, ["check"])
             self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
             # An empty directory the policy does include is proved with a probe, which leaves nothing behind.
             policy.write_text(f"Defaults env_reset\n@includedir {drop_ins}\n")
@@ -4539,7 +4539,7 @@ class HostedApiSetupTests(unittest.TestCase):
             dry = self.hosted_rerun("--dry-run", prove=fleet_setup.prove_sudo_inclusion,
                                     installer=dry_plan, run=installer)
         self.assertIn(f"needs {policy} to include", error)
-        self.assertEqual(order, ["install.sh prepare-engineer-sudo"])
+        self.assertEqual(order, ["check", "install.sh prepare-engineer-sudo"])
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
         self.assertEqual(list(directory.iterdir()), [])
         self.assertEqual(dry, ("planned", []))
@@ -5396,7 +5396,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     seen[worker["id"]] = f"captain {person['id']}'s {worker['name']}"
         # That release had no check of the switch before the rename changed anything.
         with patch.object(runtime, "check_crew_names", side_effect=check_crew_names_by_id), \
-                patch.object(fleet_setup, "check_switch", return_value=[]), \
+                patch.object(fleet_setup, "check_switch", return_value=(False, [])), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "Crew member Osprey of captain cygnus has the same "
                                        "name as captain draco's Kestrel, ignoring case"):
             fleet_setup.rename_officers([*self.rename, "--crew-names", self.CREW_NAMES])
@@ -5429,6 +5429,24 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertTrue(saved["officerRename"]["switched"])
         self.assertEqual(self.crew_after_the_switch()["cygnus"], list(zip(self.SLOTS, self.CREW["cygnus"], strict=True)))
         self.assertIn("desktops: run the host installer again", "\n".join(output))
+
+    def test_rename_proves_sudo_only_after_a_successful_switch_check(self):
+        api, _, _ = self.installed_crew_fleet()
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        writes = list(api.writes)
+        with patch.object(fleet_setup, "check_switch", side_effect=fleet_setup.SetupError("plan refused")) as check, \
+             patch.object(fleet_setup, "prove_sudo_inclusion", side_effect=fleet_setup.SetupError("policy refused")) as proof:
+            with self.assertRaisesRegex(fleet_setup.SetupError, "plan refused"):
+                fleet_setup.rename_officers(self.rename)
+            proof.assert_not_called()
+            check.side_effect = None
+            check.return_value = (True, [])
+            with self.assertRaisesRegex(fleet_setup.SetupError, "policy refused"):
+                fleet_setup.rename_officers(self.rename)
+            self.assertEqual(check.call_count, 2)
+            proof.assert_called_once_with(True)
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(api.writes, writes)
 
     def test_an_ordinary_setup_run_on_a_stuck_rename_installs_the_same_and_leaves_the_rename_to_finish(self):
         api, output, plans = self.stuck_fleet()

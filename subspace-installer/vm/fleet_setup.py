@@ -2272,11 +2272,11 @@ def guard_engineer_grant():
         raise SetupError(str(error)) from None
 
 
-def prove_sudo_inclusion(config):
+def prove_sudo_inclusion(enabled):
     """For an enabled Engineer, prove under the installer lock that sudo's policy includes its drop-in directory,
     with the installed rule or a comment-only probe, before a real run publishes inputs, applies isolation or
     migrates the API. The installer takes that lock itself when it supplies missing tools."""
-    if not (config.get("engineer") or {}).get("enabled"):
+    if not enabled:
         return
     try:
         if engineer_install.needs_sudo():
@@ -4462,8 +4462,8 @@ def configure(args, staging):
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
-    prove_sudo_inclusion(planned_config)
     preflight(planned_config, planned_private)
+    prove_sudo_inclusion(fleet["engineer"] is not None)
     local_signing = local_signed_api(planned_config)
     revocations = staging.scratch.parent / "metadata-revocations.nft"
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
@@ -4860,8 +4860,8 @@ def check_switch(answers):
     crew names with the crew's kept IDs. They are read and checked as setup reads and checks them, and the
     fleet.json and secrets setup then hands the fleet installer are checked by the fleet installer's validation,
     then by its own dry run (crew names across the fleet, pinned sessions, a new captain's crew, repositories). It
-    works on a private copy of the fleet's inputs, as setup's dry run does, so nothing it writes stays. Returns
-    lines that show each ship's crew as the switch installs them."""
+    works on a private copy of the fleet's inputs, so nothing it writes stays. Return the validated Engineer flag
+    and any lines describing the ships' crew."""
     global INPUTS
     original = INPUTS
     with tempfile.TemporaryDirectory(prefix="subspace-setup-rename-check-") as scratch:
@@ -4888,8 +4888,8 @@ def check_switch(answers):
             INPUTS = original
     crews = [person for person in cfg["members"][1:] if person["crew"]]
     if not crews:
-        return []
-    return ["crew after the switch, by ship (name, ID, model family and slot):"] + [
+        return cfg["engineer"] is not None, []
+    return cfg["engineer"] is not None, ["crew after the switch, by ship (name, ID, model family and slot):"] + [
         f"  {person['name']}: " + "; ".join(f"{worker['name']} ({worker['id']}, {slot_label(worker['slot'])})"
                                             for worker in person["crew"]) for person in crews]
 
@@ -4914,7 +4914,6 @@ def rename(args):
     """rename-officers, with the setup lock held."""
     if not args.dry_run:
         guard_engineer_grant()
-        prove_sudo_inclusion(read_json(INPUTS / "fleet.json", {}))
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("slug"), "Set the fleet up first.")
     crew = rename_crew(answers, args.crew_names) if args.crew_names else {}
@@ -4956,7 +4955,8 @@ def rename(args):
         say(f"fleet {answers['slug']}'s officers have their plain names on IRC and in the API, but setup has not yet "
             "finished a run with them: this run does that, then checks the installed certificates")
     # Check what the switch hands the installer before renaming any account or writing any input.
-    for line in check_switch(plain):
+    engineer_enabled, lines = check_switch(plain)
+    for line in lines:
         say(line)
     if officers:
         admin = bearer_token_file(args.api_admin_token_file, "--api-admin-token-file", "API administrator token") \
@@ -4966,7 +4966,7 @@ def rename(args):
                 "administrator may rename: pass --api-admin-token-file with a token of an administrator of that API. "
                 "Nothing was changed.")
         operator = irc_operator(args)
-        staged = {person["id"]: staged_bundle(person["id"], new, not args.dry_run) for person, _, new, *_ in plan
+        staged = {person["id"]: staged_bundle(person["id"], new, False) for person, _, new, *_ in plan
                   if certificate}
         # Every new name must be free on the IRC server and in the API, or this fleet's own.
         current = [INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM for person, *_ in plan]
@@ -5007,6 +5007,9 @@ def rename(args):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
+    prove_sudo_inclusion(engineer_enabled)
+    if officers and certificate:
+        staged = {person["id"]: staged_bundle(person["id"], new, True) for person, _, new, *_ in plan}
     if crew:
         for key in ("crewNames", "crewIds"):
             answers.setdefault(key, {}).update(crew[key])
