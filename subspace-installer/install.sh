@@ -290,16 +290,27 @@ loaded_units() {
     { awk 'NF && $3 != "inactive" { print $1 }' <<< "$listing"; awk 'NF { print $2 }' <<< "$jobs"; } | LC_ALL=C sort -u
 }
 
+# Whether this run has reloaded systemd since the unit files it activates were last written (render, or commission's
+# re-render, which resets it).
+unit_files_reloaded=false
+
 reload_unit_files() {
     systemctl daemon-reload || return
+    unit_files_reloaded=true
     rm -f -- "$state/pending-unit-reload"
 }
 
+# Reload for a pending install, whose unit files may already be on disk though an earlier run failed before it
+# reloaded (as before the marker existed), once a run; and for the retirement marker whenever it is there.
 reload_pending_units() {
-    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
+    if "$no_systemd"; then return 0; fi
+    if [[ -e $state/pending-unit-reload ]] || { [[ -e $state/pending ]] && ! "$unit_files_reloaded"; }; then
+        reload_unit_files
+    fi
 }
 
-# Finish reload and enablement before the cutover hook. Then start the units, or restart if the install is pending.
+# Finish reload and enablement before the cutover hook, which runs even with no unit to enable. Then start the units,
+# or restart if the install is pending.
 activate_units() {
     local before_start=$1 unit verb=start
     local -a enableable=()
@@ -308,9 +319,9 @@ activate_units() {
         if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
     done
     reload_pending_units || return
-    (( ${#enableable[@]} )) || return 0
-    systemctl enable --no-reload -- "${enableable[@]}" || return
+    if (( ${#enableable[@]} )); then systemctl enable --no-reload -- "${enableable[@]}" || return; fi
     "$before_start" || return
+    (( ${#enableable[@]} )) || return 0
     if [[ -e $state/pending ]]; then verb=restart; fi
     systemctl "$verb" -- "${enableable[@]}"
 }
@@ -340,12 +351,13 @@ validate_unit_names() {
 }
 
 # For live retirement, stop loaded instances of sockets and timers first, then the other units and queued jobs
-# (including what a trigger started meanwhile). Do not change files until both reads and stops have succeeded.
-# Callers validate the whole batch first. In either mode, record the reload obligation before disabling or removing
-# unit files and their enablement links.
+# (including what a trigger started meanwhile). Do not change files until both reads and stops have succeeded. The
+# whole batch is validated first. In either mode, record the reload obligation before disabling or removing unit
+# files and their enablement links, and reload only for it: a retirement that changes nothing loads nothing early.
 retire_unit_files() {
     local unit
     local -a patterns=() present=() links=() files=()
+    validate_unit_names "$@"
     if ! "$no_systemd"; then
         for unit; do patterns+=("${unit/@./@*.}"); done
         stop_loaded triggers "${patterns[@]}" || return
@@ -363,7 +375,7 @@ retire_unit_files() {
         if (( ${#present[@]} )); then systemctl disable --no-reload -- "${present[@]}" || return; fi
         rm -f -- "${links[@]}" "${files[@]}" || return
     fi
-    reload_pending_units
+    if ! "$no_systemd" && [[ -e $state/pending-unit-reload ]]; then reload_unit_files; fi
 }
 
 # The same inventory the incoming payload renders, including when the candidate turns the Engineer off.
@@ -587,6 +599,7 @@ checkout_source() {
 start_engineer() {
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
     # the rest of the fleet, so an unrelated failure cannot strand the repair service or leave retired units loaded.
+    # Only that work reloads systemd here; any other unit change waits for start_services, after the fleet check.
     if [[ ! -e $scratch/engineer-enabled ]]; then
         # Turned off: every Engineer unit retires, then the settings they read go.
         retire_unit_files "${engineer_unit_names[@]}"
@@ -607,9 +620,15 @@ activate_staged_proxy() {
     if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy; fi
 }
 
+# The quota collector (runtime.py USAGE_COLLECTOR_UNITS) keeps running on the old proxy key until activate-proxy
+# quiesces it at the cutover: when retired, its units go only after the cutover.
+retired_after_cutover() {
+    [[ $1 == subspace-fleet-usage-collect.service || $1 == subspace-fleet-usage-collect.timer ]]
+}
+
 start_services() {
     local unit
-    local -a units=() retired=() removing=()
+    local -a units=() retired=() removing=() after_cutover=()
     if "$no_systemd"; then
         printf 'Service definitions installed. Activation skipped (--no-systemd).\n'
         return
@@ -621,10 +640,10 @@ start_services() {
         is_engineer_unit "$unit" || units+=("$unit")  # start_engineer already reconciled the Engineer's.
     done < "$etc/units"
     for unit in "${retired[@]}"; do
-        is_engineer_unit "$unit" || removing+=("$unit")
+        if is_engineer_unit "$unit"; then continue; fi
+        if retired_after_cutover "$unit"; then after_cutover+=("$unit"); else removing+=("$unit"); fi
     done
     if (( ${#removing[@]} )); then
-        validate_unit_names "${removing[@]}"
         retire_unit_files "${removing[@]}"
     fi
     if [[ ! -e $state/pending ]]; then
@@ -641,6 +660,10 @@ start_services() {
     if ! activate_units activate_staged_proxy "${units[@]}"; then
         systemctl start "$publisher" || true
         return 1
+    fi
+    # The retired list stays until this has worked, so the next install retries the removal.
+    if (( ${#after_cutover[@]} )); then
+        retire_unit_files "${after_cutover[@]}" || return
     fi
     rm -f -- "$etc/retired-units"
 }
@@ -769,6 +792,7 @@ else
     commissioned=true
     python3 "$app/lib/runtime.py" commission "$prune_secrets" "$scratch/restart-after-commission" || commissioned=false
     if [[ -e $scratch/restart-after-commission ]]; then
+        unit_files_reloaded=false  # The commission re-rendered the units.
         python3 "$app/lib/runtime.py" check
         start_services
     fi

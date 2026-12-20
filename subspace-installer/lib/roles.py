@@ -1,6 +1,5 @@
 """Render fleet roles and default OpenCode permissions."""
 
-from functools import cache
 import os
 from pathlib import Path
 import stat
@@ -20,6 +19,10 @@ ROLES = Path(__file__).parent / "roles"
 # path under the application directory (lib/payload.list).
 API_SKILL = "subspace-tracker"
 API_SKILL_INSTALLED = f"lib/agent-skills/{API_SKILL}/SKILL.md"
+# Its source in an incoming tree, relative to subspace-installer/ (the same payload.list row).
+API_SKILL_SOURCE = f"../agent-skills/opencode/{API_SKILL}/SKILL.md"
+# The tree this module came from, read as an incoming one: the tree tests and a plan or prepare run from.
+SOURCE_TREE = (Path(__file__).resolve().parents[1], True)
 SKILLS = ("fleet-rear-admiral", "fleet-captain", "fleet-crew", API_SKILL, mockups.SKILL, agentsview.SKILL)
 
 
@@ -127,27 +130,22 @@ def add_request_guidance(documents, command):
     documents["claudePrompt"] += guidance
 
 
-@cache
-def api_skill_source():
-    """Choose the Subspace API skill's source once. An incoming tree, with lib/payload.list beside this file
-    (a row the payload never installs), counts only the source its payload installs at API_SKILL_INSTALLED, so an
-    embedded copy there, which the payload plan removes, is never taken for it; the installed tree reads that path."""
-    lib = Path(__file__).resolve().parent
-    if (lib / "payload.list").is_file():
-        from payload import source_for  # The incoming tree's own reader, which is never installed.
-        return source_for(API_SKILL_INSTALLED, base=lib.parent)
-    return lib.parent / API_SKILL_INSTALLED
+def api_skill_source(root, incoming):
+    """Where the Subspace API skill is in the tree its caller names: root, subspace-installer/ of an incoming tree
+    ($here: plan and prepare), which has it beside it, never an embedded copy the payload plan removes, or the
+    installed application directory ($app: render and later), which has it where the payload installs it."""
+    return root / (API_SKILL_SOURCE if incoming else API_SKILL_INSTALLED)
 
 
-def api_skill_path():
-    """Where the Subspace API skill officers get is, or None when absent."""
-    path = api_skill_source()
-    return path if path is not None and path.is_file() else None
+def api_skill_path(root, incoming):
+    """Where the Subspace API skill officers get is, in that tree (api_skill_source), or None when absent."""
+    path = api_skill_source(root, incoming)
+    return path if path.is_file() else None
 
 
-def api_skill():
+def api_skill(root, incoming):
     """The Subspace API skill's text, the same file a person's local OpenCode installs."""
-    path = api_skill_path()
+    path = api_skill_path(root, incoming)
     if path is None:
         raise ValueError(API_SKILL_MISSING)
     return path.read_text()
@@ -401,8 +399,9 @@ cannot support the required checks.""",
 }
 
 
-def role_documents(cfg, person, references, home, *, flint=False, pr_close=False):
-    """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
+def role_documents(cfg, person, references, home, *, flint=False, pr_close=False, skill_tree=SOURCE_TREE):
+    """Instructions and skills for an officer, plus a system prompt per crew member it hosts. skill_tree, (root,
+    incoming), names the tree the Subspace API skill is read from (api_skill)."""
     role = person["role"].replace("_", "-")
     api = cfg.get("api") or {}
     has_tracker = api.get("agentMcpUrl") or api.get("enrolment")
@@ -591,7 +590,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
                                         f"`{mockups.staging(Path(home))}`. Leave all source files in your worktree.\n")
     if has_tracker:
         # The officer reaches the API through its MCP server at the agent listener; its crew share the skill.
-        skills[API_SKILL] = api_skill()
+        skills[API_SKILL] = api_skill(*skill_tree)
     if mockups.enabled(cfg, person):
         skills[mockups.SKILL] = render("captain", "MOCKUP.md", {"staging": str(mockups.staging(Path(home)))})
         instructions += "\nUse the fleet-mockup skill when asked to build, show, revise or withdraw a live mockup.\n"

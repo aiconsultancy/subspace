@@ -460,7 +460,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual((root / "retired-units").read_text().split(), sorted(units))
             self.assertTrue((root / "pending").exists())
 
-    def test_only_a_changed_systemd_file_marks_unit_reload_pending(self):
+    def test_a_changed_file_marks_the_install_pending_and_only_retirement_marks_a_reload(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)
             units = state / "systemd"
@@ -470,11 +470,11 @@ class SettingsTests(unittest.TestCase):
             with patch.multiple(runtime, STATE=state, SYSTEMD=units), \
                     patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()):
                 runtime.write(unit, "[Install]\n", 0o644)
-                self.assertTrue(install_pending.exists() and reload_pending.exists())
+                # A pending install reloads systemd (install.sh reload_pending_units): the marker is retirement's.
+                self.assertEqual((install_pending.exists(), reload_pending.exists()), (True, False))
                 install_pending.unlink()
-                reload_pending.unlink()
                 runtime.write(unit, "[Install]\n", 0o644)
-                self.assertFalse(install_pending.exists() or reload_pending.exists())
+                self.assertFalse(install_pending.exists())
                 runtime.write(state / "fixture.json", "{}")
                 self.assertTrue(install_pending.exists())
                 self.assertFalse(reload_pending.exists())

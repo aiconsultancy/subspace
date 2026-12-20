@@ -526,13 +526,13 @@ class MigrationTests(unittest.TestCase):
 
 class ActivationTests(unittest.TestCase):
     def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, reload_pending=False,
-                 engineer_off=False, assert_intact=False):
+                 engineer_off=False, assert_intact=False, direct=False):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         names = ("reload_unit_files", "reload_pending_units", "activate_units", "activate_staged_proxy",
                  "is_engineer_unit", "start_services", "start_engineer", "retire_unit_files", "stop_loaded",
-                 "loaded_units", "unit_enablement_links")
+                 "loaded_units", "unit_enablement_links", "validate_unit_names", "retired_after_cutover")
         functions = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group(0) for name in names)
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -552,13 +552,28 @@ class ActivationTests(unittest.TestCase):
                 (stage / "proxy.json").write_text("replacement")
                 live_proxy.write_text("serving")
                 collector.touch()
+            collector_units = ("subspace-fleet-usage-collect.service", "subspace-fleet-usage-collect.timer")
+            if direct:
+                # Snapshots to direct: the collector retires, still running until the cutover quiesces it.
+                units.append("subspace-fleet-proxy.service")
+                (root / "systemd").mkdir(exist_ok=True)
+                for unit in (*collector_units, "subspace-fleet-old.service"):
+                    (root / "systemd" / unit).write_text("[Install]\nWantedBy=timers.target\n")
+                retired = (*collector_units, "subspace-fleet-old.service")
+                (root / "etc/retired-units").write_text("\n".join(retired) + "\n")
+                stage = root / "etc/staged-proxy"
+                stage.mkdir()
+                (stage / "proxy.json").write_text("replacement")
+                live_proxy.write_text("serving")
+                collector.touch()
             (root / "etc" / "units").write_text("\n".join(units) + "\n")
             if pending:
                 (root / "pending").touch()
             if reload_pending:
                 (root / "pending-unit-reload").touch()
             program = f"""set -euo pipefail
-no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} scratch={root} app={root}/app
+no_systemd={str(no_systemd).lower()} etc={root}/etc state={root} scratch={root} app={root}/app unit_files_reloaded=false
+die() {{ printf 'subspace-fleet: %s\\n' "$*" >&2; exit 1; }}
 engineer_unit_names=({engineer_unit})
 systemctl() {{
     if [[ $1 == list-jobs || $1 == list-units ]]; then return 0; fi
@@ -586,6 +601,9 @@ echo activated
                 self.assertEqual(live_proxy.read_text(), "serving")
                 self.assertTrue(collector.exists(), "the collector was stopped")
                 self.assertEqual((stage / "proxy.json").read_text(), "replacement")
+            if direct:
+                result.collector_files = [(root / "systemd" / unit).exists() for unit in collector_units]
+                result.retired_list = (root / "etc/retired-units").exists()
             return result
 
     def test_a_failed_preview_sharing_warns_and_the_units_still_start(self):
@@ -611,10 +629,13 @@ echo activated
         self.assertIn("systemctl disable --no-reload -- subspace-fleet-engineer.service", result.stdout)
         self.assertIn("systemctl restart -- subspace-fleet-firewall.service subspace-fleet-web.service", result.stdout)
 
-    def test_nonunit_changes_restart_without_a_reload(self):
+    def test_a_pending_install_without_the_marker_reloads_once_before_it_restarts(self):
+        # An upgrade from a pending install that failed before the marker existed: a changed timer is already on
+        # disk, and only the pending install says so.
         result = self.activate(share=0, pending=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("daemon-reload", result.stdout)
+        self.assertEqual(result.stdout.count("systemctl daemon-reload"), 1)
+        self.assertLess(result.stdout.index("systemctl daemon-reload"), result.stdout.index("systemctl enable"))
         self.assertIn("systemctl restart -- subspace-fleet-firewall.service subspace-fleet-web.service", result.stdout)
 
     def test_a_failed_firewall_reload_stops_an_unchanged_install(self):
@@ -655,6 +676,25 @@ echo activated
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("activate-proxy", failed.stdout)
         self.assertNotIn("systemctl restart", failed.stdout)
+
+    def test_snapshots_to_direct_retires_the_collector_only_after_the_cutover(self):
+        for failing in ("daemon-reload", "enable"):
+            with self.subTest(failing=failing):
+                result = self.activate(pending=True, direct=True, failing=failing, assert_intact=True)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.collector_files, [True, True], "its unit files stay")
+                self.assertNotIn("usage-collect", result.stdout, "the collector was never stopped or disabled")
+                self.assertTrue(result.retired_list)
+        result = self.activate(pending=True, direct=True, share=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertIn("systemctl disable --no-reload -- subspace-fleet-old.service", lines[:3], "other units go first")
+        cutover = lines.index("python3 activate-proxy")
+        retire = lines.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service "
+                             "subspace-fleet-usage-collect.timer")
+        self.assertLess(cutover, retire)
+        self.assertEqual(result.collector_files, [False, False])
+        self.assertFalse(result.retired_list)
 
     def test_reload_or_enable_failure_leaves_the_live_proxy_and_collector_alone(self):
         for failing in ("daemon-reload", "enable"):

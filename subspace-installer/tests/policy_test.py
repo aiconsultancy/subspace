@@ -1468,11 +1468,13 @@ class FleetPolicyTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual((result.returncode != 0, result.stderr.strip()),
                              (True, f"subspace-fleet: {roles.API_SKILL_MISSING}"))
-            # An installed tree, with no lib/payload.list (never installed), reads the path the payload installs.
-            (copy / "lib/payload.list").unlink()
-            installed = subprocess.run([sys.executable, "-B", "-c", "import roles; print(roles.api_skill_path())"],
-                                       cwd=copy / "lib", capture_output=True, text=True, check=True)
-            self.assertEqual(installed.stdout.strip(), str(embedded.resolve()))
+            # The installed tree ($app, render and later) reads the path the payload installs; the caller says which.
+            self.assertEqual(roles.api_skill_path(copy, False), embedded)
+            self.assertIsNone(roles.api_skill_path(copy, True))
+            # The incoming source is the payload's own row for that path.
+            installer = Path(__file__).resolve().parents[1]
+            self.assertEqual(source_for(roles.API_SKILL_INSTALLED, base=installer).resolve(),
+                             roles.api_skill_source(installer, True).resolve())
             # Without the agent listener, the missing skill is not needed.
             fleet.write_text(json.dumps({**config, "api": {"url": "http://127.0.0.1:3000"}}))
             result = subprocess.run(["bash", str(script), "--config", str(fleet), "--dry-run"],
@@ -4337,7 +4339,7 @@ class PayloadInstallTests(unittest.TestCase):
                                                     Path("/opt/subspace-fleet"))
         service, daily, timer = units = list(files)
         program = r"""
-app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
+app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
 here=$3 python=$4
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
 python3() {
@@ -4388,6 +4390,11 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                           f"restart -- {service} {timer}", "fleet-check"]),
             "on: a failed render changes nothing": dict(on=True, render_status=74, expected=["render"], code=74),
             "on, --no-systemd": dict(on=True, no_systemd=True, expected=["render", "fleet-check"], marker=True),
+            # An upgrade from a pending install that failed before the marker existed, its units already on disk.
+            "on: a pre-marker pending install still reloads": dict(
+                on=True, loaded=active, pre_marker=True,
+                expected=["render", "daemon-reload", f"enable --no-reload -- {service} {timer}",
+                          f"restart -- {service} {timer}", "fleet-check"]),
             "off: retired, sockets and timers first": dict(
                 loaded=active, retired_entry=True, expected=["render", *retire_all, "fleet-check"], gone_after=units),
             "off, --no-systemd offline: files and settings go": dict(
@@ -4398,7 +4405,10 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                 gone=[timer], link=True, loaded=[*active[:2], f"{timer} not-found inactive dead"],
                 expected=["render", f"stop -- {daily} {service}", f"disable --no-reload -- {service} {daily}",
                           "daemon-reload", "fleet-check"], gone_after=units),
-            "off: nothing loaded or on disk": dict(gone=units, expected=["render", "fleet-check"], gone_after=units),
+            # A VM that never had the Engineer, with a changed fleet unit (the install is pending) and a failing fleet
+            # check: nothing reloads before the check, so the fleet's change is loaded only by start_services.
+            "off, never installed: no reload before a failing fleet check": dict(
+                gone=units, expected=["render", "fleet-check"], gone_after=units),
             "off: loaded with nothing on disk": dict(
                 gone=units, loaded=[f"{service} not-found active running"],
                 expected=["render", f"stop -- {service}", "fleet-check"], gone_after=units),
@@ -4439,8 +4449,8 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
                         self.assertTrue(marker.exists(), "the failed reload left a persistent obligation")
                     else:
                         marker.unlink(missing_ok=True)
-                    if on and not scenario.get("render_status"):
-                        marker.touch()  # A successful render changed systemd's definitions.
+                    if on and not scenario.get("render_status") and not scenario.get("pre_marker"):
+                        marker.touch()  # An earlier retirement left its reload obligation.
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
                         (systemd / unit).write_text(files[unit])
@@ -4526,6 +4536,38 @@ python3() { printf 'python3 %s\n' "$*" >> "$etc/calls"; }
                     self.assertFalse((root / "calls").exists(), "systemd was asked nothing and nothing ran")
                     self.assertTrue((systemd / "subspace-fleet-old.service").exists())
                     self.assertFalse((root / "pending-unit-reload").exists())
+
+    def test_the_retirement_helper_validates_its_own_batch(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                            for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
+                                         "validate_unit_names", "retire_unit_files"))
+        program = r"""
+state=$1 no_systemd=false unit_files_reloaded=false
+die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
+systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
+""" + functions + 'retire_unit_files subspace-fleet-old.service subspace-fleet-other.timer "$2"\n'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            systemd = root / "systemd"
+            systemd.mkdir()
+            runnable = program.replace("/etc/systemd/system", str(systemd))
+            for entry in ("ssh.service", "subspace-fleet-*.service", "../subspace-fleet-old.service"):
+                with self.subTest(entry=entry):
+                    (systemd / "subspace-fleet-old.service").write_text("[Unit]\n")
+                    result = subprocess.run(["bash", "-euc", runnable, "retire-test", str(root), entry],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Invalid installed unit name; no unit was retired.", result.stderr)
+                    self.assertFalse((root / "calls").exists(), "systemd was asked nothing")
+                    self.assertTrue((systemd / "subspace-fleet-old.service").exists())
+                    self.assertFalse((root / "pending-unit-reload").exists())
+
+    def test_the_units_retired_after_the_cutover_are_the_quota_collectors(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        function = re.search(r"(?ms)^retired_after_cutover\(\) \{\n.*?^\}\n", script).group(0)
+        self.assertEqual(set(re.findall(r"subspace-fleet-[a-z-]+\.(?:service|timer)", function)),
+                         set(runtime.USAGE_COLLECTOR_UNITS))
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl

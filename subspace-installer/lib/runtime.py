@@ -42,7 +42,8 @@ import memory
 import mockups
 import network
 import officer_code
-from roles import API_SKILL_MISSING, add_request_guidance, api_skill_path, default_permissions
+import roles
+from roles import API_SKILL_MISSING, add_request_guidance, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
 from roles import provision_workspace, workspace_documents
 import screenshots
@@ -2264,11 +2265,21 @@ def json_text(data):
     return json.dumps(data, indent=2, ensure_ascii=True) + "\n"
 
 
-def mark_install_pending(path=None):
+# The tree the Subspace API skill is read from (roles.api_skill_source), which main sets from its verb for its own
+# run: the incoming tree ($here) for plan and prepare, the installed one ($app) for render and every later verb.
+SKILL_TREE = ContextVar("skill_tree", default=roles.SOURCE_TREE)
+
+
+def api_skill_path():
+    """The Subspace API skill in SKILL_TREE, or None when absent."""
+    return roles.api_skill_path(*SKILL_TREE.get())
+
+
+def mark_install_pending():
+    """Record that the install changed something, before publishing it: install.sh restarts the units, and reloads
+    systemd first (reload_pending_units), whatever the change, so unit files a failed run left on disk load too."""
     if TRACK_INSTALL_CHANGES.get():
         (STATE / "pending").touch()
-        if path is not None and path.is_relative_to(SYSTEMD):
-            (STATE / "pending-unit-reload").touch()
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, no_acl=False):
@@ -2282,7 +2293,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     else:
         gid = grp.getgrnam(group).gr_gid
     installer_io.install_text(path, content, mode, uid, gid, durable=durable, no_acl=no_acl,
-                              before_publish=(lambda _staged: mark_install_pending(path)) if pending else None)
+                              before_publish=(lambda _staged: mark_install_pending()) if pending else None)
 
 
 def run(*args, user=None, quiet=False):
@@ -5474,7 +5485,8 @@ def render_fleet(cfg, extra, prune, *, install):
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
-        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close)
+        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close,
+                                             skill_tree=SKILL_TREE.get())
         if enrolled(cfg):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(
@@ -5927,6 +5939,14 @@ def read_or_defer(verb, read, *args):
 
 
 def main(args):
+    tree = SKILL_TREE.set(roles.SOURCE_TREE if args[:1] in (["plan"], ["prepare"]) else (APP, False))
+    try:
+        run_verb(args)
+    finally:
+        SKILL_TREE.reset(tree)
+
+
+def run_verb(args):
     verb, *tail = args
     manifest, bootstrap = None, installer_io.BOOTSTRAP_CHECKOUT
     if verb in {"plan", "prepare"}:
