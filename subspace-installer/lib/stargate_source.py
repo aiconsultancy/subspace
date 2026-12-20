@@ -19,6 +19,7 @@ from typing import NamedTuple
 from urllib.request import urlopen
 import zipfile
 
+import engineer_trust
 from fleet_validate import Invalid, require
 
 RECEIPT = ".git/subspace-source"
@@ -142,9 +143,16 @@ def require_remote_trust():
     require(os.access(CA_BUNDLE, os.R_OK), "Install ca-certificates before checking the Stargate source.")
 
 
-def read_checkout(directory):
+def read_checkout(directory, trusted=None):
+    """The StagedStargate directory's receipt names, checked against its Git HEAD (and release tag). With trusted, the
+    receipt must be a regular file only those accounts can change, read bounded and without blocking."""
     try:
-        repo, ref, release, end = (directory / RECEIPT).read_text().split("\n")
+        if trusted is None:
+            text = (directory / RECEIPT).read_text()
+        else:
+            text, why = engineer_trust.read_trusted(directory / RECEIPT, trusted, engineer_trust.MAX_LINE_FILE)
+            require(text is not None, f"Unreadable Stargate checkout receipt: {why or 'it is missing'}.")
+        repo, ref, release, end = text.split("\n")
         require(repo and not end and COMMIT_SHA.fullmatch(ref) and (not release or RELEASE.fullmatch(release))
                 and git(directory, "rev-parse", "HEAD") == ref, "Invalid Stargate checkout receipt.")
         require(not release or git(directory, "rev-parse", f"refs/tags/{release}^{{commit}}") == ref,
@@ -229,7 +237,7 @@ def cached_source(repo, ref, directory):
     """The receipt and local Git objects can seed a fresh worktree even if the old one is damaged."""
     if directory is not None:
         try:
-            source = read_checkout(directory)
+            source = read_checkout(directory, engineer_trust.INSTALLER_OWNERS)
             if source.pin() == {"repo": repo, "ref": ref} and git(directory, "cat-file", "-t", ref) == "commit":
                 return source
         except (OSError, Invalid, subprocess.SubprocessError):
@@ -297,10 +305,11 @@ def matching_release(repo, ref):
     return max((tag for tag, sha in release_tags(repo).items() if sha == ref), default="", key=version)
 
 
-def previous_source(app, repo, ref, applied=None):
-    """(the installed generation of repo at ref, or None; its receipt's source, if it can seed a fetch). Only while the
-    applied gateway (its checkout, or None) runs repo: a switch proves the commit at repo, even one installed before."""
-    if applied is None or applied.name.split("-")[2:3] != [hashlib.sha256(repo.encode()).hexdigest()]:
+def previous_source(app, repo, ref, running=None):
+    """(the installed generation of repo at ref, or None; its receipt's source, if it can seed a fetch). Only for the
+    pin the gateway runs (running, a verified StargatePin, or None): any other pin, even one installed before, is
+    proved at repo."""
+    if running != StargatePin(repo, ref):
         return None, None
     try:
         cached = selected_checkout(app, repo, ref)
@@ -309,10 +318,10 @@ def previous_source(app, repo, ref, applied=None):
     return cached, cached_source(repo, ref, cached)
 
 
-def lookup_release(app, repo, ref, hint, applied=None):
+def lookup_release(app, repo, ref, hint, running=None):
     """The release tag of a pinned commit: the installed generation's, else the newest remote tag naming it, else
     "" for none."""
-    _, previous = previous_source(app, repo, ref, applied)
+    _, previous = previous_source(app, repo, ref, running)
     if previous:
         return previous.release
     require_remote_trust()
@@ -323,19 +332,19 @@ def lookup_release(app, repo, ref, hint, applied=None):
             f"Could not fetch Stargate {ref[:12]}'s release tags from {repo}. {hint}") from None
 
 
-def stage_pin(app, choice, directory, hint, applied=None):
+def stage_pin(app, choice, directory, hint, running=None):
     """Stage choice: a StargateSelection, or a pinned commit (a StargatePin), whose release is looked up first
     (lookup_release), so what is staged always carries one."""
     if not isinstance(choice, StargateSelection):
-        choice = StargateSelection(choice.repo, choice.ref, lookup_release(app, choice.repo, choice.ref, hint, applied))
-    return stage_stargate(app, choice, directory, hint, applied=applied)
+        choice = StargateSelection(choice.repo, choice.ref, lookup_release(app, choice.repo, choice.ref, hint, running))
+    return stage_stargate(app, choice, directory, hint, running=running)
 
 
-def stage_stargate(app, selection, directory, hint, applied=None):
+def stage_stargate(app, selection, directory, hint, running=None):
     """Fetch and check selection into directory, at its release tag (none for ""). Its caller has checked for Git
     (require_git)."""
     repo, ref, release = selection.repo, selection.ref, selection.release
-    cached, previous = previous_source(app, repo, ref, applied)
+    cached, previous = previous_source(app, repo, ref, running)
     if not previous or release and release != previous.release:
         require_remote_trust()
     try:

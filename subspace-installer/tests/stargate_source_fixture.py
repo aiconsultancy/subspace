@@ -44,11 +44,11 @@ def install_stubs():
 
 def stage_stargate(repo, ref, directory, release=None):
     """Stage repo at ref into directory, as the installer does, looking a pinned commit's release up: offline only
-    from a generation of the applied gateway's repository (runtime.installed_stargate)."""
-    hint, applied = runtime.stargate_fetch_hint(repo), runtime.installed_stargate()
+    for the pin the gateway runs (runtime.installed_stargate)."""
+    hint, running = runtime.stargate_fetch_hint(repo), runtime.installed_stargate()
     if release is None:
-        release = source_tools.lookup_release(runtime.APP, repo, ref, hint, applied)
-    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint, applied=applied)
+        release = source_tools.lookup_release(runtime.APP, repo, ref, hint, running)
+    return REAL_STAGE(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory, hint, running=running)
 
 
 def installer_copy(root, etc):
@@ -148,6 +148,17 @@ class SourcePreflightCase(unittest.TestCase):
         self.tag = self.git(self.repo, "rev-parse", "fixture")
         self.enterContext(patch.object(runtime, "APP", self.root / "app"))
         self.enterContext(patch.object(runtime, "ETC", self.etc))
+        # The primary gateway as systemd and /proc show it (runtime.installed_stargate, through engineer_observe):
+        # once apply() starts it, its InvocationID and the generation its main process runs; samples, in order, what
+        # each systemctl show answers differently (a property None is missing), then nothing. Its launch records
+        # and receipts are root's alone (here, also this account's).
+        self.invocation, self.running, self.samples = None, None, []
+        self.enterContext(patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.root / "launch"))
+        self.enterContext(patch.object(runtime.engineer_observe, "APP", self.root / "app"))
+        self.enterContext(patch.object(runtime.engineer_observe.engineer_trust, "INSTALLER_OWNERS",
+                                       frozenset({0, os.getuid()})))
+        self.enterContext(patch.object(runtime.engineer_observe, "systemctl_show", self.systemctl_show))
+        self.enterContext(patch.object(runtime.engineer_observe, "process_command", self.process_command))
         self.enterContext(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
         self.enterContext(patch.object(setup, "FLEET_ETC", self.etc))
         self.enterContext(patch.object(setup, "INPUTS", self.inputs))
@@ -212,9 +223,37 @@ class SourcePreflightCase(unittest.TestCase):
         source_tools.publish(runtime.APP, self.pending, source)
         return source_tools.selected_checkout(runtime.APP, source.repo, source.ref)
 
-    def apply(self, generation):
-        """Render the gateway on generation, as an applied install does (runtime.applied_stargate)."""
+    def render(self, generation):
+        """Render the gateway's settings on generation, which its next start runs (runtime.applied_stargate)."""
         (self.etc / "gateway.json").write_text(json.dumps({"entrypoint": str(generation / source_tools.ENTRYPOINT)}))
+
+    def apply(self, generation):
+        """Render and start the gateway on generation: its main process runs it, and its launch record of the current
+        start says so, as ExecStartPre writes it (runtime.installed_stargate)."""
+        self.render(generation)
+        self.invocation, self.running = self.invocation or "1" * 32, generation
+        record = runtime.fleet_sections.launch_record(runtime.PRIMARY_GATEWAY)
+        record.parent.mkdir(exist_ok=True)
+        bun = runtime.fleet_sections.identity(os.stat(generation / source_tools.BUN))
+        record.write_text(runtime.fleet_sections.encode_launch(runtime.fleet_sections.Launch(
+            self.invocation, str(generation), source_tools.read_checkout(generation).ref, True, bun)))
+
+    def systemctl_show(self, _runner, unit, *properties):
+        """engineer_observe.systemctl_show of the fixture's primary gateway: active once started."""
+        if unit != runtime.PRIMARY_GATEWAY:
+            return None, "exit 1"
+        shown = {"ActiveState": "active" if self.running else "inactive", "MainPID": "4242" if self.running else "0",
+                 "InvocationID": self.invocation if self.running else "", "Job": "",
+                 **(self.samples.pop(0) if self.samples else {})}
+        return {name: shown[name] for name in properties if shown.get(name) is not None}, None
+
+    def process_command(self, pid):
+        """The started gateway's main Process: the generation's Bun on its entrypoint, start --config <settings>."""
+        if pid != "4242" or not self.running:
+            return None
+        bun = self.running / source_tools.BUN
+        argv = [str(bun), str(self.running / source_tools.ENTRYPOINT), "start", "--config", str(self.etc / "x.json")]
+        return runtime.engineer_observe.Process(str(bun), argv, runtime.fleet_sections.identity(os.stat(bun)))
 
     def stage_handoff(self, stage, source=None, required_late=()):
         source = source or source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,

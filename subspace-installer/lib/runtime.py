@@ -42,8 +42,10 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_credentials
+import engineer_git
 import engineer_install
 import engineer_model
+import engineer_observe
 from fleet_proxy import PROXY_KEY_ENV
 import engineer_source
 import installer_io
@@ -1440,10 +1442,38 @@ def applied_stargate():
 
 
 def installed_stargate():
-    """The applied gateway's checkout, or None before one is applied: only its repository is staged offline."""
+    """The pin (repository and commit) the primary gateway runs now, or None if that cannot be established. A first
+    and a final systemd sample bracket all the evidence: each active, its Job property present and empty, with the
+    same MainPID and InvocationID. Between them, the Engineer's sample (engineer_observe) reads the live main process
+    and its launch record, which must apply to it (the start, checkout and Bun the record measured), then that
+    generation's receipt, an installer-owned file, gives the pin, which its directory name must encode. Rendered
+    settings name only the next start. Only this exact pin is staged offline."""
+    unit, runner = PRIMARY_GATEWAY, engineer_git.run
+
+    def settled():
+        shown, _ = engineer_observe.systemctl_show(runner, unit, "ActiveState", "MainPID", "InvocationID", "Job")
+        if shown and shown.get("ActiveState") == "active" and shown.get("Job") == "":
+            return shown.get("MainPID", ""), shown.get("InvocationID", "")
+        return None
+
     try:
-        return applied_stargate()
-    except Invalid:
+        first = settled()
+        if not first or not first[0].isdecimal() or not fleet_sections.INVOCATION.fullmatch(first[1]):
+            return None  # No invocation evidence: the launch record is not read.
+        pid, invocation = first
+        sample = engineer_observe.sample_gateway(unit, pid, invocation, runner, engineer_observe.process_command,
+                                                 settled=True)
+        found, _ = engineer_observe.running_checkout("stargate", unit, sample.process)
+        if (sample.error or sample.launch is None or found is None or not sample.launch.clean
+                or engineer_observe.launch_mismatch(sample.launch, found, engineer_observe.Unit(
+                    unit, "active", None, invocation, sample=sample))):
+            return None
+        checkout = Path(found.directory)
+        source = stargate_source_tools.read_checkout(checkout, engineer_observe.engineer_trust.INSTALLER_OWNERS)
+        if source.ref != found.sha or not PreparedInstall.generation_of(source.pin(), checkout) or settled() != first:
+            return None
+        return stargate_source_tools.StargatePin(source.repo, source.ref)
+    except (OSError, UnicodeError, Invalid):
         return None
 
 

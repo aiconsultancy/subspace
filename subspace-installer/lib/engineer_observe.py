@@ -186,17 +186,18 @@ def read_input(runner, path, trusted):
         text, why)
 
 
-def sample_gateway(unit, pid, invocation, runner, process):
-    """Read the process and launch record in one window bracketed by the same PID and invocation."""
+def sample_gateway(unit, pid, invocation, runner, process, *, settled=False):
+    """Read the process and launch record in one window bracketed by the same PID and invocation; settled, with no
+    job pending at the recheck either (runtime.installed_stargate)."""
     if pid == "0":
         return Sample(process=())
     if not pid.isdecimal():
         return Sample()
     seen = process(pid)
     launch, why = read_launch(unit)
-    again, _ = systemctl_show(runner, unit, "MainPID", "InvocationID")
+    again, _ = systemctl_show(runner, unit, "MainPID", "InvocationID", *(("Job",) if settled else ()))
     same = again is not None and (again.get("MainPID", "").strip(), again.get("InvocationID", "").strip()) == (
-        pid, invocation)
+        pid, invocation) and not (settled and again.get("Job", "missing").strip())
     if not same:
         return Sample(error=f"unit {unit} changed or could not be rechecked while sampling its process and launch record")
     return Sample(process=seen, launch=launch, launch_why=why)
