@@ -32,6 +32,8 @@ import agentsview
 import crew_mapping
 import engineer_credentials
 import engineer_install
+import engineer_model
+from fleet_proxy import PROXY_KEY_ENV
 import engineer_source
 import installer_io
 import fleet_records
@@ -2359,7 +2361,7 @@ def gateway_account(person=None):
 
 
 def engineer_account():
-    return engineer_install.USER, STATE / "engineer"
+    return engineer_model.ENGINEER_USER, STATE / "engineer"
 
 
 def account(user, home, mode=0o700, group=None):
@@ -2589,10 +2591,6 @@ def session_model(harness):
     """An officer's model as an OpenCode session records it."""
     return {"providerID": PROVIDERS[harness["family"]], "id": harness["model"],
             **({"variant": harness["effort"]} if harness["effort"] else {})}
-
-
-# The environment variable an OpenCode model profile reads the fleet's proxy client key from.
-PROXY_KEY_ENV = "CLIPROXYAPI_API_KEY"
 
 
 def model_provider(cfg, family, models):
@@ -4093,7 +4091,7 @@ def render_firewall(cfg, engines, admins, collector_uid=None):
         proxy_clients.add(collector_uid)
     if cfg["engineer"]:
         # Model repair: the Engineer reaches the proxy, and no other guarded service, as itself.
-        proxy_clients.add(pwd.getpwnam(engineer_install.USER).pw_uid)
+        proxy_clients.add(pwd.getpwnam(engineer_model.ENGINEER_USER).pw_uid)
     if proxy_clients:
         service_clients["proxy"] = proxy_clients
     # The web server reaches only the fleet services its sites name that this firewall guards.
@@ -4942,12 +4940,12 @@ def engineer_units(cfg, service_passwords, others, operators):
     # Every install rewrites the proxy key here, so a rotated key reaches the Engineer.
     settings = engineer_install.settings(
         cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
-        stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), model=profile["model"],
-        bootstrap=installer_io.BOOTSTRAP_CHECKOUT, operators=operators, proxy_key_env=PROXY_KEY_ENV)
+        stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]), session_model=session_model(choice),
+        bootstrap=installer_io.BOOTSTRAP_CHECKOUT, operators=operators)
     # The profile first, so engineer.json never names a profile that is not there yet.
     gid = engineer_install.check_account(STATE)
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
-    write(ETC / "engineer-opencode.json", json_text(profile), 0o640, gid, no_acl=True)
+    write(ETC / "engineer-opencode.json", json_text(engineer_install.model_profile(profile, APP)), 0o640, gid, no_acl=True)
     write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)

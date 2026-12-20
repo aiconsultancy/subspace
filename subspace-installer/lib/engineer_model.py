@@ -210,6 +210,20 @@ class RepairStatus(Enum):
     UNCONFIRMED = "unconfirmed"  # systemd never showed the reapply's unit and it left no receipt: nothing known done.
 
 
+class ModelStatus(str, Enum):
+    VERIFIED = "verified"  # The session ended normally and its exported model matches.
+    UNVERIFIED = "unverified"  # A receipt or model result could not be verified.
+    UNAVAILABLE = "unavailable"  # Required settings or credentials were unavailable before inference.
+    PROVIDER_UNAVAILABLE = "provider_unavailable"  # The provider failed before any output or tool use.
+    SYSTEMD_FAILED = "systemd_failed"  # Recovery proved no child claimed the attempt.
+    CONFLICT = "conflict"  # A conflicting project or managed configuration prevents isolation.
+    STOPPED = "stopped"  # The child claimed the attempt but left no receipt.
+
+    @property
+    def retryable(self):
+        return self in {ModelStatus.UNAVAILABLE, ModelStatus.PROVIDER_UNAVAILABLE, ModelStatus.SYSTEMD_FAILED}
+
+
 class LockState(Enum):
     """Whether an installer holds its lock, so the Engineer leaves the VM alone."""
     FREE = "free"
@@ -704,3 +718,8 @@ class PassResult:
         if self.stopped is not None:
             status["deferred"] = self.stopped
         return status
+
+MODEL_AGENT = "engineer"
+MODEL_STEPS = 8
+ENGINEER_USER = "ss-fleet-engineer"
+ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
