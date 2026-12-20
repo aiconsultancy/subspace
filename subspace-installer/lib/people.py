@@ -18,6 +18,17 @@ def request_users(cfg):
     return cfg["engineer"]["requestUsers"] if cfg["engineer"] else []
 
 
+def granted_names(cfg):
+    """The local Engineer request policy, by name: root's passwd name and the configured requesters, if enabled."""
+    if not cfg["engineer"]:
+        return set()
+    try:
+        root = pwd.getpwuid(0).pw_name
+    except (KeyError, OSError):
+        raise Invalid("Cannot resolve root's passwd name for the Engineer request grant.") from None
+    return {root, *request_users(cfg)}
+
+
 def slack_model_proxy_uids(cfg):
     """The dedicated proxy accounts may not be shared with a dashboard operator or a local requester."""
     names = {*cfg["operators"], *request_users(cfg)}
@@ -40,7 +51,7 @@ def slack_model_proxy_uids(cfg):
 
 @dataclass(frozen=True)
 class HumanUids:
-    """The fleet's people as the kernel names them: the dashboard operators' UIDs; the local requesters, root first,
+    """The fleet's people as the kernel names them: the dashboard operators' UIDs; the local requesters,
     as {UID: canonical passwd name}; and the Slack participants' model proxy UIDs, which are no person's."""
     operators: set[int]
     requests: dict[int, str]
@@ -50,8 +61,8 @@ class HumanUids:
 def human_uids(cfg):
     """Resolve, by name only, the dashboard operators to UIDs, the requesters to their canonical passwd identity and
     the model proxies to UIDs. Checking them against each other and the fleet's services is runtime.check_hosts'."""
-    granted = {0: pwd.getpwuid(0).pw_name} if cfg["engineer"] else {}
-    for user in request_users(cfg):
+    granted = {}
+    for user in sorted(granted_names(cfg)):
         uid = linux_uid(user, "engineer.requestUsers")
         try:
             require(pwd.getpwuid(uid).pw_name == user,

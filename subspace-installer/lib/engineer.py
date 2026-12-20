@@ -218,7 +218,7 @@ class Fleet:
         # A transient service survives a restart of the calling Engineer during activation. Its output goes to the
         # fleet's root-only journal namespace, never to a report.
         result = transient(self.root, REAPPLY, (*TRY_LOCK, SETUP_LOCK, installer / "install.sh",
-                                               "upgrade", "--no-wait", "--config", self.config.fleet_config),
+                                               "upgrade", "--reapply", "--no-wait", "--config", self.config.fleet_config),
                            "StandardOutput=journal")
         if result.returncode == INSTALLER_BUSY:
             return Repair(RepairStatus.BUSY, "installer busy")

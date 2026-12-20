@@ -124,7 +124,7 @@ class FleetVM:
                 raise AssertionError(args)
         elif exe == "systemd-run":
             self.assert_root(root)
-            assert {"upgrade", "--config", self.config["fleetConfig"], "--no-wait", "--wait", "75"} <= set(args)
+            assert {"upgrade", "--reapply", "--config", self.config["fleetConfig"], "--no-wait", "--wait", "75"} <= set(args)
             # Its output goes to the root-only journal namespace, not to null or a report.
             assert {"--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
                     "--property=StandardError=journal"} <= set(args)

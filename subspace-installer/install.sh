@@ -22,6 +22,7 @@ etc=/etc/subspace-fleet
 state=/var/lib/subspace-fleet
 docker_gpg_sha256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
 action=install
+reapply=false
 config=
 secrets=
 app_secrets=
@@ -57,10 +58,12 @@ while (( $# )); do
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
         --no-wait) wait_for_install_lock=false; shift ;;
+        --reapply) reapply=true; shift ;; # Internal Engineer upgrade; cannot add local request admissions.
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
 done
+[[ $reapply == false || ( $action == upgrade && $dry_run == false ) ]] || die '--reapply needs a real upgrade.'
 
 if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
@@ -214,7 +217,8 @@ uninstall() {
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
-    rm -f -- "$etc/engineer-requests.json" "$etc/engineer.json" "$etc/engineer-opencode.json"
+    python3 "$runtime" grant-requests --revoke
+    rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 -B "$here/vm/private_network.py" "${ingress_cleanup[@]}"
@@ -611,7 +615,9 @@ if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
     # Publish local Engineer request admissions, checked again, while a failure still leaves the install pending.
-    python3 "$app/lib/runtime.py" grant-requests
+    grant_options=()
+    if "$reapply"; then grant_options+=(--reapply); fi
+    python3 "$app/lib/runtime.py" grant-requests "${grant_options[@]}"
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
 fi
 printf 'Fleet installation complete.\n'

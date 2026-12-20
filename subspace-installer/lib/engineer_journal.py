@@ -42,8 +42,8 @@ import json
 import sqlite3
 import time
 
-from engineer_model import (MAX_FRAME, OBSERVED, OPEN, RETIRABLE, Action, Fault, Job, JobKind, JobState, Outcome,
-                            Receipt, Request)
+from engineer_model import (MAX_FRAME, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault, Job, JobKind,
+                            JobState, Outcome, Receipt, Request, valid_request_number)
 
 RECENT_RUN_LIMIT = 6
 
@@ -252,9 +252,23 @@ class Journal:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, caller, key, target, request) "
                             "VALUES (?, ?, ?, ?, ?)", (*identity, request.target, request.text))
-            id_, saved_target, saved_text = self.db.execute(
-                "SELECT id, target, request FROM model_jobs WHERE kind=? AND caller=? AND key=?", identity).fetchone()
-            if (request.target, request.text) != (saved_target, saved_text):
+            row = self.db.execute("""
+                SELECT id, valid, CASE WHEN valid THEN CAST(target AS BLOB) END,
+                       CASE WHEN valid THEN CAST(request AS BLOB) END
+                FROM (SELECT id, target, request,
+                             typeof(target) IN ('text', 'null') AND coalesce(length(CAST(target AS BLOB)), 0) <= ?
+                             AND typeof(request) = 'text' AND length(CAST(request AS BLOB)) <= ? AS valid
+                      FROM model_jobs WHERE kind=? AND caller=? AND key=?)""",
+                                  (REQUEST_TEXT_LIMIT, REQUEST_TEXT_LIMIT, *identity)).fetchone()
+            try:
+                if row is None or not row[1] or not valid_request_number(row[0]):
+                    raise ValueError("Invalid stored request")
+                id_, _, target, text = row
+                saved = Request(request.caller, request.request_id, text.decode("utf-8"),
+                                None if target is None else target.decode("utf-8"))
+            except (TypeError, ValueError):
+                raise JournalDataError("Invalid stored Engineer request") from None
+            if request != saved:
                 raise RequestReused("Request ID was reused with different input")
         return id_
 

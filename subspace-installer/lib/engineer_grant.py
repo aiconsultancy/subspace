@@ -1,7 +1,7 @@
 """The local Engineer request grant: root and the engineer.requestUsers an install resolved and checked, as
-{UID: account name}, in its own file. Only an install writes it, narrowing it by name before anything else changes
-and publishing the full grant once the install succeeds; the Engineer reads it for every connection, so a revocation
-applies as soon as it is written. Root's, mode 0644: UIDs and names are not secret. Standard library and
+{UID: account name}, in its own file. The installer narrows it before other checks, and only an operator install
+can widen it after success. The Engineer reads it for every connection, so a revocation applies as soon as it is
+written. Root's, mode 0644: UIDs and names are not secret. Standard library and
 fleet_validate only."""
 
 import json
@@ -12,7 +12,8 @@ import stat
 
 from fleet_validate import LINUX_USER
 
-PATH = Path("/etc/subspace-fleet/engineer-requests.json")
+FILENAME = "engineer-requests.json"
+PATH = Path("/etc/subspace-fleet") / FILENAME
 LIMIT = 64 * 1024  # bytes
 OWNER = 0
 
@@ -69,22 +70,6 @@ def load(path=None):
     return decode(raw.decode("utf-8"))
 
 
-def publish(grant, write, remove):
-    """Write grant, {UID: name}, as the grant file with write (runtime.write's signature), or remove it with remove
-    when it grants nobody."""
-    if grant:
-        write(PATH, encode(grant), 0o644, pending=False, durable=True)
-    else:
-        remove(PATH)
-
-
-def narrow(users, write, remove):
-    """Revoke by name alone, so a deleted account cannot stop it: keep only root and the names still in users, or
-    nobody with the Engineer off (users None). A grant that cannot be read is narrowed to nobody."""
-    try:
-        old = load()
-    except ValueError:
-        old = {}
-    if old is not None:
-        publish({uid: name for uid, name in old.items() if users is not None and (uid == 0 or name in users)},
-                write, remove)
+def narrowed(grant, keep):
+    """Keep only grants to names in keep. No account lookup, and no new UID or name."""
+    return {uid: name for uid, name in grant.items() if name in keep}

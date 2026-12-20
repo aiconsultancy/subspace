@@ -18,6 +18,7 @@ policy would be more machinery than a local operator intake needs."""
 import argparse
 from collections import namedtuple
 from contextlib import closing, contextmanager, suppress
+from dataclasses import asdict, fields
 from enum import Enum
 import json
 from pathlib import Path
@@ -32,8 +33,8 @@ import uuid
 
 import engineer_grant
 from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
-from engineer_model import (ENGINEER_RUNTIME, MAX_FRAME, REQUEST_TEXT_LIMIT, Receipt, Request, valid_request_number,
-                            valid_text)
+from engineer_model import (ENGINEER_RUNTIME, MAX_FRAME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request,
+                            valid_request_number, valid_text)
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
@@ -78,8 +79,8 @@ def describe():
     return {**status, "grant": None if grant is None else {str(uid): name for uid, name in grant.items()}}
 
 
-def tagged(kind, **body):
-    return {"reply": kind, **body}
+def tagged(kind, body=None):
+    return {"reply": kind, **(body or {})}
 
 
 def bare(body):
@@ -91,6 +92,16 @@ def admitted(body):
     if body.keys() != {"id"} or not valid_request_number(body["id"]):
         raise ValueError("Invalid Engineer reply")
     return body["id"]
+
+
+def receipt_body(receipt):
+    return {**asdict(receipt), "state": receipt.state.value}
+
+
+def decode_receipt(body):
+    if body.keys() != {field.name for field in fields(Receipt)}:
+        raise ValueError("Invalid Engineer request receipt")
+    return Receipt(**{**body, "state": JobState(body["state"])})
 
 
 def decode_request(who, frame):
@@ -113,7 +124,7 @@ def submit_request(journal, request):
 
 def request_status(journal, query):
     receipt = journal.request_result(*query)
-    return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt.to_wire())
+    return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt_body(receipt))
 
 
 # The handshake's replies; each operation's decoder of its frame (caller, frame) -> query, its handler (journal,
@@ -121,10 +132,11 @@ def request_status(journal, query):
 # operation may. Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
 COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
-Operation = namedtuple("Operation", "decode handle replies")
-OPERATIONS = {"request": Operation(decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
-              "status": Operation(decode_status, request_status, {Reply.RECEIPT: Receipt.from_wire,
-                                                                    Reply.NOT_FOUND: bare})}
+Operation = namedtuple("Operation", "name decode handle replies")
+OPERATIONS = {op.name: op for op in (
+    Operation("request", decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
+    Operation("status", decode_status, request_status, {Reply.RECEIPT: decode_receipt, Reply.NOT_FOUND: bare}),
+)}
 
 
 def replies(operation):
@@ -197,12 +209,12 @@ def failure(error):
     return type(error).__name__ + ("" if code is None else f" (SQLite result code {code})")
 
 
-def reply(conn, allowed, kind, **body):
+def reply(conn, allowed, kind, body=None):
     """Send a reply of kind, which must be one allowed here, encoded once: the bytes checked against MAX_FRAME are
     the bytes sent. Raises Oversized, sending nothing, for a reply larger than a frame."""
     if kind not in allowed:
         raise ValueError(f"Illegal Engineer reply in this phase: {kind}")
-    data = encode_frame(tagged(kind, **body))
+    data = encode_frame(tagged(kind, body))
     if len(data) > MAX_FRAME:
         raise Oversized(kind)
     conn.settimeout(TIMEOUT)
@@ -240,16 +252,16 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
             return False
         try:
             kind, body = operation.handle(journal, query)
-            reply(conn, replies(operation), kind, **body)
+            reply(conn, replies(operation), kind, body)
             return True
         except sqlite3.Error as error:
-            log(frame["op"], f"failed: {failure(error)}")
+            log(operation.name, f"failed: {failure(error)}")
             with suppress(OSError):
                 reply(conn, COMMON, Reply.RETRY)
             if not contention(error):
                 raise
         except (JournalDataError, Oversized) as error:
-            log(frame["op"], f"failed: {type(error).__name__}")
+            log(operation.name, f"failed: {type(error).__name__}")
             reply(conn, COMMON, Reply.UNAVAILABLE)
         return False
     except (OSError, struct.error):
@@ -397,7 +409,7 @@ def lookup(args):
     except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
         kind = Reply.RETRY
     if kind is Reply.RECEIPT:
-        print(json.dumps(receipt.to_wire()))
+        print(json.dumps(receipt_body(receipt)))
         return
     sys.exit(REFUSALS.get(kind, "Engineer request status unavailable; try again."))
 

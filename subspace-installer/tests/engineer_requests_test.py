@@ -4,8 +4,8 @@
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 import json
-from pathlib import Path
 import os
+from pathlib import Path
 import socket
 import sqlite3
 import stat
@@ -21,17 +21,17 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
-import engineer_journal  # noqa: E402
-import engineer_jobs as jobs  # noqa: E402
-import engineer_requests as intake  # noqa: E402
-import people  # noqa: E402
-from engineer_install_test import enabled  # noqa: E402
-from fixture import passwd  # noqa: E402
-from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
 import engineer_grant  # noqa: E402
 from engineer_grant import encode as encode_grant  # noqa: E402
+from engineer_install_test import enabled  # noqa: E402
+import engineer_journal  # noqa: E402
+import engineer_jobs as jobs  # noqa: E402
+from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
 from engineer_model import (PROXY_CHECK, REQUEST_TEXT_LIMIT, ModelStatus,  # noqa: E402
                             valid_request_number, valid_text)
+import engineer_requests as intake  # noqa: E402
+from fixture import passwd  # noqa: E402
+import people  # noqa: E402
 
 
 REQUEST_ID = "00000000-0000-4000-8000-000000000001"
@@ -216,34 +216,30 @@ class RequestsTest(Fixture):
             intake.reply(Mock(), intake.HELLO, intake.Reply.RECEIPT)
         conn = Mock()
         with self.assertRaises(intake.Oversized):
-            intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE, note="x" * intake.MAX_FRAME)
+            intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE, {"note": "x" * intake.MAX_FRAME})
         conn.sendall.assert_not_called()
         intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE)
         conn.sendall.assert_called_once_with(intake.encode_frame(intake.tagged(intake.Reply.UNAVAILABLE)) + b"\n")
 
-    def test_stored_request_text_that_is_not_utf_8_never_reaches_either_log(self):
+    def test_bad_stored_replay_data_only_makes_that_request_unavailable(self):
         secret = "example-secret-request"
-        self.handle(submission())
-        with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("UPDATE model_jobs SET request=CAST(? AS TEXT)", (secret.encode() + b"\xff",))
-        # The handler's log: the operation and the exception class, as the retry is sent.
-        with redirect_stderr(StringIO()) as errors, self.assertRaises(sqlite3.OperationalError) as raised:
-            self.handle(submission())
-        self.assertIn(secret, str(raised.exception), "SQLite's message quotes the stored text")
-        self.assertIn("request failed: OperationalError", errors.getvalue())
-        # The restart's log: the step and the exception class.
         server = self.start_server()
+        listener = server.server
         self.assertIs(intake.exchange(submission(), path=self.socket)[0], intake.Reply.ADMITTED)
-        with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute("UPDATE model_jobs SET request=CAST(? AS TEXT)", (secret.encode() + b"\xff",))
-        with redirect_stderr(StringIO()) as errors:
-            self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.RETRY, None))
-            deadline = time.monotonic() + 3
-            while "listener unavailable" not in errors.getvalue() and time.monotonic() < deadline:
-                time.sleep(.01)
-        self.assertIn("listener unavailable after answering a caller failed: OperationalError", errors.getvalue())
-        self.assertNotIn(secret, errors.getvalue())
-        server.stop()
+        for update, values in (("request=CAST(? AS TEXT)", (secret.encode() + b"\xff",)),
+                               ("request=hex(zeroblob(5000000))", ()), ("request=' '", ()),
+                               ("request=?, target='not a unit'", (secret,)), ("request=?, target=X'00'", (secret,))):
+            with self.subTest(update=update):
+                with closing(sqlite3.connect(self.database)) as db, db:
+                    db.execute(f"UPDATE model_jobs SET {update} WHERE id=1", values)
+                with redirect_stderr(StringIO()) as errors:
+                    self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.UNAVAILABLE, None))
+                self.assertIn("request failed: JournalDataError", errors.getvalue())
+                self.assertNotIn(secret, errors.getvalue())
+                self.assertNotIn("listener unavailable", errors.getvalue())
+        fresh = submission(requestID=str(uuid.uuid4()))
+        self.assertEqual(intake.exchange(fresh, path=self.socket), (intake.Reply.ADMITTED, 2))
+        self.assertIs(server.server, listener)
 
     def test_dashboard_only_operator_never_reaches_request_admission(self):
         conn = Mock()

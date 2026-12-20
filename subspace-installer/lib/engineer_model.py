@@ -3,7 +3,7 @@
 The service, its probes, journal, installer and engineer_settlement all use these. Standard library only.
 """
 
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 import re
@@ -179,16 +179,6 @@ class Receipt:
                 and (self.due is None or type(self.due) is int and self.due >= 0)
                 and all(value is None or isinstance(value, str) for value in (self.answer, self.cause))):
             raise ValueError("Invalid Engineer request receipt")
-
-    @classmethod
-    def from_wire(cls, value):
-        """The receipt a reply carries; ValueError for any other shape."""
-        if not isinstance(value, dict) or value.keys() != {field.name for field in fields(cls)}:
-            raise ValueError("Invalid Engineer request receipt")
-        return cls(**{**value, "state": JobState(value["state"])})
-
-    def to_wire(self):
-        return {**asdict(self), "state": self.state.value}
 
 
 @dataclass(frozen=True)

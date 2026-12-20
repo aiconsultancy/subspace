@@ -815,7 +815,7 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
-        runtime.engineer_grant.publish({0: "root", 1700: "maintainer"}, runtime.write, runtime.remove)
+        runtime.publish_grant({0: "root", 1700: "maintainer"})
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
@@ -830,7 +830,7 @@ class InstalledFleet(unittest.TestCase):
         config.pop("engineer")
         self.render(config, secrets)
         self.assertTrue(grant_path.exists(), "render itself leaves grant transitions to the installer")
-        runtime.engineer_grant.narrow(None, runtime.write, runtime.remove)
+        runtime.publish_grant({})
         self.assertFalse(grant_path.exists())
         self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
         self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
