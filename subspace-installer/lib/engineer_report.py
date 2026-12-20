@@ -15,6 +15,11 @@ def detail(fault, repair_error=None):
     return "; ".join(part for part in (fault.cause, repair_error) if part)[:DETAIL_LIMIT]
 
 
+def restored_count(units):
+    """How many of units ({unit: Outcome}) a run restored, as "restored/all"."""
+    return f"{sum(result is Outcome.RESTORED for result in units.values())}/{len(units)}"
+
+
 def line(run, head, scan, channel, next_step, unverified=()):
     """Engineer #run: head, the checks that passed, the impact and next_step, within one IRC line to channel.
     unverified names checks the pass could not make; without a scan, nothing was checked."""
@@ -46,7 +51,7 @@ def fleet_line(run, fault, outcome: Outcome, units, scan, channel, next_step, re
         named.append(unit)
     more = f" +{len(unrestored) - len(named)} more" if len(named) < len(unrestored) else ""
     listed = f" (not restored: {', '.join(named)}{more})" if unrestored else ""
-    head = (f"{label(fault)} {outcome.value}, {len(units) - len(unrestored)}/{len(units)} units restored{listed}; "
+    head = (f"{label(fault)} {outcome.value}, {restored_count(units)} units restored{listed}; "
             f"{detail(fault, repair_error)}")
     return line(run, head, scan, channel, next_step, unverified)
 

@@ -1,31 +1,38 @@
 #!/usr/bin/python3
-"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply.py TREE CONFIG.
+"""The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply.py TREE CONFIG
+RECEIPT.
 
 It takes subspace-setup's lock, then the installer's own, giving up at the first one held. With both held, it copies
-the payload TREE's list names into a private staging tree under a root-only directory, checks that copy against the
-installed payload, and runs the copy's install.sh with the installed bash as a child, which gets the installer lock
-on descriptor 9. What runs is
-exactly what was checked, and nothing from TREE runs before: the installed payload parser reads its list as data.
-It exits BUSY if another installer held a lock and nothing was done, with a refusal in ERRORS (engineer_model.py),
-or with install.sh's own status, where any status that would read as one of those is 1."""
+each file the payload TREE's list names into a private staging tree under a root-only directory, opening each without
+following a link and only if it is a root-owned regular file, checks the copy against the installed payload byte for
+byte, and runs the copy's install.sh with the installed bash as a child, which gets the installer lock on descriptor
+9. What runs is exactly what was checked, and nothing from TREE runs before: the installed payload parser reads its
+list as data. Before install.sh starts it writes RECEIPT, a record of the run that survives a reboot, and adds the
+exit status once install.sh has one (engineer_reapplier.py reads it). It exits BUSY if another installer held a lock
+and nothing was done, with a refusal in ERRORS (engineer_model.py), or with install.sh's own status, where any status
+that would read as one of those is 1."""
 
 from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
-import shutil
+import re
 import stat
 import sys
 import tempfile
 
-from engineer_model import BUSY, INSTALL_LOCK, MANIFEST, MISMATCH, SETUP_LOCK, UNPROTECTED
+from engineer_model import BUSY, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH, REAPPLY, SETUP_LOCK, UNPROTECTED, UNRECORDED
 from payload import payload_entries  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
 BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
 STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
+RECEIPT = re.compile(rf"{REAPPLY}-[0-9]+-[0-9]+\.service\.json")  # As engineer_reapplier.py names a run's receipt.
+NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 @contextmanager
@@ -52,41 +59,31 @@ def run_install(argv, install):
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
-def safe(path, directory):
-    info = os.lstat(path)
-    kind = stat.S_ISDIR(info.st_mode) or not directory and stat.S_ISREG(info.st_mode)
-    return info.st_uid == ROOT and kind and not info.st_mode & 0o022
-
-
-def protected(tree):
-    """Whether root alone can change tree: it and every directory above it are root's and writable by nobody else,
-    and everything under it is root's, writable by nobody else and a directory or regular file."""
-    try:
-        if not all(safe(path, True) for path in (*reversed(tree.parents), tree)):
-            return False
-        pending = [tree]
-        while pending:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if not safe(entry.path, False):
-                        return False
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(entry.path)
-        return True
-    except OSError:
-        return False
+class Untrusted(ValueError):
+    """A file the payload list names is not a root-owned regular file."""
 
 
 def stage(installer, private):
-    """Copy each file installer's payload list names into private, keeping their layout, and return the copy's
-    subspace-installer directory."""
+    """Copy each file installer's payload list names into private, keeping their layout, from a descriptor opened
+    without following a link and only for a root-owned regular file, and return the copy's subspace-installer
+    directory. Raises Untrusted, ValueError or OSError."""
     staged = private / "subspace-installer"
     for source, _, _ in payload_entries(base=installer):
         target = Path(os.path.normpath(staged / source))
         if not target.is_relative_to(private):
             raise ValueError("A payload source leaves the checkout")
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(installer / source, target)
+        try:
+            descriptor = os.open(installer / source, os.O_RDONLY | NOFOLLOW)
+        except OSError as error:
+            if error.errno == errno.ELOOP:  # a link
+                raise Untrusted(source) from None
+            raise
+        with open(descriptor, "rb") as copied:
+            info = os.fstat(copied.fileno())
+            if info.st_uid != ROOT or not stat.S_ISREG(info.st_mode):
+                raise Untrusted(source)
+            target.write_bytes(copied.read())
     return staged
 
 
@@ -102,29 +99,70 @@ def matches(installer):
         return False
 
 
-def main(tree, config):
+def write_receipt(path, record):
+    """Write record as the receipt at path, in the receipts directory beside the Engineer's state, made here if
+    missing. Neither it nor the state directory may be a link, and the receipts directory must be root's and writable
+    by nobody else, so the Engineer can read a receipt but never forge one. A new run prunes the others'. Raises
+    OSError or ValueError."""
+    if not RECEIPT.fullmatch(path.name):
+        raise ValueError("not a reapply receipt")
+    state = os.open(path.parent.parent, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW)
+    try:
+        try:
+            os.mkdir(path.parent.name, 0o755, dir_fd=state)
+        except FileExistsError:
+            pass
+        receipts = os.open(path.parent.name, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW, dir_fd=state)
+    finally:
+        os.close(state)
+    try:
+        info = os.fstat(receipts)
+        if info.st_uid != ROOT or info.st_mode & 0o022:
+            raise ValueError("the receipts directory is not root's alone")
+        if "exit" not in record:
+            for other in os.listdir(receipts):
+                if other != path.name:
+                    os.unlink(other, dir_fd=receipts)
+        with open(os.open(path.name + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, 0o644,
+                          dir_fd=receipts), "w") as stream:
+            json.dump(record, stream)
+        os.replace(path.name + ".new", path.name, src_dir_fd=receipts, dst_dir_fd=receipts)
+    finally:
+        os.close(receipts)
+
+
+def main(tree, config, receipt):
     with locked(SETUP_LOCK) as setup:
         if setup is None:
             return BUSY
         with locked(INSTALL_LOCK) as install:
-            return BUSY if install is None else reapply(Path(tree), install, config)
+            return BUSY if install is None else reapply(Path(tree), install, config, Path(receipt))
 
 
-def reapply(tree, install, config):
-    """With both locks held: check tree, stage its payload, check the copy and run it."""
-    if not protected(tree):
-        return UNPROTECTED
+def reapply(tree, install, config, receipt):
+    """With both locks held: stage tree's payload, check the copy, record the run and run it."""
     STAGING.mkdir(mode=0o700, exist_ok=True)
     os.chmod(STAGING, 0o700)
     with tempfile.TemporaryDirectory(prefix="reapply-", dir=STAGING) as private:
         try:
             staged = stage(tree / "subspace-installer", Path(private))
+        except Untrusted:
+            return UNPROTECTED
         except (OSError, ValueError):
             return MISMATCH
         if not matches(staged):
             return MISMATCH
+        try:
+            write_receipt(receipt, {"started": True})
+        except (OSError, ValueError):
+            return UNRECORDED
         code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
-    return 1 if code < 0 or code in {BUSY, UNPROTECTED, MISMATCH} else code
+    code = 1 if code < 0 or code == BUSY or code in ERRORS else code
+    try:
+        write_receipt(receipt, {"started": True, "exit": code})
+    except (OSError, ValueError):
+        pass  # The unit's own result still says how it ended; the receipt only says it ran.
+    return code
 
 
 if __name__ == "__main__":

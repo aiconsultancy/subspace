@@ -19,7 +19,8 @@ import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
-from engineer_fakes import GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, unit_of  # noqa: E402
+from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, reapply_unit,  # noqa: E402
+                            unit_of)
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 
@@ -79,7 +80,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.vm.config["components"]["subspace"]["checkout"] = str(self.path / "checkout")
         self.open()
         self.bad_gateway_unit()
-        for code, reason in engineer.ERRORS.items():
+        for code, reason in engineer_model.ERRORS.items():
             with self.subTest(code=code):
                 self.now += 3600
                 self.vm.reapply_refusal = code
@@ -192,7 +193,7 @@ class FleetIntegrationTest(unittest.TestCase):
         self.assertFalse(any("show" in args for args in self.vm.commands))
 
     def test_repairs_report_their_status_from_the_command_results(self):
-        unit = engineer_model.reapply_unit(7, 1000)
+        unit = reapply_unit(7, 1000)
         UnitState, Repair, Unit = engineer.UnitState, engineer.Repair, engineer.ReapplyUnit
         incomplete = Unit(UnitState.FINISHED, Repair(RepairStatus.FAILED, engineer_model.INCOMPLETE))
         # Result decides: an exit status is read only for a normal exit with an exit-code result.
@@ -205,7 +206,7 @@ class FleetIntegrationTest(unittest.TestCase):
         for props, expected in ((None, Unit(UnitState.ABSENT)), ("queued", Unit(UnitState.QUEUED)),
                                 ("running", Unit(UnitState.RUNNING)), (0, done(RepairStatus.APPLIED)),
                                 (75, done(RepairStatus.BUSY, "installer busy")),
-                                (4, done(RepairStatus.FAILED, engineer.ERRORS[4])), (killed, incomplete),
+                                (4, done(RepairStatus.FAILED, engineer_model.ERRORS[4])), (killed, incomplete),
                                 (disagree, incomplete), (named, incomplete)):
             with self.subTest(props=props):
                 self.vm.reapplies = {} if props is None else {
@@ -627,7 +628,7 @@ class ClassifyTest(unittest.TestCase):
         ]
         for name, props, expected in cases:
             with self.subTest(name=name, props=props):
-                result = engineer.classify(name, props, now=1000)
+                result = engineer.classify(name, props, now=1000)[0]
                 if isinstance(expected, tuple):
                     self.assertEqual((result.key, result.observed, result.action), (name, *expected))
                 else:

@@ -14,7 +14,8 @@ ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
-# Each reapply runs in its own transient unit, named for its run (reapply_unit), so a leftover never blocks the next.
+# Each reapply runs in its own transient unit, named for its run (engineer_reapplier.py), so a leftover never blocks
+# the next.
 REAPPLY = "subspace-fleet-engineer-reapply"
 # The Engineer's own service, which it never repairs. Its reapply units are transient and never listed.
 SELF = {"subspace-fleet-engineer.service"}
@@ -25,9 +26,11 @@ INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 # The exit status of install.sh --no-wait, flock -E and the reapply unit when another installer holds a lock.
 BUSY = 75
 # The reapply unit's other refusals (engineer_reapply.py), by exit status, as reports name them.
-UNPROTECTED, MISMATCH = 3, 4
-ERRORS = {UNPROTECTED: "installer checkout is not a protected root-owned tree",
-          MISMATCH: "installer checkout does not match the installed payload"}
+UNPROTECTED, MISMATCH, UNRECORDED = 3, 4, 5
+ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file",
+          MISMATCH: "installer checkout does not match the installed payload",
+          UNRECORDED: "installer reapply could not record its run"}
+INCOMPLETE = "installer reapply did not complete"  # A reapply that ended any other way.
 MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
@@ -43,20 +46,6 @@ REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 DEPENDENT_CHECKS = {GATEWAY: (OFFICER_CHECK,)}
 # The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
-# Why a repair did not do what it should, as reports name it.
-BUSY_REASON = "installer busy"
-INCOMPLETE = "installer reapply did not complete"
-# The journal's status keys.
-LAST_PASS = "lastPass"
-HELD_SINCE = "installerHeldSince"  # When another installer was first seen holding its lock across passes.
-REJECTED = "ircRejected"  # IRC's last refusal of the Engineer's sign-in, and when to try again.
-UNCONFIRMED = "reapplyUnconfirmed"  # The unconfirmed reapply launches in a row.
-# Each condition reported once (Journal.alert_once) keeps the episode it was reported for: the time another installer
-# was first seen holding its lock, or the reapply run that has not finished.
-HELD_ALERTED, REAPPLY_ALERTED = "installerHeldAlerted", "reapplyAlerted"
-# After this long held, by another installer or the Engineer's own reapply, a pass reports it once.
-HELD_LIMIT = 30 * 60
-UNCONFIRMED_LIMIT = 3  # Unconfirmed reapply launches in a row before one is reported.
 
 
 class Action(str, Enum):
@@ -72,14 +61,11 @@ class Action(str, Enum):
 
 # The systemctl verb for each action it carries out on a unit; reload reloads systemd's own definitions.
 SYSTEMCTL_VERBS = {Action.RELOAD: "daemon-reload", Action.RESTART: "restart", Action.START: "start"}
-# The repair ladder: the next action once an action has failed to restore its target. A failed reapply escalates to a
-# novel fault.
-LADDER = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY,
-             Action.REAPPLY: Action.ESCALATE}
+# The repair ladder: the next action once an action has failed to restore its target. A failed reapply ends it
+# (Engineer.next_fault).
+LADDER = {Action.RELOAD: Action.REAPPLY, Action.RESTART: Action.REAPPLY, Action.START: Action.REAPPLY}
 # Actions that only record and report: nothing is changed on the VM.
 OBSERVED = {Action.OBSERVE, Action.ESCALATE, Action.WATCH}
-# Actions that act on the whole fleet, not one unit: configuration first, then systemd's definitions.
-FLEET_WIDE = (Action.REAPPLY, Action.RELOAD)
 
 
 @dataclass(frozen=True)
@@ -121,6 +107,8 @@ REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTO
                     Outcome.DEFERRED: "retry after installer exits"}
 
 
+
+
 class UnitState(Enum):
     """What systemd says of a reapply unit."""
     ABSENT = "absent"  # Not loaded: never started, or already unloaded.
@@ -132,11 +120,6 @@ class UnitState(Enum):
 
 # The states in which the Engineer leaves a reapply to run.
 WAITING = {UnitState.QUEUED, UnitState.RUNNING, UnitState.UNREADABLE}
-
-
-def reapply_unit(run_id, started):
-    """A run's reapply unit, named for its ID and start, so no leftover from an earlier journal shares the name."""
-    return f"{REAPPLY}-{run_id}-{started}.service"
 
 
 class Turn(Enum):
@@ -152,7 +135,7 @@ class RepairStatus(Enum):
     APPLIED = "applied"
     FAILED = "failed"
     BUSY = "busy"  # Another installer held its lock; nothing was changed and no attempt is used.
-    UNCONFIRMED = "unconfirmed"  # systemd never showed the reapply's unit: nothing known done, no attempt is used.
+    UNCONFIRMED = "unconfirmed"  # systemd never showed the reapply's unit and it left no receipt: nothing known done.
 
 
 class LockState(Enum):
@@ -170,8 +153,6 @@ class Repair:
 
 # A reapply unit's state, with the Repair it made once FINISHED.
 ReapplyUnit = namedtuple("ReapplyUnit", "state repair", defaults=(None,))
-# What the Reapplier says of the pending reapply: how the pass goes on, the run, and the Repair to settle it with.
-Pending = namedtuple("Pending", "turn run repair", defaults=(None, None))
 
 
 @dataclass(frozen=True)
@@ -201,11 +182,13 @@ class ScanResult:
 
 @dataclass(frozen=True)
 class PassResult:
-    """How a pass ended (turn), the installer lock it last saw, what it scanned and the reapply holding it."""
+    """How a pass ended (turn), the installer lock it last confirmed (HELD only for another installer), what it
+    scanned, the reapply holding it, and the lock its first check saw (checked), which the pass's record sets."""
     turn: Turn
     lock: LockState
     scan: ScanResult | None = None
     reapply_run: Run | None = None
+    checked: LockState | None = None
 
     def to_status(self):
         """The pass as status shows it, but for when it was recorded and how long the lock has been held."""

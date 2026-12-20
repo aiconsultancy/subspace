@@ -50,14 +50,19 @@ def is_timer_job(props, timer_job):
 
 
 def classify(name, props, now, timer_job=False):
-    """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock
-    in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not
-    answer. timer_job says an installed timer starts the unit (timer_jobs); TriggeredBy is only runtime evidence of
-    it, absent once the timer is disabled or unloaded."""
+    """(what a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy; whether it is a timer's
+    job). now is the monotonic clock in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty
+    props mean systemd did not answer. timer_job says an installed timer starts the unit (timer_jobs); TriggeredBy is
+    only runtime evidence of it, absent once the timer is disabled or unloaded."""
+    job = is_timer_job(props, timer_job)
+    return unit_state(name, props, now, job), job
+
+
+def unit_state(name, props, now, job):
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
-    if loaded and is_timer_job(props, timer_job):
+    if loaded and job:
         # A timer's job is not a daemon: loaded and valid, it is healthy whether it waits for its timer, runs or has
         # finished, and its failed runs never enter the repair ladder, as a restart would only run it once more and
         # its timer runs it again. A stale definition is left to a reload for another unit or the next install; a

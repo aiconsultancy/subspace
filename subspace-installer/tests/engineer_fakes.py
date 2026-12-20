@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_model  # noqa: E402
+import engineer_reapplier as reapplier  # noqa: E402
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
@@ -155,14 +156,19 @@ class FleetVM:
             assert re.fullmatch(engineer.REAPPLY + r"-\d+-\d+\.service", unit)
             assert args[4:8] == ("--service-type=oneshot", "--property=RemainAfterExit=yes",
                                  "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal")
+            receipt = self.path / "reapply" / f"{unit}.json"
             assert args[9:] == ("/usr/bin/python3", "-B", str(engineer.APP / "lib/engineer_reapply.py"),
-                                str(self.tree()), self.config["fleetConfig"]), args
+                                str(self.tree()), self.config["fleetConfig"], str(receipt)), args
             # Queued without waiting: the unit finishes on its own and a later pass reads its result.
             assert kwargs["timeout"] == 30 and unit not in self.reapplies
             rc = self.launch_rc
             code = 75 if self.reapply_contended else self.reapply_refusal or int(not self.repair_works)
             if self.launch_queues:
                 self.reapplies[unit] = reapply_props(self.reapply_waits or code)
+                # As engineer_reapply.py records a run the installer started: before it starts, then its status.
+                if self.reapply_waits != "queued" and code not in (75, *engineer_model.ERRORS):
+                    receipt.parent.mkdir(exist_ok=True)
+                    receipt.write_text(json.dumps({"started": True, **({} if self.reapply_waits else {"exit": code})}))
             if self.launch_queues and not self.reapply_waits and code == 0:
                 self.gateway_up = True
                 self.gateway_properties = None
@@ -250,6 +256,7 @@ class FakeFleet:
         self.reapplies, self.hung = {}, False  # Loaded reapply units' ReapplyUnit, as Fleet gives them.
         self.leased, self.lease_refused, self.lease_unavailable, self.verified_leased = False, False, False, []
         self.lost = False  # Whether systemd silently drops each reapply launch.
+        self.receipts = {}  # engineer_reapply.py's receipts, by unit.
         self.crashes = set()  # Units that start, then crash moments later.
         self.after_reapply = None
 
@@ -278,15 +285,19 @@ class FakeFleet:
             self.repairs.append((Action.REAPPLY, None))
             if self.lost:
                 return
-            self.reapplies[unit] = engineer.ReapplyUnit(engineer.UnitState.RUNNING)
+            self.reapplies[unit], self.receipts[unit] = engineer.ReapplyUnit(engineer.UnitState.RUNNING), {"started": 1}
             return
         repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
         if self.after_reapply:
             self.after_reapply()
         self.reapplies[unit] = finished(repair)
+        self.receipts[unit] = {"started": True, "exit": int(repair.status is not RepairStatus.APPLIED)}
 
     def reapply_state(self, unit):
         return self.reapplies.get(unit, engineer.ReapplyUnit(engineer.UnitState.ABSENT))
+
+    def reapply_receipt(self, unit):
+        return self.receipts.get(unit)
 
     def loaded_reapplies(self):
         return list(self.reapplies)
@@ -315,10 +326,15 @@ class FakeFleet:
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE
 
 
-def unit_of(db, run):
+def reapply_unit(run_id, started):
+    """The reapply unit of the run with run_id that started then."""
+    return reapplier.unit(engineer_model.Run(run_id, started, None, None))
+
+
+def unit_of(db, run_id):
     """The reapply unit of the journal's run."""
-    started, = db.execute("SELECT started FROM runs WHERE id=?", (run,)).fetchone()
-    return engineer_model.reapply_unit(run, started)
+    started, = db.execute("SELECT started FROM runs WHERE id=?", (run_id,)).fetchone()
+    return reapply_unit(run_id, started)
 
 
 def finished(repair):
