@@ -377,7 +377,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings["components"]["irc"], {
             "checkout": f"{runtime.APP}/src/irc-{'1' * 40}", "repo": runtime.fleet_sections.SUBSPACE_REPO, "ref": "1" * 40})
         self.assertEqual((settings["deploymentRepository"], settings["deploymentRepositoryUrl"]),
-                         (str(home / "deployment"), url))
+                         (str(home / "deployment.git"), url))
         self.assertEqual((settings["checkIntervalSeconds"], settings["model"], settings["units"]),
                          (300, engineer_install.DEFAULT_MODEL, ["subspace-fleet-gateway.service"]))
         with tempfile.TemporaryDirectory() as folder:

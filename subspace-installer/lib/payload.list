@@ -37,6 +37,11 @@ lib/fleet_records.py lib/fleet_records.py 0755
 lib/fleet_validate.py lib/fleet_validate.py 0755
 lib/fleet_sections.py lib/fleet_sections.py 0755
 lib/engineer_git.py lib/engineer_git.py 0644
+lib/engineer_declare.py lib/engineer_declare.py 0644
+lib/engineer_inventory.py lib/engineer_inventory.py 0755
+lib/engineer_observe.py lib/engineer_observe.py 0644
+lib/engineer_source_cache.py lib/engineer_source_cache.py 0644
+lib/engineer_survey.py lib/engineer_survey.py 0644
 lib/git_source.py lib/git_source.py 0644
 lib/engineer_trust.py lib/engineer_trust.py 0644
 lib/toolchains.py lib/toolchains.py 0755

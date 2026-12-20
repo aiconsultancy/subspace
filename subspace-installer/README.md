@@ -3126,6 +3126,17 @@ seconds (300). `model` records the model it will use
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
 running fleet, add the section and run the installer or `subspace-setup`.
 
+On its first run and after each daily repair check, the Engineer surveys the
+installed sources without holding the repair lock. It stores `inventory.json`
+in its state directory and reports new or changed findings to IRC. The
+inventory distinguishes the running gateway from its next launch. Run the
+installed `engineer_inventory.py --no-fetch` for local evidence only.
+
+For private HTTPS repositories, provision a root-owned `0600` Git credential
+store at `/etc/subspace-fleet/engineer/git-credentials` and rerun the
+installer. Use read-only credentials. systemd supplies the file to the
+Engineer services; the installer does not copy it into fleet configuration.
+
 Local Ergo seeds the account and channel with an installer-generated password.
 The installer keeps one local password per account, even when pruning, changing
 accounts or switching to remote IRC. Remove any `fleet-engineer/irc-password`

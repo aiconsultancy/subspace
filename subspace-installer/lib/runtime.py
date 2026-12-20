@@ -5444,9 +5444,10 @@ def render_fleet(cfg, extra, prune, *, install):
             settings["bots"] = [*options["bots"], *settings.get("bots", [])]
         name = "stargate" if is_primary else f"stargate-{group}"
         config_path = save_settings(name, settings, user)
-        runtime_path = save_settings(group, {
-            "environment": environment, "config": str(config_path), "entrypoint": str(checkout / STARGATE_MAIN),
-        }, user)
+        entrypoint = str(checkout / STARGATE_MAIN)
+        runtime_path = save_settings(group, {"environment": environment, "config": str(config_path),
+                                             "entrypoint": entrypoint}, user)
+        write(fleet_sections.next_launch_path(runtime_path), json_text({"entrypoint": entrypoint}), 0o644)
         checks.append([user, str(runtime_path)])
         units.append(serve_unit(
             group, "Stargate fleet gateway", " ".join(gateway_unit_argv(APP, runtime_path)), user, after,

@@ -12,10 +12,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
 import engineer_config
+import engineer_survey as survey
 from engineer_journal import (HELD_ALERTED, HELD_SINCE, LAST_PASS, REAPPLY_ALERTED, REJECTED, UNCONFIRMED_COUNT,
                               Journal)
 from engineer_model import (API_CHECK, BUSY, BUSY_REASON, COMMAND_TIMEOUT, CONFIG, ENGINEER_CONFIG, FLEET, GATEWAY,
@@ -851,6 +853,15 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         sleep(engineer.config.interval)
 
 
+def run_survey(config):
+    """Run Git and its signal handling in a separate process, away from repair supervision."""
+    try:
+        subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("engineer_survey.py")), str(config)],
+                       check=False)
+    except OSError:
+        print("Could not start the Engineer survey.", file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("verb", choices=("run", "check", "status"))
@@ -864,11 +875,17 @@ def main(argv=None):
     directory = config.state_dir
     database = directory / "engineer.sqlite3"
     if args.verb == "status":
-        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
+        print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database),
+                          "inventory": survey.latest(directory)}))
         return
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
-        run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
+        engineer = Engineer(db, Fleet(config), config)
+        if args.verb == "run" and not (directory / survey.STORE).exists():
+            threading.Thread(target=run_survey, args=(args.config,), daemon=True).start()
+        run_passes(engineer, lock, once=args.verb == "check")
+    if args.verb == "check":
+        run_survey(args.config)
 
 
 if __name__ == "__main__":

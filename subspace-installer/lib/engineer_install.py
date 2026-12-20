@@ -11,6 +11,7 @@ import sys
 from uuid import uuid4
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO, UNITS
+from engineer_trust import walk
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -19,6 +20,7 @@ from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_prote
 USER = "ss-fleet-engineer"
 # The model the Engineer will use unless engineer.model names another.
 DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
+# The existing root-equivalent grant also lets the survey sample an installer gateway's process as root.
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
@@ -251,6 +253,17 @@ def unit_files(home, config, app):
     no sandbox that would stop sudo, so it runs whatever else has failed."""
     common = [f"User={USER}", f"WorkingDirectory={home}", "UMask=0077",
               "Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+    credential = config.parent / "engineer/git-credentials"
+    if os.path.lexists(credential):
+        fd, why = walk(credential, {0, installer_io.ROOT_UID})
+        require(fd is not None, f"Cannot load the Chief Engineer's Git credential: {why or 'file disappeared'}.")
+        try:
+            info = os.fstat(fd)
+            require(info.st_uid == installer_io.ROOT_UID and not info.st_mode & 0o077,
+                    f"Expected a root-owned credential at {credential}, with mode 0600 or stricter.")
+        finally:
+            os.close(fd)
+        common.append(f"LoadCredential=git-credentials:{credential}")
     return {
         ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
                             "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
@@ -324,8 +337,8 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
         "fleet": cfg["slug"], "stateDir": str(home), "fleetConfig": str(etc / "fleet.json"),
         # Guided setup's answers, there only on a fleet it set up.
         "setupInputs": str(installer_io.SETUP_INPUTS),
-        # The Engineer clones the deployment repository here itself.
-        "deploymentRepository": str(home / "deployment") if repository else None,
+        # A private bare repository the Engineer refreshes itself.
+        "deploymentRepository": str(home / "deployment.git") if repository else None,
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
     }

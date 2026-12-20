@@ -28,9 +28,8 @@ For Subspace, Stargate and any separately released artefact some source names (l
   evidence                what was read and found, in order
 None means unknown: nothing here guesses a revision. It never imports runtime.py, so it works when the installer
 is broken. Files and repositories are read through engineer_trust.py and engineer_git.py, engineer.json itself
-with root and this account trusted, everything else with its trustedOwners too. Upstream verification is anonymous
-HTTPS only; authenticated private forks need the follow-up credential wiring. The fetch cache is locked, owned by
-this account, and mode 0700. Output is redacted once.
+with root and this account trusted, everything else with its trustedOwners too. Upstream verification uses HTTPS and
+the optional systemd Git credential. The fetch cache is locked and private to this account.
 
 engineer.json is read and checked by engineer_config.py, and what runs is observed by engineer_observe.py. A custom
 component with no OSS origin is reported as unknown and is not fetched. A component name that is not a plain name
@@ -54,9 +53,9 @@ from engineer_declare import (IRC_ANSWER, NOTHING, PINS_SOURCE, STARGATE_ANSWER,
                               decode_fleet, from_file, irc_fleet, pins, stargate_fleet)
 from engineer_git import Head, read_repository, run, unknown_snapshot
 from engineer_model import BOOTSTRAP_CHECKOUT
-from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_command,
+from engineer_observe import (Observed, Roster, containers, observe_deployed, observe_gateway, process_reader,
                               read_unit)
-from engineer_source_cache import FetchError, source_cache
+from engineer_source_cache import FetchError, credential_config, source_cache
 import engineer_trust
 from engineer_trust import named_uids, read_trusted, trusted_uids
 from fleet_validate import Invalid, plain_absolute
@@ -120,7 +119,7 @@ def redact(value):
     return value
 
 
-def host_for(config, runner=run, fetch=True, *, schemes=("https",), process=process_command):
+def host_for(config, runner=run, fetch=True, *, schemes=("https",), process=None, credentials=()):
     """The Host a validated configuration describes."""
     owners = named_uids(config.get("trustedOwners") or ())
     trusted = trusted_uids() | {uid for uid in owners.values() if uid is not None}
@@ -129,9 +128,9 @@ def host_for(config, runner=run, fetch=True, *, schemes=("https",), process=proc
     if not fetch:
         notes.append("fetch disabled by --no-fetch; incorporated upstream unknown")
     else:
-        cache, why = source_cache(Path(config["stateDir"]) / "sources", runner, schemes)
+        cache, why = source_cache(Path(config["stateDir"]) / "sources", runner, schemes, credentials)
         notes += [why] if why else []
-    return Host(runner, trusted, cache, notes, process)
+    return Host(runner, trusted, cache, notes, process if process is not None else process_reader(runner))
 
 
 class Repositories:
@@ -426,6 +425,11 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
     assessed, desired = assess(decision, Observed.merge(live, payload)), decision.desired
     if omitted(decision, assessed):
         return None
+    for unit, directory in live.launches:
+        commit = repositories.snapshot(directory).head.commit
+        evidence.append(f"unit {unit}'s next launch runs {directory}"
+                        + (f" at {commit or 'an unknown revision'}, not the desired {desired.commit[:12]}"
+                           if desired is not None and commit != desired.commit else ""))
     evidence += [f"drift: {reason}" for reason in assessed.drift]
     evidence += [f"unknown: {reason}" for reason in assessed.unknown]
     source = provenance(desired, oss)
@@ -466,14 +470,16 @@ def component_names(specs, pin_names, evidence):
     return dict.fromkeys((*COMPONENTS, *specs, *valid))
 
 
-def inventory(config, host):
+def inventory(config, host, *, deployment_failure=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
     deployment_path = config.get("deploymentRepository")
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
     pinned, named, deployment = NOTHING, (), None
-    if deployment_path:
+    if deployment_failure:
+        pinned = Input(Presence.UNAVAILABLE, why=deployment_failure)
+    elif deployment_path:
         pinned, head, named = deployment_pins(deployment_path, repositories, evidence)
         deployment = {"path": str(Path(deployment_path)), "head": head.commit, "localChanges": head.local_changes}
     setup = Path(config["setupInputs"]) if config.get("setupInputs") else None
@@ -519,7 +525,7 @@ def main(argv=None):
         if ".." in path.parts:
             raise Invalid("--config must not contain '..'")
         config = read_inventory_config(path if path.is_absolute() else Path.cwd() / path)
-        report = inventory(config, host_for(config, fetch=not args.no_fetch))
+        report = inventory(config, host_for(config, fetch=not args.no_fetch, credentials=credential_config()))
     except Invalid as error:
         sys.exit(f"engineer-inventory: {error}")
     print(json.dumps(report, indent=2))

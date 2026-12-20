@@ -849,6 +849,10 @@ class InstalledFleet(unittest.TestCase):
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {},
                  "engineer": engineer_cache(cfg)}
+        credential = self.etc / "engineer/git-credentials"
+        credential.parent.mkdir(mode=0o700)
+        credential.write_text("https://fixture:synthetic-token@git.example.com\n")
+        credential.chmod(0o600)
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
@@ -858,6 +862,11 @@ class InstalledFleet(unittest.TestCase):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
+        for name in (runtime.engineer_install.ENGINEER_SERVICE, runtime.engineer_install.DAILY_CHECK):
+            unit = (self.systemd / name).read_text()
+            self.assertIn(f"LoadCredential=git-credentials:{credential}", unit)
+            self.assertNotIn("synthetic-token", unit)
+        self.assertNotIn("synthetic-token", (self.etc / "engineer.json").read_text())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()

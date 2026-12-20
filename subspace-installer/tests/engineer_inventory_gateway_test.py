@@ -1,6 +1,7 @@
 """Offline tests: Stargate gateway roster and launch evidence."""
 
 import os
+import json
 from pathlib import Path
 import pwd
 import subprocess
@@ -15,12 +16,49 @@ import engineer_observe as observe  # noqa: E402
 import engineer_trust as trust  # noqa: E402
 import fleet_sections  # noqa: E402
 import runtime  # noqa: E402
-from engineer_model import GATEWAY  # noqa: E402
+from engineer_model import GATEWAY, SUDO  # noqa: E402
+from engineer_git import Result  # noqa: E402
 from engineer_inventory_fixture import (MAIN, Runner, SourceInventoryTestCase, bun, gateway_unit,  # noqa: E402
                                         git, head, inventory, invocation)
 
 
 class GatewayEvidenceTests(SourceInventoryTestCase):
+    def test_private_main_process_is_sampled_through_the_existing_sudo_grant(self):
+        fx = self.fx
+        fleet = fx.fleet({"stargate": {"ref": fx.st2}})
+        units = fx.started({GATEWAY: self.launcher(fx.st2)})
+
+        class Protected(Runner):
+            def __call__(self, args, env=None, **options):
+                if tuple(args[:2]) == SUDO:
+                    return Result(0, json.dumps(self.process(args[-1])._asdict()))
+                return super().__call__(args, env, **options)
+
+        runner = Protected(units)
+        config = fx.config(fleet=fleet, units=list(units))
+        with patch.object(observe, "process_command", return_value=None):
+            result = inv.inventory(config, inv.host_for(config, runner, fetch=False))
+        self.assertEqual(result["components"]["stargate"]["status"], "match")
+
+    def test_next_launch_is_diagnostic_and_never_replaces_the_running_revision(self):
+        fx = self.fx
+        fleet = fx.fleet({"stargate": {"ref": fx.st2}})
+        state, _, running = self.launcher(fx.st2)
+        settings = fx.root / "etc/gateway.json"
+        record = fleet_sections.next_launch_path(settings)
+        old = fx.checkout("stargate", fx.stargate_oss, fx.st1)
+        record.write_text(json.dumps({"entrypoint": str(old / MAIN)}))
+        definition = " ".join(fleet_sections.gateway_unit_argv(observe.APP, settings))
+        runner = Runner(fx.started({GATEWAY: (state, definition, running)}))
+        report = self.stargate(runner, fleet)
+        self.assertEqual((report["status"], report["runningRevision"]["commit"]), ("match", fx.st2))
+        self.assertIn(f"unit {GATEWAY}'s next launch runs {old} at {fx.st1}, not the desired {fx.st2[:12]}",
+                      report["evidence"])
+        record.write_text("{broken")
+        report = self.stargate(runner, fleet)
+        self.assertEqual(report["status"], "match")
+        self.assertTrue(any("next launch is unknown" in line for line in report["evidence"]))
+
     def test_a_published_installer_roster_with_sockets_still_establishes_a_match(self):
         fx = self.fx
         fleet = fx.fleet({"stargate": {"ref": fx.st2}})
