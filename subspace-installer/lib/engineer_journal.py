@@ -122,7 +122,7 @@ JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
 # reads them. One plan in flight per scope; a plan waiting behind it is queued.
 PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, base TEXT NOT NULL, state TEXT NOT NULL,
-    selected TEXT, follows INTEGER REFERENCES update_plans(id),
+    selected TEXT,
     created INTEGER NOT NULL, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0
 )""", """CREATE UNIQUE INDEX IF NOT EXISTS plan_target ON update_plans(scope, target)""",
     """CREATE UNIQUE INDEX IF NOT EXISTS active_plan ON update_plans(scope)
@@ -133,7 +133,7 @@ PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     PRIMARY KEY (plan, step)
 )""", """CREATE TABLE IF NOT EXISTS plan_decisions (
     plan INTEGER NOT NULL REFERENCES update_plans(id), key TEXT NOT NULL, standing INTEGER NOT NULL DEFAULT 0,
-    decision_id TEXT, identifier TEXT, state TEXT NOT NULL DEFAULT 'open', answer TEXT, answered INTEGER,
+    decision_id TEXT, identifier TEXT, answer TEXT, answered INTEGER,
     PRIMARY KEY (plan, key)
 )""")
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"

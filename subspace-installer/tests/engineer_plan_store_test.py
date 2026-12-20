@@ -133,7 +133,7 @@ class PlanTest(Store):
         self.assertIs(first.state, PlanState.PREPARING)
         second = self.plans.create(SCOPE, target("b" * 40), BASE)
         third = self.plans.create(SCOPE, target("c" * 40), BASE)
-        self.assertEqual((second.state, second.follows, third.follows), (PlanState.QUEUED, first.id, second.id))
+        self.assertEqual((second.state, third.state), (PlanState.QUEUED, PlanState.QUEUED))
         self.assertEqual(self.plans.active(SCOPE), first)
         self.assertEqual(self.db.execute("SELECT count(*) FROM update_plans").fetchone(), (3,))
         self.assertIs(self.plans.create("stargate", target("b" * 40), BASE).state, PlanState.PREPARING, "own scope")
@@ -158,7 +158,17 @@ class PlanTest(Store):
         self.assertIs(self.plans.get(queued.id).state, PlanState.PREPARING)
         self.assertIsNone(self.plans.promote(SCOPE))
         later = self.plans.create(SCOPE, target("c" * 40), BASE)
-        self.assertEqual((later.state, later.follows), (PlanState.QUEUED, queued.id))
+        self.assertIs(later.state, PlanState.QUEUED)
+
+    def test_promotion_uses_plan_ids_and_skips_superseded_plans_without_a_second_order(self):
+        first = self.plans.create(SCOPE, target("a" * 40), BASE)
+        superseded = self.plans.create(SCOPE, target("b" * 40), BASE)
+        oldest = self.plans.create(SCOPE, target("c" * 40), BASE)
+        self.plans.create(SCOPE, target("d" * 40), BASE)
+        self.assertTrue(self.plans.transition(superseded, PlanState.SUPERSEDED))
+        self.assertTrue(self.plans.transition(first, PlanState.READY))
+        self.assertEqual(self.plans.promote(SCOPE).id, oldest.id)
+        self.assertNotIn("follows", {row[1] for row in self.db.execute("PRAGMA table_info(update_plans)")})
 
     def test_a_plan_read_before_another_change_cannot_overwrite_it(self):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE)
@@ -241,14 +251,15 @@ class DecisionTest(Store):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
         first = self.plans.ask(plan, "irc-auth")
         self.assertEqual(self.plans.ask(plan, "irc-auth", standing=True), first, "created once")
-        self.assertEqual((first.state, first.standing), ("open", False))
+        self.assertEqual((first.answered, first.standing), (None, False))
         self.assertTrue(self.plans.attach(plan, "irc-auth", "uuid-1", "D-00001-EXAMPLE"))
         self.assertFalse(self.plans.attach(plan, "irc-auth", "uuid-2", "D-00002-EXAMPLE"))
         self.assertTrue(self.plans.answer(plan, "irc-auth", "certificate"))
         self.assertFalse(self.plans.answer(plan, "irc-auth", "keep"))
         answered = self.plans.decision(plan, "irc-auth")
-        self.assertEqual((answered.identifier, answered.state, answered.answer),
-                         ("D-00001-EXAMPLE", "answered", "certificate"))
+        self.assertEqual((answered.identifier, answered.answered, answered.answer),
+                         ("D-00001-EXAMPLE", self.time, "certificate"))
+        self.assertNotIn("state", {row[1] for row in self.db.execute("PRAGMA table_info(plan_decisions)")})
         self.assertIsNone(self.plans.decision(plan, "absent"))
 
     def test_only_a_standing_answer_reaches_a_later_plan(self):
@@ -257,11 +268,13 @@ class DecisionTest(Store):
         self.plans.answer(first, "irc-auth", "keep")
         self.assertIsNone(self.plans.standing_answer("irc-auth"))
         later = self.plans.create(SCOPE, target("b" * 40), BASE).id
-        self.assertEqual(self.plans.ask(later, "irc-auth").state, "open", "the later plan asks for itself")
+        self.assertIsNone(self.plans.ask(later, "irc-auth").answered, "the later plan asks for itself")
         self.plans.ask(first, "retention", standing=True)
         self.assertIsNone(self.plans.standing_answer("retention"), "not answered yet")
+        self.time = 0
         self.plans.answer(first, "retention", "ninety days")
-        self.assertEqual(self.plans.standing_answer("retention").answer, "ninety days")
+        answer = self.plans.standing_answer("retention")
+        self.assertEqual((answer.answer, answer.answered), ("ninety days", 0))
 
 
 class ConcurrencyTest(Store):

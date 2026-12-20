@@ -80,7 +80,6 @@ class Plan:
     base: dict
     state: PlanState
     selected: dict | None
-    follows: int | None
     version: int
 
 
@@ -102,8 +101,8 @@ class Decision:
     standing: bool
     decision_id: str | None
     identifier: str | None
-    state: str
     answer: str | None
+    answered: int | None
 
 
 def canonical(value):
@@ -166,7 +165,7 @@ class PlanStore:
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
         return [Plan(row["id"], row["scope"], json.loads(row["target"]), json.loads(row["base"]),
-                     PlanState(row["state"]), loaded(row["selected"]), row["follows"], row["version"])
+                     PlanState(row["state"]), loaded(row["selected"]), row["version"])
                 for row in cursor.execute("SELECT * FROM update_plans " + clause, args)]
 
     def get(self, plan_id):
@@ -181,19 +180,17 @@ class PlanStore:
         return next(iter(self.plans(f"WHERE scope=? AND state IN {states}", scope, *values)), None)
 
     def create(self, scope, target, base):
-        """The plan for (scope, target), created once. A new plan is in flight unless an earlier plan of the scope is
-        still unfinished, when it is queued behind the latest of them."""
+        """The plan for (scope, target), created once. Queue by plan ID if the scope has unfinished work."""
         key = (checked_name(scope), encoded(target))
         with self.write() as db:
             if db.execute("SELECT 1 FROM update_plans WHERE scope=? AND target=?", key).fetchone() is None:
                 states, values = in_clause(frozenset(PlanState) - FINAL)
-                latest = db.execute(f"SELECT max(id) FROM update_plans WHERE scope=? AND state IN {states}",
-                                    (scope, *values)).fetchone()[0]
+                unfinished = db.execute(f"SELECT 1 FROM update_plans WHERE scope=? AND state IN {states} LIMIT 1",
+                                        (scope, *values)).fetchone()
+                state = PlanState.PREPARING if unfinished is None else PlanState.QUEUED
                 now = self.now()
-                db.execute("INSERT INTO update_plans (scope, target, base, state, follows, created, updated) "
-                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (*key, encoded(base), (PlanState.PREPARING if latest is None else PlanState.QUEUED).value,
-                            latest, now, now))
+                db.execute("INSERT INTO update_plans (scope, target, base, state, created, updated) "
+                           "VALUES (?, ?, ?, ?, ?, ?)", (*key, encoded(base), state.value, now, now))
         return self.find(scope, target)
 
     def transition(self, plan, state, selected=None):
@@ -285,17 +282,17 @@ class PlanStore:
     def answer(self, plan_id, key, answer):
         """Record the answer to an open decision; an answered decision keeps its first answer."""
         with self.write() as db:
-            return db.execute("UPDATE plan_decisions SET state='answered', answer=?, answered=? "
-                              "WHERE plan=? AND key=? AND state='open'", (answer, self.now(), plan_id, key)).rowcount > 0
+            return db.execute("UPDATE plan_decisions SET answer=?, answered=? WHERE plan=? AND key=? AND answered IS NULL",
+                              (answer, self.now(), plan_id, key)).rowcount > 0
 
     def decisions(self, clause, *args):
         return [Decision(row[0], row[1], bool(row[2]), *row[3:]) for row in self.db.execute(
-            "SELECT plan, key, standing, decision_id, identifier, state, answer FROM plan_decisions " + clause, args)]
+            "SELECT plan, key, standing, decision_id, identifier, answer, answered FROM plan_decisions " + clause, args)]
 
     def decision(self, plan_id, key):
         return next(iter(self.decisions("WHERE plan=? AND key=?", plan_id, key)), None)
 
     def standing_answer(self, key):
         """The latest standing answer to a question, from any plan: a new release alone never asks it again."""
-        return next(iter(self.decisions("WHERE key=? AND standing=1 AND state='answered' ORDER BY answered DESC, plan DESC "
+        return next(iter(self.decisions("WHERE key=? AND standing=1 AND answered IS NOT NULL ORDER BY answered DESC, plan DESC "
                                         "LIMIT 1", key)), None)
