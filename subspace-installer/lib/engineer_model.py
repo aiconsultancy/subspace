@@ -843,3 +843,75 @@ class ModelSettlement:
     @property
     def state(self):
         return JOB_STATE[self.outcome]
+
+
+INSTALLER_HELD = LOCK_HELD
+
+
+class ReportState(str, Enum):
+    """The journal's delivery state for an IRC report."""
+
+    QUEUED = "queued"
+    SENDING = "sending"
+    SENT = "sent"
+    UNCERTAIN = "uncertain"
+
+
+class LastPass:
+    """Decode the journal's pass records, keeping held observations distinct from recovery evidence."""
+
+    @classmethod
+    def completed(cls, at, scan, run_id):
+        return CompletedPass(at, scan.checks(), tuple(scan.faults), run_id)
+
+    @classmethod
+    def held(cls, at, since, scan=None):
+        return HeldPass(at, since, scan.checks() if scan else {}, tuple(scan.faults) if scan else ())
+
+    @classmethod
+    def from_status(cls, status):
+        if status is None:
+            return None
+        if not isinstance(status, dict) or type(status.get("at")) is not int:
+            raise ValueError("lastPass must be an object with an at field")
+        at, checks, faults = status["at"], status.get("checks", {}), status.get("faults", [])
+        if not isinstance(checks, dict) or any(type(value) is not bool for value in checks.values()):
+            raise ValueError("Invalid lastPass checks")
+        if not isinstance(faults, list) or any(not isinstance(value, str) for value in faults):
+            raise ValueError("Invalid lastPass faults")
+        if "deferred" in status:
+            if not isinstance(status["deferred"], str) or type(status.get("heldSince", at)) is not int:
+                raise ValueError("Invalid held pass")
+            return HeldPass(at, status.get("heldSince", at), checks, tuple(faults), status["deferred"])
+        run_id = status.get("lastRunID", 0)  # Older completed passes prove no particular run.
+        if type(run_id) is not int or run_id < 0 or "heldSince" in status:
+            raise ValueError("Invalid completed pass")
+        return CompletedPass(at, checks, tuple(faults), run_id)
+
+
+@dataclass(frozen=True)
+class CompletedPass(LastPass):
+    at: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+    run_id: int
+
+    def to_status(self):
+        return {"at": self.at, "checks": self.checks, "faults": list(self.faults), "lastRunID": self.run_id}
+
+    def healthy(self, key, run_id):
+        return self.run_id >= run_id and self.checks.get(key) is True
+
+
+@dataclass(frozen=True)
+class HeldPass(LastPass):
+    at: int
+    held_since: int
+    checks: dict[str, bool]
+    faults: tuple[str, ...]
+
+    reason: str = LOCK_HELD
+
+    def to_status(self):
+        return {"at": self.at, "deferred": self.reason, "heldSince": self.held_since,
+                "checks": self.checks, "faults": list(self.faults)}

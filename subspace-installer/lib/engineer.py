@@ -95,10 +95,13 @@ class EngineerConfig:
     skipped_units: tuple
     pins: dict[str, str | None] | None = None
 
+    @property
+    def database(self):
+        return self.state_dir / "engineer.sqlite3"
 
     @property
-    def journal_path(self):
-        return self.state_dir / "engineer.sqlite3"
+    def check_lock(self):
+        return self.state_dir / "check.lock"
 
 
 class Fleet:
@@ -747,7 +750,7 @@ class Engineer:
                 self.alert(HELD_ALERTED, since, Fault(INSTALLER, f"held for {(now - since) // 60} min",
                                                       "an installer or maintenance has held its lock across passes"),
                            "held", {"heldSince": since})
-        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, **status}})
+        self.journal.set_statuses({HELD_SINCE: since, LAST_PASS: {"at": now, "lastRunID": self.journal.last_run_id(), **status}})
         if result.scan is None or result.scan.endpoints.get(IRC_CHECK) is not False:
             self.flush()
 
@@ -887,7 +890,7 @@ def opened(path):
     """What run, check and model-worker share: the configuration at the resolved path and its journal."""
     config = load_config(path)
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with closing(sqlite3.connect(config.journal_path)) as db:
+    with closing(sqlite3.connect(config.database)) as db:
         yield config, db
 
 
@@ -903,7 +906,7 @@ def status(args):
     else:
         result["skippedUnits"] = list(config.skipped_units)
         try:
-            summary = jobs.summary_at(config.journal_path)
+            summary = jobs.summary_at(config.database)
             json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
             result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
@@ -916,7 +919,7 @@ def passes(args, once):
     """Run repair passes under the check lock. Only the long-running service starts local request intake."""
     with opened(args.config.resolve()) as (config, db), (config.state_dir / "check.lock").open("a") as lock:
         if not once:
-            intake.start(config.journal_path)
+            intake.start(config.database)
         run_passes(Engineer(db, Fleet(config), config), lock, once=once)
 
 

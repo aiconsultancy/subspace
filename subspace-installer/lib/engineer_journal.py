@@ -42,7 +42,8 @@ Standard library only.
 """
 
 from collections import namedtuple
-from dataclasses import fields
+from dataclasses import dataclass, fields
+from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
 from fleet_validate import UNIT_NAME_LIMIT
@@ -175,6 +176,30 @@ def job_row(cursor, values):
     return Job(**{**row, "kind": JobKind(row["kind"]), "state": JobState(row["state"])})
 
 
+class InvalidJournal(ValueError):
+    """The journal does not contain readable acceptance observations."""
+
+
+class InvalidLastPass(InvalidJournal):
+    """The journal does not contain a readable last-pass observation."""
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    runs: tuple[dict, ...]
+    run_ids: frozenset[int]
+    reports: dict[int, ReportState]
+    last_pass: LastPass | None
+
+
+def run_record(row):
+    run = dict(row)
+    run["units"] = json.loads(run["units"])
+    if run["verification"] is not None:
+        run["verification"] = json.loads(run["verification"])
+    return run
+
+
 class Journal:
     def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock = db, clock
@@ -192,6 +217,49 @@ class Journal:
             return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
         with cls.read_only(path) as journal:
             return journal.summary()
+
+    def _rows(self, sql, params=()):
+        cursor = self.db.cursor()
+        cursor.row_factory = sqlite3.Row
+        return cursor.execute(sql, params).fetchall()
+
+    def snapshot(self, after):
+        self.db.execute("BEGIN")
+        try:
+            return Snapshot(tuple(self.runs_after(after)), self.run_ids(), self.report_states(), self.last_pass())
+        except (sqlite3.Error, TypeError, ValueError) as error:
+            if isinstance(error, InvalidJournal):
+                raise
+            raise InvalidJournal("could not read an acceptance journal snapshot") from error
+        finally:
+            self.db.rollback()
+
+    def last_run_id(self):
+        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM runs").fetchone()[0]
+
+    def runs_after(self, run_id, *, target=None, outcome: Outcome | None = None):
+        value = outcome.value if outcome is not None else None
+        return [run_record(row) for row in self._rows(
+            "SELECT * FROM runs WHERE id>? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
+            (run_id, target, target, value, value))]
+
+    def run_ids(self):
+        return frozenset(run for run, in self.db.execute("SELECT id FROM runs"))
+
+    def report_states(self):
+        try:
+            return {run: ReportState(state) for run, state in self.db.execute("SELECT run, state FROM reports")}
+        except (sqlite3.Error, ValueError) as error:
+            raise InvalidJournal("could not observe report delivery states") from error
+
+    def last_pass(self):
+        try:
+            return LastPass.from_status(self.status("lastPass"))
+        except (TypeError, ValueError) as error:
+            raise InvalidLastPass("the Engineer's lastPass is malformed") from error
+
+    def set_last_pass(self, last_pass):
+        self.set_status("lastPass", last_pass.to_status())
 
     def summary(self):
         cursor = self.db.cursor()
