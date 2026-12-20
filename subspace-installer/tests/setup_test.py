@@ -4728,7 +4728,7 @@ class PostReceiptDeadlineTests(unittest.TestCase):
             return "\n".join(re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in names)
 
         common = '''
-state=$1; rules=$state/rules.nft; pending=$state/pending.nft; locked=false
+state=$1; rules=$state/rules.nft; pending=$state/pending.nft; recovering=$state/recovering; locked=false
 die() { echo "$*" >&2; exit 1; }
 '''
         activation = common + "\n" + functions("lock_state", "confirmed_id", "awaiting_confirmation", "start_private_ingress") + '''
@@ -4864,6 +4864,46 @@ confirm_id 0123456789abcdef
                 self.assertGreaterEqual(elapsed, 0.45, "a forward step does not fire it early")
                 self.assertLess(elapsed, 5, "nor does a backward step hold it")
                 self.assertTrue((Path(folder) / "setup-stopped").is_file())
+
+    def test_setup_s_options_have_the_host_installers_grammar(self):
+        # Spelled in full and ports in plain decimal digits, as both hosts check them.
+        self.assertEqual(fleet_setup.parse_args(["--irc-port", "06697"]).irc_port, 6697)
+        for argv in (["--irc-port", "+6697"], ["--irc-port", " 6697"], ["--irc-port", "6_697"], ["--irc-po", "6697"],
+                     ["--irc-h", "irc.example.com"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                fleet_setup.parse_args(argv)
+
+    def test_the_watchdog_marker_appears_only_once_the_receipt_s_writer_has_gone(self):
+        # A writer the kill cannot stop at once (held at the receipt's commit rename): the marker waits for it, and
+        # without its exit within the bound there is no marker at all, so the hosts treat the outcome as unknown.
+        import lockdown_watchdog
+        writer_code = ("import os, sys, time\nfrom pathlib import Path\nfolder = Path(sys.argv[1])\n"
+                       "while not (folder / 'release').exists(): time.sleep(0.02)\n"
+                       "os.replace(folder / 'receipt.new', folder / 'lockdown-confirmation')\n")
+        for released, bound in ((True, 10), (False, 0.3)):
+            with self.subTest(released=released), tempfile.TemporaryDirectory() as folder:
+                upload = Path(folder)
+                (upload / "receipt.new").write_text("0123456789abcdef 4102444800\n")
+                writer = subprocess.Popen([sys.executable, "-c", writer_code, folder], start_new_session=True)
+                self.addCleanup(lambda child=writer: (child.kill(), child.wait()))
+                read, write = os.pipe()
+                self.addCleanup(os.close, write)
+                watcher = threading.Thread(target=lockdown_watchdog.watch,
+                                           args=(read, os.getpgid(writer.pid), time.monotonic(), folder))
+                with patch.object(lockdown_watchdog.os, "killpg"), \
+                        patch.object(lockdown_watchdog, "GROUP_EXIT_SECONDS", bound):
+                    watcher.start()
+                    time.sleep(0.2)
+                    self.assertFalse((upload / "setup-stopped").exists(), "never while the writer runs")
+                    if released:
+                        (upload / "release").touch()
+                    watcher.join(15)
+                os.close(read)
+                self.assertFalse(watcher.is_alive())
+                self.assertEqual((upload / "setup-stopped").exists(), released)
+                if released:
+                    self.assertTrue((upload / "lockdown-confirmation").is_file(), "the writer finished first")
+        self.assertFalse(lockdown_watchdog.group_exited(os.getpgrp()), "this test's own group is alive")
 
     def test_setup_s_exit_path_records_its_one_outcome(self):
         result, receipt = self.setup_run("""

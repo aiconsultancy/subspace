@@ -16,6 +16,7 @@
 #   lockdown.sh confirm [ID]   keep the pending change (only if its ID is ID) and load it at boot
 #   lockdown.sh confirm-id ID  confirm that exact pending change or verify it is already confirmed
 #   lockdown.sh applied-id     the last applied change's ID, and its rollback deadline while it is pending
+#   lockdown.sh pending-id     the ID of the change awaiting confirmation, if any
 #   lockdown.sh rollback [--from-timer]
 #   lockdown.sh status
 #   lockdown.sh boot           load agent isolation, undo any pending change, load the confirmed rules
@@ -55,6 +56,9 @@ pending=$state/pending.nft
 isolation=$state/isolation.nft
 sshd_conf=/etc/ssh/sshd_config.d/00-subspace-lockdown.conf
 backup=$state/sshd-previous.conf
+# A rollback in progress, from restore_pending until both the firewall rules and the sshd settings are back: only a
+# completed recovery is a verified rollback (confirm-id).
+recovering=$state/recovering
 rollback_unit=subspace-lockdown-rollback
 private_ingress_unit=subspace-private-network.service
 gateway_unit=subspace-fleet-gateway.service
@@ -792,6 +796,7 @@ apply() {
 
 restore_pending() {
     [[ -f $backup ]] || die 'Could not find the previous sshd settings for this pending change.'
+    : > "$recovering" && sync -f -- "$state"
     if [[ -s $backup ]]; then
         cp -p -- "$backup" "$sshd_conf.new"
         mv -f -- "$sshd_conf.new" "$sshd_conf"
@@ -858,6 +863,8 @@ confirm_id() (
     [[ $expected =~ ^[0-9a-f]{16}$ ]] || die 'Invalid lockdown ID.'
     lock_state
     finish_confirmation
+    # A rollback still in progress is no verified outcome yet.
+    [[ ! -e $recovering ]] || die "A rollback is still in progress; lockdown $expected cannot be verified yet."
     if awaiting_confirmation; then
         actual=$(cat -- "$state/pending.id")
         [[ $actual =~ ^[0-9a-f]{16}$ ]] || die 'The pending change has no valid ID.'
@@ -884,6 +891,8 @@ boot() {
         if [[ -f $backup ]]; then restore_pending; else rm -f -- "$pending" "$state/pending.id"; fi
     fi
     if [[ -f $rules ]]; then nft -f "$rules"; fi
+    # sshd starts at boot from the restored settings, and the rules are loaded: any recovery is complete.
+    rm -f -- "$recovering"
 }
 
 delete_table() {
@@ -902,19 +911,21 @@ rollback() {
     else
         cancel_rollback
     fi
-    if [[ -f $pending ]]; then
+    if [[ -f $pending || -f $recovering ]]; then
+        # A recovery an earlier rollback began and did not finish is finished, not skipped.
         if [[ -f $rules ]] && grep -Eq '^[[:space:]]*chain private_ingress[[:space:]]*\{' "$rules"; then
             stop_private_ingress stop
         else
             stop_private_ingress disable --now
         fi
-        restore_pending
+        if [[ -f $pending ]]; then restore_pending; fi
         if [[ -f $rules ]]; then
             nft -f "$rules"
         else
             delete_table subspace_lockdown
         fi
         if sshd -t; then reload_sshd; fi
+        rm -f -- "$recovering"
         sync
         if [[ -f $rules ]]; then
             say 'rolled back to the last confirmed lockdown.'
@@ -976,6 +987,7 @@ case ${1:-} in
         else
             printf '%s\n' "$id"
         fi ;;
+    pending-id) if awaiting_confirmation; then cat -- "$state/pending.id" 2>/dev/null || echo unknown; fi ;;
     check-private-ingress) check_private_ingress "${2:-}" ;;
     start-private-ingress) start_private_ingress "${2:-}" ;;
     *) sed -n '2,/^set -euo pipefail/{ /^#/p; }' "$self" >&2; exit 2 ;;

@@ -6,11 +6,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 import unittest
 
 from payload_fixtures import BSDTAR, LOCKDOWN_ID, PayloadFixture, receiver_tools
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
+import fleet_setup  # noqa: E402
 
 
 class PayloadTests(PayloadFixture):
@@ -696,11 +700,20 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 command, env = self.archive_command(powershell=powershell)
                 env["SUBSPACE_DESKTOP_DIR"] = str(profile)
                 command = [*command[:-3], "install", "--target", "fleet"]
-                for flags in (["--dry-run", "--irc-host", "other.example.com"], ["--irc=local"]):
+                env["FIXTURE_SETUP_ARGS"] = str(self.work / "move.args")
+                for flags in (["--dry-run", "--irc-host", "other.example.com", "--irc-port", "06698"], ["--irc=local"]):
                     result = subprocess.run([*command, *flags], cwd=self.work, env=env,
                                             capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual((fleet / "irc-target").exists(), "--dry-run" in flags)
+                    # The real VM parser takes what the host passed on, in the one option grammar.
+                    verb, *args = (self.work / "move.args").read_text().split()
+                    self.assertEqual(verb, "setup")
+                    parsed = fleet_setup.parse_args(args)
+                    if "--dry-run" in flags:
+                        self.assertEqual((parsed.irc_host, parsed.irc_port), ("other.example.com", 6698))
+                    else:
+                        self.assertEqual(parsed.irc, "local")
 
     def test_move_retry_uses_the_old_binding_not_the_already_published_summary(self):
         for powershell in (False, True):
@@ -780,6 +793,35 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                 self.assertEqual((fleet / "irc-target").read_text(), "other\nnew.example.com\n6698\n")
                 network, = json.loads((profile / "irc/config.json").read_text())["networks"]
                 self.assertEqual((network["id"], network["host"], network["port"]), ("other", "new.example.com", 6698))
+
+    def test_a_mismatched_summary_stops_before_the_shared_irc_server(self):
+        # Setup published another endpoint than the given server's: the install stops right after publishing the
+        # summary, before irc-server add, the bundle or the API registration, and keeps the old binding.
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                fleet, profile = self.irc_fleet()
+                binding = (fleet / "irc-target").read_text()
+                other = self.home / "targets/other"
+                shutil.copytree(self.home / "targets/example", other, dirs_exist_ok=True)
+                (other / "summary.env").write_text("SUBSPACE_IRC_HOST=new.example.com\nSUBSPACE_IRC_PORT=6698\n")
+                summary = (fleet / "summary.env").read_text().replace("irc.example.com", "new.example.com")
+                self.results_bundle({"summary.env": summary.replace("6697", "6699"), "audit.txt": "PASS fixture\n",
+                                     "audit.exit": "0\n", "irc-bundle.json": '{"fleet":"fleet"}\n'})
+                command, env = self.archive_command(powershell=powershell)
+                env["SUBSPACE_DESKTOP_DIR"] = str(profile)
+                log = self.work / "mismatched-summary.ssh"
+                log.unlink(missing_ok=True)
+                env["FIXTURE_SSH_LOG"] = str(log)
+                command = [*command[:-3], "install", "--target", "fleet", "--irc-server", "other"]
+                result = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("different IRC endpoint from the given server", result.stdout + result.stderr)
+                self.assertNotIn("irc-server add", log.read_text())
+                self.assertEqual((fleet / "irc-target").read_text(), binding)
 
     def test_noncanonical_dry_run_is_refused_before_any_ssh(self):
         for powershell in (False, True):

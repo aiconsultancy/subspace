@@ -279,8 +279,18 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
 
 # Answers ---------------------------------------------------------------------
 
+def decimal_port(value):
+    """A port given on the command line, as the host installers read one: plain decimal digits only (no sign, spaces or
+    underscores), leading zeros allowed."""
+    if not re.fullmatch(r"[0-9]+", value):
+        raise argparse.ArgumentTypeError("use plain decimal digits")
+    return int(value)
+
+
 def parse_args(argv):
-    parser = argparse.ArgumentParser(prog="subspace-setup", description="Set up a Subspace fleet on this VM.")
+    # One option grammar with the host installers: an option is spelled in full, never abbreviated.
+    parser = argparse.ArgumentParser(prog="subspace-setup", description="Set up a Subspace fleet on this VM.",
+                                     allow_abbrev=False)
     parser.add_argument("--name", help="fleet display name, for example 'Example Fleet'")
     parser.add_argument("--slug", help="stable fleet ID; defaults to the name in lower case")
     parser.add_argument("--universe", choices=("space", "movies", "business"),
@@ -326,7 +336,7 @@ def parse_args(argv):
     parser.add_argument("--irc", choices=["local", "remote"],
                         help="local runs Ergo on this VM; remote uses a shared IRC server for several fleets")
     parser.add_argument("--irc-host", help="shared IRC server's DNS name (remote mode; must match its TLS certificate)")
-    parser.add_argument("--irc-port", type=int, help="shared IRC server's TLS port (default 6697)")
+    parser.add_argument("--irc-port", type=decimal_port, help="shared IRC server's TLS port (default 6697)")
     parser.add_argument("--irc-ca", help="absolute path on this VM to the shared server's CA certificate (PEM)")
     parser.add_argument("--managed-shared-irc", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--irc-auth", choices=["certificate", "password"],

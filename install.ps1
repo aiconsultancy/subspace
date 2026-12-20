@@ -629,7 +629,7 @@ function Invoke-DryRunSetup([scriptblock]$Prepare, [string[]]$SetupArgs) {
     try {
         & $Prepare $upload
         $code = Invoke-SetupUpload $upload 'dry-run' ($SetupArgs + $Passthrough) ([ref]$keep)
-        $outcome = Get-SetupOutcome $code "The dry run failed; read subspace-setup's output above."
+        $outcome = Get-SetupOutcome $code "The dry run failed; read subspace-setup's output above." 'dry-run' $null
         $keep = $outcome.Keep
         Complete-UploadOutcome $outcome $upload
     } finally { Finish-VmUpload $upload $keep }
@@ -651,10 +651,10 @@ function Finish-VmUpload([string]$Upload, [bool]$Keep) {
     else { Remove-VmUpload $Upload }
 }
 
-function Get-SetupOutcome([int]$Code, [string]$Failure, $Read) {
+function Get-SetupOutcome([int]$Code, [string]$Failure, [ValidateSet('dry-run', 'install')][string]$Mode, $Read) {
     $unknown = $Code -ge 128 -or $Code -lt 0  # Windows native exit statuses can have the high bit set.
     $result = [pscustomobject]@{ Action = 'fail'; Message = $Failure; Keep = $true; Id = '' }
-    if ($null -eq $Read) { # Dry runs have no watchdog or confirmation receipt to inspect.
+    if ($Mode -ceq 'dry-run') { # Dry runs have no watchdog or confirmation receipt to inspect.
         $result.Keep = $unknown
         if ($unknown) { $result.Message = "$Failure The setup outcome is unknown." }
         if ($Code -eq 0) { $result.Action = 'done' }
@@ -707,7 +707,7 @@ function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblo
         $upload = New-VmUpload
         & $Prepare $upload
         $code = Invoke-SetupUpload $upload 'install' ($SetupArgs + $Passthrough) ([ref]$keep) $BeforeLaunch
-        $outcome = Get-SetupOutcome $code $Failure (Read-SetupReceipt $upload)
+        $outcome = Get-SetupOutcome $code $Failure 'install' (Read-SetupReceipt $upload)
         $keep = $outcome.Keep
         $encoded = Complete-UploadOutcome $outcome $upload
         $id = $outcome.Id
@@ -921,7 +921,8 @@ function Read-IrcBinding {
     $file = Join-Path $State 'irc-target'
     if (-not (Test-Path -LiteralPath $file)) { return [pscustomobject]@{ Name = ''; HostName = ''; Port = ''; Source = 'saved' } }
     $lines = [IO.File]::ReadAllLines($file)
-    $endpoint = if ($lines.Count -eq 3) { Get-IrcEndpoint $lines[1] $lines[2] } else { $null }
+    if ($lines.Count -ne 3) { Die 'Invalid saved IRC binding.' }
+    $endpoint = Get-IrcEndpoint $lines[1] $lines[2]
     if ($lines[0] -cnotmatch '\A[a-z0-9][a-z0-9-]*\z' -or $null -eq $endpoint) { Die 'Invalid saved IRC binding.' }
     return [pscustomobject]@{ Name = $lines[0]; HostName = $endpoint.HostName; Port = $endpoint.Port; Source = 'saved' }
 }
@@ -952,17 +953,22 @@ function Resolve-IrcRoute($Binding, [bool]$Installing) {
     return $route
 }
 
-function Commit-IrcRoute($Route, [bool]$Installing, $Summary) {
-    # Save or forget the IRC binding. An install first checks it against the summary it published (Summary): setup on
-    # another endpoint than a given server's stops; a saved binding it no longer uses goes.
-    if ($Installing -and $Route.Used -and -not (Test-IrcEndpoint $Summary $Route)) {
+function Assert-IrcRoute($Route, $Summary) {
+    # Right after Publish-Summary, before the shared server, the bundle or the API registration: the endpoint setup
+    # published (Summary) must be the route's. A given server's mismatch stops; a saved binding it no longer uses is
+    # superseded. install.sh's check_irc_route.
+    if ($Route.Used -and -not (Test-IrcEndpoint $Summary $Route)) {
         if ($Route.Source -eq 'given') { Die 'The setup used a different IRC endpoint from the given server.' }
         $Route.Used = $false
     }
+}
+
+function Commit-IrcRoute($Route, [ValidateSet('install', 'desktop')][string]$Mode) {
+    # Save or forget the resolved IRC binding (Assert-IrcRoute).
     $path = Join-Path $State 'irc-target'
     if ($Route.Used) {
-        if ($Installing) { Write-Private $path "$($Route.Name)`n$($Route.HostName)`n$($Route.Port)`n" }
-    } elseif ($Installing -or $Route.Source -eq 'saved') { [IO.File]::Delete($path) }
+        if ($Mode -ceq 'install') { Write-Private $path "$($Route.Name)`n$($Route.HostName)`n$($Route.Port)`n" }
+    } elseif ($Mode -ceq 'install' -or $Route.Source -eq 'saved') { [IO.File]::Delete($path) }
 }
 
 function Write-DesktopConfig($Route) {
@@ -1232,6 +1238,7 @@ function Complete-Install {
     param([string]$Results, [bool]$Hosted, [string]$ApiName, $Route)
     Publish-Summary $Results
     $s = Read-Env (Join-Path $State 'summary.env')
+    Assert-IrcRoute $Route $s
     $apiFile = Join-Path $State 'api-target'
     if ($s.SUBSPACE_IRC_MODE -eq 'local') {
         Write-Private (Join-Path $State 'irc.password') (Read-SetupResult $Results 'irc.password')
@@ -1271,7 +1278,7 @@ function Complete-Install {
     }
     if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }
     # Only once everything else is in place: a retry keeps the binding it started from.
-    Commit-IrcRoute $Route $true $s
+    Commit-IrcRoute $Route 'install'
     Write-DesktopConfig $Route
     Say "Done. Fleet '$($s.SUBSPACE_FLEET_NAME)' is running on a private VM."
     Note "1. Sign in to the fleet's shared CLIProxyAPI for the models you chose:"
@@ -1571,18 +1578,19 @@ switch ($Command) {
     'desktop' {
         if ($StandaloneAgentsView) { Write-AgentsViewConfig; exit 0 }
         Invoke-RoutedLocked $false $false {
-                param($Route)
-                Get-TargetEnv | Out-Null
-                if ($AgentsViewUrl) {
-                    if (-not (Read-Env (Join-Path $State 'summary.env')).SUBSPACE_FLEET_SLUG) { Die 'No fleet summary yet; run the install first.' }
-                    Write-AgentsViewConfig
-                }
-                Update-SshConfig
-                if ((Read-Env (Join-Path $State 'summary.env')).SUBSPACE_STARGATE_API -eq '1' -and (Invoke-Vm @('true')) -eq 0) {
-                    Save-Private (Join-Path $State 'stargate-api.token') @('sudo', '-n', 'subspace-setup', 'stargate-token')
-                }
-                Commit-IrcRoute $Route $false
-                Write-DesktopConfig $Route
+            param($Route)
+            Get-TargetEnv | Out-Null
+            $summary = Read-Env (Join-Path $State 'summary.env')
+            if ($AgentsViewUrl) {
+                if (-not $summary.SUBSPACE_FLEET_SLUG) { Die 'No fleet summary yet; run the install first.' }
+                Write-AgentsViewConfig
+            }
+            Update-SshConfig
+            if ($summary.SUBSPACE_STARGATE_API -eq '1' -and (Invoke-Vm @('true')) -eq 0) {
+                Save-Private (Join-Path $State 'stargate-api.token') @('sudo', '-n', 'subspace-setup', 'stargate-token')
+            }
+            Commit-IrcRoute $Route 'desktop'
+            Write-DesktopConfig $Route
         }
     }
     'ssh' {

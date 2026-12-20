@@ -845,7 +845,7 @@ else:
                 if confirmed is not None:
                     (root / "rules.nft").write_text(confirmed)
                 result = subprocess.run(["bash", "-euc", "\n".join([
-                    "state=$1; pending=$state/pending.nft; rules=$state/rules.nft",
+                    "state=$1; pending=$state/pending.nft; rules=$state/rules.nft; recovering=$state/recovering",
                     f"private_ingress_unit={private_network.UNIT.name}",
                     'sshd_conf=$state/sshd.conf; backup=$state/backup; isolation=$state/isolation; boot_unit=$state/boot',
                     ': > "$isolation"',
@@ -857,6 +857,44 @@ else:
                     f"rollback {'--from-timer' if pending else ''}",
                 ]), "bash", str(root)], capture_output=True, check=True, text=True)
                 self.assertEqual(result.stdout.splitlines(), [f"{action} {private_network.UNIT.name}", firewall])
+
+    def test_only_a_completed_recovery_is_a_verified_rollback(self):
+        # The sshd settings are restored, then the rules reload fails: confirm-id reports an unknown outcome (1), not
+        # a verified rollback (42), until a later rollback finishes the recovery.
+        source = (VM / "lockdown.sh").read_text()
+        functions = [re.search(rf"^{name}\(\) \{{.*?^\}}$", source, re.M | re.S).group() for name in
+                     ("stop_private_ingress", "restore_pending", "rollback", "confirmed_id", "awaiting_confirmation")]
+        functions.append(re.search(r"^confirm_id\(\) \(.*?^\)$", source, re.M | re.S).group())
+        ident = "fedcba9876543210"
+        body = r'''
+state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering
+sshd_conf=$1/sshd.conf private_ingress_unit=fixture.service rollback_unit=fixture
+lock_state() { :; }; finish_confirmation() { :; }; cancel_rollback() { :; }; sync() { :; }; say() { :; }
+die() { echo "$*" >&2; exit 1; }; systemctl() { :; }; sshd() { :; }; reload_sshd() { :; }
+nft() { if [[ $1 == -f ]]; then [[ -e $state/reloads ]]; fi; }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rules.nft").write_text("# lockdown-id 0123456789abcdef\nold rules\n")
+            (root / "pending.nft").write_text("new rules\n")
+            (root / "pending.id").write_text(ident + "\n")
+            (root / "sshd.conf").write_text("new settings\n")
+            (root / "backup").write_text("old settings\n")
+
+            def run(*commands):
+                return subprocess.run(["bash", "-euc", "\n".join([body, *functions, *commands]), "fixture", root],
+                                      capture_output=True, text=True, timeout=5)
+
+            self.assertNotEqual(run("rollback").returncode, 0)
+            self.assertEqual((root / "sshd.conf").read_text(), "old settings\n", "the sshd settings were restored")
+            self.assertTrue((root / "recovering").exists())
+            result = run(f"confirm_id {ident}")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("still in progress", result.stderr)
+            (root / "reloads").touch()
+            self.assertEqual(run("rollback").returncode, 0)
+            self.assertFalse((root / "recovering").exists())
+            self.assertEqual(run(f"confirm_id {ident}").returncode, 42, "now a verified rollback")
 
     def test_an_interrupted_rollback_retry_keeps_at_least_one_armed_timer(self):
         source = (VM / "lockdown.sh").read_text()
@@ -903,7 +941,8 @@ cancel_rollback() {
                     (root / "pending.id").write_text(f"{pending}\n")
                     (root / "pending.nft").touch()
                 result = subprocess.run(["bash", "-euc", "\n".join([
-                    'state=$1; pending=$state/pending.nft; rules=$state/rules.nft; locked=false; timed_out=$2',
+                    'state=$1; pending=$state/pending.nft; rules=$state/rules.nft; recovering=$state/recovering',
+                    'locked=false; timed_out=$2',
                     f"private_ingress_unit={private_network.UNIT.name}",
                     'die() { echo "$*" >&2; exit 1; }',
                     'timeout() { [[ $1 == --foreground && ! -e /proc/$BASHPID/fd/9 ]] || exit 98; shift 4; "$@"; }',
@@ -939,7 +978,7 @@ cancel_rollback() {
                 (root / "pending.id").write_text(ident + "\n")
                 (root / "backup").touch()
                 body = r'''
-state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup interruption=$2
+state=$1 pending=$1/pending.nft rules=$1/rules.nft backup=$1/backup recovering=$1/recovering interruption=$2
 lock_state() { :; }; systemctl() { :; }; nft() { :; }; say() { :; }; die() { echo "$*" >&2; exit 1; }
 cancel_rollback() { :; }
 sync() { if [[ $interruption == sync-error && $pending -ef $rules ]]; then return 42; fi; }

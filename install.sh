@@ -141,7 +141,7 @@ irc_route=()
 readonly irc_name=0 irc_host=1 irc_port=2 irc_source=3 irc_use=4 irc_seeds=5 irc_self_signed=6
 passthrough=()
 upload=  # This run's private upload directory on the VM (open_upload), removed when the run ends.
-upload_running=false  # Retain the upload until the outcome table authorises deletion.
+keep_upload=false  # Retain the upload until the outcome table authorises deletion.
 payload_scratch=  # The payload as packed here for this run (run_setup_upload), removed once spooled or when the run ends.
 setup_results=  # This run's private copy of setup's results here (receive_setup_results).
 
@@ -305,7 +305,7 @@ valid_upload() { local LC_ALL=C; [[ $1 =~ ^/root/subspace-setup-run\.[A-Za-z0-9]
 remove_upload() {
     # Remove this run's upload from the VM, once, as soon as setup's results are read and on any exit.
     valid_upload "$upload" || return 0
-    if "$upload_running"; then retain_upload; return 0; fi
+    if "$keep_upload"; then retain_upload; return 0; fi
     local path=$upload
     upload=
     vm sudo -n rm -rf -- "$path" 2>/dev/null ||
@@ -484,14 +484,18 @@ resolve_irc_route() {
                "$(sed -n 's/^SUBSPACE_IRC_SELF_SIGNED=//p' <<< "$summary")")
 }
 
-commit_irc_route() {
-    # commit_irc_route install|desktop: save or forget the IRC binding. An install first checks it against the summary
-    # it published: setup on another endpoint than a given server's stops; a saved binding it no longer uses goes.
-    if [ "$1" = install ] && [ "${irc_route[irc_use]}" = used ] &&
+check_irc_route() {
+    # Right after publish_summary, before the shared server, the bundle or the API registration: the endpoint setup
+    # published must be the route's. A given server's mismatch stops; a saved binding it no longer uses is superseded.
+    if [ "${irc_route[irc_use]}" = used ] &&
         ! irc_endpoint_in "$state/summary.env" "${irc_route[irc_host]}" "${irc_route[irc_port]}"; then
         [ "${irc_route[irc_source]}" = saved ] || die 'The setup used a different IRC endpoint from the given server.'
         irc_route[irc_use]=superseded
     fi
+}
+
+commit_irc_route() {
+    # commit_irc_route install|desktop: save or forget the resolved IRC binding (check_irc_route).
     if [ "${irc_route[irc_use]}" = used ]; then
         if [ "$1" = install ]; then
             write_private "$state/irc-target" 0600 printf '%s\n' "${irc_route[@]:0:3}" || die 'Could not save the IRC binding.'
@@ -574,7 +578,7 @@ setup_outcome() {
 }
 
 complete_upload_outcome() {
-    upload_running=$setup_keep
+    keep_upload=$setup_keep
     case $setup_action in
         fail) die "$setup_message" ;;
         done) remove_upload ;;
@@ -644,7 +648,8 @@ fresh_ssh_opts() {
 
 vm_fresh() {
     fresh_ssh_opts
-    command ssh "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+    # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
+    ssh "${ssh_args[@]}" "$@"
 }
 
 vm_fresh_bounded() (
@@ -652,7 +657,8 @@ vm_fresh_bounded() (
     local scratch child timer code=0
     scratch=$(mktemp -d) || return 124
     fresh_ssh_opts
-    command ssh "${ssh_args[@]}" "$@" > "$scratch/output" 6>&- 7>&- 8>&- &
+    # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
+    ssh "${ssh_args[@]}" "$@" > "$scratch/output" &
     child=$!
     (
         local nap=''
@@ -904,7 +910,7 @@ run_setup_upload() {
     rm -rf -- "$payload_scratch"
     payload_scratch=
     [ -z "$before" ] || "$before"
-    upload_running=true
+    keep_upload=true
     vm_tty sudo -n bash "$upload/receiver.sh" "$upload" "$mode" -- "$(quote_args "$@")" || code=$?
     return "$code"
 }
@@ -1415,6 +1421,7 @@ do_install() {
 finish_install() {
     local file name=${irc_route[irc_name]}
     publish_summary
+    check_irc_route
     if "$local_demo"; then
         file=$(setup_result local-demo.json) || exit 1
         finish_local_demo "$file"
