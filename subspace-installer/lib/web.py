@@ -1,6 +1,6 @@
 """The fleet's one web server: Caddy serving previews, the officer code view and the operator's sites.
 
-config() checks fleet.json's sites; site_files(), check_files() and check_host() check what they need on this
+config() checks fleet.json's sites; site_files(), check_files() and check_listeners() check what they need on this
 VM before anything changes; render() turns the checked configuration into the files Caddy reads, doing no I/O
 beyond asking Caddy to adapt its Caddyfile; migrate() is the upgrade from the separate servers this one replaced.
 """
@@ -28,7 +28,7 @@ from uuid import UUID
 from agent_files import private_directory, private_file, write_private
 import mockups
 import officer_code
-from fleet_validate import Invalid
+from fleet_validate import LINUX_USER, Invalid
 
 
 USER = "ss-fleet-web"
@@ -40,7 +40,6 @@ SECRETS = "sites"
 UPSTREAMS = {"stargate": "stargate-api", "dashboard": "dashboard", "agentsview": "agentsview", "cliproxy": "proxy",
              "previews": "previews", "api": "subspace-api"}
 FILE_SERVED = "previews"
-ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 # The Subspace API's development sign-in, which no site serves. Its router ignores case, decodes escapes, merges
 # slashes, resolves dot segments and ends a path at ';'; Caddy's path matcher ignores case and matches the cleaned,
 # unescaped path, so this prefix (no other API route starts with it) covers every spelling of the route.
@@ -190,7 +189,7 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
     require(isinstance(value, dict) and required <= value.keys() <= required | {"enginePorts", "httpsEgress"},
             "loopbackGateway needs user, port, services and officers.")
     user, port = value["user"], value["port"]
-    require(isinstance(user, str) and ACCOUNT.fullmatch(user) and user != "root" and not user.startswith("ss-"),
+    require(isinstance(user, str) and LINUX_USER.fullmatch(user) and user != "root" and not user.startswith("ss-"),
             "loopbackGateway needs a dedicated local service account.")
     require(type(port) is int and 1 <= port < PRIVILEGED_PORTS
             and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
@@ -225,20 +224,13 @@ def loopback_gateway(value, sites, services, members, *, reserved=(), officer_co
             "enginePorts": aliases, "httpsEgress": addresses}
 
 
-def gateway_uid(gateway, sites, protected):
+def check_gateway_host(gateway, user):
     # A local user must never claim the listener while the authenticating gateway is stopped.
     cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text().strip()
     require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
             "loopbackGateway port must require a bind capability on this host.")
-    overlays = {pwd.getpwnam(site["overlayUser"]).pw_uid for site in sites if "overlayUser" in site}
-    try:
-        user = pwd.getpwnam(gateway["user"])
-    except KeyError:
-        raise Invalid("The loopbackGateway account does not exist.") from None
-    require(user.pw_uid not in protected | overlays and user.pw_uid != 0
-            and user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
-            "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
-    return user.pw_uid
+    require(user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
+            "The loopbackGateway account needs a non-login shell.")
 
 
 def config(value, ports, reserved, officer_hosts=(), protected={}):
@@ -293,7 +285,7 @@ def listener(entry, label, reserved, overlays):
     """The site's address, port and overlay account. One loopback listener has one overlay node, which the
     firewall admits to it."""
     overlay = entry.get("overlayUser")
-    require(overlay is None or (isinstance(overlay, str) and ACCOUNT.fullmatch(overlay) and overlay != "root"
+    require(overlay is None or (isinstance(overlay, str) and LINUX_USER.fullmatch(overlay) and overlay != "root"
                                 and not overlay.startswith("ss-")),
             f"{label} overlayUser must name the Linux account of the overlay node that forwards to it.")
     site = {"address": address(entry["address"], label, overlay is not None), "port": entry.get("port", 443)}
@@ -594,8 +586,8 @@ def owned(address):
 def listening():
     """TCP listeners as (address, port, process name or None, uid or None), from ss."""
     try:
-        output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
         raise Invalid("Cannot list the listening sockets with ss to check the sites' addresses.") from None
     found = []
     for line in output.splitlines():
@@ -625,19 +617,12 @@ def web_server(name, uid):
     return account_name(uid) in (USER, *REPLACED_ACCOUNTS) and name in (None, "caddy")
 
 
-def check_host(sites, *, deferred_overlay_user=None):
-    """Refuse an address this VM does not have, an overlay account it does not have, and a port another process
-    already listens on there."""
+def check_listeners(sites):
+    """Check addresses and port ownership. Overlay accounts are checked by the people resolvers."""
     if not sites:
         return
     for site in sites:
         require(owned(site["address"]), f"Site {site['name']}: this VM does not have the address {site['address']}.")
-        if user := site.get("overlayUser"):
-            try:
-                pwd.getpwnam(user)
-            except KeyError:
-                if user != deferred_overlay_user:
-                    raise Invalid(f"Site {site['name']}: overlayUser {user} is not a Linux account on this VM.") from None
     sockets = listening()
     for site in sites:
         for host, number, name, uid in sockets:

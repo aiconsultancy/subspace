@@ -300,7 +300,7 @@ class PrepareTests(unittest.TestCase):
                     patch.object(engineer_install, "SUDOERS", sudoers), \
                     patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                     patch.object(runtime.installer_io, "BOOTSTRAP_CHECKOUT", bootstrap), \
-                    patch.object(runtime.pwd, "getpwnam", lambda _user: account), \
+                    patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=0, pw_name="root") if user == "root" else account), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 # The installed modes, as a user other than root sees them: root's sudoers and identity records.
                 sudoers.chmod(0o000)

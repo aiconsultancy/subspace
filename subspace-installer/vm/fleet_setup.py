@@ -62,7 +62,7 @@ INSTALLER = PAYLOAD / "subspace-installer"
 sys.path.insert(0, str(HERE.parent / "lib"))
 import engineer_install  # noqa: E402
 from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
-from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
+from installer_io import INSTALL_LOCK as INSTALLER_LOCK  # noqa: E402
 import fleet_records  # noqa: E402
 import fleet_sections  # noqa: E402
 import fleet_validate  # noqa: E402
@@ -5352,7 +5352,7 @@ def require_audit_access(answers, checked):
     sign-in reported apart from a refused channel."""
     if answers.get("irc") != "remote":
         return
-    _, prior = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+    prior = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
     unchanged = "Nothing in the API or the gateway was changed; run 'sudo subspace-setup rename-officers' again."
     try:
         cfg = runtime.validate(checked.config, checked.private, check_files=False, installed=prior)

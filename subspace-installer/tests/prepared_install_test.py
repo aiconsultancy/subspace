@@ -400,7 +400,7 @@ class PreparedInstallTest(SourcePreflightCase):
 
     def test_every_rendered_gateway_runs_the_selected_generation_before_pruning(self):
         generation = self.root / "generation"
-        primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
+        secondary = f"{runtime.PREFIX}gateway-agent-ouzel.service"
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
             [["ss-fleet-gateway", str(self.etc / "gateway.json")],
              ["ss-ouzel", str(self.etc / "gateway-agent-ouzel.json")]]
@@ -657,7 +657,8 @@ class PreparedInstallTest(SourcePreflightCase):
                 runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
             self.assertEqual(render.call_args.kwargs["bundles"]["atlas"], retained)
             with patch.object(runtime, "directory"), patch.object(runtime, "own_file") as install:
-                runtime.irc_certificates(render.call_args.args[0], render.call_args.kwargs["bundles"])
+                runtime.irc_certificates(render.call_args.args[0], {runtime.GATEWAY: runtime.GATEWAY},
+                                         render.call_args.kwargs["bundles"])
             self.assertEqual(install.call_args_list[0].args[:2], (certs / "atlas.pem", retained))
 
     def test_the_baseline_covers_the_fallback_irc_bundles_and_engine_port_reservations(self):

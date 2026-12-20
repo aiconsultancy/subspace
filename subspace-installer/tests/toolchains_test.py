@@ -1156,9 +1156,11 @@ class ScreenshotTests(unittest.TestCase):
         (work / "fleet.secrets.json").chmod(0o600)
         for value, expected in ((True, screenshots.packages(self.pins, "ubuntu:24.04")), (False, [])):
             (work / "fleet.json").write_text(json.dumps({**config, "screenshots": value}))
+            (work / "fleet.json").chmod(0o600)
             stage = work / f"stage-{value}"
             stage.mkdir()
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
                     patch.object(runtime, "require_stargate_capabilities"), \
                     patch.object(runtime, "prepare_stargate_install"), \

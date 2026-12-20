@@ -24,7 +24,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import DEFAULT, MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -1320,12 +1320,10 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             runtime.web.check_files([site], files)
         self.assertFalse(source.exists())
         # The real run creates the overlay account before its preflight; a dry run on a fresh VM reports it.
-        with patch.object(runtime.web, "owned", return_value=True), \
-                patch.object(runtime.web, "listening", return_value=[]), \
-                patch.object(runtime.web.pwd, "getpwnam", side_effect=KeyError), \
+        with patch.object(runtime.people.pwd, "getpwnam", side_effect=KeyError), \
                 self.assertRaisesRegex(runtime.Invalid, "overlayUser subspace-local-network is not a Linux account"):
-            runtime.web.check_host([site])
-        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), setup_stubs.host_commands(fleet_setup) as run:
+            runtime.people.overlay_uids(runtime.people.overlay_users([site]), runtime.people.Accounts())
+        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), patch.object(fleet_setup, "run") as run:
             fleet_setup.local_demo_network_user()
         self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))
         self.assertEqual(run.call_args.args[-1], fleet_setup.LOCAL_DEMO_NETWORK_USER)
@@ -2549,7 +2547,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         installed = []
         events = []
         state = Path(self.directory.name) / "state"
-        users = {"root": SimpleNamespace(pw_uid=0), "operator": SimpleNamespace(pw_uid=1000)}
+        users = {"root": SimpleNamespace(pw_uid=0, pw_gid=0), "operator": SimpleNamespace(pw_uid=1000)}
 
         def useradd(*command):
             user, home = command[-1], command[command.index("--home-dir") + 1]
@@ -5144,7 +5142,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         if key_vault:
             first += ["--key-vault", "example-vault"]
         events = []
-        users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0)}
+        users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0, pw_gid=0)}
         rules = ["--operator", "operator", "--protect-metadata"]
         for uid, user in enumerate(explicit, start=901):
             if user != gateway_user:
@@ -5193,7 +5191,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         with setup_stubs.effective_uid(fleet_setup, 0), patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "KeyVault", **{"return_value.get.return_value": None}), \
                 patch.object(runtime, "STATE", state), patch.object(runtime, "run", side_effect=useradd), \
-                patch.object(runtime.pwd, "getpwnam", users.__getitem__), \
+                patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()), patch.object(runtime.pwd, "getpwnam", users.__getitem__), \
                 patch.object(runtime.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=0)), \
                 patch.object(runtime.os, "chown"), patch.object(runtime.os, "fchown"), \
                 patch.object(stargate_source, "stage_stargate", setup_stubs.staged_checkout({runtime.SUBSPACE_AGENTS_FILE})), \

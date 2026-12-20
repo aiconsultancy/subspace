@@ -489,7 +489,6 @@ class SetupCutoverTest(SourcePreflightCase):
             self.assertEqual(runtime.read_json(invocations, private=True), live)
             runtime.stop_gateways(invocations)  # Render failed before writing its record.
             # Render wrote this installer's record, with a new secondary that never ran, then a step failed.
-            new = f"{runtime.PREFIX}gateway-opencode.service"
             runtime.write_private(record, json.dumps(
                 [*old, ["ss-fleet-gateway", str(self.etc / "gateway-opencode.json")]]).encode())
             runtime.stop_gateways(invocations)

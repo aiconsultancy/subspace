@@ -10,8 +10,9 @@ import stat
 import sys
 from uuid import uuid4
 
-from engineer_model import ENGINEER_USER, ENGINEER_PATH, MODEL_AGENT, MODEL_STEPS
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO, UNITS
+from engineer_grant import LOCK_GROUP
+from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, MODEL_AGENT, MODEL_STEPS
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, UNITS
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -23,7 +24,6 @@ USER = ENGINEER_USER
 SETTINGS = "engineer"
 PROFILE = "engineer-opencode"
 FILES = (SETTINGS, PROFILE)
-RUNTIME_DIRECTORY = "subspace-fleet-engineer"
 TOOL_OUTPUT = {"max_lines": 200, "max_bytes": 16384}
 MODEL_POLICY = ("Restore the current service on this fleet VM only. Diagnose with local read-only checks first; prefer "
                 "reversible repairs in the owning configuration, using sudo -n if needed. Do not change access, discard "
@@ -262,20 +262,25 @@ def probe_sudo():
 
 
 def unit_files(home, etc, app):
-    """{unit: text} for the Engineer's service and daily check. The service depends on no other fleet unit and has
-    no sandbox that would stop sudo, so it runs whatever else has failed."""
+    """{unit: text} for the Engineer's service, model worker and daily check. Neither service depends on another fleet
+    unit or has a sandbox that would stop sudo, so they run whatever else has failed."""
     config = etc / f"{SETTINGS}.json"
+    def exec_start(verb):
+        return f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py {verb} --config {config}"
+
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
+    def service(description, verb, *extra):
+        return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
+                          "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
+                          exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
+
     return {
-        ENGINEER_SERVICE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer", "StartLimitIntervalSec=0", "",
-                            "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s",
-                            f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711",
-                            f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py run --config {config}", "",
-                            "[Install]", "WantedBy=multi-user.target", ""]),
+        ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
+                                  "RuntimeDirectoryMode=0711"),
+        MODEL_WORKER: service(" model worker", "model-worker"),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
-                                "Type=oneshot", *common,
-                                f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py check --config {config}", ""]),
+                                "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),
@@ -332,7 +337,7 @@ def model_profile(profile, app):
             "update": "disable", "snapshots": False, "formatter": False, "lsp": False}
 
 
-def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, session_model, operators):
+def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, session_model):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests, the expected session model, the OpenCode profile and its proxy key."""
     engineer, stargate = cfg["engineer"], cfg["stargate"]
@@ -354,7 +359,7 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
-        "requestAccounts": engineer["requestAccounts"], "requestOperatorUids": sorted({0, *operators}),
+        "requestAccounts": engineer["requestAccounts"],
     }
 
 

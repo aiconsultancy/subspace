@@ -2,26 +2,53 @@
 
 import base64
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import pwd
 import re
+import shutil
 import socket
 import socketserver
 import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 from time import monotonic, sleep
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, url2pathname, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from standard_channels import command  # noqa: E402
+
+
+@contextmanager
+def passwd(accounts):
+    """passwd holding root and accounts, {name: UID}; a name that shares a UID is an alias of the first name."""
+    names = {**{uid: name for name, uid in reversed(accounts.items())}, 0: "root"}
+    with patch.object(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
+            patch.object(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
+        yield
+
+
+def firewall_users(cfg, *, collector=False):
+    """The role map from provisioning, without touching host accounts or directories."""
+    import runtime
+    with patch.object(runtime, "directory"):
+        roles = runtime.provision_accounts(cfg, provision=lambda *_: None)
+    return runtime.FirewallUsers(**roles, collector=runtime.PROXY if collector else None)
+
+
+def firewall_names(users):
+    return (*users.officers.values(), *filter(None, (users.gateway, users.view, users.history, users.web,
+                                                    users.engineer, users.collector)))
 
 
 FLEET = "00000000-0000-0000-0000-000000000002"
@@ -874,6 +901,16 @@ def local():
                     str(prepared_stage(config_path, path)), "false"], check=True)
     subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
+    with tempfile.TemporaryDirectory(dir=WORK) as directory:
+        stage = Path(directory)
+        for name, value in (("fleet.json", config), ("secrets.json", source)):
+            path = stage / name
+            path.write_text(json.dumps(value))
+            path.chmod(0o600)
+        shutil.copyfile(etc / "extra-secrets.json", stage / "extra-secrets.json")
+        (stage / "extra-secrets.json").chmod(0o600)
+        subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--stage", directory, "false"], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     expected = sorted([COMMAND, "#example-fleet-lark", "#example-fleet-ouzel", "#example-fleet-starbase", "#initiative"])
     assert json.loads((etc / "irc/channels.json").read_text()) == [{"name": name} for name in expected]
     compose = json.loads((etc / "irc/override.json").read_text())["services"]["irc"]
