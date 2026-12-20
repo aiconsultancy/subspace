@@ -4493,6 +4493,12 @@ def model_users(cfg):
     return users + ([("the Chief Engineer", cfg["engineer"]["model"])] if cfg["engineer"] else [])
 
 
+def needed_account(choice):
+    """The account CLIProxyAPI needs for this model, or None for another provider."""
+    kind, prefix = FAMILY_ACCOUNTS[choice["family"]]
+    return kind if choice["model"].startswith(prefix) else None
+
+
 def unserved_models(cfg, accounts):
     """Officers, and the Chief Engineer, whose Claude or GPT model no signed-in account serves, as (who, model,
     account type). Nothing is checked before the first sign-in, nor a model of another provider."""
@@ -4500,8 +4506,7 @@ def unserved_models(cfg, accounts):
         return []
     unserved = []
     for who, choice in model_users(cfg):
-        kind, prefix = FAMILY_ACCOUNTS[choice["family"]]
-        if choice["model"].startswith(prefix) and kind not in accounts:
+        if (kind := needed_account(choice)) is not None and kind not in accounts:
             unserved.append((who, choice["model"], kind))
     return unserved
 
@@ -4512,8 +4517,7 @@ def models_line(cfg):
     groups = {}
     for who, choice in users:
         groups.setdefault((choice["model"], choice["effort"]), []).append(who)
-    kinds = sorted({kind for _, choice in users for kind, prefix in [FAMILY_ACCOUNTS[choice["family"]]]
-                    if choice["model"].startswith(prefix)})
+    kinds = sorted({kind for _, choice in users if (kind := needed_account(choice)) is not None})
     parts = [f"{memory.join(ids)} on {model}"
              + (f" at {effort} effort" if effort else " at the provider's default effort")
              for (model, effort), ids in groups.items()]
@@ -4592,11 +4596,12 @@ def policy_lines(cfg):
 
 
 def unserved_message(unserved, accounts):
-    models = ", ".join(sorted({f"{model} ({kind} account)" for _, model, kind in unserved}))
+    models = sorted({f"{model} ({kind} account)" for _, model, kind in unserved})
+    model_label = "model" if len(models) == 1 else "models"
     officers = memory.join(officer for officer, _, _ in unserved)
     logins = " and ".join(sorted({ACCOUNT_LOGINS[kind] for _, _, kind in unserved}))
     return (f"The model proxy is signed in to {', '.join(sorted(accounts))} accounts only, which cannot serve "
-            f"{models}, the model of {officers}. Sign it in to such an account (./install.sh providers login "
+            f"{memory.join(models)}, the {model_label} of {officers}. Sign it in to such an account (./install.sh providers login "
             f"{logins} from your computer, or sudo subspace-setup providers login {logins} on the VM) and run "
             "this again, or give them a model the signed-in accounts serve (subspace-setup --captain-model and "
             "--rear-admiral-model, harness or engineer.model in fleet.json; installer README, 'Officer models').")

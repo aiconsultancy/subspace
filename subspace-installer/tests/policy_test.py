@@ -4036,8 +4036,8 @@ class OfficerModelTests(unittest.TestCase):
             with self.subTest(verb), self.assertRaises(Invalid) as refused:
                 main(verb)
             message = str(refused.exception)
-            self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account), "
-                          "claude-opus-5-5 (claude account), the model of atlas, ouzel and vireo", message)
+            self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account) and "
+                          "claude-opus-5-5 (claude account), the models of atlas, ouzel and vireo", message)
             self.assertIn("providers login claude", message)
             self.assertIn("--captain-model and --rear-admiral-model", message)
             self.assertNotIn("access_token", message)
