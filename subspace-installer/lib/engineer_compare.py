@@ -11,7 +11,8 @@ import re
 
 from engineer_git import Result, commit_file, tree_entries
 from fleet_validate import COMMIT_SHA
-from stargate_source import CONTRACT, feature_pattern
+from stargate_source import CONTRACT, ReleaseRow, feature_pattern
+from toolchains import jsonc, mise_versions, toml_load
 
 TEMPLATE = "deployment-repo/template/"
 MIGRATIONS = ("subspace-api/drizzle/", "subspace-api/drizzle-sqlite/")
@@ -225,14 +226,9 @@ def package_manifest(text):
 
 
 def release_rows(text):
-    result = defaultdict(list)
-    for row in text.splitlines():
-        if row and not row.startswith("#"):
-            tool, *fields = row.split()
-            if len(fields) != 6:
-                raise ValueError("unsupported release row")
-            result[tool].append(fields)
-    return {tool: sorted(rows) for tool, rows in result.items()}
+    """releases.tsv as {"tool arch": row}, each row read as stargate_source.ReleaseRow."""
+    rows = (ReleaseRow(*line.split()) for line in text.splitlines() if line and not line.startswith("#"))
+    return {f"{row.tool} {row.arch}": [row.version, row.repo, row.asset, row.checksum, row.member] for row in rows}
 
 
 def package_versions(pairs):
@@ -242,23 +238,23 @@ def package_versions(pairs):
     return {name: sorted(values) for name, values in versions.items()}
 
 
+def toml(text):
+    parsed = toml_load(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("unreadable TOML")
+    return parsed
+
+
 def cargo_lock(text):
-    pairs = []
-    for block in re.split(r"^\[\[package\]\]$", text, flags=re.M)[1:]:
-        name, version = (re.search(rf'^{key} = "([^"\n]+)"$', block, re.M) for key in ("name", "version"))
-        if name is None or version is None:
-            raise ValueError("unsupported package row")
-        pairs.append((name[1], version[1]))
-    return package_versions(pairs)
+    return package_versions((package["name"], package["version"]) for package in toml(text).get("package", []))
 
 
-JSONC = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/|,(?=\s*[}\]])')
 BUN_PACKAGE = re.compile(r"^((?:@[^/]+/)?[^@]+)@([^\s]+)$")
 
 
 def bun_lock(text):
     """Bun's packages table stores each installed package and version as its first tuple field."""
-    parsed = json.loads(JSONC.sub(lambda m: m[0] if m[0].startswith('"') else "", text))
+    parsed = jsonc(text)
     return package_versions(match.groups() for row in parsed.get("packages", {}).values()
                             if row and (match := BUN_PACKAGE.fullmatch(row[0])))
 
@@ -278,18 +274,10 @@ def pnpm_lock(text):
 
 
 def mise_tools(text):
-    # Keep tool declarations as text, including option tables. Complex/multiline rows need manual inspection.
-    _, marker, tools = f"\n{text}".partition("\n[tools]\n")
-    result = {}
-    if marker:
-        for line in re.split(r"\n\[", tools, maxsplit=1)[0].splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"):
-                key, sep, version = line.partition("=")
-                if not sep or not version.strip() or version.rstrip().endswith(("[", "{")):
-                    raise ValueError("unsupported tool declaration")
-                result[key.strip().strip('"\'')] = version.strip()
-    return result
+    """{tool: [version or {version, options}]} from a mise configuration's [tools] table."""
+    return {name: [version if not options else {"version": version, **options}
+                   for version, options in mise_versions(value)]
+            for name, value in toml(text).get("tools", {}).items()}
 
 
 def dependency_changes(objects, base, candidate, change):
