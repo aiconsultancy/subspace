@@ -87,6 +87,8 @@ Optional settings:
   `claude-proxy/` or `openai-proxy/` model with an optional `#effort`;
 - `deploymentRepository`: see
   [A private deployment repository](#a-private-deployment-repository);
+- `requestUsers`: a list of existing Linux usernames, empty by default.
+  Only root and these users can submit local requests.
 - `requestAccounts`: see [On IRC](#on-irc).
 
 ### IRC credentials
@@ -185,6 +187,7 @@ It prints one line of JSON:
 - `reports`: report counts by state (`queued`, `sending`, `sent`,
   `uncertain`, `rejected`);
 - `ircRejected`: why IRC last refused a report, if it did;
+- `localIntake`: the effective `grant`, listener state and access errors;
 - `modelJobs`: model job counts by state;
 - `skippedUnits`: the positions of configured units it cannot watch.
 
@@ -206,7 +209,8 @@ next check:
 sudo systemctl stop subspace-fleet-gateway.service
 ```
 
-Within `checkIntervalSeconds` the Engineer restarts it. `lastRun` in
+The next eligible check restarts it. An installer lock or a live model
+attempt can defer the restart. `lastRun` in
 `status` shows the restart and its verification, and the IRC channel gets
 the repair report.
 
@@ -381,7 +385,7 @@ requests. Grant access only to people trusted to direct a repair with sudo.
 IRC reports do not provide an interactive command interface. Use the local
 client for requests.
 
-You can set the allow-list already. It is empty by default:
+The reserved allow-list has no effect yet. It is empty by default:
 
 ```json
 "engineer": {
