@@ -176,10 +176,27 @@ class Journal:
                             after=max(retry.after, excluded.after), outcome=excluded.outcome""",
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
         for target, kept in settlement.clears:
-            self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
-                            (target, Action.WATCH.value, kept.value))
+            self.write_clear(target, kept)
         for key, value in (status or {}).items():
             self.put_status(key, value)
+
+    def write_clear(self, target, kept):
+        self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
+                        (target, Action.WATCH.value, kept.value))
+
+    def pending_verification(self):
+        """The participants of settled repairs still awaiting evidence, not the fleet charge itself."""
+        return [(target, Action(action)) for target, action in self.db.execute(
+            "SELECT target, action FROM retry WHERE outcome=? AND target<>? ORDER BY target, action",
+            (Outcome.PENDING.value, FLEET))]
+
+    def write_verification(self, target, action, result):
+        """Update the already charged attempt from a later scan, without creating or charging another repair."""
+        changed = self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND outcome=?",
+                                  (result.value, target, action.value, Outcome.PENDING.value)).rowcount
+        if changed and result is Outcome.RESTORED:
+            self.write_clear(target, action)
+        return bool(changed)
 
     def queue_report(self, run_id, message):
         self.db.execute("INSERT INTO reports (run, message) VALUES (?, ?)", (run_id, message))

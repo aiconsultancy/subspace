@@ -25,7 +25,7 @@ def line(run, head, scan, channel, next_step, unverified=()):
     """Engineer #run: head, the checks that passed, the impact and next_step, within one IRC line to channel.
     unverified names checks the pass could not make; without a scan, nothing was checked."""
     checks = scan.checks() if scan is not None else {}
-    impact = ", ".join(name for name, ok in checks.items() if not ok)[:IMPACT_LIMIT] or (
+    impact = ", ".join(name for name, ok in checks.items() if ok is False)[:IMPACT_LIMIT] or (
         "none observed" if checks else "not checked")
     impact += "".join(f"; {check} unverified" for check in unverified)
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT] if scan is not None else ""
@@ -52,6 +52,8 @@ def fleet_line(run, fault, outcome: Outcome, units, scan, channel, next_step, re
         named.append(unit)
     more = f" +{len(unrestored) - len(named)} more" if len(named) < len(unrestored) else ""
     listed = f" (not restored: {', '.join(named)}{more})" if unrestored else ""
-    head = (f"{label(fault)} {outcome.value}, {restored_count(units)} units restored{listed}; "
+    pending = sum(result is Outcome.PENDING for result in units.values())
+    waiting = f", {pending} awaiting verification" if pending else ""
+    head = (f"{label(fault)} {outcome.value}, {restored_count(units)} units restored{waiting}{listed}; "
             f"{detail(fault, repair_error)}")
     return line(run, head, scan, channel, next_step, unverified)

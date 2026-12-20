@@ -25,7 +25,7 @@ INSTALLER = Path(__file__).resolve().parents[1]
 
 def kind(name, props, timer_job=False):
     """What classify makes of a unit's properties at monotonic time 1000."""
-    return engineer.classify(name, props, 1000, engineer_probes.is_timer_job(props, timer_job))
+    return engineer.classify(name, props, 1000, engineer_probes.is_timer_job(props, timer_job)).fault
 
 
 class FleetWideTest(Fixture):
@@ -302,11 +302,10 @@ class FleetWideTest(Fixture):
         self.fleet.inventory = False  # The settlement's own scan cannot read the inventory.
         self.passes(1000)
         self.assertEqual(self.rows("SELECT target, action, outcome FROM runs ORDER BY id"),
-                         [("fleet", "reapply", "unresolved"), (GATEWAY, "escalate", "observed"),
+                         [("fleet", "reapply", "verification pending"),
                           (engineer.CONFIG, "observe", "observed")])
         rows = self.rows("SELECT target, action FROM retry ORDER BY target, action")
-        self.assertEqual(rows, [("fleet", "reapply"), (engineer.CONFIG, "observe"), (GATEWAY, "escalate"),
-                                (GATEWAY, "reapply")])
+        self.assertEqual(rows, [("fleet", "reapply"), (engineer.CONFIG, "observe"), (GATEWAY, "reapply")])
         self.passes(5000)  # Past every backoff, still unreadable: nothing was observed, so nothing ends.
         self.assertEqual(self.rows("SELECT target, action FROM retry ORDER BY target, action"), rows)
         self.fleet.inventory = True
@@ -436,6 +435,7 @@ class FleetWideTest(Fixture):
             (reapplier.ENDED, {"started": True}, (False, reapplier.INCOMPLETE_RUN)),
             (engineer.Repair(RepairStatus.APPLIED), {"started": True}, (True, None)),
             (engineer.Repair(RepairStatus.APPLIED), {"started": True, "exit": 1}, (False, reapplier.INCOMPLETE_RUN)),
+            (reapplier.ENDED, {"started": False}, (False, reapplier.SPAWN_FAILED.reason)),
         ):
             with self.subTest(receipt=receipt):
                 for table in ("runs", "retry", "reports"):
@@ -464,7 +464,8 @@ class FleetWideTest(Fixture):
             with self.subTest(code=code):
                 self.assertEqual(reapplier.decode_receipt(json.dumps({"started": True, "exit": code}).encode()), repair)
         self.assertEqual(reapplier.decode_receipt(b'{"started": true}'), reapplier.STARTED)
-        for data in (b'{"exit": "0"}', b"[]", b"not json"):
+        self.assertEqual(reapplier.decode_receipt(b'{"started": false}'), reapplier.SPAWN_FAILED)
+        for data in (b'{"exit": "0"}', b'{"started": false, "exit": 0}', b"[]", b"not json"):
             self.assertEqual(reapplier.decode_receipt(data), reapplier.RECEIPT_UNREADABLE)
 
     def test_without_a_receipt_a_finished_reapply_changed_nothing(self):
@@ -932,8 +933,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.unit_properties[GATEWAY] = ("LoadState=loaded\nActiveState=active\nNRestarts=0\n"
                                            "StateChangeTimestampMonotonic=1000000\n")
         self.vm.restarts_after[GATEWAY] = (1, crashed)
-        scan = self.job.fleet.verify(engineer.Repair(engineer.RepairStatus.APPLIED),
-                                     [GATEWAY, engineer.PROXY])
+        scan = self.job.fleet.verify([GATEWAY, engineer.PROXY], sample=True)
         self.assertEqual(self.sleeps, [2, engineer.SETTLE_SECONDS])
         self.assertEqual(scan.stability_failures[GATEWAY].observed, "restarted again")
         self.assertNotIn(engineer.PROXY, scan.stability_failures)
@@ -945,13 +945,12 @@ class ReapplyLaunchTest(unittest.TestCase):
             settled.append(len(self.vm.commands))
             self.vm.show_stalls = seconds == engineer.SETTLE_SECONDS
         self.job.fleet.sleep = sleep
-        scan = self.job.fleet.verify(engineer.Repair(engineer.RepairStatus.APPLIED),
-                                     [GATEWAY, engineer.PROXY])
+        scan = self.job.fleet.verify([GATEWAY, engineer.PROXY], sample=True)
         after = self.vm.commands[settled[-1]:]
         self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id,Names," + engineer.PROPERTIES, "--", GATEWAY,
                                   engineer.PROXY)], "one command, so one timeout, for every unit")
-        self.assertEqual({unit: scan.stability_failures[unit].observed for unit in (GATEWAY, engineer.PROXY)},
-                         dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
+        self.assertEqual(scan.verification_pending,
+                         dict.fromkeys((GATEWAY, engineer.PROXY), "stability sample unavailable after the repair"))
         self.assertFalse(scan.restored(GATEWAY) or scan.restored(engineer.PROXY))
 
     def test_one_unit_missing_from_either_batched_sample_leaves_only_that_unit_unverified(self):
@@ -962,9 +961,8 @@ class ReapplyLaunchTest(unittest.TestCase):
                     self.vm.show_omits = {engineer.PROXY} if seconds == missing_at else set()
                 self.job.fleet.sleep = sleep
                 self.vm.commands.clear()
-                scan = self.job.fleet.verify(engineer.Repair(engineer.RepairStatus.APPLIED),
-                                             [GATEWAY, engineer.PROXY])
-                self.assertEqual(scan.stability_failures[engineer.PROXY].observed, "stability unverified")
+                scan = self.job.fleet.verify([GATEWAY, engineer.PROXY], sample=True)
+                self.assertEqual(scan.verification_pending[engineer.PROXY], "stability sample unavailable after the repair")
                 self.assertTrue(scan.restored(GATEWAY), "a valid sample counts, whatever systemctl's exit status")
                 calls = [call for call in self.vm.commands if "show" in call]
                 self.assertEqual(len(calls), 2)
@@ -989,7 +987,7 @@ class ReapplyLaunchTest(unittest.TestCase):
                     scan = model.ScanResult({}, {}, True, {}, properties={service: before, timer: stable})
                     with patch.object(self.job.fleet, "show_all", return_value={service: after, timer: stable}) as show:
                         self.assertEqual(self.job.fleet.sample_stability(scan, [service, timer]),
-                                         ({timer}, {service: "stability unverified"}))
+                                         ({timer}, {}))
                     show.assert_called_once_with([service, timer], engineer.PROPERTIES)
 
 

@@ -156,6 +156,23 @@ class ReapplyUnitTest(unittest.TestCase):
     def receipt_record(self):
         return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
 
+    def test_spawn_refusal_records_no_child_or_keeps_the_start_only_receipt(self):
+        write = reapply.write_receipt
+        for fail_record in (False, True):
+            def record(path, value, **kwargs):
+                if fail_record and value == {"started": False}:
+                    raise OSError("fixture cannot write completion")
+                return write(path, value, **kwargs)
+
+            with self.subTest(fail_record=fail_record), \
+                    patch.object(reapply, "matches", return_value=True), \
+                    patch.object(os, "posix_spawn", side_effect=OSError("fixture spawn refused")) as spawn, \
+                    patch.object(os, "waitpid") as wait, patch.object(reapply, "write_receipt", side_effect=record):
+                self.assertEqual(self.main(), 1)
+                spawn.assert_called_once()
+                wait.assert_not_called()
+                self.assertEqual(self.receipt_record(), {"started": fail_record})
+
     def test_only_explicit_pruning_removes_other_receipts(self):
         reapply.write_receipt(self.receipt, {"started": True})
         old = self.receipt.with_name(f"{model.REAPPLY}-2-1000.service.json")

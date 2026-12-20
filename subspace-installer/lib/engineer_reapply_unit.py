@@ -8,7 +8,8 @@ following a link and only if it is a root-owned regular file, checks the copy ag
 byte, and runs the copy's install.sh with the installed bash as a child, which gets the installer lock on descriptor
 9. What runs is exactly what was checked, and nothing from TREE runs before: the installed payload parser reads its
 list as data. Before install.sh starts it writes RECEIPT, a record of the run that survives a reboot, and adds the
-exit status once install.sh has one (engineer_reapplier.py reads it). It exits BUSY if another installer held a lock
+exit status once install.sh has one, or records that no installer could be spawned (engineer_reapplier.py reads it).
+It exits BUSY if another installer held a lock
 and nothing was done, with a refusal in ERRORS (engineer_model.py), or with install.sh's own status, where any status
 that would read as one of those is 1."""
 
@@ -56,11 +57,14 @@ def locked(path):
 
 
 def run_install(argv, install):
-    """install.sh's exit status, run as argv in a child that gets the installer lock install as descriptor
+    """install.sh's exit status, or None when no child was started. Run as argv in a child with the installer lock on
     LOCK_FD, which the child alone opens: every other descriptor of this process stays close-on-exec."""
-    if install == LOCK_FD:  # dup2 onto itself would leave it close-on-exec.
-        os.set_inheritable(install, True)
-    pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, install, LOCK_FD)])
+    try:
+        if install == LOCK_FD:  # dup2 onto itself would leave it close-on-exec.
+            os.set_inheritable(install, True)
+        pid = os.posix_spawn(argv[0], argv, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, install, LOCK_FD)])
+    except OSError:
+        return None
     return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 
 
@@ -203,10 +207,10 @@ def run_staged(tree, private, install, config, receipt):
         return UNRECORDED
     code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
     try:
-        write_receipt(receipt, {"started": True, "exit": code})
+        write_receipt(receipt, {"started": False} if code is None else {"started": True, "exit": code})
     except (OSError, ValueError):
         pass  # The start receipt and the unit's normal zero exit can still prove success.
-    return 1 if code < 0 or code == BUSY or code in ERRORS else code
+    return 1 if code is None or code < 0 or code == BUSY or code in ERRORS else code
 
 
 if __name__ == "__main__":

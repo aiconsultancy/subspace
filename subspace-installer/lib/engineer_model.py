@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 import re
 
-from fleet_validate import UNIT, absolute, mapping, require
+from fleet_validate import UNIT, Invalid, absolute, mapping, require
 
 
 ETC = Path("/etc/subspace-fleet")
@@ -58,16 +58,26 @@ FLEET = "fleet"
 RUNS = " runs"  # A timer job's runs are their own target, apart from its definition (runs()).
 
 
+def argument(value):
+    """Installed text passed to a subprocess: no control character or lone surrogate."""
+    require(isinstance(value, str) and all(not (ord(c) < 32 or 127 <= ord(c) <= 159) for c in value))
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Invalid("Installed input is not valid subprocess text.") from None
+    return value
+
+
 def reapply_paths(data):
     """The installed state, fleet config and checkout used by both the Engineer and the locked helper."""
-    state = Path(absolute(data.get("stateDir"), "stateDir"))
-    config = absolute(data.get("fleetConfig"), "fleetConfig")
+    state = Path(argument(absolute(data.get("stateDir"), "stateDir")))
+    config = argument(absolute(data.get("fleetConfig"), "fleetConfig"))
     components = mapping(data.get("components"), "components")
     require("subspace" in components, "components must include subspace")
     subspace = mapping(components["subspace"], "components.subspace")
     checkout = subspace.get("checkout")
     if checkout is not None:
-        checkout = Path(absolute(checkout, "components.subspace.checkout"))
+        checkout = Path(argument(absolute(checkout, "components.subspace.checkout")))
         require(checkout != checkout.parent and ".." not in checkout.parts,
                 "components.subspace.checkout must name a non-root directory without '..'")
     return state, config, checkout
@@ -139,6 +149,7 @@ class Outcome(str, Enum):
     STARTED = "started"  # Not yet ended: a crash left it, and the next pass settles it.
     RESTORED = "restored"
     UNRESOLVED = "unresolved"
+    PENDING = "verification pending"  # Attempt charged, evidence incomplete; recheck without replay.
     OBSERVED = "observed"  # Recorded and reported only.
     REMOVED = "removed"  # A run's unit the readable inventory no longer lists: no ladder row, no escalation.
     DEFERRED = "deferred"  # An installer held its lock: nothing was done.
@@ -147,6 +158,7 @@ class Outcome(str, Enum):
 # What a report says comes next after each outcome.
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
+                    Outcome.PENDING: "recheck without repeating the repair",
                     Outcome.DEFERRED: "retry after installer exits", Outcome.REMOVED: "none: it is uninstalled"}
 
 
@@ -195,9 +207,13 @@ class ScanResult:
     verified_units: frozenset = frozenset()  # Successful stability samples, or a valid timer-job definition.
     repair_units: frozenset = frozenset()
     starting: frozenset = frozenset()
+    unread: frozenset = frozenset()  # Units without usable systemd observations in this scan.
+    verification_pending: dict[str, str] = field(default_factory=dict)
 
     def checks(self):
-        return {**self.units, **dict.fromkeys(self.stability_failures, False), **self.endpoints,
+        health = {unit: ok and not self.failing_dependents(unit) for unit, ok in self.units.items()}
+        return {**health, **dict.fromkeys(self.stability_failures, False), **dict.fromkeys(self.verification_pending),
+                **self.endpoints,
                 **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
 
     def with_stability_failures(self, failures):
@@ -205,24 +221,40 @@ class ScanResult:
         remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
         return replace(self, stability_failures=remaining)
 
-    def after_repair(self, units, verified, sampled_failures):
+    def stability_candidates(self, units):
+        """The active units to sample and timer definitions verified without sampling."""
+        healthy = {unit for unit in units if self.units.get(unit) and not self.gone(unit)}
+        return sorted(healthy - self.jobs), healthy & self.jobs
+
+    def after_repair(self, units, verified, failures):
         """Record evidence for this repair's participants. None means it did not run, so no stability was tested."""
-        failures = dict(sampled_failures)
-        if verified is not None:
-            for unit in units:
-                if (unit not in verified and unit not in failures
-                        and (unit not in self.faults or not self.properties.get(unit, {}).get("LoadState"))):
-                    failures[unit] = "starting" if unit in self.starting else "stability unverified"
+        pending = {}
+        for unit in units:
+            if self.gone(unit) or unit in failures:
+                continue
+            if unit in self.starting:
+                pending[unit] = "still starting" if verified is None else "still starting after the repair"
+            elif (unit not in self.faults or unit in self.unread) and not any(
+                    self.endpoints.get(check) is False for check in self.failing_dependents(unit)):
+                if verified is None:
+                    pending[unit] = "stability not checked; repair did not run"
+                elif unit not in verified:
+                    pending[unit] = "stability sample unavailable after the repair"
+                elif self.failing_dependents(unit):
+                    pending[unit] = "dependent check unavailable after the repair"
         faults = {unit: Fault(unit, seen, "unit did not stay up after the repair") for unit, seen in failures.items()}
         return replace(self.with_stability_failures(faults), repair_units=frozenset(units),
-                       verified_units=frozenset(verified or ()))
+                       verified_units=frozenset(verified or ()), verification_pending=pending)
 
     def carrying(self, previous):
         """This scan with previous's stability failures carried forward through the pass, the one carry-forward: an
         earlier failure stays, for the pass's status and expiry, unless this scan positively verified its restoration."""
         kept = {unit: fault for unit, fault in previous.stability_failures.items()
                 if not (unit in self.verified_units and self.restored(unit))}
-        return self.with_stability_failures({**kept, **self.stability_failures})
+        pending = {unit: reason for unit, reason in previous.verification_pending.items()
+                   if not self.gone(unit) and unit not in self.repair_units}
+        return replace(self.with_stability_failures({**kept, **self.stability_failures}),
+                       verification_pending={**pending, **self.verification_pending})
 
     def assessment_fault(self, key):
         return self.faults.get(key) or self.stability_failures.get(key)
@@ -250,11 +282,13 @@ class ScanResult:
         is never restored."""
         healthy = (self.config_ok if key == CONFIG else self.units.get(key, self.endpoints.get(key, key in self.runs_read)))
         return (healthy is True and self.assessment_fault(key) is None and not self.failing_dependents(key)
+                and key not in self.verification_pending
                 and (key not in self.repair_units or key in self.verified_units))
 
     def fleet_restored(self):
         """The fleet ladder can end only when its inputs and units were checked and no stability failure remains."""
         return (self.config_ok is True and self.listed is not None and not self.stability_failures
+                and not self.verification_pending
                 and all(self.restored(unit) for unit in self.units))
 
 
@@ -287,6 +321,8 @@ class PassResult:
         status = {"installerLock": self.checked.value}
         if self.scan is not None:
             status.update(checks=self.scan.checks(), faults=list(self.scan.faults | self.scan.stability_failures))
+            if self.scan.verification_pending:
+                status["verificationPending"] = self.scan.verification_pending
         if self.reapply_run is not None:
             status["reapplyRun"] = self.reapply_run.id
         if self.stopped is not None:

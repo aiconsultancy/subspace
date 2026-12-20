@@ -299,6 +299,7 @@ class FakeFleet:
         self.skipped = set()  # Units listed but stopped on purpose (classify's SKIP): neither healthy nor faulty.
         self.receipts = {}  # engineer_reapply_unit.py's receipts, by unit.
         self.crashes = set()  # Units that start, then crash moments later.
+        self.starting, self.unread, self.missing_samples = set(), set(), set()
         self.after_reapply = None
 
     def scan(self):
@@ -307,10 +308,12 @@ class FakeFleet:
                       if engineer_model.unit_of(key) not in self.units}
             faults[engineer.CONFIG] = engineer.Fault(engineer.CONFIG, "invalid or unreadable", "units")
             return engineer.ScanResult({}, {"IRC": self.inbox.up}, False, faults)
-        units = {unit: unit not in self.faults for unit in self.units if unit not in self.skipped}
+        units = {unit: unit not in self.faults and unit not in self.starting and unit not in self.unread
+                 for unit in self.units if unit not in self.skipped}
         jobs = frozenset(self.jobs & set(self.units))
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, dict(self.faults),
-                                   jobs, frozenset(self.units), frozenset(map(engineer_model.runs, jobs)))
+                                   jobs, frozenset(self.units), frozenset(map(engineer_model.runs, jobs)),
+                                   starting=frozenset(self.starting), unread=frozenset(self.unread))
 
     def apply(self, action, targets):
         self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))
@@ -387,14 +390,18 @@ class FakeFleet:
         finally:
             self.leased, lease.released = False, not self.abandoned
 
-    def verify(self, repair, units):
+    def verify(self, units, *, sample):
         self.verified_leased.append(self.leased)
         scan = self.scan()
-        if not repair.needs_stability_check:
+        if not sample:
             return scan.after_repair(units, None, {})
-        healthy = {unit for unit in units if scan.units.get(unit)}
-        failures = dict.fromkeys(healthy & self.crashes, "restarted again")
-        return scan.after_repair(units, healthy - failures.keys(), failures)
+        candidates, definitions = scan.stability_candidates(units)
+        stable, failures = self.sample_stability(scan, candidates)
+        return scan.after_repair(units, stable | definitions, failures)
+
+    def sample_stability(self, scan, units):
+        failures = dict.fromkeys(set(units) & self.crashes, "restarted again")
+        return set(units) - failures.keys() - self.missing_samples, failures
 
     def installer_lock(self):
         return engineer.LockState.HELD if self.busy else engineer.LockState.FREE

@@ -20,6 +20,7 @@ import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_journal as keys  # noqa: E402
 import engineer_model  # noqa: E402
+import engineer_probes  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
@@ -851,7 +852,7 @@ class RejectedReportTest(Fixture):
 
 class ClassifyTest(unittest.TestCase):
     def test_systemd_properties_map_to_skip_fault_or_health(self):
-        skip, ok = engineer.SKIP, None
+        skip, ok = engineer_probes.SKIP, engineer_probes.UnitAssessment()
         loaded = {"LoadState": "loaded"}
         cases = [
             ("a.service", {**loaded, "ActiveState": "active"}, ok),
@@ -872,10 +873,10 @@ class ClassifyTest(unittest.TestCase):
             ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "1min 30s",
                            "StateChangeTimestampMonotonic": "1000000"}, ("activation loop", Action.RESTART)),
             ("a.service", {**loaded, "ActiveState": "activating", "TimeoutStartUSec": "20min",
-                           "StateChangeTimestampMonotonic": "1000000"}, engineer.STARTING),
-            ("a.service", {**loaded, "ActiveState": "reloading", "NeedDaemonReload": "yes"}, engineer.STARTING),
+                           "StateChangeTimestampMonotonic": "1000000"}, engineer_probes.STARTING),
+            ("a.service", {**loaded, "ActiveState": "reloading", "NeedDaemonReload": "yes"}, engineer_probes.STARTING),
             ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30s",
-                           "StateChangeTimestampMonotonic": "1000000"}, engineer.STARTING),
+                           "StateChangeTimestampMonotonic": "1000000"}, engineer_probes.STARTING),
             ("a.timer", {**loaded, "ActiveState": "inactive", "UnitFileState": "enabled"}, ("inactive", Action.START)),
             ("a.timer", {**loaded, "ActiveState": "failed", "UnitFileState": "enabled"}, ("failed", Action.START)),
             ("a.timer", {**loaded, "ActiveState": "active", "UnitFileState": "enabled"}, ok),
@@ -884,9 +885,9 @@ class ClassifyTest(unittest.TestCase):
             with self.subTest(name=name, props=props):
                 result = engineer.classify(name, props, 1000, False)
                 if isinstance(expected, tuple):
-                    self.assertEqual((result.key, result.observed, result.action), (name, *expected))
+                    self.assertEqual((result.fault.key, result.fault.observed, result.fault.action), (name, *expected))
                 else:
-                    self.assertIs(result, expected)
+                    self.assertEqual(result, expected)
 
 
 class LoadConfigTest(unittest.TestCase):
@@ -896,6 +897,28 @@ class LoadConfigTest(unittest.TestCase):
                 "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
                 "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
                         "channel": "#example-fleet", "password": "synthetic-password"}}
+
+    def test_repairs_reject_noncanonical_config_before_reading_it(self):
+        path = Path("/etc/example/alternate.json")
+        with patch.object(engineer, "load_config") as load:
+            for verb in ("run", "check"):
+                with self.subTest(verb=verb), self.assertRaisesRegex(Invalid, "require the installed configuration"):
+                    engineer.main([verb, "--config", str(path)])
+            load.assert_not_called()
+
+    def test_shared_reapply_paths_refuse_invalid_subprocess_text_but_keep_literals(self):
+        for field in ("stateDir", "fleetConfig", "checkout"):
+            for suffix in ("\ud800", "\n"):
+                with self.subTest(field=field, suffix=repr(suffix)), self.assertRaises(Invalid):
+                    config = self.config()
+                    owner = config["components"]["subspace"] if field == "checkout" else config
+                    owner[field] = "/example" + suffix
+                    engineer_model.reapply_paths(config)
+        config = self.config()
+        config.update(stateDir="/example/%state", fleetConfig="/example/$fleet.json")
+        config["components"]["subspace"]["checkout"] = "/example/%$tree"
+        self.assertEqual(engineer_model.reapply_paths(config),
+                         (Path("/example/%state"), "/example/$fleet.json", Path("/example/%$tree")))
 
     def test_host_names_and_addresses_are_accepted(self):
         for host, name in (("irc.example.com", "irc.example.com"), ("IRC.Example.com.", "irc.example.com"),

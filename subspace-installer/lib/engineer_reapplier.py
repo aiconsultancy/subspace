@@ -17,11 +17,12 @@ INCOMPLETE_RUN = "installer reapply did not complete"
 INCOMPLETE = Repair(RepairStatus.FAILED, INCOMPLETE_RUN, may_have_changed=True)
 # The receipt is the one rule for whether the installer ran: the helper writes it just before install.sh starts. With
 # none, nothing changed: a unit gone after LAUNCH_GRACE was never shown or was lost (UNCONFIRMED), and one that ended
-# stopped before the installer ran. With a receipt but no exit status, the installer ran and was interrupted, as by a
-# reboot.
+# stopped before the installer ran. A start-only receipt is conservative: absent proof otherwise, the installer may
+# have started and been interrupted, as by a reboot.
 NEVER_SHOWN = Repair(RepairStatus.UNCONFIRMED, "systemd never showed the unit")
 LOST = Repair(RepairStatus.UNCONFIRMED, "systemd showed the unit, which then went before the installer started")
 NOT_STARTED = Repair(RepairStatus.FAILED, "stopped before the installer ran")
+SPAWN_FAILED = Repair(RepairStatus.FAILED, "installer did not start")
 INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted", may_have_changed=True)
 # The pending reapply holds the pass while it runs, or is to be settled with this Repair.
 Hold = namedtuple("Hold", "run reason", defaults=(None,))
@@ -89,12 +90,15 @@ def unit_state(props, ok):
 
 
 def decode_receipt(data):
-    """The Repair a completed receipt records, STARTED without an exit, or RECEIPT_UNREADABLE for invalid data.
-    This is install.sh's own status, not the helper's: 0 is APPLIED, anything else FAILED, even a reserved code."""
+    """The Repair a completed receipt records, STARTED for a start-only record, or RECEIPT_UNREADABLE.
+    A recorded refusal to spawn means no installer ran. Otherwise the exit is install.sh's, not the helper's:
+    0 is APPLIED, anything else FAILED, even a reserved code."""
     try:
         receipt = json.loads(data)
     except (ValueError, RecursionError):
         return RECEIPT_UNREADABLE
+    if isinstance(receipt, dict) and receipt.get("started") is False and receipt.keys() == {"started"}:
+        return SPAWN_FAILED
     if not isinstance(receipt, dict) or receipt.get("started") is not True:
         return RECEIPT_UNREADABLE
     if "exit" not in receipt:

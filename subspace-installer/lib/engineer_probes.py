@@ -9,7 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault, runs)
+                            Fault, argument, runs)
 from fleet_validate import PROXY_PORT, UNIT, Invalid, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit
@@ -20,12 +20,16 @@ ENABLED = {"enabled", "enabled-runtime"}
 DISABLED = {"disabled", "masked", "masked-runtime"}
 
 
-class Skip:
-    """A unit left stopped on purpose: neither healthy nor faulty, and not probed."""
+@dataclass(frozen=True)
+class UnitAssessment:
+    fault: Fault | None = None
+    skipped: bool = False  # Stopped on purpose; do not probe.
+    starting: bool = False  # Still within its activation or reload deadline.
+    unread: bool = False
 
 
-SKIP = Skip()
-STARTING = object()  # A loaded unit still within its activation or reload deadline.
+SKIP = UnitAssessment(skipped=True)
+STARTING = UnitAssessment(starting=True)
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -38,7 +42,7 @@ def input_text(contents):
 
 
 def number(value):
-    return int(value) if value and value.isascii() and value.isdecimal() and len(value) < 20 else 0
+    return int(value) if value and value.isascii() and value.isdecimal() and len(value) < 20 else None
 
 
 def start_timeout(value):
@@ -46,7 +50,7 @@ def start_timeout(value):
     seconds = {"w": 604800, "d": 86400, "h": 3600, "min": 60, "s": 1, "ms": .001, "us": .000001}
     tokens = re.findall(r"([0-9]{1,12})(w|d|h|min|s|ms|us)(?: |$)", value or "")
     if " ".join(amount + unit for amount, unit in tokens) != value:
-        return number(value) / 1e6
+        return (number(value) or 0) / 1e6
     return sum(int(amount) * seconds[unit] for amount, unit in tokens)
 
 
@@ -66,13 +70,13 @@ def completed_run(props):
     (activating) or whose outcome is unknown, which leaves its runs' episode as it was."""
     state = props.get("ActiveState")
     success = (state in {"active", "inactive"} and props.get("Result") == "success"
-               and number(props.get("ExecMainExitTimestampMonotonic")) > 0
+               and bool(number(props.get("ExecMainExitTimestampMonotonic")))
                and main_exit(props) == 0)
     return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
-def classify(name, props, now, job):
-    """What a unit's systemd properties mean: SKIP, STARTING, a Fault, or None. now is the monotonic clock in
+def classify(name, props, now, job) -> UnitAssessment:
+    """What a unit's systemd properties mean. now is the monotonic clock in
     seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
     job says it is a timer's job (is_timer_job)."""
     load, state = props.get("LoadState"), props.get("ActiveState")
@@ -85,7 +89,7 @@ def classify(name, props, now, job):
         # another unit or the next install; a missing or invalid one takes the definition ladder below, as any
         # unit's does.
         failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
-        return failed if state == "failed" else None
+        return UnitAssessment(fault=failed if state == "failed" else None)
     if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot and loaded
                                 or loaded and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
@@ -94,21 +98,23 @@ def classify(name, props, now, job):
     timeout = start_timeout(props.get("TimeoutStartUSec"))
     transitioning = state in {"activating", "reloading"}
     stuck = transitioning and not oneshot and changed and timeout and now - changed / 1e6 >= timeout
-    looping = props.get("SubState") == "auto-restart" and number(props.get("NRestarts")) >= 2
+    looping = props.get("SubState") == "auto-restart" and (number(props.get("NRestarts")) or 0) >= 2
     if loaded and transitioning and not (stuck or looping):
         return STARTING
     if props.get("NeedDaemonReload") == "yes":
-        return Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD)
+        return UnitAssessment(Fault(name, state or "unit changed", "unit or drop-in changed on disk", Action.RELOAD))
     if load in INVALID_LOAD:
-        return Fault(name, load, "installed unit missing or invalid", Action.REAPPLY)
+        return UnitAssessment(Fault(name, load, "installed unit missing or invalid", Action.REAPPLY))
     if not loaded or not state:
-        return Fault(name, "unit unavailable", "systemd state unreadable or unit masked")
+        return UnitAssessment(Fault(name, "unit unavailable", "systemd state unreadable or unit masked"),
+                              unread=not load or (loaded and not state))
     if looping or stuck:
-        return Fault(name, "activation loop", "unit did not settle", Action.START if name.endswith(".timer") else Action.RESTART)
+        action = Action.START if name.endswith(".timer") else Action.RESTART
+        return UnitAssessment(Fault(name, "activation loop", "unit did not settle", action))
     if state in {"failed", "inactive"}:
-        return (Fault(name, state, "timer stopped", Action.START) if name.endswith(".timer")
-                else Fault(name, state, "service stopped", Action.RESTART))
-    return None
+        return UnitAssessment(Fault(name, state, "timer stopped", Action.START) if name.endswith(".timer")
+                              else Fault(name, state, "service stopped", Action.RESTART))
+    return UnitAssessment()
 
 
 @dataclass(frozen=True)
@@ -122,17 +128,6 @@ def officer_applies(installed):
     """Whether officers request through this fleet's gateway, so the officer request check applies: an enrolled
     fleet, or one with an agent listener."""
     return bool(installed.api and (installed.enrolment or installed.agent_url))
-
-
-def argument(value):
-    """value, installed text a probe passes to a subprocess, as a URL or a path: a string with no NUL or other
-    control character and no lone surrogate, which no argument can carry. Raises Invalid, before any probe runs."""
-    require(isinstance(value, str) and all(not (ord(c) < 32 or 127 <= ord(c) <= 159) for c in value))
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise Invalid("Installed health input is not valid text.") from None
-    return value
 
 
 def web_url(value):
