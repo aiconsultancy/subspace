@@ -4735,10 +4735,14 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         revoke = Mock()
 
         def run(*command, **_):
+            if command[:2] == (fleet_setup.HERE / "lockdown.sh", "restore-metadata"):
+                revoke.assert_called_once_with(command[2])
+                self.assertEqual(len(command), 3)
+                return
             self.assertEqual(command[:2], (fleet_setup.HERE / "lockdown.sh", "revoke-metadata"))
             self.assertEqual(command[3:], ("--operator", "operator", "--protect-metadata"))
             self.assertEqual(fleet_setup.read_json(saved)["metadataUsers"], ["metadata-reader"])
-            revoke()
+            revoke(command[2])
 
         def provision(*_):
             revoke.assert_called_once()
@@ -4747,7 +4751,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
 
         error, order = self.hosted_rerun("--metadata-user", "", provision=provision, run=run)
         self.assertIn("Officer account already exists outside the fleet", error)
-        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove"])
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh restore-metadata"])
 
     def test_an_sdk_switch_with_a_failed_install_restores_metadata_revocations(self):
         config_path = fleet_setup.INPUTS / "fleet.json"

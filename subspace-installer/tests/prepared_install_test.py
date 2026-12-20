@@ -385,7 +385,7 @@ class PreparedInstallTest(SourcePreflightCase):
                 thread.start()
                 shown = SimpleNamespace(stdout=f"MainPID={main_pid}\nActiveState=active\n")
                 started = time.monotonic()
-                checks = [{"user": "ss-fleet-gateway", "settings": "/etc/x.json", "unit": "primary.service",
+                checks = [{"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway.json"), "unit": runtime.PRIMARY_GATEWAY,
                            "primary": True}]
                 runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
                 with patch.object(runtime.subprocess, "run", return_value=shown), \
@@ -403,8 +403,8 @@ class PreparedInstallTest(SourcePreflightCase):
         generation = self.root / "generation"
         primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
-            [{"user": "ss-fleet-gateway", "settings": "/etc/gateway.json", "unit": primary, "primary": True},
-             {"user": "ss-ouzel", "settings": "/etc/gateway-agent-ouzel.json", "unit": secondary, "primary": False}]
+            [{"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway.json"), "unit": primary, "primary": True},
+             {"user": "ss-ouzel", "settings": str(self.etc / "gateway-agent-ouzel.json"), "unit": secondary, "primary": False}]
         ).encode())
         states = {secondary: "ActiveState=failed\nMainPID=0\n"}
         asked = []
@@ -554,7 +554,7 @@ class PreparedInstallTest(SourcePreflightCase):
         install = install[:install.index("\n}\n")]
         self.assertNotIn("rm -f", install[install.index('for family in "${credential_families[@]}"'):
                                           install.index('install_file "$inputs/secrets.json"')])
-        families = re.search(r"(?m)^credential_families=.*$", script).group(0)
+        families = f"credential_families=({' '.join(runtime.CREDENTIAL_FAMILIES)})"
         function = re.search(r"(?ms)^remove_unstaged_credentials\(\) \{\n.*?^\}\n", script).group(0)
         # The activation that follows start_services: the cleanup runs only once activation has passed, never under
         # --no-systemd, where nothing was replaced or retired.
@@ -663,6 +663,19 @@ class PreparedInstallTest(SourcePreflightCase):
                     runtime.write_private(path, original)
             self.assertEqual(runtime.installed_inputs(), baseline)
 
+    def test_installed_credential_bytes_at_the_same_paths_are_part_of_the_baseline(self):
+        for family in runtime.CREDENTIAL_FAMILIES:
+            folder = self.etc / family
+            folder.mkdir(mode=0o700)
+            credential = folder / "fixture"
+            runtime.write_private(credential, b"original bytes\n")
+            before = runtime.installed_inputs()
+            self.assertIn(str(credential), before)
+            runtime.write_private(credential, b"rotated bytes\n")
+            after = runtime.installed_inputs()
+            self.assertEqual(set(before), set(after))
+            self.assertEqual([path for path in after if after[path] != before[path]], [str(credential)])
+
     def test_base_bun_is_installed_and_upgraded_from_the_same_verified_archive_as_the_generation(self):
         work = self.root / "scratch"
         work.mkdir()
@@ -747,7 +760,7 @@ install_releases "$scratch"
         ca.write_text("changed after prepare\n")
         self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
         script = (Path(setup.INSTALLER) / "install.sh").read_text()
-        self.assertIn('credential_families=(irc-files render-files)', script)
+        self.assertIn('credential_dirs=$(python3 "$runtime" credential-families)', script)
 
     def test_prepare_refuses_a_malformed_local_api_irc_hook_token_with_renders_parser(self):
         token = self.root / "hook-token"
@@ -768,13 +781,16 @@ install_releases "$scratch"
         primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-opencode.service"
 
         def row(unit, is_primary):
-            return {"user": "ss-fleet-gateway", "settings": f"/etc/{unit}.json", "unit": unit, "primary": is_primary}
+            stem = unit.removeprefix(runtime.PREFIX).removesuffix(".service")
+            return {"user": "ss-fleet-gateway", "settings": str(self.etc / f"{stem}.json"), "unit": unit, "primary": is_primary}
 
         with patch.object(runtime, "ETC", self.etc):
             for rows, valid in (([row(primary, True), row(secondary, False)], True),
                                 ([row(primary, True), row(secondary, True)], False),  # Two primaries.
                                 ([row(primary, False), row(secondary, False)], False),  # None.
                                 ([row(primary, True), row(primary, False)], False),  # A unit twice.
+                                ([row(primary, True), {**row(secondary, False),
+                                                       "settings": str(self.etc / "gateway-agent-ouzel.json")}], False),
                                 ([], False)):
                 with self.subTest(rows=rows):
                     runtime.write_private(self.etc / "gateway-checks.json", json.dumps(rows).encode())

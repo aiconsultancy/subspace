@@ -2273,10 +2273,13 @@ def installer_apply(prepared, late, cutover):
         args.append(prepared.late_path)
     say("applying the prepared fleet installation")
     with deferred_interrupts() as interrupts:
+        # Once the child may be running, require its own status before restoring anything.
+        cutover.restore_revocations = False
         try:
             code = run_to_completion(INSTALLER / "install.sh", *args, pass_fds=(cutover.fd,),
                                      env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(cutover.fd)})
-        except SetupError:
+        except SetupError as error:
+            cutover.restore_revocations = type(error) is SetupError
             raise  # The tests' stand-in installer (setup_stubs) reports its failure so; the real one by its status.
         except BaseException as error:
             # Without the installer's own status, its cleanup's outcome is unknown: nothing is restored.
@@ -2287,8 +2290,12 @@ def installer_apply(prepared, late, cutover):
             outcome.__cause__ = error
         else:
             outcome = apply_outcome(code, interrupted=bool(interrupts))
+            cutover.restore_revocations = type(outcome) is SetupError
         if interrupts:
             say("interrupted: setup acts on it now that the fleet installer has finished and its outcome is known")
+    if outcome is None and interrupts:
+        # A SIGINT delivered to the deferring handler just before it was restored still stops a successful run.
+        outcome = apply_outcome(0, interrupted=True)
     if outcome is not None:
         raise outcome
 
@@ -4301,10 +4308,12 @@ def setup_lock():
 class InstallerCutover:
     """The installer's lock (runtime.install_lock) for one cutover: acquire() takes it with the prepared install's
     freshness checked, and its owner releases it once the apply has finished (release(), which may run again). The
-    apply child inherits its open description (fd)."""
+    apply child inherits its open description (fd). The cutover records whether failure cleanup may restore metadata
+    before the apply's SIGINT deferral ends."""
 
     def __init__(self, prepared):
         self.prepared, self.lock, self.held = prepared, None, contextlib.ExitStack()
+        self.restore_revocations = True  # No candidate has started yet.
 
     def acquire(self):
         with contextlib.ExitStack() as stack:
@@ -4349,18 +4358,15 @@ def staged_configure(args, *, checked=None, installer=None, baseline=None, post_
 
 
 @contextlib.contextmanager
-def gateway_cutover(revocations=None):
+def gateway_cutover(cutover, revocations):
     """Undo a failed cutover's metadata revocations. setup itself stops no gateway: before the apply starts any
     candidate the live gateways keep running, and once it has, the installer's own cleanup stops every candidate
-    and confirms it before exiting (install.sh finish_install). Revocations are restored only then; when it could
-    not confirm that (CleanupIncompleteError), they stay. After the commit point (PostActivationError) nothing is
-    undone."""
+    and confirms it before exiting (install.sh finish_install). Act on the cutover's recorded permission, not on
+    the escaping exception: SIGINT can arrive as the apply's handler is restored or just after it returns."""
     try:
         yield
-    except (PostActivationError, CleanupIncompleteError):
-        raise
     except BaseException:
-        if revocations is not None:
+        if cutover.restore_revocations:
             try:
                 run(HERE / "lockdown.sh", "restore-metadata", revocations)
             except (OSError, SetupError) as error:
@@ -4545,38 +4551,37 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
     metadata = ["--operator", answers["operator"], "--protect-metadata"]
     for user in metadata_users(answers, teams_user, existing_only=True):
         metadata += ["--metadata-user", user]
-    with gateway_cutover():
-        run(HERE / "lockdown.sh", "revoke-metadata", revocations, *metadata)
-    # Write Key Vault before publishing: if either fails, the next run reads the values back from it.
-    secret_store.flush()
-    # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
-    # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
-    staging.publish()
-    INPUTS = staging.live
-    GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
-    config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
-    if certificates:
-        certificates = {person["account"]: (checked.prepared.irc_bundle_path(person["id"]),
-                                           runtime.irc_fingerprint(checked.prepared.irc_bundle(person["id"]), person["id"]))
-                        for person in members}
-        if not answers.get("managedSharedIrc"):
-            # Printed only now that the certificates they bind are the fleet's.
-            for line in certificate_lines(answers, certificates):
-                say(line)
-    if not ingress:
-        remove_ingress(answers)
-    else:
-        # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
-        ingress.quiesce(write_private=write_private, run=run)
-    try:
-        runtime.provision_selected_accounts(members, plan.web, plan.history)
-    except runtime.Invalid as error:
-        raise SetupError(str(error)) from None
-    # The listener is the run's one decision (ApiMode), the one api_up writes; signed is its planned inputs'.
-    listener = checked.api_mode is not None and checked.api_mode.listener
-    isolation = isolation_args(answers, members, (local_signing, listener), ingress,
-                               api_site=plan.api_site, teams_user=teams_user)
-    with gateway_cutover(revocations):
+    run(HERE / "lockdown.sh", "revoke-metadata", revocations, *metadata)
+    with gateway_cutover(cutover, revocations):
+        # Write Key Vault before publishing: if either fails, the next run reads the values back from it.
+        secret_store.flush()
+        # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
+        # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
+        staging.publish()
+        INPUTS = staging.live
+        GUARD = setup_inputs.Guard(INPUTS, INSTALL_INPUTS, staging.published)
+        config_path, secrets_path = INPUTS / FLEET_CONFIG, INPUTS / FLEET_SECRETS
+        if certificates:
+            certificates = {person["account"]: (checked.prepared.irc_bundle_path(person["id"]),
+                                               runtime.irc_fingerprint(checked.prepared.irc_bundle(person["id"]), person["id"]))
+                            for person in members}
+            if not answers.get("managedSharedIrc"):
+                # Printed only now that the certificates they bind are the fleet's.
+                for line in certificate_lines(answers, certificates):
+                    say(line)
+        if not ingress:
+            remove_ingress(answers)
+        else:
+            # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
+            ingress.quiesce(write_private=write_private, run=run)
+        try:
+            runtime.provision_selected_accounts(members, plan.web, plan.history)
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
+        # The listener is the run's one decision (ApiMode), the one api_up writes; signed is its planned inputs'.
+        listener = checked.api_mode is not None and checked.api_mode.listener
+        isolation = isolation_args(answers, members, (local_signing, listener), ingress,
+                                   api_site=plan.api_site, teams_user=teams_user)
         run(HERE / "lockdown.sh", "isolate", *isolation)
 
         # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the

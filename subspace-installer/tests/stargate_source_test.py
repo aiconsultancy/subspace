@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -140,6 +141,30 @@ class SourceTest(SourcePreflightCase):
         # 0755 to 0744 keeps the owner's bit: the group's and others' still count.
         self.assertEqual([entry[2] for entry in inventories.values()], [0o111, 0o100, 0])
         self.assertEqual(len({str(entry) for entry in inventories.values()}), 3)
+
+    def test_build_receipt_seals_the_published_execute_bits_of_a_private_dependency(self):
+        candidate = stage_stargate(REPO, self.commit, self.root / "candidate")
+        dependencies = self.dependencies
+
+        def private_dependency(bun, checkout, cache):
+            dependencies(bun, checkout, cache)
+            script = checkout / "node_modules/one/cli.js"
+            script.write_text("// fixture\n")
+            script.chmod(0o700)
+
+        mask = os.umask(0o077)
+        try:
+            with patch.object(self, "dependencies", side_effect=private_dependency):
+                built = self.build(candidate)
+            installed = self.publish(built)
+        finally:
+            os.umask(mask)
+        source_tools.verify_installed(REPO, self.commit, installed, bun_digest=built.bun_digest, published=True)
+        script = installed / "node_modules/one/cli.js"
+        self.assertEqual(script.stat().st_mode & 0o777, 0o755)
+        script.chmod(0o745)  # chmod g-x, leaving the owner and other execute bits alone.
+        with self.assertRaisesRegex(runtime.Invalid, "dependency files differ from the build receipt"):
+            source_tools.verify_installed(REPO, self.commit, installed, bun_digest=built.bun_digest, published=True)
 
     def test_bun_is_acquired_from_its_cache_or_its_pinned_release_and_verified(self):
         archive = io.BytesIO()

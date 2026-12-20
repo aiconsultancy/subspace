@@ -52,7 +52,7 @@ import standard_channels
 import stargate_source as stargate_source_tools
 from stargate_source import Feature, StargateFeatures
 import toolchains
-from fleet_validate import (PROBE_TIMEOUT, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
+from fleet_validate import (MEMBER_ID, PROBE_TIMEOUT, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
                             fleet_slug, host, irc_account_name, port, require)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
@@ -64,6 +64,7 @@ STATE = Path("/var/lib/subspace-fleet")
 SYSTEMD = Path("/etc/systemd/system")
 TRACK_INSTALL_CHANGES = ContextVar("track_install_changes", default=True)
 PREFIX = "subspace-fleet-"
+PRIMARY_GATEWAY = f"{PREFIX}gateway.service"
 GATEWAY = "ss-fleet-gateway"
 PROXY = "ss-fleet-proxy"
 VIEW = "ss-fleet-view"
@@ -3234,7 +3235,7 @@ def officer_unit(cfg, person):
     if person["harness"]["type"] == "opencode":
         return f"{PREFIX}engine-{person['id']}.service"
     if person["role"] == "rear_admiral":
-        return f"{PREFIX}gateway.service"
+        return PRIMARY_GATEWAY
     return f"{PREFIX}gateway-agent-{person['id']}.service"
 
 
@@ -4510,7 +4511,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
 
         try:
             database = STATE / "gateway/data/stargate.sqlite"
-            if recovering and not active(f"{PREFIX}gateway.service"):
+            if recovering and not active(PRIMARY_GATEWAY):
                 database = None
             engines = [read_json(ETC / f"engine-{person['id']}.json") for person in cfg["members"]
                        if not recovering or active(officer_unit(cfg, person))]
@@ -4550,7 +4551,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         if not services_idle(recovering=recovering):
             raise CheckoutBusy("Fleet checkout waits for running work to finish.")
         restart_attempted = True
-        run("systemctl", "restart", *units, f"{PREFIX}gateway.service")
+        run("systemctl", "restart", *units, PRIMARY_GATEWAY)
 
         def healthy():
             try:
@@ -5359,7 +5360,7 @@ def render(cfg, extra, source, prune=False, *, install=True, bundles, sites=None
     write(ETC / "gateway-checks.json", json_text(checks))
     dash = cfg["dashboard"]
     bind = dash["bind"]
-    units.append(serve_unit("dashboard", "Stargate dashboard", f"{APP}/lib/dashboard.py {bind} {dash['port']} {dashboard_socket}", dashboard_user, [f"{PREFIX}gateway.service"]))
+    units.append(serve_unit("dashboard", "Stargate dashboard", f"{APP}/lib/dashboard.py {bind} {dash['port']} {dashboard_socket}", dashboard_user, [PRIMARY_GATEWAY]))
     if cfg["agentsview"]["enabled"]:
         claude_sources = []
         for person in cfg["members"] if officer_history_enabled(cfg) else ():
@@ -5922,6 +5923,7 @@ class PreparedInstall:
 
 IRC_FILES = "irc-files"
 RENDER_FILES = "render-files"
+CREDENTIAL_FAMILIES = (IRC_FILES, RENDER_FILES)
 
 
 def irc_tls_paths(config):
@@ -6099,11 +6101,14 @@ def finalise_prepared(stage, late_path):
 def installed_inputs():
     """The mutable installed baseline used by prepare: the installed inputs, the fallback IRC bundles an officer
     without a replacement in the secrets directory signs in with (IRC_CERTS), and the engine-port reservations
-    (ENGINE_PORTS). Explicit replacement credentials are prepare's own snapshots, not part of it."""
+    (ENGINE_PORTS). Include the installer-owned credential snapshots a unit may still load; explicit replacements
+    prepared in this run's stage are not part of the installed baseline."""
     paths = [*(ETC / name for name in ("fleet.json", "secrets.json", "extra-secrets.json", "session-roots.json",
                                        "repository-sources.json")),
              STATE / "slug", STATE / ENGINE_PORTS, *SESSIONS.glob("*.json"), *IRC_CERTS.glob("*.pem"),
              *(ETC / "github-apps").glob("*/github-app.pem"), *(ETC / web.SECRETS).glob("*")]
+    paths.extend(path for family in CREDENTIAL_FAMILIES for path in (ETC / family).glob("*")
+                 if not path.name.startswith("."))  # install.sh's file glob does not publish dotfiles.
     return {str(path): stargate_source_tools.file_digest(path) for path in paths if path.is_file() and not path.is_symlink()}
 
 
@@ -6149,23 +6154,50 @@ class GatewayCheck(NamedTuple):
     primary: bool
 
 
-def gateway_checks():
-    """The gateways render recorded (GatewayCheck), for the config check, activation's readiness and fleetctl. An
-    older installer's record, or an invalid one, is refused."""
+def gateway_record(*, allow_legacy=False, missing_ok=False):
+    """Read and validate the roster once, optionally accepting main's legacy [user, settings] rows."""
     stale = "The installed gateway record is missing, invalid or an older installer's: run the installer again."
+    path = ETC / "gateway-checks.json"
     try:
-        rows = read_json(ETC / "gateway-checks.json", private=True)
+        path.lstat()
+    except FileNotFoundError:
+        if missing_ok:
+            return []
+        raise Invalid(stale) from None
+    except OSError:
+        raise Invalid(stale) from None
+    try:
+        rows = read_json(path, private=True)
     except Invalid:
         raise Invalid(stale) from None
+    require(isinstance(rows, list), stale)
     types = {"user": str, "settings": str, "unit": str, "primary": bool}
-    require(isinstance(rows, list) and all(isinstance(row, dict) and row.keys() == types.keys()
-                                           and all(type(row[key]) is kind for key, kind in types.items())
-                                           for row in rows), stale)
-    checks = [GatewayCheck(**row) for row in rows]
-    # Exactly one primary, and each unit once: anything else is not a record render writes.
+    if allow_legacy and all(isinstance(row, list) and len(row) == 2 and all(type(value) is str for value in row)
+                            for row in rows):
+        checks = [GatewayCheck(user, settings, f"{PREFIX}{Path(settings).stem}.service", Path(settings).stem == "gateway")
+                  for user, settings in rows]
+        if not checks:
+            return []
+    else:
+        require(all(isinstance(row, dict) and row.keys() == types.keys()
+                    and all(type(row[key]) is kind for key, kind in types.items()) for row in rows), stale)
+        checks = [GatewayCheck(**row) for row in rows]
+    for check in checks:
+        settings = Path(check.settings)
+        stem = settings.stem
+        require(re.fullmatch(r"[a-z][a-z0-9-]{0,31}", check.user)
+                and settings.parent == ETC and settings.suffix == ".json"
+                and (stem in ("gateway", "gateway-opencode") or stem.startswith("gateway-agent-")
+                     and MEMBER_ID.fullmatch(stem.removeprefix("gateway-agent-")))
+                and check.unit == f"{PREFIX}{stem}.service" and check.primary == (check.unit == PRIMARY_GATEWAY), stale)
     require(sum(check.primary for check in checks) == 1 and len({check.unit for check in checks}) == len(checks),
             stale)
     return checks
+
+
+def gateway_checks():
+    """Strict current-format roster for configuration checks, readiness and fleetctl."""
+    return gateway_record()
 
 
 def unit_main_pid(unit, bun, deadline):
@@ -6246,17 +6278,8 @@ def invocation_id(unit):
 
 
 def recorded_gateway_units():
-    """The gateway units render recorded in gateway-checks.json, for record_invocations and stop_gateways: this
-    installer's records (gateway_checks), or main's [user, settings] rows, each unit named by its settings file
-    (f"{PREFIX}{stem}.service"); none without a record, as on a fresh install. Invalid only for a corrupt record."""
-    path = ETC / "gateway-checks.json"
-    if not os.path.lexists(path):
-        return []
-    rows = read_json(path, private=True)
-    if isinstance(rows, list) and all(isinstance(row, list) and len(row) == 2
-                                      and all(isinstance(value, str) for value in row) for row in rows):
-        return [f"{PREFIX}{Path(settings).stem}.service" for _, settings in rows]
-    return [check.unit for check in gateway_checks()]
+    """The installed gateway unit names for cutover, including a legacy record or a fresh install without one."""
+    return [check.unit for check in gateway_record(allow_legacy=True, missing_ok=True)]
 
 
 def record_invocations(path):
@@ -6266,7 +6289,7 @@ def record_invocations(path):
     try:
         units = recorded_gateway_units()
     except Invalid:
-        units = [f"{PREFIX}gateway.service"]
+        units = [PRIMARY_GATEWAY]
     write_private(path, json_text({unit: invocation_id(unit) for unit in units}).encode())
 
 
@@ -6281,9 +6304,9 @@ def stop_gateways(invocations, every=False):
     try:
         units = recorded_gateway_units()
     except Invalid as error:
-        # Render writes the record before any candidate starts: one that cannot be read leaves the candidates
-        # unknown. The primary is stopped as a best effort, and the cleanup still fails.
-        stop_units([f"{PREFIX}gateway.service"])
+        # A corrupt record gives no trustworthy roster. Stop the primary as a best effort, but leave the cleanup
+        # unconfirmed, since other candidates could have run.
+        stop_units([PRIMARY_GATEWAY])
         raise Invalid(f"{error} The candidate gateways are unknown, so the installer's cleanup could not be "
                       "completed: stop the fleet's gateway units with systemctl, then run the installer again.") \
             from None
@@ -6503,6 +6526,8 @@ def main(args):
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
         print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
+    elif verb == "credential-families":
+        print("\n".join(CREDENTIAL_FAMILIES))
     elif verb == "commission":
         existing = tail[1:] == ["existing"]
         commission(tail[0] == "true", existing=existing,

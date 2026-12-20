@@ -507,6 +507,11 @@ def check_bundle(bun, checkout, scratch):
             f"{errors[0] if errors else 'bun build failed'}.")
 
 
+def normalise_generation(checkout):
+    """Set the published modes before recording or verifying the generation's execute bits."""
+    subprocess.run(["chmod", "-R", "a+rX,go-w", checkout], check=True)
+
+
 def build_candidate(bun, source, cache, bun_digest, bun_asset):
     verify_staged(source.repo, source.ref, source.path)
     lock = lockfile(source.path)
@@ -516,6 +521,7 @@ def build_candidate(bun, source, cache, bun_digest, bun_asset):
             "The Stargate lockfile changed during the frozen install.")
     check_bundle(bun, source.path, cache.parent)
     shutil.copy2(bun, source.path / BUN)
+    normalise_generation(source.path)
     (source.path / BUILD_RECEIPT).write_text(json.dumps({"source": source.pin(), "release": source.release,
         "bunAsset": bun_asset, "bunDigest": bun_digest, "lockDigest": digest, "lockName": lock.name,
         "files": inspect_generation(source.path)[0]}) + "\n")
@@ -599,7 +605,7 @@ def publish(app, pending, source, *, reuse=False):
             copy_checkout(source.ref, source.path, candidate, prepared=True)
             # A fresh copy gets its published access first, so the one check below (verify_prepared, published)
             # covers a reused and a fresh generation alike, before the selector moves.
-            subprocess.run(["chmod", "-R", "a+rX,go-w", candidate], check=True)
+            normalise_generation(candidate)
         verify_prepared(source, candidate, published=True)
         destination = candidate
         if not reuse:

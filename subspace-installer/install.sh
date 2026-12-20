@@ -14,9 +14,13 @@ services_submitted=false
 cleanup_incomplete=false
 finish_install() {
     local code=$?
+    trap '' INT TERM HUP  # A second signal must not replace the cleanup's outcome.
     local -a every=()
-    # A child's own 76 or 77 is an ordinary failure: those statuses are this installer's alone (below).
-    if (( code == 76 || code == 77 )); then code=1; fi
+    # Reserve 75 for our lock and 76/77 for our activation and cleanup outcomes, not a child's status.
+    case $code in
+        75) if ! "$installer_lock_busy"; then code=1; fi ;;
+        76|77) code=1 ;;
+    esac
     # Before the commit point, a failure after render may have started the candidate's settings: runtime.py
     # stop-gateways stops, and confirms stopped, each gateway whose invocation changed since the record (each one
     # once the start was submitted), leaving the unchanged live ones running.
@@ -26,8 +30,6 @@ finish_install() {
     fi
     [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
-    # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
-    if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
     # 77, for candidates not confirmed stopped (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its metadata
     # revocations; and 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
     if "$cleanup_incomplete"; then code=77; fi
@@ -38,6 +40,7 @@ finish_install() {
     fi
     exit "$code"
 }
+trap 'exit 130' INT TERM HUP
 trap finish_install EXIT
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -637,7 +640,6 @@ prepare_stargate() {
 
 # The credential files render installs for units' LoadCredential (irc-files, render-files): staged ones are installed
 # before render; those no longer staged are removed only after the units are replaced or retired.
-credential_families=(irc-files render-files)
 remove_unstaged_credentials() {
     local family file
     for family in "${credential_families[@]}"; do
@@ -648,8 +650,8 @@ remove_unstaged_credentials() {
 }
 
 install_fleet() {
-    local inputs rows file member key commissioned
-    local -a publish_options=() source system_packages screenshot_packages summary
+    local inputs rows file member key commissioned credential_dirs
+    local -a publish_options=() source system_packages screenshot_packages summary credential_families
     require_systemd
     ensure_base_packages
     if [[ -n $prepared_install ]]; then
@@ -660,6 +662,8 @@ install_fleet() {
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
+    credential_dirs=$(python3 "$runtime" credential-families)
+    mapfile -t credential_families <<< "$credential_dirs"
     install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
     mapfile -t source < "$inputs/sources"
     install_releases "$inputs"

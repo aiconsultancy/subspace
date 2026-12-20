@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -238,11 +239,38 @@ class SetupCutoverTest(SourcePreflightCase):
             return runtime.POST_ACTIVATION_EXIT if args[0] == setup.INSTALLER / "install.sh" else 0
 
         with patch.object(setup, "run", side_effect=run), self.assertRaises(setup.PostActivationError):
-            with setup.gateway_cutover(self.root / "revocations.nft"):
+            with setup.gateway_cutover(cutover, self.root / "revocations.nft"):
                 setup.installer_apply(prepared, {}, cutover)
         self.assertEqual([command[0] for command in commands], [str(setup.INSTALLER / "install.sh")],
                          "no gateway stop and no metadata restore")
         cutover.release.assert_not_called()
+
+    def test_ctrl_c_returns_the_exit_traps_classified_status_to_the_parent(self):
+        finish, _ = self.finish_install()
+        script = (setup.INSTALLER / "install.sh").read_text()
+        traps = "trap 'exit 130' INT TERM HUP\ntrap finish_install EXIT"
+        self.assertIn(traps, script)
+        for activated, stop, expected in (("true", 0, runtime.POST_ACTIVATION_EXIT),
+                                          ("false", 1, runtime.CLEANUP_INCOMPLETE_EXIT), ("false", 0, 130)):
+            with self.subTest(activated=activated, stop=stop):
+                marker = self.root / "child-sleeping"
+                marker.unlink(missing_ok=True)
+                program = self.finish_program(finish, "bash -c 'touch \"$MARKER\"; exec sleep 60'",
+                                              activated=activated, invocations="fixture.json", stop=stop)
+                with subprocess.Popen(["bash", "-euc", program.replace("trap finish_install EXIT", traps)],
+                                      start_new_session=True, env={**os.environ, "MARKER": str(marker)},
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
+                    try:
+                        deadline = time.monotonic() + 5
+                        while not marker.exists() and parent.poll() is None and time.monotonic() < deadline:
+                            time.sleep(.01)
+                        self.assertTrue(marker.exists(), "the child did not reach its foreground command")
+                        os.killpg(parent.pid, signal.SIGINT)
+                        _, stderr = parent.communicate(timeout=5)
+                        self.assertEqual(parent.returncode, expected, stderr)
+                    finally:
+                        if parent.poll() is None:
+                            os.killpg(parent.pid, signal.SIGKILL)
 
     def test_a_step_after_a_successful_apply_fails_as_post_activation_with_exit_76(self):
         # lockdown.sh apply, after the apply succeeded: post-activation, which nothing undoes.
@@ -352,7 +380,7 @@ class SetupCutoverTest(SourcePreflightCase):
                         patch.object(setup.subprocess, "Popen", popen), patch.object(setup, "say", side_effect=say), \
                         patch.object(setup, "run", side_effect=lambda *args, **_: commands.append(args)), \
                         self.assertRaises(error) as raised:
-                    with setup.gateway_cutover(self.root / "revocations.nft"):
+                    with setup.gateway_cutover(cutover, self.root / "revocations.nft"):
                         setup.installer_apply(prepared, {}, cutover)
                 self.assertNotIsInstance(raised.exception, KeyboardInterrupt)
                 if error is setup.SetupError:
@@ -368,6 +396,49 @@ class SetupCutoverTest(SourcePreflightCase):
                     self.assertTrue(any(line.startswith("interrupted") for line in said))
                 self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler, "the handler is back")
 
+    def test_sigint_at_handler_restoration_or_after_apply_uses_the_recorded_permission(self):
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        handler = signal.getsignal(signal.SIGINT)
+        real_signal = signal.signal
+        for status, at_restore, restored in ((0, True, False), (130, True, True), (0, False, False)):
+            with self.subTest(status=status, at_restore=at_restore):
+                cutover = SimpleNamespace(fd=7, restore_revocations=True)
+                commands = []
+
+                def restore_handler(signum, new):
+                    previous = real_signal(signum, new)
+                    if at_restore and signum == signal.SIGINT and new is handler:
+                        signal.raise_signal(signal.SIGINT)
+                    return previous
+
+                with patch.object(setup, "run_to_completion", return_value=status), \
+                        patch.object(signal, "signal", side_effect=restore_handler), \
+                        patch.object(setup, "run", side_effect=lambda *args: commands.append(args)), \
+                        self.assertRaises(KeyboardInterrupt):
+                    with setup.gateway_cutover(cutover, self.root / "revocations.nft"):
+                        setup.installer_apply(prepared, {}, cutover)
+                        signal.raise_signal(signal.SIGINT)
+                self.assertEqual(bool(commands), restored)
+                self.assertEqual(cutover.restore_revocations, restored)
+
+    def test_sigint_just_before_restoration_is_not_lost_after_success(self):
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        cutover = SimpleNamespace(fd=7, restore_revocations=True)
+        handler = signal.getsignal(signal.SIGINT)
+        real_signal = signal.signal
+
+        def restore_handler(signum, new):
+            if signum == signal.SIGINT and new is handler:
+                signal.raise_signal(signal.SIGINT)  # The deferring handler is still installed.
+            return real_signal(signum, new)
+
+        with patch.object(setup, "run_to_completion", return_value=0), \
+                patch.object(signal, "signal", side_effect=restore_handler), patch.object(setup, "run") as restore, \
+                self.assertRaises(setup.PostActivationError):
+            with setup.gateway_cutover(cutover, self.root / "revocations.nft"):
+                setup.installer_apply(prepared, {}, cutover)
+        restore.assert_not_called()
+
     def test_an_unreadable_invocation_counts_as_changed_and_the_others_are_still_stopped(self):
         primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-opencode.service"
         for failure in (subprocess.TimeoutExpired("systemctl", 5), OSError("no systemctl")):
@@ -377,7 +448,8 @@ class SetupCutoverTest(SourcePreflightCase):
         invocations = self.root / "invocations.json"
         runtime.write_private(invocations, json.dumps({primary: "before", secondary: "before"}).encode())
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
-            [{"user": "ss-fleet-gateway", "settings": "/etc/a.json", "unit": unit, "primary": unit == primary}
+            [{"user": "ss-fleet-gateway", "settings": str(self.etc / (unit.removeprefix(runtime.PREFIX).removesuffix(".service") + ".json")),
+              "unit": unit, "primary": unit == primary}
              for unit in (primary, secondary)]).encode())
 
         def show(command, **_):
@@ -416,15 +488,18 @@ class SetupCutoverTest(SourcePreflightCase):
             # Render wrote this installer's record, with a new secondary that never ran, then a step failed.
             new = f"{runtime.PREFIX}gateway-opencode.service"
             runtime.write_private(record, json.dumps(
-                [{"user": "ss-fleet-gateway", "settings": "/etc/a.json", "unit": primary, "primary": True},
-                 {"user": "ss-ouzel", "settings": "/etc/b.json", "unit": ouzel, "primary": False},
-                 {"user": "ss-fleet-gateway", "settings": "/etc/c.json", "unit": new, "primary": False}]).encode())
+                [{"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway.json"), "unit": primary, "primary": True},
+                 {"user": "ss-ouzel", "settings": str(self.etc / "gateway-agent-ouzel.json"), "unit": ouzel, "primary": False},
+                 {"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway-opencode.json"), "unit": new, "primary": False}]).encode())
             runtime.stop_gateways(invocations)
             # Only a truly corrupt record leaves the candidates unknown (exit 77).
             runtime.write_private(record, b'[["only one field"]]')
             with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
                 runtime.stop_gateways(invocations)
-        self.assertEqual(stopped, [[primary]], "nothing live stopped; only the corrupt record stops the primary")
+            runtime.write_private(record, json.dumps([*old, ["ss-ouzel", str(self.etc / "engine-ouzel.json")]]).encode())
+            with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
+                runtime.stop_gateways(invocations)
+        self.assertEqual(stopped, [[primary], [primary]], "only the corrupt rosters stop unchanged live gateways")
 
     def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
         # install.sh: with no invocations recorded (a failure before render), nothing is stopped. After, the
@@ -450,7 +525,8 @@ class SetupCutoverTest(SourcePreflightCase):
         # each counts.
         primary, healthy, new = (f"{runtime.PREFIX}gateway{suffix}.service"
                                  for suffix in ("", "-opencode", "-agent-ouzel"))
-        checks = [{"user": user, "settings": f"/etc/{unit}.json", "unit": unit, "primary": unit == primary}
+        checks = [{"user": user, "settings": str(self.etc / (unit.removeprefix(runtime.PREFIX).removesuffix(".service") + ".json")),
+                   "unit": unit, "primary": unit == primary}
                   for user, unit in (("ss-fleet-gateway", primary), ("ss-fleet-gateway", healthy), ("ss-ouzel", new))]
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
         runtime.write_private(invocations, json.dumps({primary: "before", healthy: "live"}).encode())
@@ -485,6 +561,7 @@ class SetupCutoverTest(SourcePreflightCase):
                                            (runtime.CLEANUP_INCOMPLETE_EXIT, setup.CleanupIncompleteError, False),
                                            (-9, setup.CleanupIncompleteError, False), (None, setup.SetupError, True)):
             with self.subTest(exit_code=exit_code):
+                cutover.restore_revocations = True
                 commands = []
 
                 def run(*args, **_):
@@ -492,7 +569,7 @@ class SetupCutoverTest(SourcePreflightCase):
                     return exit_code if args[0] == setup.INSTALLER / "install.sh" else ""
 
                 with patch.object(setup, "run", side_effect=run), self.assertRaises(error):
-                    with setup.gateway_cutover(self.root / "revocations.nft"):
+                    with setup.gateway_cutover(cutover, self.root / "revocations.nft"):
                         if exit_code is None:
                             raise setup.SetupError("lockdown.sh isolate failed.")
                         setup.installer_apply(prepared, {}, cutover)
