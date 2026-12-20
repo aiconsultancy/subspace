@@ -873,6 +873,10 @@ remote_connect() {
     [ -z "$identity" ] || [ -f "$identity" ] || die "No SSH key at $identity."
     mkdir -p "$state" "$home/cm"
     chmod 700 "$home" "$home/targets" "$state" "$home/cm"
+    # A socket path has 103 usable bytes, and ssh adds a 17-byte suffix to %C's 40 while it sets one up: with a
+    # SUBSPACE_HOME too long for that, the saved configuration shares no connections.
+    local multiplex=true
+    if (( $(printf %s "$home/cm" | LC_ALL=C wc -c) > 45 )); then multiplex=false; fi
     {
         printf 'Host subspace-target\n'
         printf '  HostName %s\n  User %s\n  Port %s\n' "$host" "$user" "$ssh_port"
@@ -881,7 +885,11 @@ remote_connect() {
         printf '  UserKnownHostsFile "%s"\n  GlobalKnownHostsFile none\n' "$state/known_hosts"
         printf '  StrictHostKeyChecking yes\n  ForwardAgent no\n  ForwardX11 no\n'
         printf '  ServerAliveInterval 30\n  ServerAliveCountMax 3\n'
-        printf '  ControlMaster auto\n  ControlPath "%s/cm/%%C"\n  ControlPersist 60\n' "$home"
+        if "$multiplex"; then
+            printf '  ControlMaster auto\n  ControlPath "%s/cm/%%C"\n  ControlPersist 60\n' "$home"
+        else
+            printf '  ControlMaster no\n  ControlPath none\n'
+        fi
     } > "$state/ssh_config.new" || die 'Could not stage the SSH configuration.'
     mv -f -- "$state/ssh_config.new" "$state/ssh_config" || die 'Could not save the SSH configuration.'
     if [ -s "$state/known_hosts" ] && [ -n "$host_key" ]; then

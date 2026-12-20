@@ -3229,10 +3229,21 @@ def planned_api_block(answers):
 
 
 def replace_tree(source, target, *ignored):
-    """Copy source to target through a staging folder beside it, replacing what an earlier run left."""
+    """Copy source to target through a staging folder beside it, replacing what an earlier run left. The copy is
+    readable by every account and writable by its owner alone (a+rX,go-w): a container's own user reads it, whatever
+    modes the workstation's checkout had. A symbolic link is refused, never followed into a file it would publish."""
+    if source.is_symlink():
+        raise SetupError(f"{source} is a symbolic link: publish a real directory only.")
     staging = target.with_name(target.name + ".new")
     shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(source, staging, ignore=shutil.ignore_patterns(*ignored))
+    shutil.copytree(source, staging, symlinks=True, ignore=shutil.ignore_patterns(*ignored))
+    links = [Path(folder, name) for folder, dirs, files in os.walk(staging) for name in dirs + files
+             if Path(folder, name).is_symlink()]
+    if links:
+        shutil.rmtree(staging)
+        raise SetupError(f"{source} holds a symbolic link, {links[0].relative_to(staging)}: "
+                         "publish regular files only.")
+    run("chmod", "-R", "a-s,a+rX,go-w", staging)
     shutil.rmtree(target, ignore_errors=True)
     staging.rename(target)
 
