@@ -5,10 +5,10 @@ import os
 from pathlib import Path
 import pwd
 import sys
-import tempfile
 
+import durable_file
 import engineer_grant
-from fleet_validate import LINUX_USER, Invalid, checked_name, require
+from fleet_validate import Invalid, linux_users, require
 
 INVALID_POLICY = 65  # EX_DATAERR: the grant was narrowed successfully, but the installer must stop.
 
@@ -20,11 +20,7 @@ def policy(section) -> frozenset[str] | None:
     require(type(enabled) is bool, "Expected true or false.")
     if not enabled:
         return None
-    users = section.get("requestUsers", [])
-    require(isinstance(users, list), "engineer.requestUsers must be an array.")
-    names = frozenset(checked_name(user, LINUX_USER, "engineer.requestUsers Linux username") for user in users)
-    require(all(not name.startswith("ss-") for name in names), "engineer.requestUsers cannot name fleet service users.")
-    return names
+    return frozenset(linux_users(section.get("requestUsers", []), "engineer.requestUsers"))
 
 
 def narrow(users, *, path=None):
@@ -70,60 +66,42 @@ def retained(users, *, path=None):
     return grant
 
 
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def publish(grant, path=None):
     """Durably replace the grant, or remove it when it grants nobody."""
     path = engineer_grant.PATH if path is None else path
     if grant:
-        write_grant(path, engineer_grant.encode(grant))
+        durable_file.write_durable(path, engineer_grant.encode(grant), 0o644)
     else:
         try:
             path.unlink()
         except FileNotFoundError:
             return
-        sync_directory(path.parent)
-
-
-def write_grant(path, text):
-    """The writer; the caller runs as the grant's owner."""
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(text)
-            stream.flush()
-            os.fchmod(stream.fileno(), 0o644)
-            os.fsync(stream.fileno())
-            stream.close()
-            temporary.replace(path)
-            sync_directory(path.parent)
-        finally:
-            temporary.unlink(missing_ok=True)
+        durable_file.sync_directory(path.parent)
 
 
 def main(args):
-    require(args in (["root-only"], ["revoke"]) or len(args) == 2 and args[0] == "narrow",
-            "Expected narrow CONFIG, root-only or revoke.")
+    if args != ["root-only"] and not (len(args) == 2 and args[0] == "narrow"):
+        print("Usage: engineer_admission.py narrow CONFIG | root-only", file=sys.stderr)
+        return 2
     require(os.geteuid() == engineer_grant.OWNER, "Run the Engineer admission command as root.")
-    if args[0] != "narrow":
-        publish(narrow(frozenset()) if args[0] == "root-only" else {})
+    if args == ["root-only"]:
+        publish(narrow(frozenset()))
         return 0
     try:
         config = json.loads(Path(args[1]).read_text(encoding="utf-8"))
         require(isinstance(config, dict), "fleet must be an object.")
         users = policy(config.get("engineer", {}))
+    except (Invalid, json.JSONDecodeError) as error:
+        reason = str(error)
     except (OSError, ValueError, RecursionError):
-        publish(narrow(frozenset()))
-        print("subspace-fleet: Could not read the Engineer request policy; retained at most root.", file=sys.stderr)
-        return INVALID_POLICY
-    publish(narrow(users))
-    return 0
+        reason = "the fleet config could not be read as JSON"
+    else:
+        publish(narrow(users))
+        return 0
+    print(f"subspace-fleet: Invalid Engineer request policy: {reason}", file=sys.stderr)
+    publish(narrow(frozenset()))
+    print("subspace-fleet: Retained at most root; stopping the installation.", file=sys.stderr)
+    return INVALID_POLICY
 
 
 if __name__ == "__main__":

@@ -29,6 +29,13 @@ def require(condition, message="Invalid input."):
         raise Invalid(message)
 
 
+def linux_users(value, label):
+    require(isinstance(value, list), f"{label} must be an array.")
+    users = [checked_name(user, LINUX_USER, f"{label} Linux username") for user in value]
+    require(all(not user.startswith("ss-") for user in users), f"{label} cannot name fleet service users.")
+    return users
+
+
 def secret_text(contents, label):
     """A secret file's text without its final line break, refused, naming label, if it is not UTF-8."""
     try:

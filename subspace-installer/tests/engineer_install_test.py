@@ -507,12 +507,17 @@ class SudoTests(unittest.TestCase):
 
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
+
+        def firewall(_cfg):
+            order.append("hosts")
+            return people.FirewallPeople(set(), set())
+
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
-             patch.object(people, "firewall_uids", side_effect=lambda *_: order.append("hosts")), \
-             patch.object(people, "check_people"), patch.object(people, "fleet_service_uids"):
+             patch.object(people, "firewall_uids", side_effect=firewall), \
+             patch.object(people, "fleet_service_uids", return_value=set()):
             runtime.render(enabled(), {})
         self.assertEqual(order, ["identity", "hosts", "sudoers", "render", "grant"])
 

@@ -1109,19 +1109,13 @@ esac
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        revoke_requests = re.search(r"^revoke_request_grant\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for name in ("app", "etc", "state", "sudoers.d", "bin", "vm"):
                 (root / name).mkdir()
-            (root / "runtime.py").write_text(f'''from pathlib import Path
-import sys
-sys.path.insert(0, {str(Path(runtime.__file__).parent)!r})
-import runtime
-runtime.ETC = Path({str(root / 'etc')!r})
-runtime.main(sys.argv[1:])
-''')
             (root / "vm/private_network.py").write_text(f'''from pathlib import Path
 import sys
 assert sys.argv[1:] == ["remove", "--no-systemd"]
@@ -1132,13 +1126,15 @@ assert not Path({str(root / 'etc/engineer-requests.json')!r}).exists()
                          root / "sudoers.d" / "90-other"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
-                                  f"no_systemd=true runtime={root / 'runtime.py'}", revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
+                                  "no_systemd=true", '. "$1"', revoke_requests,
+                                  revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
                                   function.replace("/usr/local/bin", str(root / "bin")),
                                   "uninstall"])
-            subprocess.run(["bash", "-euc", program], check=True, capture_output=True,
+            helper = Path(runtime.__file__).parent / "request-grant.sh"
+            subprocess.run(["bash", "-euc", program, "uninstall-fixture", helper], check=True, capture_output=True,
                            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
             self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()),
-                             ["90-other", "private_network.py", "runtime.py"])
+                             ["90-other", "private_network.py"])
 
     def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

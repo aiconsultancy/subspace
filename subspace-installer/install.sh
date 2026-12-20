@@ -148,9 +148,16 @@ acquire_install_lock() {
         exit "$code"
     fi
 }
-# shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
-. "$here/lib/request-grant.sh"
+revoke_request_grant() {
+    [[ -e $etc || -L $etc ]] || return 0
+    rm -f -- "$etc/engineer-requests.json" && sync -- "$etc"
+}
 acquire_install_lock /run/lock/subspace-fleet.lock
+# shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
+. "$here/lib/request-grant.sh" || {
+    revoke_request_grant || die 'Could not load the request grant helper or durably revoke the grant.'
+    die 'Could not load the request grant helper; local requests were revoked.'
+}
 scratch=$(mktemp -d) || { fail_closed_request_grant; die 'Could not stage fleet inputs.'; }
 if [[ $action != uninstall ]]; then
     stage_request_config

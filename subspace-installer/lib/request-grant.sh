@@ -11,16 +11,17 @@ request_grant_exists() {
 fail_closed_request_grant() {
     request_grant_exists || return 0
     # An installed reader that understands root-only can retain an existing root pair. Otherwise refuse everyone.
-    python3 -B "$app/lib/engineer_admission.py" root-only || rm -f -- "$etc/engineer-requests.json"
+    python3 -B "$app/lib/engineer_admission.py" root-only || revoke_request_grant
 }
 
 narrow_request_grant() {
     local code
+    local -r invalid_policy=65  # engineer_admission.INVALID_POLICY (EX_DATAERR)
     # A fresh host can bootstrap Python if there are no existing admissions to protect.
     if ! command -v python3 >/dev/null && ! request_grant_exists; then return 0; fi
     if python3 -B "$1" narrow "$2"; then return 0; else code=$?; fi
     # EX_DATAERR means the command narrowed successfully despite invalid policy. All other failures must revoke.
-    [[ $code == 65 ]] || fail_closed_request_grant || return
+    [[ $code == "$invalid_policy" ]] || fail_closed_request_grant || return
     return "$code"
 }
 
@@ -34,13 +35,7 @@ stage_request_config() {
     narrow_request_grant "$here/lib/engineer_admission.py" "$config"
 }
 
-revoke_request_grant() {
-    request_grant_exists || return 0
-    python3 -B "$here/lib/engineer_admission.py" revoke || rm -f -- "$etc/engineer-requests.json"
-}
-
 publish_request_grant() {
-    # Recheck host identities against the prepared inputs. Leave the install pending on any failure.
-    python3 "$app/lib/runtime.py" grant-requests "$scratch" "$@" || return
-    rm -f -- "$state/pending-fleet-checkouts" "$state/pending"
+    # Publication and pending-marker cleanup are one transition in runtime.py.
+    python3 "$app/lib/runtime.py" grant-requests "$scratch" "$@"
 }

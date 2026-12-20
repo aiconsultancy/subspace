@@ -3009,13 +3009,14 @@ class OfficerSlackTests(unittest.TestCase):
         account = type("User", (), {"pw_uid": 901, "pw_name": "fixture-participant"})()
         with patch.object(runtime.pwd, "getpwnam", return_value=account), patch.object(runtime.pwd, "getpwuid", return_value=account):
             cfg = validate(self.config, self.secrets)
-            uids = people.slack_model_proxy_uids(cfg, ())
+            uids = people.slack_model_proxy_uids(people.slack_model_proxy_users(cfg))
             self.assertEqual(uids, {901})
             rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
-            with self.assertRaisesRegex(Invalid, "dedicated service account"):
-                people.slack_model_proxy_uids({**cfg, "operators": ["fixture-participant"]}, ())
+            firewall = people.firewall_uids({**cfg, "operators": ["fixture-participant"]})
+            with self.assertRaisesRegex(Invalid, "cannot be operators or Engineer request users"):
+                people.check_service_uids(firewall.operators, firewall.proxies)
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -4273,6 +4274,29 @@ class IrcCertificateTests(unittest.TestCase):
 
 class PayloadInstallTests(unittest.TestCase):
     """install.sh's own payload functions, run against a copy of the payload in a scratch directory."""
+
+    def test_missing_request_helper_revokes_only_after_acquiring_the_install_lock(self):
+        import fcntl
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        lock_and_load = script[script.index("\nacquire_install_lock() {"):script.index("\nscratch=$(mktemp -d) ||")]
+        program = ('here=$1 etc=$1 wait_for_install_lock=false\n'
+                   'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+                   + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
+                   + '\necho unexpected >&2; exit 9\n')
+        with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
+            grant = Path(folder) / "engineer-requests.json"
+            old = '{"0":"root","1700":"maintainer"}\n'
+            grant.write_text(old)
+            run = ["bash", "-euc", program, "installer-test", folder]
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            busy = subprocess.run(run, capture_output=True, text=True, timeout=5)
+            self.assertEqual(busy.returncode, 75, busy.stderr)
+            self.assertEqual(grant.read_text(), old)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            failed = subprocess.run(run, capture_output=True, text=True, timeout=5)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertIn("helper; local requests were revoked", failed.stderr)
+            self.assertFalse(grant.exists())
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl

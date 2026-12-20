@@ -245,7 +245,8 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            humans = people.human_uids(cfg, engineer_admission.fresh(engineer_admission.policy({"enabled": True})))
+            humans = people.HumanUids(people.firewall_uids(cfg),
+                                      engineer_admission.fresh(engineer_admission.policy({"enabled": True})))
             self.assertEqual(humans, people.HumanUids(people.FirewallPeople({OPERATOR}, set()), {0: "root"}))
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
                                            credentials=lambda _: OPERATOR))

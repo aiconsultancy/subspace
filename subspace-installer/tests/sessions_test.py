@@ -383,7 +383,7 @@ class InstalledFleet(unittest.TestCase):
         for path in (self.etc, self.state, self.systemd, self.state / "identity"):
             path.mkdir()
         self.events = []
-        real_durable = sessions.write_durable
+        real_durable = runtime.durable_file.write_durable
 
         def write(path, content, mode=0o600, group="root", **_):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -392,9 +392,9 @@ class InstalledFleet(unittest.TestCase):
                 path.chmod(mode)
                 self.events.append(("write", path.name))
 
-        def durable(path, text):
+        def durable(path, text, mode):
             self.events.append(("ready", path.name))
-            real_durable(path, text)
+            real_durable(path, text, mode)
 
         for name, value in (("ETC", self.etc), ("STATE", self.state), ("SYSTEMD", self.systemd),
                             ("SESSIONS", self.etc / "sessions")):
@@ -411,7 +411,7 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
         self.start(patch.object(runtime.mockups, "SOCKETS", root / "run" / "previews"))
         self.start(patch.object(runtime, "write", side_effect=write))
-        self.start(patch.object(runtime.sessions, "write_durable", side_effect=durable))
+        self.start(patch.object(runtime.durable_file, "write_durable", side_effect=durable))
         for name in ("directory", "run", "configure_git", "install_toolchains", "install_screenshots"):
             self.start(patch.object(runtime, name))
         # Do not record a host-specific Node probe in the golden subprocess calls.
@@ -815,7 +815,10 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
-        with passwd({"maintainer": 1700}), patch.object(runtime, "checked_config", return_value=cfg):
+        inputs = self.etc / runtime.REQUEST_INPUT
+        inputs.write_text(json.dumps(runtime.admission_input(cfg)))
+        inputs.chmod(0o600)
+        with passwd({"maintainer": 1700}):
             runtime.grant_requests([str(self.etc)])
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
