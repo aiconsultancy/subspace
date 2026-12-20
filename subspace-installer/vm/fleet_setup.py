@@ -3189,10 +3189,18 @@ def planned_api_block(answers):
 
 
 def replace_tree(source, target, *ignored):
-    """Copy source to target through a staging folder beside it, replacing what an earlier run left."""
+    """Copy source to target through a staging folder beside it, replacing what an earlier run left. The copy is
+    readable by every account and writable by its owner alone, as chmod -R a+rX,go-w makes it, with executables kept
+    executable: a container's own user reads it, whatever modes the workstation's checkout had (its umask, Windows)."""
     staging = target.with_name(target.name + ".new")
     shutil.rmtree(staging, ignore_errors=True)
     shutil.copytree(source, staging, ignore=shutil.ignore_patterns(*ignored))
+    for folder, _, files in os.walk(staging):
+        for path in (folder, *(os.path.join(folder, name) for name in files)):
+            info = os.lstat(path)
+            if not stat.S_ISLNK(info.st_mode):
+                execute = 0o111 if stat.S_ISDIR(info.st_mode) or info.st_mode & 0o111 else 0
+                os.chmod(path, (stat.S_IMODE(info.st_mode) | 0o444 | execute) & ~0o022)
     shutil.rmtree(target, ignore_errors=True)
     staging.rename(target)
 
