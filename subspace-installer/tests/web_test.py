@@ -534,7 +534,7 @@ class MigrationTests(unittest.TestCase):
 class ActivationTests(unittest.TestCase):
     def activate(self, failing="", share=1, pending=False, snapshot=False, no_systemd=False, reload_pending=False,
                  engineer_off=False, assert_intact=False, direct=False, links=False, lost_link=False, retry=False,
-                 unit_read=0):
+                unit_read=0, collector_disable_fails=False):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -595,6 +595,7 @@ engineer_unit_names=({engineer_unit})
 systemctl() {{
     if [[ $1 == list-jobs || $1 == list-units ]]; then return 0; fi
     echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi
+    if {str(collector_disable_fails).lower()} && [[ $1 == disable && $* == *usage-collect* ]]; then return 1; fi
     if [[ $1 == enable ]] && {str(links).lower()}; then
         mkdir -p -- "{wants.parent}"
         ln -sfn -- "{unit_dir / units[0]}" "{wants}"
@@ -638,6 +639,7 @@ echo activated
             if direct:
                 result.collector_files = [(root / "systemd" / unit).exists() for unit in collector_units]
                 result.retired_list = (root / "etc/retired-units").exists()
+                result.pending = (root / "pending").exists()
             if engineer_off and no_systemd:
                 self.assertTrue((unit_dir / engineer_unit).is_file())
                 self.assertTrue((root / "etc/engineer.json").is_file())
@@ -757,6 +759,19 @@ echo activated
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.collector_files, [False, False])
         self.assertTrue(result.retired_list)
+
+    def test_collector_disable_failure_after_cutover_still_restarts_the_fleet(self):
+        result = self.activate(pending=True, direct=True, share=0, collector_disable_fails=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not retire the usage collector after cutover", result.stderr)
+        self.assertLess(result.stdout.index("python3 activate-proxy"), result.stdout.index(
+            "systemctl disable --no-reload -- subspace-fleet-usage-collect.service"))
+        self.assertLess(result.stdout.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service"),
+                        result.stdout.index("systemctl restart -- subspace-fleet-firewall.service "
+                                            "subspace-fleet-web.service subspace-fleet-proxy.service"))
+        self.assertEqual(result.collector_files, [True, True])
+        self.assertTrue(result.retired_list)
+        self.assertTrue(result.pending)
 
     def test_reload_or_enable_failure_leaves_the_live_proxy_and_collector_alone(self):
         for failing in ("daemon-reload", "enable"):

@@ -761,6 +761,10 @@ class Engineer:
             # Without knowing whether an installer runs, change nothing, but say so rather than skip silently.
             return self.observe_only(Fault(INSTALLER_CHECK, "check failed", "could not check the installer locks"), checked,
                                      checked)
+        # A held lock is also a successful probe, even if this pass cannot scan or repair the fleet.
+        if (self.journal.attempts(INSTALLER_CHECK, Action.OBSERVE.value)
+                and not self.journal.blocked(INSTALLER_CHECK, Action.OBSERVE.value)):
+            self.journal.drop([(INSTALLER_CHECK, Action.OBSERVE)])
         awaiting = self.journal.awaiting()  # A repair settled this pass is rechecked on a later pass.
         # The poll only decides whether to try settlement; settle_reapply resolves the run again under its lease.
         match self.reapplies.poll():
@@ -841,10 +845,10 @@ class Engineer:
     def ended(target, scan):
         """Whether target's ladder row ends with scan: only on what scan positively saw, never on what it missed. The
         fleet's ends once its inputs, the unit list included, were read and all remaining units are restored; the
-        installer locks' once a pass got through; any other when its target was restored or positively ended."""
+        installer's once a pass got through; any other when its target was restored or positively ended."""
         if target == FLEET:
             return scan.fleet_restored()
-        if target in (INSTALLER, INSTALLER_CHECK, PASS_CHECK):
+        if target in (INSTALLER, PASS_CHECK):
             return True
         return scan.terminal_reason(target) is not None or scan.restored(target)
 

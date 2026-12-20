@@ -1872,16 +1872,22 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(files, [(name, True) for name in runtime.USAGE_COLLECTOR_FILES])
         self.assertLess(max(events.index(event) for event in files), events.index("proxy.json"))
         self.assertFalse(stage.exists())
-        for durable in (False, True):  # A durable file's contents are synced before it is published.
-            with patch.object(runtime.os, "fsync") as fsync:
-                own_file(self.etc / "fixture", f"{durable}\n", "root", durable=durable)
-            self.assertEqual(fsync.call_count, int(durable))
-        # Even when the destination already matches, which an earlier installer may have left unsynced.
-        for durable in (False, True):
-            with patch.object(runtime.os, "fsync") as fsync:
-                own_file(self.etc / "fixture", "True\n", "root", durable=durable)
-            self.assertEqual(fsync.call_count, int(durable))
-            self.assertEqual((self.etc / "fixture").read_text(), "True\n")
+        path = self.etc / "fixture"
+        # A durable file is synced before publishing, even if an earlier installer left matching contents unsynced.
+        for content, durable, expected in (("False\n", False, ["replace"]), ("True\n", True, ["fsync", "replace"]),
+                                           ("True\n", False, []), ("True\n", True, ["fsync", "replace"])):
+            operations = []
+            replace = runtime.os.replace
+
+            def record_replace(source, dest):
+                operations.append("replace")
+                replace(source, dest)
+
+            with patch.object(runtime.os, "fsync", side_effect=lambda _: operations.append("fsync")), \
+                    patch.object(runtime.os, "replace", side_effect=record_replace):
+                own_file(path, content, "root", durable=durable)
+            self.assertEqual(operations, expected)
+            self.assertEqual(path.read_text(), content)
 
     def test_legacy_cutover_detection_never_blocks_on_the_live_proxy_path(self):
         os.mkfifo(self.etc / "proxy.json")

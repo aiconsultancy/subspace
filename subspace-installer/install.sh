@@ -806,11 +806,14 @@ prepare_fleet_cutover() {
     if [[ -f $etc/staged-proxy/proxy.json ]]; then python3 "$app/lib/runtime.py" activate-proxy || return; fi
     # A retired collector (start_services' after_cutover) goes as soon as the cutover has quiesced it, before
     # anything else starts, so an unrelated failure cannot leave its timer enabled against a config that is gone.
-    if (( ${#after_cutover[@]} )); then retire_unit_files "${after_cutover[@]}"; fi
+    if (( ${#after_cutover[@]} )) && ! retire_unit_files "${after_cutover[@]}"; then
+        printf 'subspace-fleet: Could not retire the usage collector after cutover; activating the fleet before retrying retirement on the next install.\n' >&2
+        collector_retirement_failed=true
+    fi
 }
 
 start_services() {
-    local unit listing
+    local unit listing collector_retirement_failed=false
     local -a units=() retired=() removing=() after_cutover=() collector_units=()
     if "$no_systemd"; then
         printf 'Service definitions installed. Activation skipped (--no-systemd).\n'
@@ -847,6 +850,7 @@ start_services() {
         systemctl start "$publisher" || true
         return 1
     fi
+    if "$collector_retirement_failed"; then return 1; fi
     # The retired list stays until this has worked, so the next install retries the removal.
     rm -f -- "$etc/retired-units"
 }
