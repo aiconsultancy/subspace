@@ -1486,6 +1486,8 @@ def require_officer_tool_sources(cfg, installed_only=False):
         capabilities["teamsAttachmentFiles"] = 1
     if reply_dispatch_enabled(cfg.get("agentDispatch")):
         capabilities["commentReplyDispatch"] = 1
+        if not cfg["irc"].get("auditChannel"):
+            capabilities["commentReplyOptionalAudit"] = 1
     if not capabilities:
         return
     ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
@@ -1734,12 +1736,10 @@ def reply_dispatch_enabled(dispatch):
     return bool(dispatch and dispatch.get("enabled") and dispatch.get("commentReplyWake"))
 
 
-def require_reply_dispatch(dispatch, audit_channel):
+def require_reply_dispatch(dispatch):
     if reply_dispatch_enabled(dispatch):
         require(dispatch.get("assignmentRequests", True),
                 "Reply dispatch needs agentDispatch.assignmentRequests. Enable it or turn off agentDispatch.commentReplyWake.")
-        require(audit_channel,
-                "Reply dispatch needs a Fleet Audit channel. Enable irc.fleetAudit or turn off agentDispatch.commentReplyWake.")
 
 
 def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=None):
@@ -1936,7 +1936,7 @@ def validate(cfg, credentials, check_files=True, installed=None, checkout_rows=N
     dispatch = agent_dispatch_config(dispatch_options, api, agents)
     if status := (api or {}).get("channelStatus"):
         status.setdefault("fleet", dispatch_options.get("fleet", slug))
-    require_reply_dispatch(dispatch, irc["auditChannel"])
+    require_reply_dispatch(dispatch)
     monitoring = incident_monitoring_config(cfg.get("incidentMonitoring", []), api, dispatch, agents[0]["harness"]["type"])
     operators = linux_users(cfg.get("operatorUsers", []), "operatorUsers")
     github_policy = fields(cfg.get("githubPolicy", {}), "githubPolicy",

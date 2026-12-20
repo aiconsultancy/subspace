@@ -9,7 +9,8 @@ installer regenerates the gateway configuration.
 
 Save the opt-in in `fleet.json` and render it into the rear admiral's
 Stargate configuration when issue dispatch is enabled. Require assignment
-requests, a Fleet Audit channel and a compatible Stargate revision.
+requests and a compatible Stargate revision. Fleet Audit is optional on
+revisions that advertise `commentReplyOptionalAudit`.
 Issue dispatch can be turned off while the reply preference is stored.
 
 ## Delivery

@@ -2588,10 +2588,12 @@ command-channel notices.
 
 Use `subspace-setup --agent-dispatch --comment-reply-wake` or set `agentDispatch.commentReplyWake`
 to `true` in `fleet.json` to wake the assigned captain when a human replies to
-an issue comment. The rear admiral records confirmed delivery in Fleet Audit.
+an issue comment. The rear admiral records delivery in its private ledger.
+Fleets with Fleet Audit enabled also receive a receipt there.
 This setting defaults to off and needs agent dispatch, assignment requests,
-a Fleet Audit channel, and versions of Subspace API and Stargate that support
-reply dispatch. Use `--no-comment-reply-wake` to disable these wakes.
+and versions of Subspace API and Stargate that support
+reply dispatch. Without Fleet Audit the selected Stargate revision must advertise
+`commentReplyOptionalAudit`. Use `--no-comment-reply-wake` to disable these wakes.
 See the [installer change record](docs/changes/comment-reply-wake/README.md).
 
 Use `--no-ready-for-agents-offers` to run assigned work requests alone.

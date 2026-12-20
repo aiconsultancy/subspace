@@ -1539,6 +1539,13 @@ def fleet_config(answers, members, irc_ref, stargate: StargateSource, api_block=
             raise SetupError("The fleet uses API-backed IRC permissions. Change the permission source explicitly before switching to local IRC.")
         config["irc"]["permissionSource"] = installed_irc["permissionSource"]
         config["irc"].pop("allowedAccounts")
+    elif config["irc"]["mode"] == "remote" and same_remote_irc(answers, {}, previous):
+        # Keep explicit human grants only for the same server and administrator.
+        prior = previous["irc"]
+        accounts = prior.get("allowedAccounts")
+        if (isinstance(accounts, list) and accounts[:1] == [answers["admin"]]
+                and prior.get("caFile") == config["irc"].get("caFile")):
+            config["irc"]["allowedAccounts"] = accounts
     if endpoints := answers.get("agentEgress", previous.get("agentEgress", [])):
         config["agentEgress"] = endpoints
     if answers.get("captainPeerMessages", previous.get("captainPeerMessages", False)):
@@ -2474,7 +2481,8 @@ def check_officer_tool_source(answers, members, stargate: StargateSource):
             except Deferred:
                 installed = {}  # The installer plan reports the deferred read; the real install requires it.
             audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, installed)
-            runtime.require_reply_dispatch(requested_dispatch, audit)
+            runtime.require_reply_dispatch(requested_dispatch)
+            planned["irc"]["auditChannel"] = audit
         if dispatch.get("enabled") and (answers.get("apiUrl") or dispatch.get("readyOffers") is False
                                         or dispatch.get("assignmentRequests") is False):
             runtime.require_assignment_requests_source(stargate.ref, stargate.repo)
