@@ -4867,14 +4867,14 @@ def irc_build_verified(checkout, ref):
         lines = (checkout / "subspace-irc/compose.yaml").read_text().splitlines()
     except OSError:
         return False
-    service, builds = None, False
-    for line in lines:
-        if re.fullmatch(r"  [A-Za-z0-9_.-]+:\s*", line):
-            service = line.strip()[:-1]
-        elif not line.startswith(" ") and line.strip():
-            service = None
-        builds |= service == "irc" and re.fullmatch(r"    build:.*", line) is not None
-    if not builds:
+    # Only attest the bundled Compose layout. Other build contexts and additional build inputs are unknown.
+    try:
+        index = lines.index("services:")
+    except ValueError:
+        return False
+    if lines[index + 1:index + 4] != ["  irc:", "    build:", "      context: ."]:
+        return False
+    if any(line.startswith("      ") for line in lines[index + 4:index + 5]):
         return False
     git = ["git", "-C", str(checkout)]
     head = subprocess.run([*git, "rev-parse", "--verify", "HEAD^{commit}"], capture_output=True, text=True)

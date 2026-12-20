@@ -1060,7 +1060,10 @@ systemctl() {
         service, ref = render(True, built)
         self.assertEqual((service["container_name"], service["build"]),
                          ("subspace-fleet-irc-irc-1", {"labels": {"org.opencontainers.image.revision": ref}}))
-        for enabled, compose, dirty in ((True, built, True), (True, image, False), (False, image, False),
+        external = built.replace("context: .", "context: ../outside")
+        extension = image + built.replace("services:", "x-example:")
+        for enabled, compose, dirty in ((True, external, False), (True, extension, False),
+                                        (True, built, True), (True, image, False), (False, image, False),
                                         (False, built, False)):
             with self.subTest(enabled=enabled, compose=compose, dirty=dirty):
                 service, _ = render(enabled, compose, dirty)

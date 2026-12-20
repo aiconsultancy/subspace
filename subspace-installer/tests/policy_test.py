@@ -4385,7 +4385,7 @@ class PayloadInstallTests(unittest.TestCase):
                            + script[start:end] + "echo installed\n")
                 result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = ["cutover", *(["systemctl start subspace-fleet-engineer-survey.service"] if enabled else []),
+                expected = ["cutover", *(["systemctl --no-block start subspace-fleet-engineer-survey.service"] if enabled else []),
                             "installed"]
                 self.assertEqual(result.stdout.splitlines(), expected)
                 self.assertEqual("the Chief Engineer survey did not start" in result.stderr, rc != 0)
