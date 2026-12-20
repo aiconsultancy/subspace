@@ -163,11 +163,21 @@ class SetupCutoverTest(SourcePreflightCase):
         self.running = self.publish(self.build(stage_stargate(FORK, self.commit, self.root / "other")))
         self.assertIsNone(runtime.installed_stargate())
         self.running = running
-        # A restart queued while the evidence is read, with the same InvocationID: a job in either sample refuses.
-        for jobs in (["", "4321"], ["4321"]):
-            self.jobs = jobs
-            self.assertIsNone(runtime.installed_stargate())
+        # Three samples bracket the evidence (the first, the Engineer's recheck and a final one after the receipt):
+        # a job queued in any, a missing Job property, another state, start or main process: nothing is running.
+        for change in ({"Job": "4321"}, {"Job": None}, {"ActiveState": "reloading"}, {"InvocationID": "3" * 32},
+                       {"MainPID": "4343"}):
+            for sample in (0, 2) if "ActiveState" in change else range(3):  # The recheck compares the start alone.
+                with self.subTest(change=change, sample=sample):
+                    self.samples = [{}] * sample + [change]
+                    self.assertIsNone(runtime.installed_stargate())
         self.assertEqual(runtime.installed_stargate(), pin)
+        # A receipt that relabels the running generation as another repository's.
+        receipt = running / source_tools.RECEIPT
+        original = receipt.read_text()
+        receipt.write_text(original.replace(REPO, FORK, 1))
+        self.assertIsNone(runtime.installed_stargate())
+        receipt.write_text(original)
         # Without invocation evidence the launch record is not read at all.
         self.running = None
         with patch.object(runtime.engineer_observe, "read_launch", side_effect=AssertionError("read")):
@@ -185,6 +195,29 @@ class SetupCutoverTest(SourcePreflightCase):
         reader.join(10)
         self.assertFalse(reader.is_alive(), "a FIFO record must not block")
         self.assertEqual(found, [None])
+
+    def test_a_fifo_receipt_is_a_cache_miss_without_hanging(self):
+        self.installed_fleet(self.commit)
+        running = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "running")))
+        self.apply(running)
+        pin = source_tools.StargatePin(REPO, self.commit)
+        receipt = running / source_tools.RECEIPT
+        receipt.unlink()
+        os.mkfifo(receipt)
+        # The running generation's receipt, then the cached one's (its selected generation is the same here).
+        for read in (runtime.installed_stargate, lambda: source_tools.previous_source(runtime.APP, REPO, self.commit,
+                                                                                      pin)[1]):
+            found = []
+            reader = threading.Thread(target=lambda: found.append(read()), daemon=True)
+            reader.start()
+            reader.join(10)
+            self.assertFalse(reader.is_alive(), "a FIFO receipt must not block")
+            self.assertEqual(found, [None])
+        # A cache miss is proved at the remote, which still serves the commit.
+        del self.fetches[:]
+        with patch.object(runtime, "installed_stargate", return_value=pin):
+            staged = stage_stargate(REPO, self.commit, self.root / "proved")
+        self.assertEqual((staged.repo, self.fetches), (REPO, [REPO]))
 
     def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
         self.installed_fleet("a" * 40)

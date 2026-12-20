@@ -149,9 +149,10 @@ class SourcePreflightCase(unittest.TestCase):
         self.enterContext(patch.object(runtime, "APP", self.root / "app"))
         self.enterContext(patch.object(runtime, "ETC", self.etc))
         # The primary gateway as systemd and /proc show it (runtime.installed_stargate, through engineer_observe):
-        # once apply() starts it, its InvocationID and the generation its main process runs; jobs, in order, the Job
-        # each systemctl show answers, then none. Its launch records are root's alone (here, also this account's).
-        self.invocation, self.running, self.jobs = None, None, []
+        # once apply() starts it, its InvocationID and the generation its main process runs; samples, in order, what
+        # each systemctl show answers differently (a property None is missing), then nothing. Its launch records
+        # and receipts are root's alone (here, also this account's).
+        self.invocation, self.running, self.samples = None, None, []
         self.enterContext(patch.object(runtime.fleet_sections, "LAUNCH_RECORDS", self.root / "launch"))
         self.enterContext(patch.object(runtime.engineer_observe, "APP", self.root / "app"))
         self.enterContext(patch.object(runtime.engineer_observe.engineer_trust, "INSTALLER_OWNERS",
@@ -242,8 +243,9 @@ class SourcePreflightCase(unittest.TestCase):
         if unit != runtime.PRIMARY_GATEWAY:
             return None, "exit 1"
         shown = {"ActiveState": "active" if self.running else "inactive", "MainPID": "4242" if self.running else "0",
-                 "InvocationID": self.invocation if self.running else "", "Job": self.jobs.pop(0) if self.jobs else ""}
-        return {name: shown.get(name, "") for name in properties}, None
+                 "InvocationID": self.invocation if self.running else "", "Job": "",
+                 **(self.samples.pop(0) if self.samples else {})}
+        return {name: shown[name] for name in properties if shown.get(name) is not None}, None
 
     def process_command(self, pid):
         """The started gateway's main Process: the generation's Bun on its entrypoint, start --config <settings>."""

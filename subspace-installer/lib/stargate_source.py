@@ -19,6 +19,7 @@ from typing import NamedTuple
 from urllib.request import urlopen
 import zipfile
 
+import engineer_trust
 from fleet_validate import Invalid, require
 
 RECEIPT = ".git/subspace-source"
@@ -142,9 +143,16 @@ def require_remote_trust():
     require(os.access(CA_BUNDLE, os.R_OK), "Install ca-certificates before checking the Stargate source.")
 
 
-def read_checkout(directory):
+def read_checkout(directory, trusted=None):
+    """The StagedStargate directory's receipt names, checked against its Git HEAD (and release tag). With trusted, the
+    receipt must be a regular file only those accounts can change, read bounded and without blocking."""
     try:
-        repo, ref, release, end = (directory / RECEIPT).read_text().split("\n")
+        if trusted is None:
+            text = (directory / RECEIPT).read_text()
+        else:
+            text, why = engineer_trust.read_trusted(directory / RECEIPT, trusted, engineer_trust.MAX_LINE_FILE)
+            require(text is not None, f"Unreadable Stargate checkout receipt: {why or 'it is missing'}.")
+        repo, ref, release, end = text.split("\n")
         require(repo and not end and COMMIT_SHA.fullmatch(ref) and (not release or RELEASE.fullmatch(release))
                 and git(directory, "rev-parse", "HEAD") == ref, "Invalid Stargate checkout receipt.")
         require(not release or git(directory, "rev-parse", f"refs/tags/{release}^{{commit}}") == ref,
@@ -229,7 +237,7 @@ def cached_source(repo, ref, directory):
     """The receipt and local Git objects can seed a fresh worktree even if the old one is damaged."""
     if directory is not None:
         try:
-            source = read_checkout(directory)
+            source = read_checkout(directory, engineer_trust.INSTALLER_OWNERS)
             if source.pin() == {"repo": repo, "ref": ref} and git(directory, "cat-file", "-t", ref) == "commit":
                 return source
         except (OSError, Invalid, subprocess.SubprocessError):

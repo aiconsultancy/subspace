@@ -194,7 +194,7 @@ def sample_gateway(unit, pid, invocation, runner, process, *, settled=False):
     launch, why = read_launch(unit)
     again, _ = systemctl_show(runner, unit, "MainPID", "InvocationID", *(("Job",) if settled else ()))
     same = again is not None and (again.get("MainPID", "").strip(), again.get("InvocationID", "").strip()) == (
-        pid, invocation) and not (settled and again.get("Job", "").strip())
+        pid, invocation) and not (settled and again.get("Job", "missing").strip())
     if not same:
         return Sample(error=f"unit {unit} changed or could not be rechecked while sampling its process and launch record")
     return Sample(process=seen, launch=launch, launch_why=why)
