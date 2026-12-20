@@ -4,6 +4,7 @@ from inspect import getsource
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 from install_ps1_fixture import posix_install_ps1
@@ -63,12 +65,26 @@ def listed_paths(path):
     return [line for _, line in list_lines(path.read_bytes().decode("utf-8"))]
 
 
-def seed_contract(root):
-    """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run."""
+def run_by_path():
+    """The receiver's list of what the VM runs by path from the tree, so needs its execute bit."""
+    words = re.search(r"(?ms)^run_by_path=\((.*?)\)$", RECEIVER).group(1).split()
+    return {f"subspace-installer/{word}" for word in words}
+
+
+def contract_paths():
+    """What the receiver requires of a payload: the manifest's required rows, the required list and its run-by-path
+    list, never the Windows mode list (host-payload/executables)."""
     listing = payload_text(None, REPO / "subspace-installer")
     required = {f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(listing) if not optional}
-    executables = set(listed_paths(EXECUTABLES))
-    for name in required.union(listed_paths(LISTS / "required"), executables):
+    return required.union(listed_paths(LISTS / "required"), run_by_path())
+
+
+def seed_contract(root):
+    """Use the real payload manifest, with harmless stand-ins for the files this fixture doesn't run, and the files
+    the Windows mode list names, which PowerShell's packer marks executable."""
+    listing = payload_text(None, REPO / "subspace-installer")
+    executables = set(listed_paths(EXECUTABLES)) | run_by_path()
+    for name in contract_paths() | executables:
         path = root / name
         if name.endswith("/"):
             path.mkdir(parents=True, exist_ok=True)
@@ -136,6 +152,7 @@ class PayloadFixture(unittest.TestCase):
 import base64
 import json
 import os
+import re
 from pathlib import Path
 import re
 import shlex
@@ -147,8 +164,18 @@ import time
 host = next(index for index, arg in enumerate(sys.argv) if arg == 'subspace-target' or arg.startswith('lima-'))
 command = ' '.join(sys.argv[host + 1:])
 remote = shlex.split(command)
+# A control master may outlive the installer: no ssh may hold the target's run lock.
+held = [os.readlink(f'/proc/self/fd/{fd}') for fd in os.listdir('/proc/self/fd') if fd.isdecimal()
+        and os.path.exists(f'/proc/self/fd/{fd}')]
+assert not any(path.endswith('/run.lock') for path in held), f'ssh was given the target lock: {held}'
 if '-O' in sys.argv or remote == ['true']:
     pass  # A control command for the shared connection, or a reachability check.
+elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'status']:
+    confirmed = Path(os.environ['FIXTURE_VM']) / 'lockdown-confirmed'
+    print('firewall: loaded\nboot: confirmed (ID fixture-id)' if confirmed.exists() else 'PENDING')
+elif remote[:5] == ['sudo', '-n', 'subspace-setup', 'lockdown', 'confirm']:
+    assert remote[5:] == ['fixture-id'], remote
+    (Path(os.environ['FIXTURE_VM']) / 'lockdown-confirmed').touch()
 elif remote[:3] == ['sudo', '-n', 'mktemp']:
     vm = Path(os.environ['FIXTURE_VM'])
     (vm / 'root').mkdir(exist_ok=True)
@@ -534,6 +561,71 @@ exec {git} "$@"
             self.assertNotIn(f"{PATHS[0]}/.env", payload.getnames())
         self.assertEqual(self.metadata(self.archive()), expected)
 
+    def powershell_host(self):
+        """install.ps1 on this POSIX host, through the POSIX SSH fixture and bsdtar as tar.exe."""
+        (self.tools / "tar.exe").symlink_to(BSDTAR)
+        posix_install_ps1(REPO / "install.ps1", self.root / "install.ps1")
+        # Start-Process reads redirected stdin as text on POSIX. Emulate Windows' binary stdin handle;
+        # keep the installer's CLI, SSH argument construction and fake SSH process in the test path.
+        (self.work / "posix-pwsh.ps1").write_text(r"""
+param([string]$Installer)
+# Decode native output as Windows PowerShell can, turning each byte it cannot map into '?'.
+[Console]::OutputEncoding = [Text.Encoding]::ASCII
+function Start-Process {
+    param($FilePath, $ArgumentList, $RedirectStandardInput, $RedirectStandardOutput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
+    if (-not $RedirectStandardInput) {
+        return (Microsoft.PowerShell.Management\Start-Process @PSBoundParameters)
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new($FilePath, ($ArgumentList -join ' '))
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = [bool]$RedirectStandardOutput
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if ($RedirectStandardOutput) { $output = $process.StandardOutput.ReadToEndAsync() }
+        $inputFile = [IO.File]::OpenRead($RedirectStandardInput)
+        try { $inputFile.CopyTo($process.StandardInput.BaseStream) } finally { $inputFile.Dispose() }
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        if ($RedirectStandardOutput) { [IO.File]::WriteAllText($RedirectStandardOutput, $output.GetAwaiter().GetResult()) }
+        return [pscustomobject]@{ ExitCode = $process.ExitCode }
+    } finally { $process.Dispose() }
+}
+& $Installer @args
+exit $LASTEXITCODE
+""")
+
+    def results_bundle(self, files):
+        """The fixture setup's results: these files, by name."""
+        with tarfile.open(self.results, "w:gz") as result:
+            for name, text in files.items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(text.encode())
+                result.addfile(entry, io.BytesIO(text.encode()))
+
+    def test_a_failed_artifact_is_reported_after_the_lockdown_is_confirmed(self):
+        # Setup finished, but could not gather the shared IRC server's CA: both hosts confirm the lockdown first,
+        # then report the artifact, and finish nothing from the results.
+        self.results_bundle({"summary.env": "SUBSPACE_LOCKDOWN=1\nSUBSPACE_LOCKDOWN_ID=fixture-id\n",
+                             "audit.txt": "fixture audit\n", "audit.exit": "0\n",
+                             "artifact-errors.txt": "ca.pem: fixture CA unavailable\n"})
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            with self.subTest(powershell=powershell):
+                if powershell:
+                    self.powershell_host()
+                (self.vm / "lockdown-confirmed").unlink(missing_ok=True)
+                (self.home / "targets/example/ca.pem").unlink(missing_ok=True)
+                command, env = self.archive_command(powershell=powershell)
+                run = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertTrue((self.vm / "lockdown-confirmed").exists(), run.stdout + run.stderr)
+                self.assertIn("ca.pem: fixture CA unavailable", run.stdout + run.stderr)
+                self.assertIn("the lockdown is confirmed, but it could not gather", run.stdout + run.stderr)
+                self.assertFalse((self.home / "targets/example/ca.pem").exists())
+                self.assertIn("SUBSPACE_LOCKDOWN_ID=fixture-id", (self.home / "targets/example/summary.env").read_text())
+
     def test_local_demo_runs_the_host_path_and_finishes_from_this_runs_summary(self):
         # install.sh --local-demo against the fake VM, on a fake Mac with a running Lima VM: setup gets the demo's
         # network options as flags, and the desktop profile, its universe included, comes from this run's results.
@@ -578,37 +670,7 @@ exec {git} "$@"
     @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
     @unittest.skipUnless(BSDTAR and os.name == "posix", "needs bsdtar and the POSIX SSH fixture")
     def test_powershell_packages_the_same_metadata(self):
-        (self.tools / "tar.exe").symlink_to(BSDTAR)
-        posix_install_ps1(REPO / "install.ps1", self.root / "install.ps1")
-        # Start-Process reads redirected stdin as text on POSIX. Emulate Windows' binary stdin handle;
-        # keep the installer's CLI, SSH argument construction and fake SSH process in the test path.
-        (self.work / "posix-pwsh.ps1").write_text(r"""
-param([string]$Installer)
-# Decode native output as Windows PowerShell can, turning each byte it cannot map into '?'.
-[Console]::OutputEncoding = [Text.Encoding]::ASCII
-function Start-Process {
-    param($FilePath, $ArgumentList, $RedirectStandardInput, $RedirectStandardOutput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
-    if (-not $RedirectStandardInput) {
-        return (Microsoft.PowerShell.Management\Start-Process @PSBoundParameters)
-    }
-    $start = [Diagnostics.ProcessStartInfo]::new($FilePath, ($ArgumentList -join ' '))
-    $start.UseShellExecute = $false
-    $start.RedirectStandardInput = $true
-    $start.RedirectStandardOutput = [bool]$RedirectStandardOutput
-    $process = [Diagnostics.Process]::Start($start)
-    try {
-        if ($RedirectStandardOutput) { $output = $process.StandardOutput.ReadToEndAsync() }
-        $inputFile = [IO.File]::OpenRead($RedirectStandardInput)
-        try { $inputFile.CopyTo($process.StandardInput.BaseStream) } finally { $inputFile.Dispose() }
-        $process.StandardInput.Close()
-        $process.WaitForExit()
-        if ($RedirectStandardOutput) { [IO.File]::WriteAllText($RedirectStandardOutput, $output.GetAwaiter().GetResult()) }
-        return [pscustomobject]@{ ExitCode = $process.ExitCode }
-    } finally { $process.Dispose() }
-}
-& $Installer @args
-exit $LASTEXITCODE
-""")
+        self.powershell_host()
 
         def packaged(**options):
             return self.archive(powershell=True, **options)
@@ -994,6 +1056,80 @@ printf '%s\\n' "$input" | {shlex.quote(shutil.which("iconv"))} "$@"
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
             self.assertEqual(stat.S_IMODE(payload.getmember(f"{PATHS[0]}/{self.tracked.name}").mode), 0o644)
             self.assertEqual(stat.S_IMODE(payload.getmember("subspace-installer/vm/setup.sh").mode), 0o755)
+
+
+class TargetLockTests(unittest.TestCase):
+    """One installer run at a time against a target from this workstation: run B cannot finish while run A holds
+    the target, in both host installers, and in bash with util-linux flock or, where there is none, Perl's."""
+
+    def wait(self, path, process):
+        deadline = time.monotonic() + 20
+        while not path.exists():
+            if process.poll() is not None:
+                self.fail(f"{path.name} never came: {process.communicate()}")
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+
+    def check(self, run):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            first = subprocess.Popen(run(state, "a"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            second = None
+            try:
+                self.wait(state / "a.started", first)
+                second = subprocess.Popen(run(state, "b"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                time.sleep(1)
+                self.assertFalse((state / "b.started").exists(), "B ran while A held the target")
+                self.assertIsNone(second.poll())
+                (state / "a.release").touch()
+                self.assertEqual(first.wait(timeout=20), 0)
+                self.wait(state / "b.started", second)
+                (state / "b.release").touch()
+                output, errors = second.communicate(timeout=20)
+                self.assertEqual(second.returncode, 0, errors)
+                self.assertIn("Waiting for another installer run against target 'example' to finish.", output)
+            finally:
+                for path in ("a.release", "b.release"):
+                    (state / path).touch()
+                for process in (first, second):
+                    if process:
+                        process.communicate(timeout=20)
+
+    def bash(self, path):
+        script = (REPO / "install.sh").read_text()
+        functions = re.search(r"(?ms)^lock_target\(\) \{\n.*?^\}\n", script).group(0)
+        opener = re.search(r"(?ms)^open_setup_run\(\) \{\n(.*?)    trap cleanup_setup_upload EXIT", script).group(1)
+        program = ('state=$1 target=example\nsay() { printf "==> %s\\n" "$*"; }\n'
+                   'die() { printf "install: %s\\n" "$*" >&2; exit 1; }\n' + functions + opener +
+                   ': > "$state/$2.started"\nwhile [ ! -e "$state/$2.release" ]; do sleep 0.05; done\n')
+        bash = shutil.which("bash")
+        return lambda state, name: ["env", f"PATH={path}", bash, "-euc", program, "lock-test", str(state), name]
+
+    @unittest.skipUnless(shutil.which("flock"), "needs util-linux flock")
+    def test_bash_with_flock(self):
+        self.check(self.bash(os.environ["PATH"]))
+
+    @unittest.skipUnless(shutil.which("perl"), "needs Perl")
+    def test_bash_with_perl_where_there_is_no_flock(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tools = Path(folder)
+            for tool in ("perl", "sleep"):
+                (tools / tool).symlink_to(shutil.which(tool))
+            self.check(self.bash(str(tools)))
+
+    @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
+    def test_powershell(self):
+        function = re.search(r"(?ms)^function Lock-Target \{\n.*?^\}\n", (REPO / "install.ps1").read_text()).group(0)
+        program = ("param($State, $Name)\n$Target = 'example'\nfunction Say([string]$Message) { Write-Host \"==> $Message\" }\n"
+                   + function + "$lock = Lock-Target\n[IO.File]::WriteAllText((Join-Path $State \"$Name.started\"), '')\n"
+                   "while (-not (Test-Path (Join-Path $State \"$Name.release\"))) { Start-Sleep -Milliseconds 50 }\n"
+                   "$lock.Dispose()\n")
+
+        def run(state, name):
+            script = state / "lock.ps1"
+            script.write_text(program)
+            return ["pwsh", "-NoProfile", "-File", str(script), str(state), name]
+        self.check(run)
 
 
 if __name__ == "__main__":

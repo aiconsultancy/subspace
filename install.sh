@@ -308,6 +308,49 @@ cleanup_setup_upload() {
     if [ -n "$setup_results" ]; then rm -rf -- "$setup_results"; fi
 }
 
+lock_target() {
+    # lock_target [-n]: lock this target's run.lock, open on fd 8, with util-linux flock or, where there is none
+    # (macOS), Perl's flock: both lock the open file, so the lock lasts while this shell keeps fd 8 open.
+    if command -v flock >/dev/null 2>&1; then
+        flock "$@" 8
+    else
+        perl -MFcntl=:flock -e 'open(my $f, ">&=", 8) or exit 2; exit(flock($f, LOCK_EX | ($ARGV[0] ? LOCK_NB : 0)) ? 0 : 1)' \
+            "${1:+1}"
+    fi
+}
+
+open_setup_run() {
+    # One run at a time against this target from this workstation: its lock is held until this installer exits, and
+    # no ssh it starts (a control master may outlive it) is given the descriptor. Runs against one target from
+    # different workstations are not supported (README). Then this run's upload on the VM, removed once setup's
+    # results are read, or however the run ends.
+    exec 8>>"$state/run.lock" || die "Could not open $state/run.lock."
+    if ! lock_target -n; then
+        say "Waiting for another installer run against target '$target' to finish."
+        lock_target || die "Could not lock target '$target'."
+    fi
+    trap cleanup_setup_upload EXIT
+    inputs=$(vm_setup_scratch) || exit 1
+}
+
+finish_setup_run() {
+    # finish_setup_run FINISH FAILURE SETUP_ARGS...: run setup from this run's upload (FAILURE if it fails), read
+    # its results and publish its summary, confirm the lockdown and audit (require_private), then report any
+    # artifact setup could not gather, and only then run FINISH, the command's own steps.
+    local finish=$1 failure=$2
+    shift 2
+    run_setup_upload "$inputs" "$@" || die "$failure"
+    receive_setup_results
+    publish_summary
+    read_summary
+    require_private
+    if [ -s "$setup_results/artifact-errors.txt" ]; then
+        sed 's/^/    /' "$setup_results/artifact-errors.txt" >&2
+        die "Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again."
+    fi
+    "$finish"
+}
+
 vm_setup_scratch() {
     local path
     path=$(vm sudo -n mktemp -d /root/subspace-setup-run.XXXXXXXX) || die 'Could not create setup scratch space.'
@@ -328,22 +371,22 @@ do_ssh() {
 vm() {
     # vm [ssh options --] command...: run a command on the target.
     ssh_opts
-    ssh -o BatchMode=yes "${ssh_args[@]}" "$@"
+    ssh -o BatchMode=yes "${ssh_args[@]}" "$@" 8>&-
 }
 
 vm_tty() {
     ssh_opts
     if [ -t 0 ] && [ -t 1 ]; then
-        ssh -t "${ssh_args[@]}" "$@"
+        ssh -t "${ssh_args[@]}" "$@" 8>&-
     else
-        ssh -o BatchMode=yes "${ssh_args[@]}" "$@"
+        ssh -o BatchMode=yes "${ssh_args[@]}" "$@" 8>&-
     fi
 }
 
 vm_fresh() {
     # A new SSH connection, never a shared control master: proves new logins still work.
     ssh_opts
-    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 "${ssh_args[@]}" "$@"
+    ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 "${ssh_args[@]}" "$@" 8>&-
 }
 
 quote_args() {
@@ -648,8 +691,7 @@ require_private() {
 }
 
 read_summary() {
-    # read_summary [FILE]: a summary, the target's saved one unless named.
-    local file=${1:-$state/summary.env}
+    local file=$state/summary.env
     [ -f "$file" ] || die "No fleet summary yet; run the install first."
     SUBSPACE_PORTS='' SUBSPACE_IRC_MODE='' SUBSPACE_STARGATE_API='' SUBSPACE_FLEET_NAME='' SUBSPACE_FLEET_SLUG=''
     SUBSPACE_ADMIN_ACCOUNT='' SUBSPACE_CHANNELS='' SUBSPACE_IRC_HOST='' SUBSPACE_IRC_PORT=''
@@ -706,8 +748,7 @@ network_entry() {
 }
 
 write_desktop_config() {
-    # write_desktop_config [SUMMARY]: from a run's own summary, or the target's saved one.
-    read_summary "$@"
+    read_summary
     write_fleet_universe
     write_agentsview_visibility
     IRC_TARGET=${IRC_TARGET:-}
@@ -1028,10 +1069,8 @@ do_install() {
     elif [ -f "$state/local-demo-port" ]; then
         die "Rerun this target with --local-demo."
     fi
-    # This run's own copies on the VM (a dry run's files, the IRC operator's passwords) go in its upload, which is
-    # removed once setup's results are read, or however the run ends.
-    trap cleanup_setup_upload EXIT
-    inputs=$(vm_setup_scratch) || exit 1
+    # This run's own copies on the VM (a dry run's files, the IRC operator's passwords) go in its upload.
+    open_setup_run
     # A Subspace API on another host excludes another fleet's API and a database here.
     if "$hosted"; then
         [ -z "$api_target" ] || die "--api-url names the fleet's API, so --api-target does not apply."
@@ -1075,8 +1114,8 @@ do_install() {
 
     local -a setup_args=(setup)
     interactive || setup_args+=(--non-interactive)
-    setup_args+=(${passthrough[@]+"${passthrough[@]}"})
     if "$dry_run"; then
+        setup_args+=(${passthrough[@]+"${passthrough[@]}"})
         say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
         run_setup_upload "$inputs" "${setup_args[@]}" || die "The dry run failed; read subspace-setup's output above."
         remove_setup_scratch
@@ -1089,12 +1128,12 @@ do_install() {
     else
         say "Running subspace-setup on the VM. This takes a while the first time."
     fi
-    run_setup_upload "$inputs" "${setup_args[@]}" || die "subspace-setup failed on the VM; read its output above."
-    receive_setup_results
-    # This run's own summary from here on; the target's saved one follows it.
-    read_summary "$setup_results/summary.env"
-    publish_summary
-    require_private
+    setup_args+=(${passthrough[@]+"${passthrough[@]}"})
+    finish_setup_run finish_install "subspace-setup failed on the VM; read its output above." "${setup_args[@]}"
+}
+
+finish_install() {
+    # do_install's own steps, from its run's results (finish_setup_run), with do_install's settings.
     if "$local_demo"; then
         finish_local_demo "$setup_results/local-demo.json"
         return
@@ -1127,7 +1166,7 @@ do_install() {
         printf '%s\n' "$api_target" > "$state/api-target"
     fi
     if "$hosted"; then rm -f "$state/api-target"; fi
-    IRC_TARGET=$irc_target write_desktop_config "$setup_results/summary.env"
+    IRC_TARGET=$irc_target write_desktop_config
     say "Done. Fleet '$SUBSPACE_FLEET_NAME' is running on a private VM."
     if [ -n "$SUBSPACE_PREVIEW_URL" ]; then
         note "Captain live previews use $SUBSPACE_PREVIEW_URL."
@@ -1150,16 +1189,14 @@ do_irc_server() {
         remote) remote_connect ;;
         '') load_target ;;
     esac
-    trap cleanup_setup_upload EXIT
-    inputs=$(vm_setup_scratch) || exit 1
+    open_setup_run
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
-    run_setup_upload "$inputs" "${args[@]}" || die "subspace-setup irc-server failed on the VM; read its output above."
-    receive_setup_results
-    read_summary "$setup_results/summary.env"
-    publish_summary
-    require_private
+    finish_setup_run finish_irc_server "subspace-setup irc-server failed on the VM; read its output above." "${args[@]}"
+}
+
+finish_irc_server() {
     install -m 0644 "$setup_results/ca.pem" "$state/ca.pem"
     say "Shared IRC server '$target' is ready. Add fleets with: ./install.sh --irc-server $target ..."
 }
@@ -1209,7 +1246,7 @@ local_demo_forward() {
     ssh_opts
     if ! curl --noproxy '*' --silent --fail --max-time 3 --cacert "$state/control.crt" \
         "https://127.0.0.1:$port/health" >/dev/null; then
-        ssh -O forward -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$port" "${ssh_args[@]}"
+        ssh -O forward -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$port" "${ssh_args[@]}" 8>&-
     fi
     curl --noproxy '*' --fail --silent --show-error --max-time 10 --retry 5 --retry-connrefused --retry-delay 1 \
         --cacert "$state/control.crt" \
@@ -1217,7 +1254,7 @@ local_demo_forward() {
 }
 
 prepare_local_demo() {
-    # Add setup's options for the local demo's network to setup_args: its saved port, and the desktop key and owner
+    # Add setup's options for the local demo's network to passthrough: its saved port, and the desktop key and owner
     # invite this desktop profile still needs.
     local dir
     dir=$(desktop_dir)
@@ -1237,12 +1274,12 @@ while True:
             break
 PY
     fi
-    setup_args+=(--demo-network-port "$(cat "$state/local-demo-port")")
+    passthrough+=(--demo-network-port "$(cat "$state/local-demo-port")")
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then
-        setup_args+=(--demo-desktop-key)
+        passthrough+=(--demo-desktop-key)
     fi
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/owner-invite" ]; then
-        setup_args+=(--demo-owner-invite)
+        passthrough+=(--demo-owner-invite)
     fi
 }
 

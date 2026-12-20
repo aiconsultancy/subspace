@@ -125,6 +125,12 @@ The Chief Engineer defers reapply while setup holds the lock, including during
 an installer dry run. If a payload upload was killed and left only the old tree
 aside, rerun the upload to restore it before running setup.
 
+On the workstation, `install.sh` and `install.ps1` run against one target at a
+time: a second run against the same target waits for the first to finish, so an
+older run cannot overwrite a newer run's saved summary or credentials. Running
+the installer against one target from two different workstations at once is not
+supported.
+
 ### Model provider sign-in
 
 Select exact CLIProxyAPI model IDs. OpenCode routes the `codex` family to

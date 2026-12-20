@@ -51,13 +51,14 @@ restore_previous() {
     else
         rm -f -- "$dest.setup" || return
     fi
-    if [[ $mode == install && -L $state/link ]]; then
+    # Only an install's first migration records the link (never a dry run).
+    if [[ -L $state/link ]]; then
         local target
         target=$(readlink -- "$state/link") || return
         if [[ $(readlink -- "$command_path" || true) != "$target" ]]; then
             ln -sfnT -- "$target" "$command_path.new" && mv -Tf -- "$command_path.new" "$command_path" || return
         fi
-    elif [[ $mode == install && -f $state/link ]]; then
+    elif [[ -f $state/link ]]; then
         rm -f -- "$command_path" || return
     fi
     if [[ -d $previous ]]; then mv -T -- "$previous" "$dest" || return; fi

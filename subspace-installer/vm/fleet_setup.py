@@ -4186,7 +4186,7 @@ def summary(answers, members, stargate_api, installed, lockdown_id=""):
         "SUBSPACE_LOCKDOWN_ID": lockdown_id,
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
-    write_private(INPUTS / "summary.env", "".join(f"{key}={value}\n" for key, value in values.items()))
+    write_private(INPUTS / "summary.env", host_upload.summary_text(values))
     return values
 
 
@@ -4240,17 +4240,16 @@ def demo_network_result(args):
     return json.dumps(result) + "\n"
 
 
-def host_results(args, values, answers, results):
-    """The host's files from this run: its summary and what configure captured for it (results), and what the host
-    finalises with."""
-    files = {"summary.env": "".join(f"{key}={value}\n" for key, value in values.items()), **results}
+def host_artifacts(host, args, answers, stargate_api):
+    """The files a host finishes with, gathered before the lockdown's rollback timer starts; one that cannot be made
+    is carried as an error (HostUpload.artifact)."""
     if answers["irc"] == "local":
-        files["irc.password"] = irc_secret("irc-admin") + "\n"
-    if values["SUBSPACE_STARGATE_API"] == "1":
-        files["stargate-api.token"] = run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True) + "\n"
+        host.artifact("irc.password", lambda: irc_secret("irc-admin") + "\n")
+    if stargate_api:
+        host.artifact("stargate-api.token",
+                      lambda: run(FLEET_APP / "lib/fleetctl.py", "api-token", capture=True) + "\n")
     if args.shared_api_target:
-        files["fleet-registration.json"] = json.dumps(fleet_registration(answers)) + "\n"
-    return files
+        host.artifact("fleet-registration.json", lambda: json.dumps(fleet_registration(answers)) + "\n")
 
 
 def staged_configure(args):
@@ -4259,20 +4258,15 @@ def staged_configure(args):
     global INPUTS, GUARD
     live = INPUTS
     upload = Path(value) if (value := os.environ.get("SUBSPACE_SETUP_UPLOAD")) else None
-    require(args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite),
-            "--demo-desktop-key and --demo-owner-invite need --demo-network-port.")
-    require(not args.demo_network_port or (args.local_demo and upload and not args.dry_run),
-            "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
-            host = host_upload.HostUpload(upload, live, INPUTS, SECRET_OWNER)
+            host = host_upload.HostUpload(upload, SECRET_OWNER, live, INPUTS)
             host.import_(args)
-            results = {}
-            outcome = configure(args, None if args.dry_run else staging, host, results)
-            if upload is not None and not args.dry_run:
-                host.write(host_results(args, *outcome, results))
+            outcome = configure(args, None if args.dry_run else staging, host)
+            if outcome is not None:
+                host.finish(outcome[0])
         finally:
             INPUTS, GUARD = live, None
 
@@ -4336,16 +4330,21 @@ def setup(args):
     global INPUTS
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
+    require(args.demo_network_port or not (args.demo_desktop_key or args.demo_owner_invite),
+            "--demo-desktop-key and --demo-owner-invite need --demo-network-port.")
+    require(not args.demo_network_port or (args.local_demo and os.environ.get("SUBSPACE_SETUP_UPLOAD")
+                                           and not args.dry_run),
+            "--demo-network-port needs --local-demo from a host install, and no --dry-run.")
     # Every run works on a private copy of the inputs: a dry run's answers, generated secrets and fleet files, a
     # database URL file it is given included, never become the next real run's, and a real run's only once the
     # installer accepts them.
     return staged_configure(args)
 
 
-def configure(args, staging, host, results):
-    """Set the fleet up and return (summary values, none for a dry run; answers). host is the run's HostUpload;
-    results gets the files a host needs from steps it cannot repeat: the local demo's network, a shared IRC
-    server's bundle and the privacy audit."""
+def configure(args, staging, host):
+    """Set the fleet up and return (summary values, answers), or None for a dry run. host is the run's HostUpload,
+    which collects the files a host needs from steps it cannot repeat: the local demo's network, a shared IRC
+    server's bundle, the desktop's artifacts and the privacy audit."""
     global INPUTS, GUARD
     INPUTS.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(INPUTS, 0o700)
@@ -4451,14 +4450,14 @@ def configure(args, staging, host, results):
         operator = irc_operator(args)
         certificates = officer_certificates(members, generate=not args.dry_run)
         if answers.get("managedSharedIrc") and not args.dry_run:
-            results["irc-bundle.json"] = json_text(irc_bundle(answers, members, secret_store, certificates))
+            host.add("irc-bundle.json", json_text(irc_bundle(answers, members, secret_store, certificates)))
         elif args.dry_run:
             for line in certificate_lines(answers, certificates):
                 say(line)
         if operator and args.dry_run:
             check_certificates(answers, members, certificates, operator, register=False)
     elif not local_irc:
-        results["irc-bundle.json"] = json_text(irc_bundle(answers, members, secret_store))
+        host.add("irc-bundle.json", json_text(irc_bundle(answers, members, secret_store)))
     if external_database(answers):
         for line in external_plan(answers, args.migrate):
             say(line)
@@ -4490,7 +4489,7 @@ def configure(args, staging, host, results):
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
         say("dry run complete; nothing on this VM changed")
-        return {}, answers
+        return None
 
     # Before ingress is removed or quiesced, the isolation is applied or the API changes, check that the installer
     # will accept the planned inputs, its sites' files and listeners included: a refused run must not have taken
@@ -4625,9 +4624,11 @@ def configure(args, staging, host, results):
         # Each repository's basic check as a crew member; a failure is reported, never fatal.
         run(FLEET_APP / "lib/runtime.py", "verify-toolchains", check=False)
 
+    # Before the lockdown's rollback timer starts: the host confirms the lockdown only once this run has ended.
     if args.demo_network_port:
-        # Before the lockdown's rollback timer starts: the host confirms the lockdown only once this run has ended.
-        results["local-demo.json"] = demo_network_result(args)
+        host.add("local-demo.json", demo_network_result(args))
+    if host.upload is not None:
+        host_artifacts(host, args, answers, stargate_api)
     lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
@@ -4655,8 +4656,9 @@ def configure(args, staging, host, results):
             retirement = error
             say(f"WARNING: {error}")
     values = summary(answers, members, stargate_api, installed, lockdown_id)
-    results.update(privacy_audit(
-        "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet."))
+    for name, text in privacy_audit(
+            "WARNING: the privacy audit found problems (FAIL lines above). Fix them before using this fleet.").items():
+        host.add(name, text)
     run("sync")  # Persist tokens, inputs and lockdown before the host reads them.
     channels = values["SUBSPACE_CHANNELS"].split()
     print()

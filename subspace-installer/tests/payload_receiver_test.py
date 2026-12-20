@@ -14,8 +14,8 @@ import tarfile
 import time
 import unittest
 
-from payload_test import (LAUNCHER, PATHS, RECEIVER, REPO, PayloadFixture, parse_manifest, patched, payload_text,
-                          receiver_tools)
+from payload_test import (LAUNCHER, LISTS, PATHS, RECEIVER, REPO, PayloadFixture, contract_paths, listed_paths,
+                          parse_manifest, patched, payload_text, receiver_tools)
 from payload import payload_entries
 
 
@@ -380,6 +380,29 @@ fi''')
                       self.archive(publish=True, fails=True))
         self.assertEqual(self.installed_files(), before)
 
+    @receiver_tools
+    def test_both_python_entry_points_are_required_before_publication(self):
+        # Only what the receiver's contract names stays in the tree, beside the host's packer: nothing seeded from
+        # the Windows mode list.
+        executables_only = set(listed_paths(LISTS / "executables")) - contract_paths() - {
+            "subspace-installer/pack-payload.sh"}
+        for name in executables_only:
+            (self.root / name).unlink(missing_ok=True)
+        self.archive(publish=True)
+        before, launcher = self.installed_files(), self.installed.with_suffix(".setup").read_bytes()
+        record = self.record.read_bytes()
+        for name in ("vm/fleet_setup.py", "vm/irc_server.py"):
+            with self.subTest(name=name):
+                path = self.root / "subspace-installer" / name
+                self.assertTrue(path.is_file(), "seeded from host-payload/required")
+                kept = path.read_bytes()
+                path.unlink()
+                self.assertIn(f"The payload has no subspace-installer/{name}.", self.archive(publish=True, fails=True))
+                self.assertEqual(self.installed_files(), before)
+                self.assertEqual(self.installed.with_suffix(".setup").read_bytes(), launcher)
+                self.assertEqual(self.record.read_bytes(), record)
+                path.write_bytes(kept)
+
     def test_required_covers_the_compose_build_context_copy_sources(self):
         required = {line for line in (REPO / "subspace-installer/host-payload/required").read_text().splitlines()
                     if line and not line.startswith("#")}
@@ -639,7 +662,7 @@ import fleet_setup as setup
 setup.SETUP_LOCK = Path({str(self.lock)!r})
 setup.SECRET_OWNER = os.getuid()
 setup.os.geteuid = lambda: 0
-def configure(args, staging, host, results):
+def configure(args, staging, host):
     assert setup.setup_inputs.INHERITED_LOCK == 8
     staged = Path(args.database_url_file)
     assert staged.is_relative_to(staging.scratch)
@@ -654,7 +677,9 @@ def configure(args, staging, host, results):
     setup.INPUTS = staging.live
     setup.write_json(staging.live / "answers.json", {{"irc": "local", "admin": "example-admin"}})
     setup.write_json(staging.live / "generated-secrets.json", {{"irc-example-admin": staged.read_text().strip()}})
-    results.update({{"audit.txt": "fixture audit\\n", "audit.exit": "0\\n"}})
+    setup.host_artifacts(host, args, {{"irc": "local"}}, False)
+    host.add("audit.txt", "fixture audit\\n")
+    host.add("audit.exit", "0\\n")
     return {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}, {{"irc": "local", "admin": "example-admin"}}
 setup.configure = configure
 setup.main(sys.argv[1:])
