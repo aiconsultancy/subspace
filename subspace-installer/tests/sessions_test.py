@@ -792,6 +792,10 @@ class InstalledFleet(unittest.TestCase):
         for name, value in (("SUDOERS", sudoers), ("SUDO", (sys.executable,)), ("VISUDO", sys.executable)):
             self.start(patch.object(runtime.engineer_install, name, value))
         self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
+        from engineer import Fleet
+
+        self.start(patch.object(Fleet, "repair_source_problem", return_value=None))
+        self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
         self.events.clear()
@@ -1626,6 +1630,17 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime, "stop_units", return_value=True):
             runtime.activate_proxy()
         (self.state / "pending").unlink()
+        # A checkout activation must not put back a rule the operator removed.
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        extra["engineer"] = {"irc-password": "fixture-engineer-password"}
+        runtime.write(self.etc / "extra-secrets.json", runtime.json_text(extra))
+        (self.state / "pending").unlink(missing_ok=True)
+        rule = runtime.engineer_install.rule()
+        rule.parent.mkdir(exist_ok=True)
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        rule.unlink()
+        self.start(patch.object(runtime, "check_engineer_identity", return_value=True))
+        grant = self.start(patch.object(runtime.engineer_install, "grant_sudo"))
         protected = [self.etc / name for name in ("proxy.json", "usage-collector.json", "quota-management-key")]
         protected.extend(self.systemd / unit for unit in ("subspace-fleet-proxy.service", *runtime.USAGE_COLLECTOR_UNITS))
         before = [(path.read_bytes(), path.stat().st_ino) for path in protected]
@@ -1643,6 +1658,9 @@ class InstalledFleet(unittest.TestCase):
         homes = {person["id"]: self.state / "agents" / person["id"] for person in cfg["members"]}
         runtime.provision_fleet_checkouts(config, private, cfg, homes)
 
+        self.assertFalse(rule.exists())
+        grant.assert_not_called()
+        self.assertTrue((self.etc / "engineer.json").exists())
         self.assertFalse(receipt.exists())
         self.assertFalse((self.state / "pending").exists())
         self.assertEqual([(path.read_bytes(), path.stat().st_ino) for path in protected], before)

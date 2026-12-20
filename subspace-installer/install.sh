@@ -203,6 +203,7 @@ disable_units() {
     fi
 }
 
+# Keep revocation in Bash so disabling or uninstalling needs no installed Python payload.
 revoke_engineer_sudo() {
     local path=/etc/sudoers.d/ss-fleet-engineer
     [[ -L $path || ! -d $path ]] || die "$path is a directory, not the Chief Engineer's rule."

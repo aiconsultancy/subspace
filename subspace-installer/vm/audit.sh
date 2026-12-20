@@ -428,16 +428,23 @@ fi
 engineer_sudoers=/etc/sudoers.d/ss-fleet-engineer
 engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
 if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
-    if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1 ||
-            ! grep -qxF subspace-fleet-engineer.service /etc/subspace-fleet/units 2>/dev/null; then
+    if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
         fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Remove it or re-run the installer."
-    elif [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != 'root:root 440' ]] ||
+    elif unit_file=$(systemctl show --property=FragmentPath --value subspace-fleet-engineer.service) &&
+            [[ -f $unit_file ]]; then
+        pass 'The Chief Engineer has an installed systemd service file.'
+    else
+        fail 'The Chief Engineer systemd service file is missing.'
+    fi
+    if [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != 'root:root 440' ]] ||
             ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then
         fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
-    elif ! sudo -n -l -U ss-fleet-engineer 2>/dev/null | grep -qF 'NOPASSWD: ALL'; then
+    elif ! grep -Eq '^[@#]includedir[[:blank:]]+/etc/sudoers\.d/?[[:blank:]]*$' /etc/sudoers ||
+            ! rights=$(sudo -n -l -U ss-fleet-engineer 2>/dev/null) ||
+            ! grep -Eq '^[[:blank:]]*\(ALL[[:blank:]]*:[[:blank:]]*ALL\)[[:blank:]]+NOPASSWD:[[:blank:]]+ALL[[:blank:]]*$' <<<"$rights"; then
         fail "sudo does not apply $engineer_sudoers. Check that /etc/sudoers includes /etc/sudoers.d."
     else
-        pass 'The Chief Engineer has the passwordless sudo its role needs, from its own drop-in.'
+        pass 'The Chief Engineer drop-in is included and sudo lists unrestricted passwordless rights.'
     fi
 fi
 for leftover in /etc/sudoers.d/.ss-fleet-engineer.*; do

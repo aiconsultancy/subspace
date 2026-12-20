@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 
 import engineer_model
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, SUDO
-from fleet_validate import COMMIT_SHA, GIT_URL, require, secret_text
+from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require, secret_text
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
 USER = "ss-fleet-engineer"
@@ -60,16 +61,17 @@ def check_sudoers():
     rule()
 
 
-def preflight(*, real):
-    """Check sudoers now if /etc/sudoers exists (render checks one sudo installs later). Return True when a path
-    exists but can't be read, deferring the check to the real run, which refuses instead."""
+class Deferred(Invalid):
+    """A plan cannot read an input that the real run must check."""
+
+
+def preflight():
+    """Check existing sudoers; render checks a file newly installed by sudo."""
     if not SUDOERS.exists():
-        return False
+        return
     if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):
-        require(not real, f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
-        return True
+        raise Deferred(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
     check_sudoers()
-    return False
 
 
 def check_sudo():
@@ -81,6 +83,18 @@ def check_sudo():
 def revoke_sudo():
     """Remove the rule. sudo reads it at each use, so nothing needs a restart."""
     rule().unlink(missing_ok=True)
+
+
+def keep_sudo():
+    """Keep an unchanged drop-in without granting or repairing sudo during a re-render."""
+    path = rule()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not (stat.S_ISREG(info.st_mode) and info.st_uid == info.st_gid == 0
+            and stat.S_IMODE(info.st_mode) == 0o440 and path.read_bytes() == SUDO_RULE.encode()):
+        revoke_sudo()
 
 
 def grant_sudo(write):
@@ -123,13 +137,15 @@ def payload_source():
         return origin
     except (OSError, ValueError):
         record = None
-    fields = (("repo", "repo", GIT_URL), ("ref", "commit", COMMIT_SHA))
+    invalid = []
     if isinstance(record, dict):
-        for key, field, expression in fields:
+        for key, field, expression in (("repo", "repo", GIT_URL), ("ref", "commit", COMMIT_SHA)):
             value = record.get(field)
             if isinstance(value, str) and expression.fullmatch(value):
                 origin[key] = value
-    if not isinstance(record, dict) or any(record.get(field) != origin[key] for key, field, _ in fields):
+            elif value is not None:
+                invalid.append(field)
+    if invalid or not isinstance(record, dict):
         print(f"subspace-fleet: warning: {path} has invalid source data; unreadable fields are unknown.", file=sys.stderr)
     return origin
 

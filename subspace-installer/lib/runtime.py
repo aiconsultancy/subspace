@@ -1364,8 +1364,11 @@ def engineer_config(value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
     repository = value.get("deploymentRepository")
+    room = channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel")
+    require(irc["mode"] != "local" or room != irc.get("auditChannel"),
+            "engineer.channel cannot be the private Fleet Audit channel.")
     return {"account": account_name,
-            "channel": channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel"),
+            "channel": room,
             "checkIntervalSeconds": interval,
             "model": pattern(value.get("model", engineer_install.DEFAULT_MODEL), MODEL, "engineer model"),
             "deploymentRepository": None if repository is None else pattern(
@@ -4829,8 +4832,9 @@ def render_irc(cfg, extra):
             entries.append({"name": person["account"], "fingerprint": irc_fingerprint(path.read_text(), str(path))})
     write(account_path, json_text(entries), 0o440, ERGO_GID)
     write(operator_path, cfg["operatorPassword"] + "\n", 0o440, ERGO_GID)
-    channel_seeds = [{"name": name} for name in sorted(channels)]
-    if audit := cfg["irc"]["auditChannel"]:
+    audit = cfg["irc"]["auditChannel"]
+    channel_seeds = [{"name": name} for name in sorted(channels - {audit})]
+    if audit:
         officers = {person["account"] for person in cfg["members"]}
         readers = set(cfg["irc"]["allowedAccounts"]) & passwords.keys()
         channel_seeds.append({"name": audit, "topic": "Fleet Audit · Agent activity",
@@ -4920,19 +4924,24 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
+def engineer_account():
+    return engineer_install.USER, STATE / "engineer"
+
+
 def engineer_units(cfg, extra, others):
     """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     path = ETC / "engineer.json"
     if not (engineer := cfg["engineer"]):
         path.unlink(missing_ok=True)
         return []
-    home = account(engineer_install.USER, STATE / "engineer")
+    user, home = engineer_account()
+    account(user, home)
     files = engineer_install.unit_files(home, path, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
                       extra["engineer"][engineer_install.IRC_PASSWORD[-1]])
     settings = engineer_install.settings(cfg, home=home, irc=irc, units=[*others, *files], etc=ETC, app=APP,
                                          stargate_checkout=stargate_checkout(cfg["stargate"]["ref"]))
-    write(path, json_text(settings), 0o640, engineer_install.USER)
+    write(path, json_text(settings), 0o640, user)
     for name, text in files.items():
         write(SYSTEMD / name, text, 0o644)
     return list(files)
@@ -5224,37 +5233,52 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def check_engineer_identity(*, real):
-    user = engineer_install.USER
+class AccountCollision(Invalid):
+    pass
+
+
+def check_engineer_identity():
+    user, home = engineer_account()
     try:
-        ours = account_matches(user, STATE / "engineer", pwd.getpwnam(user))
+        ours = account_matches(user, home, pwd.getpwnam(user))
     except KeyError:
-        return False  # The Engineer's account is created during render.
+        return False
     except PermissionError:
-        require(not real, f"Cannot read the registration of Linux user {user}.")
-        ours = None
-    if ours is False:
-        if real:
-            engineer_install.revoke_sudo()
-            raise Invalid(f"Linux user {user} is outside this fleet, so its sudo rule was removed. Resolve the "
-                          "account collision.")
-        raise Invalid(f"Linux user {user} is outside this fleet. Resolve the account collision.")
-    return ours is None
+        raise engineer_install.Deferred(f"Cannot read the registration of Linux user {user}.") from None
+    if not ours:
+        raise AccountCollision(f"Linux user {user} is outside this fleet. Resolve the account collision.")
+    return True
 
 
-def engineer_preflight(*, real):
-    deferred = check_engineer_identity(real=real)
-    return engineer_install.preflight(real=real) or deferred
+def check_engineer_or_revoke():
+    try:
+        if check_engineer_identity():
+            return True
+    except AccountCollision:
+        engineer_install.revoke_sudo()
+        raise
+    engineer_install.revoke_sudo()
+    return False
 
 
 def render(cfg, extra, prune=False, *, install=True):
-    if engineer := cfg["engineer"]:
-        check_engineer_identity(real=True)
-        engineer_install.check_sudo()
+    if cfg["engineer"]:
+        check_engineer_or_revoke()
+        if install:
+            from engineer import Fleet, command
+
+            engineer_install.check_sudo()
+            problem = Fleet.repair_source_problem(engineer_model.BOOTSTRAP_CHECKOUT, APP, command)
+            require(not problem, f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching "
+                                 f"root-owned bootstrap copy at {engineer_model.BOOTSTRAP_CHECKOUT}.")
+        else:
+            engineer_install.keep_sudo()
     else:
         engineer_install.revoke_sudo()
     render_fleet(cfg, extra, prune, install=install)
-    if engineer:
+    if cfg["engineer"] and install:
+        require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
+        # Keep the grant if a later install step fails: the Engineer needs it to repair that install.
         engineer_install.grant_sudo(write)
 
 
@@ -5801,10 +5825,15 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
-            print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
+        if verb == "plan" and cfg["engineer"]:
+            try:
+                check_engineer_identity()
+                engineer_install.preflight()
+            except engineer_install.Deferred:
+                print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
         if verb == "prepare" and cfg["engineer"]:
-            engineer_preflight(real=True)
+            check_engineer_or_revoke()
+            engineer_install.preflight()
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):
             require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")

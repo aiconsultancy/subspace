@@ -977,7 +977,7 @@ else:
 class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
               isolation="", key_vault=False, fleet_output=None, fleet_policy=None, sudoers=None, engineer=False,
-              sudo_applies=True, engineer_enabled=None):
+              sudo_applies=True, engineer_enabled=None, engineer_unit=True, sudo_includes=True):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -1009,9 +1009,11 @@ case ${0##*/} in
                 ps) echo mock-id ;;
                 inspect) printf '%s\\n' "$AUDIT_PUBLISHED" ;;
             esac ;;
-    ip|systemctl) exit 0 ;;
+    systemctl) if [[ $* == 'show --property=FragmentPath --value subspace-fleet-engineer.service' ]]; then
+                   printf '%s\n' "$AUDIT_ENGINEER_UNIT"; fi ;;
+    ip) exit 0 ;;
     curl|sshd) exit 1 ;;
-    sudo) test "$AUDIT_SUDO" = yes && echo '    (ALL : ALL) NOPASSWD: ALL' ;;
+    sudo) [[ $* == '-n -l -U ss-fleet-engineer' ]] && test "$AUDIT_SUDO" = yes && echo '    (ALL : ALL) NOPASSWD: ALL' ;;
 esac
 ''')
             mock.chmod(0o755)
@@ -1043,6 +1045,10 @@ esac
                 config["engineer"] = {"enabled": True if engineer_enabled is None else engineer_enabled}
                 path.write_text(json.dumps(config))
             (root / "sudoers.d").mkdir()
+            (root / "sudoers").write_text("@includedir /etc/sudoers.d\n" if sudo_includes else "")
+            unit_file = root / "subspace-fleet-engineer.service"
+            if engineer and engineer_unit:
+                unit_file.touch()
             for name, text in (sudoers or {}).items():
                 (root / "sudoers.d" / name).write_text(text)
                 (root / "sudoers.d" / name).chmod(0o440)
@@ -1055,6 +1061,7 @@ esac
             for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc",
                          "/etc/sudoers.d"):
                 program = program.replace(path, str(root / Path(path).name))
+            program = program.replace(" /etc/sudoers ||", f' "{root / "sudoers"}" ||')
             # The fixture's files are the test user's, as the installer's are root's.
             program = program.replace("'root:root 440'", f"'{pwd.getpwuid(os.getuid()).pw_name}:"
                                                          f"{grp.getgrgid(os.getgid()).gr_name} 440'")
@@ -1067,6 +1074,7 @@ esac
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
                 "AUDIT_FLEET_OUTPUT": fleet_output or "", "AUDIT_SUDO": "yes" if sudo_applies else "no",
+                "AUDIT_ENGINEER_UNIT": str(unit_file),
             })
 
     def test_only_the_chief_engineers_own_sudoers_rule_is_expected(self):
@@ -1080,9 +1088,10 @@ esac
         install = (VM.parent / "install.sh").read_text()
         self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{\n +local path=(\S+)$", install, re.M).group(1), drop_in)
         self.assertEqual(re.search(r"^engineer_sudoers=(\S+)$", (VM / "audit.sh").read_text(), re.M).group(1), drop_in)
-        expected = "PASS  The Chief Engineer has the passwordless sudo its role needs, from its own drop-in."
+        expected = "PASS  The Chief Engineer drop-in is included and sudo lists unrestricted passwordless rights."
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
         self.assertIn(expected, result.stdout)
+        self.assertIn("PASS  The Chief Engineer has an installed systemd service file.", result.stdout)
         self.assertNotIn("left over", result.stdout)
         # Without the drop-in there is nothing to report.
         result = self.audit("", choice="", sudoers={"90-cloud-init-users": "ubuntu ALL=(ALL) NOPASSWD: ALL\n"})
@@ -1094,16 +1103,18 @@ esac
                 self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer differs from the installer's rule\.")
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_applies=False)
         self.assertRegex(result.stdout, r"FAIL  sudo does not apply \S+/ss-fleet-engineer\.")
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_includes=False)
+        self.assertRegex(result.stdout, r"FAIL  sudo does not apply \S+/ss-fleet-engineer\.")
+        result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_unit=False)
+        self.assertIn("FAIL  The Chief Engineer systemd service file is missing.", result.stdout)
         # A rule left behind after the Engineer is turned off or uninstalled fails; an interrupted write warns.
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule, ".ss-fleet-engineer.x1y2": rule})
         self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off\.")
         self.assertRegex(result.stdout, r"WARN  \S+/\.ss-fleet-engineer\.x1y2 is left over")
-        self.assertNotIn(expected, result.stdout)
         self.assertEqual(result.returncode, 1)
         # A stale unit list must not mask a disabled Engineer in the fleet definition.
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_enabled=False)
         self.assertRegex(result.stdout, r"FAIL  \S+/ss-fleet-engineer grants passwordless sudo, but the Chief Engineer is off\.")
-        self.assertNotIn(expected, result.stdout)
 
     def test_uninstall_removes_the_engineers_sudo_rule_before_the_programs(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()

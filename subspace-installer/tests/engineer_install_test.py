@@ -232,6 +232,16 @@ class SettingsTests(unittest.TestCase):
         self.assertIn({"name": "example-engineer", "password": "fixture-engineer-password"},
                       json.loads(written["accounts.json"]))
         self.assertIn({"name": "#example-fleet-repairs"}, json.loads(written["channels.json"]))
+        cfg["medical"] = {"account": "example-medical", "channel": cfg["engineer"]["channel"]}
+        with patch.object(runtime, "write", lambda path, text, *_a, **_k: written.__setitem__(path.name, text)), \
+             patch.object(runtime, "directory"):
+            runtime.render_irc(cfg, {"engineer": {"irc-password": "fixture-engineer-password"},
+                                     "medical": {"irc-password": "fixture-medical-password"}})
+        names = [entry["name"] for entry in json.loads(written["channels.json"])]
+        self.assertEqual(len(names), len(set(names)))
+        config["engineer"]["channel"] = cfg["irc"]["auditChannel"]
+        with self.assertRaisesRegex(Invalid, "cannot be the private Fleet Audit channel"):
+            validate(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"}, check_files=False)
 
 
 class SudoTests(unittest.TestCase):
@@ -298,42 +308,95 @@ class SudoTests(unittest.TestCase):
         self.drop_ins.symlink_to(real, target_is_directory=True)
         cfg = enabled()
         with patch.object(runtime, "STATE", self.root):
-            # The registered account, the same UID and home, or none yet, passes; the symlinked drop-in directory
-            # is what stops these renders.
-            for account in (lambda _user: SimpleNamespace(pw_uid=990, pw_dir=home), KeyError("ss-fleet-engineer")):
-                with patch.object(runtime.pwd, "getpwnam", side_effect=account), \
-                        self.assertRaisesRegex(Invalid, "needs the directory"):
-                    runtime.render(cfg, {})
+            # The registered account passes; the symlinked drop-in directory stops render.
+            with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_dir=home)), \
+                 self.assertRaisesRegex(Invalid, "needs the directory"):
+                runtime.render(cfg, {})
             # Deleted and made again by someone else, with another UID: a dry run refuses it and changes nothing; a
             # real run removes the rule first, as it names the account.
             with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=1234, pw_dir=home)):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
-                    runtime.engineer_preflight(real=False)
+                    runtime.check_engineer_identity()
                 self.assertTrue(self.rule.exists())
-                with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
+                with self.assertRaisesRegex(runtime.AccountCollision, "outside this fleet"):
                     runtime.render(cfg, {})
             self.assertFalse(self.rule.exists())
 
     def test_render_checks_sudoers_once_after_identity(self):
         order = []
-        with patch.object(runtime, "check_engineer_identity", side_effect=lambda **_: order.append("identity")), \
+        with patch.object(runtime, "check_engineer_identity", side_effect=lambda: order.append("identity") or True), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
+             patch.object(engineer.Fleet, "repair_source_problem", return_value=None), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")):
             runtime.render(enabled(), {})
-        self.assertEqual(order, ["identity", "sudoers", "render", "grant"])
+        self.assertEqual(order, ["identity", "sudoers", "render", "identity", "grant"])
+
+    def test_absent_account_loses_stale_rule_before_provisioning(self):
+        self.rule.write_text(RULE)
+
+        def provision(*_, **__):
+            self.assertFalse(self.rule.exists())
+
+        with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError), \
+             patch.object(engineer.Fleet, "repair_source_problem", return_value=None), \
+             patch.object(runtime, "render_fleet", side_effect=provision) as render, \
+             patch.object(engineer_install, "grant_sudo") as grant:
+            self.assertFalse(runtime.check_engineer_identity())
+            self.assertTrue(self.rule.exists(), "plan's identity check is read-only")
+            with self.assertRaisesRegex(Invalid, "account is missing"):
+                runtime.render(enabled(), {})
+            render.assert_called_once()
+            grant.assert_not_called()
+
+    def test_install_refuses_missing_or_mismatched_bootstrap_before_grant(self):
+        bootstrap = self.root / "bootstrap"
+        with patch.object(runtime, "check_engineer_identity", return_value=True), \
+             patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
+             patch.object(runtime, "render_fleet") as render, patch.object(engineer_install, "grant_sudo") as grant:
+            with self.assertRaisesRegex(Invalid, "protected root-owned tree.*Run guided setup"):
+                runtime.render(enabled(), {})
+            (bootstrap / "subspace-installer").mkdir(parents=True)
+            app = self.root / "app"
+            (app / "lib").mkdir(parents=True)
+            (app / "lib/installer-payload.sha256").write_text(f"{'0' * 64}  install.sh\n")
+            (bootstrap / "subspace-installer/install.sh").write_text("fixture\n")
+            with patch.object(engineer.Fleet, "root_owned_tree", return_value=True), patch.object(runtime, "APP", app):
+                with self.assertRaisesRegex(Invalid, "does not match the installed payload.*bootstrap copy"):
+                    runtime.render(enabled(), {})
+            render.assert_not_called()
+            grant.assert_not_called()
+
+    def test_noninstall_render_keeps_only_an_identical_rule(self):
+        cfg = enabled()
+        self.rule.write_text(RULE)
+        lstat = Path.lstat
+
+        def root_owned(path):
+            if path != self.rule:
+                return lstat(path)
+            return SimpleNamespace(st_mode=lstat(path).st_mode, st_uid=0, st_gid=0)
+
+        self.rule.chmod(0o440)
+        with patch.object(runtime, "check_engineer_identity", return_value=True), patch.object(runtime, "render_fleet"), \
+             patch.object(Path, "lstat", root_owned), patch.object(engineer_install, "grant_sudo") as grant:
+            inode = self.rule.stat().st_ino
+            runtime.render(cfg, {}, install=False)
+            self.assertEqual(self.rule.stat().st_ino, inode)
+            self.rule.chmod(0o600)
+            runtime.render(cfg, {}, install=False)
+            self.assertFalse(self.rule.exists())
+            grant.assert_not_called()
 
     def test_only_an_unreadable_sudoers_path_is_left_to_the_real_run(self):
         self.drop_ins.rmdir()
-        for real in (False, True):
-            with self.subTest(real=real), self.assertRaisesRegex(Invalid, "needs the directory"):
-                engineer_install.preflight(real=real)
+        with self.assertRaisesRegex(Invalid, "needs the directory"):
+            engineer_install.preflight()
         self.drop_ins.mkdir()
-        self.assertFalse(engineer_install.preflight(real=False))
+        self.assertIsNone(engineer_install.preflight())
         with patch.object(engineer_install.os, "access", lambda path, _mode: path != self.drop_ins):
-            self.assertTrue(engineer_install.preflight(real=False))
-            with self.assertRaisesRegex(Invalid, "Cannot read"):
-                engineer_install.preflight(real=True)
+            with self.assertRaisesRegex(engineer_install.Deferred, "Cannot read"):
+                engineer_install.preflight()
 
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
         self.rule.write_text(RULE)
@@ -424,7 +487,7 @@ class PrepareTests(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, r"outside this fleet\. Resolve"):
                     runtime.main(["plan", *inputs, "", "false", "no-systemd"])
                 self.assertEqual(rule.read_text(), RULE)
-                with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
+                with self.assertRaisesRegex(runtime.AccountCollision, "outside this fleet"):
                     runtime.main(["prepare", *inputs, str(work / "stage"), "", "false"])
                 self.assertFalse(rule.exists())
 

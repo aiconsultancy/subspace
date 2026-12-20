@@ -3126,8 +3126,12 @@ The installer creates the `ss-fleet-engineer` account, with its state in
 **The account has general, passwordless sudo on the VM and is
 root-equivalent.** The installer installs `sudo` if missing. Plan and prepare
 refuse an account that is not this fleet's and check an existing `/etc/sudoers`;
-a dry run without root leaves what it cannot read to the real run. Render
-checks again and grants the `visudo`-checked rule (mode `0440`) last.
+a dry run without root leaves what it cannot read to the real run. Only the
+installer grants the `visudo`-checked rule (mode `0440`), after checking the
+account and that the root-owned bootstrap matches the installed payload. Use
+guided setup or provide a matching copy at `/opt/subspace/bootstrap`. Fleet
+checkout activation and commissioning never recreate a removed rule. A grant
+survives a later installer failure so the Engineer can repair that install.
 An install with the Engineer off removes its rule as soon as input
 preparation succeeds, before installing fleet packages or fetching checkouts.
 `install.sh uninstall` removes the rule first. The installer adds no account
