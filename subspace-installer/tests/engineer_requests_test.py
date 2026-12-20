@@ -89,8 +89,8 @@ class RequestsTest(Fixture):
         self.assertEqual(sent, [{"ready": True}, {"id": 1}])
         self.assertEqual([call[0] for call in conn.method_calls if call[0] in {"getsockopt", "recv"}],
                          ["getsockopt", "recv"])
-        self.assertEqual(self.rows("SELECT identity, target, request, state FROM model_jobs"),
-                         [(f"request:local:{OPERATOR}:{REQUEST_ID}", None, submission()["text"], "queued")])
+        self.assertEqual(self.rows("SELECT kind, caller, key, target, request, state FROM model_jobs"),
+                         [("request", f"local:{OPERATOR}", REQUEST_ID, None, submission()["text"], "queued")])
 
     def test_unauthorised_peer_is_refused_before_body_read(self):
         conn, sent = self.handle(submission(uid=0), OUTSIDER)
@@ -146,16 +146,16 @@ class RequestsTest(Fixture):
         self.assertEqual(sent[-1], {"id": 1})
         self.assertEqual(self.rows("SELECT id, state FROM model_jobs"), [(1, "queued")])
 
-    def test_status_is_scoped_to_peer_and_does_not_repeat_request_text(self):
-        _, first = self.handle(submission(), uid=0)
-        body = {"op": "status", "id": first[-1]["id"], "uid": 0}
-        _, denied = self.handle(body)
-        self.assertEqual(denied[-1], {"error": "Request not found"})
-        _, report = self.handle(body, uid=0)
-        self.assertEqual(report[-1]["state"], "queued")
-        self.assertNotIn(submission()["text"], json.dumps(report))
-        self.assertEqual((engineer_journal.request_scope("local"), engineer_journal.request_scope("local", OPERATOR)),
-                         ("local:", f"local:{OPERATOR}:"))
+    def test_status_is_scoped_to_its_own_caller_root_included(self):
+        _, mine = self.handle(submission())
+        _, roots = self.handle(submission(), uid=0)
+        for uid, own, other in ((OPERATOR, mine, roots), (0, roots, mine)):
+            with self.subTest(uid=uid):
+                _, denied = self.handle({"op": "status", "id": other[-1]["id"], "uid": 0}, uid=uid)
+                self.assertEqual(denied[-1], {"error": "Request not found"})
+                _, report = self.handle({"op": "status", "id": own[-1]["id"]}, uid=uid)
+                self.assertEqual((report[-1]["state"], report[-1]["answer"], report[-1]["cause"]), ("queued", None, None))
+                self.assertNotIn(submission()["text"], json.dumps(report))
 
     def test_real_socket_restart_keeps_queue_and_records_the_listener(self):
         stop, thread = self.start_server()
@@ -248,9 +248,10 @@ class RequestsTest(Fixture):
         self.start_server()
         accepted = requests.exchange(submission(), path=self.socket)
         fleet = SimpleNamespace(installer_lock=lambda: engineer.LockState.FREE, reapply_busy=lambda: False,
+                                recent_error_ids=lambda _target: [],
                                 scan=lambda: engineer.ScanResult({}, {}, True, {}), root=Mock(),
                                 run=lambda *a, **k: subprocess.CompletedProcess(a, 0, "ActiveState=inactive\n"))
-        config = SimpleNamespace(state_dir=self.path, components={}, irc=SimpleNamespace(channel="#example-engineering"))
+        config = SimpleNamespace(state_dir=self.path, pins={}, irc=SimpleNamespace(channel="#example-engineering"))
 
         def answer(_settings, _state_dir, context, job_id, _root):
             self.assertEqual(job_id, accepted["id"])
@@ -261,7 +262,8 @@ class RequestsTest(Fixture):
             jobs.ModelWorker(engineer_journal.Journal(db), fleet, config, self.path / "engineer.json",
                              invoke=answer).step()
         receipt = requests.exchange({"op": "status", "id": accepted["id"]}, path=self.socket)
-        self.assertEqual((receipt["state"], receipt["result"]), ("done", "The fixture gateway is responding."))
+        self.assertEqual((receipt["state"], receipt["answer"], receipt["cause"]),
+                         ("done", "The fixture gateway is responding.", "model verified"))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [(engineer.Outcome.ANSWERED.value,)])
         self.assertEqual(self.rows("SELECT count(*) FROM reports"), [(0,)])
 

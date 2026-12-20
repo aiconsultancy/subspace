@@ -39,7 +39,7 @@ class FleetVM:
         self.path = path
         self.config = {
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
-            "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
+            "components": {"subspace": {"checkout": None, "ref": "a" * 40}}, "requestOperatorUids": [0],
             "units": [engineer.GATEWAY, engineer.PROXY],
             "irc": {"host": "irc.example.com", "port": 6697, "tls": True,
                     "account": "example-engineer", "password": "synthetic-password", "channel": "#example-fleet"},

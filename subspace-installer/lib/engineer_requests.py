@@ -17,8 +17,8 @@ import time
 import uuid
 
 from engineer_journal import (BUSY_MS, LOCAL_INTAKE, REQUEST_TEXT_LIMIT, Journal, RequestReused, canonical_request_id,
-                              connect, request_identity, request_scope, valid_request, valid_request_number)
-from engineer_model import ENGINEER_RUNTIME
+                              connect, valid_request, valid_request_number)
+from engineer_model import ENGINEER_RUNTIME, Request
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
@@ -63,18 +63,22 @@ def receive(conn, timeout=TIMEOUT):
     raise ValueError("Invalid or oversized request frame")
 
 
+def caller(uid):
+    """A local request's caller: this intake and the Linux user who asked."""
+    return f"{ORIGIN}:{uid}"
+
+
 def answer(journal, uid, request):
     """The response to one authorised caller's request or status query."""
     if request.get("op") == "status":
         id_ = request.get("id")
         if not valid_request_number(id_):
             raise ValueError("Invalid request number")
-        # Root can inspect every local request; another operator only their own.
-        scope = request_scope(ORIGIN, None if uid == 0 else uid)
-        return journal.request_result(id_, scope) or {"error": "Request not found"}
+        # Every caller, root included, sees only their own requests.
+        return journal.request_result(caller(uid), id_) or {"error": "Request not found"}
     if request.get("op") == "request":
         key = canonical_request_id(request.get("requestID"))
-        return {"id": journal.enqueue_request(request_identity(ORIGIN, uid, key), request.get("text"))}
+        return {"id": journal.enqueue_request(Request(caller(uid), key, request.get("text")))}
     raise ValueError("Invalid operation")
 
 

@@ -3144,8 +3144,8 @@ or an `operatorUsers` account, without IRC, Stargate or the Subspace API:
 A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
 starts with `-`. If admission is unconfirmed, retry with the same text and the
 printed `--request-id`, which returns the same number. `request-status` shows
-the sanitised answer; operators see only their own requests, root all local
-ones. Do not include credentials in a request.
+the sanitised answer, or why there is none; everyone, root included, sees only
+their own requests. Do not include credentials in a request.
 
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
