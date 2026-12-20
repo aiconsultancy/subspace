@@ -2448,7 +2448,10 @@ def check_officer_tool_source(answers, members, stargate: StargateSource):
             channels = runtime.standard_channels.standard(
                 slug, [captain["id"] for captain in planned["captains"]], planned.get("officerNames") == "plain",
             )
-            _, installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            try:
+                installed = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
+            except runtime.installer_io.Deferred:
+                installed = {}  # The installer plan reports the deferred read; the real install requires it.
             audit = runtime.fleet_audit_channel(slug, planned["irc"], channels, installed)
             runtime.require_reply_dispatch(requested_dispatch, audit)
         if dispatch.get("enabled") and (answers.get("apiUrl") or dispatch.get("readyOffers") is False
@@ -4830,8 +4833,9 @@ def installed_plan(answers):
 def staged_bundles(plan, certificate, *, generate):
     """{officer ID: its new account's staged certificate bundle} for a rename plan, generated only when generate is
     set (after sudo is proved); none without certificates."""
-    return {person["id"]: staged_bundle(person["id"], new, generate) for person, _, new, *_ in plan
-            if certificate}
+    if not certificate:
+        return {}
+    return {person["id"]: staged_bundle(person["id"], new, generate) for person, _, new, *_ in plan}
 
 
 def staged_bundle(agent_id, account, generate):

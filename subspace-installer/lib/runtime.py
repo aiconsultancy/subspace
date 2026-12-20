@@ -212,17 +212,21 @@ CREW_EFFORT_GRANTS = [{"action": "stargate_model", "resource": operation, "effec
                      for operation in ("inspect", "effort")]
 
 
-def read_json(path, private=False):
+def open_json(path, private):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if private:
         flags |= os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags), encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode), f"Expected a regular file at {path}.")
+        if private:
+            require(info.st_mode & 0o077 == 0, f"Set private permissions on {path} (chmod 600).")
+        return json.load(stream)
+
+
+def read_json(path, private=False):
     try:
-        with os.fdopen(os.open(path, flags), encoding="utf-8") as stream:
-            info = os.fstat(stream.fileno())
-            require(stat.S_ISREG(info.st_mode), f"Expected a regular file at {path}.")
-            if private:
-                require(info.st_mode & 0o077 == 0, f"Set private permissions on {path} (chmod 600).")
-            return json.load(stream)
+        return open_json(path, private)
     except (OSError, ValueError) as error:
         if isinstance(error, Invalid):
             raise
@@ -309,15 +313,25 @@ def installed_irc_claims(installed):
         return set()
     try:
         irc = installed["irc"]
-        if irc["mode"] != "local":
+        mode = pattern(irc["mode"], r"local|remote", "installed IRC mode")
+        if mode == "remote":
             return set()
-        naming = installed.get("officerNames", "prefixed")
-        members = [{"account": officer_irc_account(person, naming)}
-                   for person in [installed["rearAdmiral"], *installed["captains"]]]
-        medical = installed.get("medical") or {}
-        return claimed_irc_accounts({**irc, "allowedAccounts": irc.get("allowedAccounts", [])}, members,
-                                    medical if medical.get("enabled") else None)
-    except (AttributeError, KeyError, TypeError):
+        allowed = irc.get("allowedAccounts", [])
+        require(isinstance(allowed, list), "Expected a list of allowed IRC accounts.")
+        for account in allowed:
+            irc_account_name(account, "installed allowed IRC account")
+        pattern(irc["compose"]["operator"], ERGO_ACCOUNT, "installed IRC operator account")
+        naming = pattern(installed.get("officerNames", "prefixed"), r"plain|prefixed", "installed officerNames")
+        captains = installed["captains"]
+        require(isinstance(captains, list), "Expected a list of installed captains.")
+        members = [{"account": irc_account_name(officer_irc_account(person, naming), "installed officer IRC account")}
+                   for person in [installed["rearAdmiral"], *captains]]
+        medical = mapping(installed.get("medical", {}), "installed medical")
+        medical = medical if boolean(medical.get("enabled", False)) else None
+        if medical:
+            pattern(medical["account"], ERGO_ACCOUNT, "installed medical IRC account")
+        return claimed_irc_accounts({**irc, "allowedAccounts": allowed}, members, medical)
+    except (AttributeError, KeyError, TypeError, Invalid):
         raise Invalid("The installed fleet.json does not say which local IRC accounts its roles hold.") from None
 
 
@@ -1488,7 +1502,7 @@ def officer_names(officers, naming):
     ID are one name; a fleet with fleet-prefixed names keeps the accounts its fleet.json gives."""
     for person in officers:
         if naming == "plain":
-            account = person.setdefault("account", officer_irc_account(person, naming))
+            account = person.setdefault("account", person["id"])
             require(account == person["id"],
                     f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
                     "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
@@ -1826,9 +1840,18 @@ def fleet_audit_channel(slug, irc, channels, installed):
 
 
 def installed_fleet_config(path):
-    saved = read_json(path, private=True) if os.access(path, os.R_OK) else None
-    may_be_installed = path.exists() or (path.parent.exists() and not os.access(path.parent, os.X_OK))
-    return saved, (saved or {}) if may_be_installed else None
+    """Read the installed object; only an absent file counts as no installed fleet."""
+    try:
+        saved = open_json(path, private=True)
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        raise installer_io.unreadable(f"Cannot read the installed fleet.json at {path}.") from None
+    except Invalid:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise Invalid(f"Cannot read the installed fleet.json at {path}.") from None
+    return mapping(saved, "installed fleet.json")
 
 
 def reply_dispatch_enabled(dispatch):
@@ -2250,8 +2273,9 @@ def mark_install_pending():
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
     """Atomically install a root-owned file. A dotted temporary name is ignored by sudoers.d until publication."""
-    gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
-    if installer_io.installed_exactly(path, content, mode, 0, gid):
+    uid = installer_io.ROOT_UID
+    gid = installer_io.ROOT_GID if group == "root" else group if isinstance(group, int) else grp.getgrnam(group).gr_gid
+    if installer_io.installed_exactly(path, content, mode, uid, gid):
         return
     if pending:
         mark_install_pending()
@@ -2260,7 +2284,7 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
         temp = Path(stream.name)
         try:
             os.fchmod(stream.fileno(), mode)
-            os.fchown(stream.fileno(), 0, gid)
+            os.fchown(stream.fileno(), uid, gid)
             stream.write(content)
             if durable:
                 stream.flush()
@@ -5330,7 +5354,7 @@ def bootstrap_readable(bootstrap):
 
 def require_bootstrap(bootstrap, manifest, *, installed=False):
     require(manifest is not None, "Run install.sh to check the candidate installer payload.")
-    label = "installed payload" if installed else "incoming installer payload"
+    label = engineer_source.INSTALLED_PAYLOAD if installed else "incoming installer payload"
     problem = engineer_source.repair_source_problem(bootstrap, manifest, installer_io.run, detail=True, label=label)
     if problem:
         hint = " Dispatch omits the optional agent skill." if "unexpected ../agent-skills/" in problem else ""
@@ -5925,7 +5949,14 @@ def main(args):
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         cache = ETC / "extra-secrets.json"
         installed = ETC / "fleet.json"
-        saved_config, prior = installed_fleet_config(installed)
+        try:
+            saved_config = prior = installed_fleet_config(installed)
+        except installer_io.Deferred as deferred:
+            if verb != "plan":
+                raise
+            print(deferred)
+            saved_config, prior = None, {}  # Preserve installed defaults; a real run must read the claims.
+        installed_claims = installed_irc_claims(saved_config)
         cfg = validate(config, private, installed=prior)
         if verb == "plan" and cfg["engineer"]:
             try:
@@ -5957,7 +5988,7 @@ def main(args):
             rear_pin(cfg)
         # A new captain's crew are named; the installed fleet says which captains are new. A dry run that cannot
         # read it leaves the check to the real run.
-        if saved_config is not None or not installed.exists():
+        if saved_config is not None or prior is None:
             check_new_crew_named(cfg, saved_config or {})
         prune = tail[-1] == "true"
         require_usage_guard_source(cfg, installed_only=verb == "render")
@@ -6001,7 +6032,7 @@ def main(args):
         except installer_io.Deferred as deferred:
             print(deferred)
             previous = None
-        extra = extra_snapshot(cfg, directory, previous, prune, installed_irc_claims(saved_config))
+        extra = extra_snapshot(cfg, directory, previous, prune, installed_claims)
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)

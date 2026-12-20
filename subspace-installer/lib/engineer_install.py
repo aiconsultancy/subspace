@@ -20,7 +20,6 @@ DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
-ROOT_GID = 0
 VISUDO = "/usr/sbin/visudo"
 # visudo -c checks a policy's owner (root:root) and mode (0440) as well as its syntax only by default, for
 # /etc/sudoers; -f alone skips them, so they are asked for explicitly, for the policy and every file it includes.
@@ -146,7 +145,7 @@ def keep_sudo():
     exact = False
     try:
         check_drop_ins()
-        exact = installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, ROOT_GID)
+        exact = installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID)
     finally:
         if not exact:
             revoke_sudo()
@@ -177,7 +176,7 @@ def grant_sudo(write):
 
     check_drop_ins()
     path = rule()
-    if not installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, ROOT_GID):
+    if not installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID):
         write(path, SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
 
 
@@ -186,7 +185,7 @@ def inspect_sudo(sudoers, drop_ins):
     check_drop_ins(drop_ins)
     path = rule(drop_ins)
     require(os.path.lexists(path), f"The Chief Engineer sudo rule is missing: {path}.")
-    require(installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, ROOT_GID),
+    require(installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, installer_io.ROOT_GID),
             f"{path} differs from the installer's rule. Re-run the installer to restore it.")
     require_included(sudoers, path)
     return f"{path} is the installer's rule, in the policy {sudoers} includes."

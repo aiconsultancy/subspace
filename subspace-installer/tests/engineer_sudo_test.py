@@ -38,9 +38,8 @@ class SudoTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.drop_ins = self.root / "sudoers.d"
         self.drop_ins.mkdir()
-        self.enterContext(patch.object(engineer_install.installer_io, "ROOT_UID", os.getuid()))
+        self.enterContext(patch.multiple(engineer_install.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()))
         self.enterContext(patch.object(engineer_install.installer_io, "ROOT_DIRECTORY", self.root))
-        self.enterContext(patch.object(engineer_install, "ROOT_GID", os.getgid()))
         (self.root / "sudoers").write_text(f"Defaults env_reset\n@includedir {self.drop_ins}\n")
         # The fixture policy is this test account's, so visudo checks its syntax alone (test_..._owner_and_mode).
         for name, value in (("SUDOERS", self.root / "sudoers"), ("SUDOERS_D", self.drop_ins), ("POLICY_CHECKS", ()),

@@ -487,8 +487,7 @@ class GuidedEngineerPreflightTest(unittest.TestCase):
              patch.object(fleet_setup, "installer", side_effect=installer), \
              patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
              patch.object(runtime.installer_io, "ROOT_DIRECTORY", root), \
-             patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
-             patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()), \
+             patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()), \
              patch.object(runtime.pwd, "getpwnam", return_value=account) as lookup:
             with lock_path.open("w") as other_installer:
                 fcntl.flock(other_installer, fcntl.LOCK_EX)
@@ -4716,8 +4715,7 @@ class HostedApiSetupTests(unittest.TestCase):
 
                 with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
                      patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
-                     patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
-                     patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()):
+                     patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()):
                     error, order = self.hosted_rerun(preflight=preflight, pwnam=pwnam)
                 self.assertEqual((error, order), ("later preflight failure", []))
                 self.assertEqual(rule.exists(), verified)

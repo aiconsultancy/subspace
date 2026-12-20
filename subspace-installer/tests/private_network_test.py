@@ -1064,7 +1064,7 @@ from types import SimpleNamespace
 sys.path.insert(0, {str(lib)!r})
 import engineer_install as engineer
 state = Path({str(state)!r})
-engineer.installer_io.ROOT_UID, engineer.ROOT_GID = os.getuid(), os.getgid()
+engineer.installer_io.ROOT_UID, engineer.installer_io.ROOT_GID = os.getuid(), os.getgid()
 engineer.installer_io.ROOT_DIRECTORY = state.parent
 engineer.pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
 engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[3]) / engineer.USER)}} if {sudo_includes!r} else set()
@@ -1109,7 +1109,7 @@ engineer.main(sys.argv[1:], state=state)
         # install.sh revokes, and the audit checks, the drop-in the installer writes.
         drop_in = str(ENGINEER_SUDOERS_D / runtime.engineer_install.USER)
         install = (VM.parent / "install.sh").read_text()
-        self.assertEqual(re.search(r"^revoke_engineer_sudo\(\) \{\n +local path=(\S+)$", install, re.M).group(1), drop_in)
+        self.assertEqual(re.search(r"^engineer_rule=(\S+)$", install, re.M).group(1), drop_in)
         audit = (VM / "audit.sh").read_text()
         directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
         self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
@@ -1173,18 +1173,21 @@ engineer.main(sys.argv[1:], state=state)
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         function = re.search(r"^uninstall\(\) \{.*?^\}$", script, re.M | re.S).group(0)
+        units = re.search(r"^engineer_units=.*$", script, re.M).group(0)
+        retire = re.search(r"^retire_unit_files\(\) \{.*?^\}$", script, re.M | re.S).group(0)
         self.assertLess(function.index("revoke_engineer_sudo"), function.index('rm -rf -- "$app"'))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("app", "etc", "state", "sudoers.d", "bin"):
+            for name in ("app", "etc", "state", "sudoers.d", "bin", "systemd"):
                 (root / name).mkdir()
             (root / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n")
             (root / "bin" / "python3").chmod(0o755)
             for path in (root / "sudoers.d" / "ss-fleet-engineer", root / "etc" / "engineer.json",
-                         root / "sudoers.d" / "90-other"):
+                         root / "sudoers.d" / "90-other", root / "systemd" / "subspace-fleet-engineer-daily.service"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
-                                  "no_systemd=true", revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
+                                  "no_systemd=true", f"engineer_rule={root / 'sudoers.d/ss-fleet-engineer'}", revoke, units,
+                                  retire.replace("/etc/systemd/system", str(root / "systemd")),
                                   function.replace("/usr/local/bin", str(root / "bin")),
                                   "uninstall"])
             subprocess.run(["bash", "-euc", program], check=True, capture_output=True,
@@ -1193,7 +1196,7 @@ engineer.main(sys.argv[1:], state=state)
 
     def test_installer_revokes_an_existing_rule_if_its_guard_cannot_run(self):
         script = (VM.parent / "install.sh").read_text()
-        anchor = script.index("revoke_engineer_sudo() {")
+        anchor = script.index("engineer_rule=")
         early_guard = script[anchor:script.index('if [[ $action != prepare-engineer-sudo ]]', anchor)]
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -1229,7 +1232,7 @@ engineer.main(sys.argv[1:], state=state)
         with tempfile.TemporaryDirectory() as folder:
             rule = Path(folder) / "ss-fleet-engineer"
             rule.write_text("fixture rule\n")
-            program = "\n".join((revoke.replace("/etc/sudoers.d", folder),
+            program = "\n".join((f"engineer_rule={rule}", revoke,
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
                                  'python3() { [[ $2 == prepare ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',

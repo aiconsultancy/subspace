@@ -57,8 +57,7 @@ def present_entries(entries, optional, base):
 def snapshot(base=PACKAGE, releases=None):
     listing = (base / "lib/payload.list").read_bytes()
     entries = parse(listing.decode())
-    rows = present_entries(entries, True, base)
-    present = {source for source, _, _ in rows}
+    present = {source for source, _, _ in present_entries(entries, True, base)}
     if "lib/payload.list" not in present:
         raise ValueError("The installer payload list must list itself.")
 
@@ -71,6 +70,7 @@ def snapshot(base=PACKAGE, releases=None):
     manifest = MANIFEST_HEADER + "\n" + "".join(
         f"{digest(source)}  {source}\n" if source in present
         else f"{ABSENT_PREFIX}{source}\n" for source, *_ in entries)
+    rows = [(source, path, mode, "present" if source in present else "absent") for source, path, mode, _ in entries]
     return rows, manifest
 
 
@@ -92,12 +92,16 @@ def protected_directory(path, *, missing_ok=False):
 
 
 def targets(stage, destination):
-    for source, path, mode, _ in parse((stage / ROWS).read_text()):
+    for row in (stage / ROWS).read_text().splitlines():
+        entry, presence = row.rsplit(maxsplit=1)
+        if presence not in {"present", "absent"}:
+            raise ValueError("Invalid staged payload presence state.")
+        (source, path, mode, _), = parse(entry)
         if path != "-":
             installed = destination / path
             if not installed.is_relative_to(destination) or ".." in installed.parts:
                 raise ValueError("Installer payload destination leaves the application directory.")
-            yield source, installed, int(mode, 8)
+            yield source, installed, int(mode, 8), presence == "present"
 
 
 def check_destination(stage, destination):
@@ -106,20 +110,26 @@ def check_destination(stage, destination):
     protected_directory(destination, missing_ok=True)
     for name in INSTALLER_DIRECTORIES:
         protected_directory(destination / name, missing_ok=True)
-    for _, installed, _ in targets(stage, destination):
+    for _, installed, _, _ in targets(stage, destination):
         protected_directory(installed.parent, missing_ok=True)
 
 
 def verify_installed(stage, destination):
-    hashes, _ = parse_manifest((stage / MANIFEST).read_text())
-    for source, installed, mode in targets(stage, destination):
-        protected_directory(installed.parent)
-        info = installed.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != installer_io.ROOT_UID or stat.S_IMODE(info.st_mode) != mode
-                or hashlib.sha256(installed.read_bytes()).hexdigest() != hashes.get(source)):
-            path = installed.relative_to(destination)
-            raise ValueError(f"Installed payload differs from the candidate manifest: {path}. "
-                             "Re-run from an unchanged source.")
+    hashes, absent = parse_manifest((stage / MANIFEST).read_text())
+    for source, installed, mode, present in targets(stage, destination):
+        protected_directory(installed.parent, missing_ok=not present)
+        try:
+            info = installed.lstat()
+        except FileNotFoundError:
+            if not present and source in absent:
+                continue
+        else:
+            if (present and stat.S_ISREG(info.st_mode) and info.st_uid == installer_io.ROOT_UID
+                    and stat.S_IMODE(info.st_mode) == mode
+                    and hashlib.sha256(installed.read_bytes()).hexdigest() == hashes.get(source)):
+                continue
+        path = installed.relative_to(destination)
+        raise ValueError(f"Installed payload differs from the candidate manifest: {path}. Re-run from an unchanged source.")
 
 
 def main(argv):

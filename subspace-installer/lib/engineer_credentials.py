@@ -9,7 +9,7 @@ from fleet_validate import IRC_ACCOUNT, checked_name, host, mapping, port, remot
 
 IRC_PASSWORD = ("fleet-engineer", "irc-password")
 CACHE_ERROR = "Invalid Chief Engineer credential cache."
-MISMATCH = "The saved Chief Engineer IRC credential does not match this endpoint and account. Re-run install.sh."
+CREDENTIAL_MISMATCH = "The saved Chief Engineer IRC credential does not match this endpoint and account. Re-run install.sh."
 # A generated local password: this many random bytes, as unpadded URL-safe base64.
 LOCAL_PASSWORD_BYTES = 32
 LOCAL_PASSWORD = rf"[a-zA-Z0-9_-]{{{(4 * LOCAL_PASSWORD_BYTES + 2) // 3}}}"
@@ -111,7 +111,7 @@ class EngineerCredentials:
         else:
             last = self.last_remote
             password = last.password if last and last.identity == irc_identity(cfg) else None
-        require(password is not None, MISMATCH)
+        require(password is not None, CREDENTIAL_MISMATCH)
         return password
 
     def check_reservations(self, claimed, cfg):

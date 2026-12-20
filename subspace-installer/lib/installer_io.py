@@ -13,6 +13,7 @@ STATE = Path("/var/lib/subspace-fleet")
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 ROOT_UID = 0
+ROOT_GID = 0
 # The root of the paths the installer trusts by owner; only tests move it, with ROOT_UID.
 ROOT_DIRECTORY = Path("/")
 ACCOUNT_COLLISION = "Linux user {user} is outside this fleet. Resolve the account collision."

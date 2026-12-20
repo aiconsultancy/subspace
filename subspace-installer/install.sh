@@ -189,13 +189,24 @@ install_file() {
     fi
 }
 
-# Each takes the payload's rows (lib/payload.py): <source> <installed path> <mode>, sources relative to $here.
+# Read the staged payload plan (lib/payload.py), including managed optional files that are absent from this source.
 install_payload_files() {
-    local file destination mode
-    while read -r file destination mode; do
+    local file destination mode presence
+    while read -r file destination mode presence; do
         [[ $destination == - ]] && continue
-        install -d -m 0755 "$(dirname -- "$app/$destination")"
-        install_file "$here/$file" "$app/$destination" "$mode"
+        case $presence in
+            present)
+                install -d -m 0755 "$(dirname -- "$app/$destination")"
+                install_file "$here/$file" "$app/$destination" "$mode"
+                ;;
+            absent)
+                if [[ -e $app/$destination || -L $app/$destination ]]; then
+                    rm -f -- "$app/$destination"
+                    touch "$state/pending"
+                fi
+                ;;
+            *) die 'Invalid staged payload presence state.' ;;
+        esac
     done < "$scratch/payload.rows"
 }
 
@@ -210,36 +221,17 @@ install_payload_manifest() {
     fi
 }
 
-disable_units() {
-    local unit
-    local -a regular=() instances=()
-    for unit; do
-        if [[ $unit == *@.service ]]; then
-            instances+=("${unit/@./@*.}")
-        else
-            regular+=("$unit")
-        fi
-    done
-    # Stop sockets before stopping any connections they accepted.
-    if (( ${#regular[@]} )); then
-        systemctl disable --now "${regular[@]}"
-    fi
-    if (( ${#instances[@]} )); then
-        systemctl stop "${instances[@]}"
-    fi
-}
-
 # Keep revocation in Bash so disabling or uninstalling needs no installed Python payload.
+engineer_rule=/etc/sudoers.d/ss-fleet-engineer
 revoke_engineer_sudo() {
-    local path=/etc/sudoers.d/ss-fleet-engineer
-    [[ -L $path || ! -d $path ]] || die "$path is a directory, not the Chief Engineer's rule."
-    if [[ -e $path || -L $path ]]; then
-        rm -f -- "$path"
-        sync -f -- "${path%/*}"
+    [[ -L $engineer_rule || ! -d $engineer_rule ]] || die "$engineer_rule is a directory, not the Chief Engineer's rule."
+    if [[ -e $engineer_rule || -L $engineer_rule ]]; then
+        rm -f -- "$engineer_rule"
+        sync -f -- "${engineer_rule%/*}"
     fi
 }
 
-if [[ $action != uninstall && ( -e /etc/sudoers.d/ss-fleet-engineer || -L /etc/sudoers.d/ss-fleet-engineer ) ]]; then
+if [[ $action != uninstall && ( -e $engineer_rule || -L $engineer_rule ) ]]; then
     if ! python3 "$here/lib/engineer_install.py" guard; then
         revoke_engineer_sudo
         die 'Could not verify the existing Chief Engineer sudo rule. The rule was revoked.'
@@ -249,36 +241,66 @@ if [[ $action != prepare-engineer-sudo ]] && ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
 
+unit_enablement_links() {
+    local link
+    for link in /etc/systemd/system/*.{wants,requires,upholds}/"$1"; do
+        if [[ ! -L ${link%/*} && -L $link ]]; then printf '%s\n' "$link"; fi
+    done
+}
+
+# Retire by name: sockets and timers first, and a template's instances with it.
+retire_unit_files() {
+    local unit status
+    local -a ordered=() links=()
+    for unit; do [[ $unit == *.socket || $unit == *.timer ]] && ordered+=("$unit"); done
+    for unit; do [[ $unit == *.socket || $unit == *.timer ]] || ordered+=("$unit"); done
+    for unit in "${ordered[@]}"; do
+        if ! "$no_systemd"; then
+            status=0
+            systemctl stop -- "${unit/@./@*.}" || status=$?
+            # 5: no unit is loaded under that name, so nothing runs as it.
+            (( status == 0 || status == 5 )) || return "$status"
+            if [[ -f /etc/systemd/system/$unit ]]; then
+                systemctl disable --no-reload -- "$unit" || return
+            else
+                # With the file gone, systemd can reject disable and leave dangling enablement links.
+                systemctl disable --no-reload -- "$unit" 2>/dev/null || true
+                mapfile -t links < <(unit_enablement_links "$unit")
+                if (( ${#links[@]} )); then rm -f -- "${links[@]}"; fi
+            fi
+        fi
+        rm -f -- "/etc/systemd/system/$unit"
+    done
+}
+
+# The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
+engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.service subspace-fleet-engineer-daily.timer)
+
 uninstall() {
-    local unit
-    local -a units=() enabled=()
+    local unit list
+    local -a units=() listed=("${engineer_units[@]}")
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo
     rm -f -- "$etc/engineer.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
     # Keep the account until guided setup removes its UID's firewall exception.
     python3 "$here/vm/private_network.py" "${ingress_cleanup[@]}"
-    if [[ -f $etc/units || -f $etc/retired-units ]]; then
-        mapfile -t units < <(sort -u -- "$etc/"*units)
-        for unit in "${units[@]}"; do
-            # Fleet units, and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired.
-            [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
-                die 'Invalid installed unit name.'
-            if [[ -f /etc/systemd/system/$unit ]]; then
-                enabled+=("$unit")
-            fi
-        done
-        if ! "$no_systemd" && (( ${#enabled[@]} )); then
-            disable_units "${enabled[@]}"
+    for list in "$etc/units" "$etc/retired-units"; do
+        if [[ -f $list ]]; then
+            while IFS= read -r unit; do listed+=("$unit"); done < "$list"
         fi
-        for unit in "${enabled[@]}"; do
-            rm -f -- "/etc/systemd/system/$unit"
-        done
-        if ! "$no_systemd"; then
-            systemctl daemon-reload
-            if /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
-                /usr/sbin/nft delete table inet subspace_fleet
-            fi
+    done
+    mapfile -t units < <(printf '%s\n' "${listed[@]}" | sort -u)
+    for unit in "${units[@]}"; do
+        # Fleet units, and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py) while retired.
+        [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
+            die 'Invalid installed unit name.'
+    done
+    retire_unit_files "${units[@]}"
+    if ! "$no_systemd"; then
+        systemctl daemon-reload
+        if /usr/sbin/nft list table inet subspace_fleet >/dev/null 2>&1; then
+            /usr/sbin/nft delete table inet subspace_fleet
         fi
     fi
     rm -rf -- "$app"
@@ -468,45 +490,24 @@ checkout_source() {
     touch "$state/pending"
 }
 
-# Retire units by name: stop each, even when its file is already gone (a template's instances with it), sockets and
-# timers before what they start, then disable and remove the files that remain.
-retire_unit_files() {
-    local unit status
-    local -a ordered=()
-    for unit; do [[ $unit == *.socket || $unit == *.timer ]] && ordered+=("$unit"); done
-    for unit; do [[ $unit == *.socket || $unit == *.timer ]] || ordered+=("$unit"); done
-    for unit in "${ordered[@]}"; do
-        status=0
-        systemctl stop -- "${unit/@./@*.}" || status=$?
-        # 5: no unit is loaded under that name, so nothing runs as it.
-        (( status == 0 || status == 5 )) || return "$status"
-        if [[ -f /etc/systemd/system/$unit ]]; then
-            systemctl disable --no-reload -- "$unit"
-            rm -f -- "/etc/systemd/system/$unit"
-        fi
-    done
-}
-
-# The Chief Engineer's full rendered inventory (engineer_install.unit_files): its service, daily check and timer.
-engineer_units=(subspace-fleet-engineer.service subspace-fleet-engineer-daily.service subspace-fleet-engineer-daily.timer)
-
 start_engineer() {
     # Render grants and verifies the Engineer's sudo last, or revoked it before anything else. Reconcile its units
     # from the rendered inventory before checking the fleet, so the independent repair service runs, or is gone,
     # whatever fails later.
-    if "$no_systemd"; then
-        return
-    fi
     local unit
     local -a enableable=() retiring=()
     for unit in "${engineer_units[@]}"; do
-        if grep -qxF -- "$unit" "$etc/units"; then
+        if [[ -f $etc/units ]] && grep -qxF -- "$unit" "$etc/units"; then
             if grep -qxF '[Install]' "/etc/systemd/system/$unit"; then enableable+=("$unit"); fi
-        elif [[ -f $etc/retired-units ]] && grep -qxF -- "$unit" "$etc/retired-units"; then
+        elif [[ -e /etc/systemd/system/$unit || -L /etc/systemd/system/$unit ]] ||
+            { [[ -f $etc/retired-units ]] && grep -qxF -- "$unit" "$etc/retired-units"; } ||
+            [[ -n $(unit_enablement_links "$unit") ]]; then
             retiring+=("$unit")
         fi
     done
+    if (( ${#retiring[@]} + ${#enableable[@]} == 0 )); then return; fi
     retire_unit_files "${retiring[@]}"
+    if "$no_systemd"; then return; fi
     if (( ${#retiring[@]} )) || [[ -e $state/pending ]]; then
         systemctl daemon-reload
     fi

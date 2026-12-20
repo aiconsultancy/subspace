@@ -67,15 +67,15 @@ class SourceTests(unittest.TestCase):
         self.manifest.write_text(snapshot(self.tree / "subspace-installer")[1])
         self.assertIsNone(self.problem())
         extra.write_text("Fixture skill\n")
-        self.assertEqual(self.problem(), f"{engineer_source.MISMATCH}: unexpected ../{optional}")
-        self.assertEqual(self.problem(detail=False), engineer_source.MISMATCH)
+        self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: unexpected ../{optional}")
+        self.assertEqual(self.problem(detail=False), engineer_source.mismatch())
 
     def test_a_mismatch_names_the_first_differing_file_only_for_the_installer(self):
         (self.tree / "subspace-installer/lib/web.py").write_text("# stale\n")
-        self.assertEqual(self.problem(), f"{engineer_source.MISMATCH}: lib/web.py differs")
-        self.assertEqual(self.problem(detail=False), engineer_source.MISMATCH)
+        self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: lib/web.py differs")
+        self.assertEqual(self.problem(detail=False), engineer_source.mismatch())
         (self.tree / "subspace-installer/lib/web.py").unlink()
-        self.assertEqual(self.problem(), f"{engineer_source.MISMATCH}: lib/web.py differs")
+        self.assertEqual(self.problem(), f"{engineer_source.mismatch()}: lib/web.py differs")
 
     def test_install_sh_must_be_executable_as_the_reapply_runs_it(self):
         (self.tree / "subspace-installer/install.sh").chmod(0o644)

@@ -220,7 +220,12 @@ class CredentialTests(unittest.TestCase):
         self.assertEqual(runtime.installed_irc_claims(None), set(), "nothing installed")
         # A shape the installer never writes is refused, never read as no claims: a prefixed officer without an
         # account, or an irc section that is not one.
-        for broken in ({**installed, "officerNames": "prefixed"}, {"irc": "broken"}):
+        for broken in ({**installed, "officerNames": "prefixed"}, {"irc": "broken"},
+                       {**installed, "irc": {**installed["irc"], "allowedAccounts": "operator"}},
+                       {**installed, "irc": {**installed["irc"], "allowedAccounts": ["not a name"]}},
+                       {**installed, "irc": {**installed["irc"], "mode": "unknown"}},
+                       {**installed, "medical": {"enabled": "false"}},
+                       {**installed, "captains": {}}):
             with self.subTest(broken=broken), self.assertRaisesRegex(Invalid, "does not say which local IRC accounts"):
                 runtime.installed_irc_claims(broken)
         medical = enabled(LOCAL_IRC, account="example-medical")
@@ -232,6 +237,23 @@ class CredentialTests(unittest.TestCase):
         # Remote IRC has its own accounts.
         self.supply("fixture-remote-password")
         self.snapshot(enabled(account="example-medical"), supplied=True, installed=claims)
+
+    def test_installed_config_distinguishes_absence_unreadability_and_json_null(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fleet.json"
+            self.assertIsNone(runtime.installed_fleet_config(path))
+            path.write_text("null")
+            path.chmod(0o600)
+            with self.assertRaisesRegex(Invalid, "installed fleet.json must be an object"):
+                runtime.installed_fleet_config(path)
+            with patch.object(runtime, "open_json", side_effect=PermissionError):
+                for uid, expected in ((0, Invalid), (1000, runtime.installer_io.Deferred)):
+                    with patch.object(os, "geteuid", return_value=uid), \
+                            self.assertRaisesRegex(expected, "Cannot read the installed fleet.json") as caught:
+                        runtime.installed_fleet_config(path)
+                    self.assertIs(type(caught.exception), expected)
+            path.write_text('{"irc":{"mode":"remote"}}')
+            self.assertEqual(runtime.installed_fleet_config(path), {"irc": {"mode": "remote"}})
 
     def test_a_name_a_render_provisioned_is_never_a_first_claim(self):
         cfg = enabled(LOCAL_IRC, account="example-retired")

@@ -13,14 +13,12 @@ from payload_manifest import parse_manifest
 
 UNPROTECTED = "installer checkout is not a protected root-owned tree"
 NOT_EXECUTABLE = "installer checkout's install.sh is not executable"
+INSTALLED_PAYLOAD = "installed payload"
 
 
-def mismatch(label="installed payload"):
+def mismatch(label=INSTALLED_PAYLOAD):
     """The one wording of a checkout that differs from label's payload."""
     return f"installer checkout does not match the {label}"
-
-
-MISMATCH = mismatch()
 
 
 def modes(paths, run):
@@ -49,7 +47,7 @@ def root_owned_tree(path, run):
     return result.returncode == 0 and not result.stdout
 
 
-def repair_source_problem(tree, manifest, run, *, detail=False, label="installed payload"):
+def repair_source_problem(tree, manifest, run, *, detail=False, label=INSTALLED_PAYLOAD):
     """Why tree cannot be reapplied against manifest, a sha256sum listing of the payload relative to
     subspace-installer/, or None. With detail, a mismatch names the first file that failed; the Engineer's reports
     leave it out."""

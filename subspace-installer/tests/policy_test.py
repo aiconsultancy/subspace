@@ -4298,8 +4298,9 @@ class PayloadInstallTests(unittest.TestCase):
 
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        definition = re.search(r"(?ms)^engineer_units=\([^\n]*\)\n\nstart_engineer\(\) \{\n.*?^\}\n", script).group(0)
-        retire = re.search(r"(?ms)^retire_unit_files\(\) \{\n.*?^\}\n", script).group(0)
+        inventory = re.search(r"(?m)^engineer_units=\([^\n]*\)$", script).group(0)
+        functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
+                            for name in ("unit_enablement_links", "retire_unit_files", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
@@ -4309,7 +4310,7 @@ class PayloadInstallTests(unittest.TestCase):
                                                     Path("/opt/subspace-fleet"))
         units = sorted(files, key=["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                    "subspace-fleet-engineer-daily.timer"].index)
-        self.assertEqual(f"engineer_units=({' '.join(units)})", definition.splitlines()[0])
+        self.assertEqual(f"engineer_units=({' '.join(units)})", inventory)
         started = [unit for unit in units if "[Install]" in files[unit].splitlines()]
         self.assertEqual(started, ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.timer"])
         with tempfile.TemporaryDirectory() as folder:
@@ -4323,23 +4324,34 @@ python3() {
         check) echo fleet-check; return 75 ;;
     esac
 }
-# Stopping a unit no file defines any more, and that is not loaded, exits 5.
-systemctl() { printf '%s\n' "$*"; if [[ $1 == stop && ! -f $SYSTEMD/$3 ]]; then return 5; fi; }
-''' + (retire + definition).replace("/etc/systemd/system", str(systemd)) + activate + '\n'
-            cases = ((True, False, 0, ()), (True, False, 74, ()), (True, True, 0, ()), (False, False, 0, ()),
-                     (False, True, 0, ()), (False, False, 0, (units[2],)))
-            for on, no_systemd, render_status, gone in cases:
-                with self.subTest(on=on, no_systemd=no_systemd, render_status=render_status, gone=gone):
+systemctl() {
+    printf '%s\n' "$*"
+    case $1 in
+        stop) [[ -f $SYSTEMD/$3 ]] || return 5 ;;
+        disable) [[ -f $SYSTEMD/$4 ]] || return 1 ;;
+    esac
+}
+''' + inventory + '\n' + functions.replace("/etc/systemd/system", str(systemd)) + activate + '\n'
+            cases = ((True, False, 0, (), True), (True, False, 74, (), True), (True, True, 0, (), True),
+                     (False, False, 0, (), True), (False, True, 0, (), True), (False, False, 0, (units[2],), False),
+                     (False, False, 0, (), False), (False, False, 0, tuple(units), False))
+            for on, no_systemd, render_status, gone, recorded in cases:
+                with self.subTest(on=on, no_systemd=no_systemd, render_status=render_status, gone=gone, recorded=recorded):
                     (scratch / "pending").touch()
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
                         (systemd / unit).write_text(files[unit])
                     for unit in gone:  # Its file already removed by an earlier run that stopped short.
                         (systemd / unit).unlink()
-                    # The rendered inventory: the Engineer's units while it is on; retired once it is off.
+                    link = systemd / "timers.target.wants" / units[2]
+                    link.parent.mkdir(exist_ok=True)
+                    link.unlink(missing_ok=True)
+                    if gone == (units[2],):
+                        link.symlink_to(systemd / units[2])
+                    # An interrupted first render can leave files without an inventory; an off render does not list them.
                     (scratch / "units").write_text("subspace-fleet-web.service\n" + ("".join(
                         f"{unit}\n" for unit in units) if on else ""))
-                    (scratch / "retired-units").write_text("" if on else "".join(f"{unit}\n" for unit in units))
+                    (scratch / "retired-units").write_text("" if on or not recorded else "".join(f"{unit}\n" for unit in units))
                     result = subprocess.run(["bash", "-euc", program, "activate-test", scratch, str(no_systemd).lower()],
                                             capture_output=True, text=True,
                                             env={**os.environ, "render_status": str(render_status),
@@ -4350,19 +4362,18 @@ systemctl() { printf '%s\n' "$*"; if [[ $1 == stop && ! -f $SYSTEMD/$3 ]]; then 
                         if not no_systemd and on:
                             expected += ["daemon-reload", f"enable --no-reload {' '.join(started)}",
                                          f"restart {' '.join(started)}"]
-                        elif not no_systemd:
-                            # Off: every unit stopped by name, timer first, then disabled and removed while its file
-                            # remains, all before the later fleet check fails.
+                        elif not no_systemd and gone != tuple(units):
+                            # Off: every retired unit is stopped and disabled by name, even without its file.
                             for unit in (units[2], units[0], units[1]):
                                 expected.append(f"stop -- {unit}")
-                                if unit not in gone:
-                                    expected.append(f"disable --no-reload -- {unit}")
+                                expected.append(f"disable --no-reload -- {unit}")
                             expected.append("daemon-reload")
                         expected.append("fleet-check")
                     self.assertEqual(result.stdout.splitlines(), expected)
-                    retired = not on and not no_systemd and not render_status
+                    retired = not on and not render_status
                     self.assertEqual([(systemd / unit).exists() for unit in units],
                                      [not retired and unit not in gone for unit in units])
+                    self.assertFalse(link.is_symlink())
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
@@ -4453,6 +4464,16 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             self.assertNotIn(f"# absent ../{skill}", manifest.read_text())
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
+            (root / skill).unlink()
+            before = manifest.read_text()
+            check = subprocess.run(["bash", "-c", program.replace("\ninstall_payload_files\n", "\n")],
+                                   capture_output=True, text=True)
+            self.assertNotEqual(check.returncode, 0)
+            self.assertIn("Installed payload differs from the candidate manifest: lib/agent-skills/", check.stderr)
+            self.assertEqual(manifest.read_text(), before)
+            install()
+            self.assertFalse((app / "lib/agent-skills/subspace-tracker/SKILL.md").exists())
+            self.assertIn(f"# absent ../{skill}\n", manifest.read_text())
             before = manifest.read_bytes()
             with (here / "lib/releases.tsv").open("a") as stream:
                 stream.write("# distinguish the candidate from the published manifest\n")
@@ -4474,7 +4495,7 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             installed = app / "fixture"
             installed.write_text("unchanged\n")
             installed.chmod(0o644)
-            (stage / payload.ROWS).write_text("fixture fixture 0644\n")
+            (stage / payload.ROWS).write_text("fixture fixture 0644 present\n")
             digest = hashlib.sha256(installed.read_bytes()).hexdigest()
             (stage / payload.MANIFEST).write_text(f"{payload.MANIFEST_HEADER}\n{digest}  fixture\n")
             lstat = Path.lstat
@@ -4508,7 +4529,7 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             (app / "lib").mkdir(parents=True)
             app.chmod(0o755)
             (app / "lib").chmod(0o755)
-            (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755\n")
+            (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755 present\n")
             check = ["--check-destination", str(stage), str(app)]
             with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
                 payload.main(check)
@@ -4708,14 +4729,16 @@ install_releases
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return [tuple(line.split()) for line in (stage / "payload.rows").read_text().splitlines()]
 
-            # An absent optional file is neither installed nor listed.
+            # The staged plan keeps the optional destination, even when it must not be installed.
             required = [("lib/payload.list", "-", "-"), ("lib/a.py", "lib/a.py", "0755"), ("install.sh", "-", "-")]
-            self.assertEqual(rows_of(read_rows(text)), required)
+            expected = [(*row, "present") for row in required]
+            optional = ("../skill/SKILL.md", "lib/SKILL.md", "0644")
+            self.assertEqual(rows_of(read_rows(text)), [*expected, (*optional, "absent")])
             self.assertEqual(payload_entries(text, base=here), required)
             (here.parent / "skill").mkdir()
             (here.parent / "skill/SKILL.md").write_text("Fixture skill\n")
-            present = [*required, ("../skill/SKILL.md", "lib/SKILL.md", "0644")]
-            self.assertEqual(rows_of(read_rows(text)), present)
+            present = [*required, optional]
+            self.assertEqual(rows_of(read_rows(text)), [*expected, (*optional, "present")])
             self.assertEqual(payload_entries(text, base=here), present)
             self.assertEqual(payload_entries(text, base=here, optional=False), required)
             for line in ("lib/a.py lib/a.py", "lib/a.py lib/a.py 0700", "lib/a.py - 0755", "lib/a.py lib/a.py - extra",
