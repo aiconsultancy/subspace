@@ -459,47 +459,57 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function Invoke-GitBytes([string[]]$Arguments) {
-    # Run git and return its exit code and raw standard output. Windows PowerShell would decode native output with the
-    # console code page, which can turn bytes it cannot map into '?', so payload provenance reads bytes instead.
-    if ($Arguments -match '[\s"]') { throw 'Raw Git arguments must not contain whitespace or quotes.' }
-    $git = Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    $file = $git.Source
-    $command = $Arguments -join ' '
-    if ([IO.Path]::GetExtension($file) -ieq '.cmd') {
-        $command = '/d /c ""' + $file + '" ' + $command + '"'
-        $file = $env:ComSpec
+function Invoke-PayloadGitFile([string]$File, [string[]]$Arguments, [switch]$Read) {
+    # Git's own shell redirects file bytes without Windows PowerShell's native text conversion.
+    # No embedded quotes for Windows PowerShell; empty IFS and disabled globbing preserve arguments.
+    $redirect = if ($Read) { '!f() { IFS=; set -f; p=$1; shift; git $@ < $p; }; f' } `
+                else { '!f() { IFS=; set -f; p=$1; shift; git $@ > $p; }; f' }
+    & git -c "alias.subspace-payload=$redirect" subspace-payload $File @Arguments
+}
+
+function Get-SnapshotPaths([string[]]$Roots, [string]$GitDir, [string]$List) {
+    Invoke-PayloadGitFile $List (@('ls-files', '-z', '--cached', '--others', '--exclude-standard', '--') + $Roots)
+    if ($LASTEXITCODE -ne 0) { Die 'Could not list the installer payload.' }
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $selected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in [IO.File]::ReadAllText($List, $utf8).Split([char]0)) {
+        if (-not $path) { continue }
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if ($null -eq $file) { continue }  # A tracked deletion has no entry in the new tree.
+        if ($file.LinkType -ne 'SymbolicLink') {
+            if ($file.PSIsContainer) { Die "Unsupported installer payload entry: $path" }
+            if ($env:OS -ne 'Windows_NT' -and -not ([IO.File]::GetUnixFileMode($file.FullName) -band 4)) {
+                Die "Installer payload file is not world-readable: $path"
+            }
+        }
+        [void]$selected.Add($path)
     }
-    $start = [Diagnostics.ProcessStartInfo]::new($file, $command)
-    $start.WorkingDirectory = (Get-Location).ProviderPath  # Push-Location does not move the process.
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $process = [Diagnostics.Process]::Start($start)
-    try {
-        $output = [IO.MemoryStream]::new()
-        $copy = $process.StandardOutput.BaseStream.CopyToAsync($output)
-        $errors = $process.StandardError.ReadToEndAsync()
-        $copy.Wait()
-        $process.WaitForExit()
-        if ($process.ExitCode -ne 0 -and $errors.Result) { [Console]::Error.Write($errors.Result) }
-        return [pscustomobject]@{ Code = $process.ExitCode; Bytes = $output.ToArray() }
-    } finally { $process.Dispose() }
+    if ($env:OS -eq 'Windows_NT') {
+        # Windows does not expose Git's executable bit, and may check symlinks out as text. Seed only those modes.
+        Invoke-PayloadGitFile $List (@('ls-files', '--stage', '-z', '--') + $Roots)
+        if ($LASTEXITCODE -ne 0) { Die 'Could not read the installer file modes.' }
+        $modes = foreach ($entry in [IO.File]::ReadAllText($List, $utf8).Split([char]0)) {
+            if ($entry -cmatch '^((?:100755|120000) [0-9a-f]+ 0)\t([\s\S]+)$' -and $selected.Contains($Matches[2])) {
+                $entry
+            }
+        }
+        if ($modes) {
+            [IO.File]::WriteAllText($List, ($modes -join "`0") + "`0", $utf8)
+            Invoke-PayloadGitFile $List @("--git-dir=$GitDir", 'update-index', '-z', '--index-info') -Read
+            if ($LASTEXITCODE -ne 0) { Die 'Could not seed the installer file modes.' }
+        }
+    }
+    if (-not $selected.Count) { Die 'The installer payload is empty.' }
+    [IO.File]::WriteAllText($List, ($selected -join "`0") + "`0", $utf8)
 }
 
 function Get-PayloadOrigin {
-    # The first declared origin, as install.sh's payload_source reads it, judged on Git's raw bytes: no C0 control or
-    # DEL anywhere, and only visible ASCII up to any query or fragment, which are dropped. Otherwise $null.
-    $config = Invoke-GitBytes @('config', '--null', '--get-all', 'remote.origin.url')
-    $end = [Array]::IndexOf($config.Bytes, [byte]0)
-    if ($config.Code -ne 0 -or $end -lt 1) { return $null }
-    $url = [byte[]]$config.Bytes[0..($end - 1)]
-    if (@($url | Where-Object { $_ -lt 0x20 -or $_ -eq 0x7F }).Count) { return $null }
-    $cut = @(0..($url.Length - 1) | Where-Object { $url[$_] -eq 0x3F -or $url[$_] -eq 0x23 })
-    if ($cut.Count) { $url = if ($cut[0]) { [byte[]]$url[0..($cut[0] - 1)] } else { [byte[]]@() } }
-    if (-not $url.Length -or @($url | Where-Object { $_ -lt 0x21 -or $_ -gt 0x7E }).Count) { return $null }
+    # The first declared origin. Joining the output preserves line breaks before the NUL so they are refused.
+    $url = ((Invoke-Quiet { & git config --null --get-all remote.origin.url }) -join "`n").Split([char]0)[0]
+    if ($url -cmatch '[\x00-\x1f\x7f]') { return $null }
+    $clean = $url -creplace '[?#].*', ''
     $https = '^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
-    if ([Text.Encoding]::ASCII.GetString($url) -cmatch $https) { return 'https://' + $Matches[2] }
+    if ($clean -cmatch '^[!-~]+$' -and $clean -cmatch $https) { return 'https://' + $Matches[2] }
     return $null
 }
 
@@ -510,74 +520,94 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     $tarball = Join-Path $scratch 'payload.tgz'
     $gitEnvironment = @{}
-    $encoding = [Console]::OutputEncoding
+    $utf8Console = $false
     try {
         foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
                             'GIT_ALTERNATE_OBJECT_DIRECTORIES')) {
             $gitEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
             Remove-Item "Env:$name" -ErrorAction SilentlyContinue
         }
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        try {
+            $encoding = [Console]::OutputEncoding
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $utf8Console = $true
+        } catch { }  # Some hosts have no console. Do not record an origin decoded with an unknown encoding.
         Push-Location $Root
         try {
             $roots = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
             $source = [ordered]@{ repo = $null; commit = $null; localChanges = $null }
             # A release archive can sit inside somebody else's checkout.
-            $checkout = (Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue) -and
-                ((Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -contains 'true')
-            if ($checkout) {
+            if (Test-Path -LiteralPath '.git') {
+                if (-not (Get-Command git -ErrorAction SilentlyContinue) -or
+                    (Invoke-Quiet { & git rev-parse --is-inside-work-tree }) -notcontains 'true') {
+                    Die 'Could not read the installer Git checkout.'
+                }
                 $commit = [string](Invoke-Quiet {
                     $head = & git rev-parse --verify 'HEAD^{commit}'
                     if ($LASTEXITCODE -eq 0) { $head }
                 })
-                $objects = & git rev-parse --path-format=absolute --git-path objects
+                $objects = & git rev-parse --git-path objects
+                if ($LASTEXITCODE -ne 0 -or -not $objects) { Die 'Could not locate the checkout objects.' }
+                if (-not [IO.Path]::IsPathRooted($objects)) { $objects = Join-Path $Root $objects }
                 $format = & git rev-parse --show-object-format
+                if ($LASTEXITCODE -ne 0) { Die 'Could not determine the checkout object format.' }
+                $formatArg = if ($format -notin 'sha1', '--show-object-format') { "--object-format=$format" }
                 $gitDir = Join-Path $scratch 'git'
-                & git init -q --bare --template= "--object-format=$format" $gitDir
+                & git init -q --bare --template= @formatArg $gitDir
                 if ($LASTEXITCODE -ne 0) { Die 'Could not initialise the payload snapshot.' }
                 $utf8 = [Text.UTF8Encoding]::new($false)
                 [IO.Directory]::CreateDirectory((Join-Path $gitDir 'info')) | Out-Null
-                $excludes = & git rev-parse --path-format=absolute --git-path info/exclude
-                if ([IO.File]::Exists($excludes)) { [IO.File]::Copy($excludes, (Join-Path $gitDir 'info/exclude')) }
                 [IO.File]::WriteAllText((Join-Path $gitDir 'objects/info/alternates'), "$objects`n", $utf8)
                 [IO.File]::WriteAllText((Join-Path $gitDir 'info/attributes'),
-                    "* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst`n")
-                $snapshot = @("--git-dir=$gitDir", "--work-tree=$Root", '-c', 'core.autocrlf=false')
-                if ($commit) {
-                    & git @snapshot read-tree $commit
-                    if ($LASTEXITCODE -ne 0) { Die 'Could not read the committed payload.' }
-                    $source.commit = $commit
-                    $source.repo = Get-PayloadOrigin
+                    "* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst`n", $utf8)
+                $snapshot = @('--literal-pathspecs', "--git-dir=$gitDir", "--work-tree=$Root")
+                if ($env:OS -eq 'Windows_NT') {
+                    $snapshot += @('-c', 'core.filemode=false')
+                    if ((Invoke-Quiet { & git config --type=bool --get core.symlinks }) -contains 'false') {
+                        $snapshot += @('-c', 'core.symlinks=false')
+                    }
                 }
-                & git @snapshot add -A -- @roots
+                if ($commit) {
+                    $source.commit = $commit
+                    if ($utf8Console) { $source.repo = Get-PayloadOrigin }
+                }
+                $list = Join-Path $scratch 'paths'
+                Get-SnapshotPaths $roots $gitDir $list
+                & git @snapshot add -f "--pathspec-from-file=$list" --pathspec-file-nul
                 if ($LASTEXITCODE -ne 0) { Die 'Could not stage the installer payload.' }
                 $tree = & git @snapshot write-tree
                 if ($LASTEXITCODE -ne 0) { Die 'Could not snapshot the installer payload.' }
-                $packed = foreach ($path in $roots) {
-                    Invoke-Quiet { & git @snapshot cat-file -e "${tree}:$path"; if ($LASTEXITCODE -eq 0) { $path } }
-                }
-                if (-not $packed) { Die 'The installer payload is empty.' }
-                & git @snapshot archive --format=tar.gz -o $tarball $tree -- @packed
+                $receiverPath = Join-Path $scratch 'receiver'
+                Invoke-PayloadGitFile $receiverPath @("--git-dir=$gitDir", 'cat-file', 'blob', "${tree}:subspace-installer/lib/receive-payload.sh")
+                if ($LASTEXITCODE -ne 0) { Die 'The installer snapshot has no payload receiver.' }
+                & git @snapshot archive --format=tar.gz -o $tarball $tree
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
                 if ($commit) {
-                    & git @snapshot diff-tree --quiet $commit $tree -- @roots
-                    if ($LASTEXITCODE -in 0, 1) { $source.localChanges = $LASTEXITCODE -eq 1 }
+                    $previous = & git ls-tree $commit -- @roots
+                    if ($LASTEXITCODE -ne 0) { Die 'Could not read the committed payload tree.' }
+                    $current = & git @snapshot ls-tree $tree -- @roots
+                    if ($LASTEXITCODE -ne 0) { Die 'Could not read the snapshot tree.' }
+                    $source.localChanges = ($previous -join "`n") -cne ($current -join "`n")
                 }
             } else {
                 & tar.exe -czf $tarball --exclude node_modules --exclude .data --exclude .env --exclude subspace-web/dist @roots
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
+                $receiverFile = 'subspace-installer/lib/receive-payload.sh'
+                & tar.exe -xzf $tarball -C $scratch $receiverFile
+                if ($LASTEXITCODE -ne 0) { Die 'The installer archive has no payload receiver.' }
+                $receiverPath = Join-Path $scratch $receiverFile
             }
+            $script = [IO.File]::ReadAllText($receiverPath) -creplace "`r", ''
+            $scriptB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script))
             $json = ($source | ConvertTo-Json -Compress) + "`n"
             $sourceB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
-            $scriptB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(
-                ([IO.File]::ReadAllText((Join-Path $Root 'subspace-installer/lib/receive-payload.sh')) -replace "`r`n", "`n")))
         } finally { Pop-Location }
-        # The archive goes over SSH's standard input straight into tar, so it never rests in the VM's /tmp.
+        # Send only a shell-safe loader and Base64 operands; SSH stdin is the binary archive.
         $bootstrap = 'IFS=; set -f; s=$(base64 -d <<<$1) && exec bash -c $s bash $2 $3'
         $receiver = @('sudo', '-n', 'bash', '-c', (Quote-Posix $bootstrap), 'bash', $scriptB64, $PayloadDir, $sourceB64)
         if ((Send-VmInput $tarball $receiver) -ne 0) { Die 'Could not copy the installer to the VM and unpack it.' }
     } finally {
-        [Console]::OutputEncoding = $encoding
+        if ($utf8Console) { [Console]::OutputEncoding = $encoding }
         foreach ($name in $gitEnvironment.Keys) {
             if ($null -ne $gitEnvironment[$name]) { [Environment]::SetEnvironmentVariable($name, $gitEnvironment[$name]) }
         }

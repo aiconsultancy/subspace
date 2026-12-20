@@ -6,7 +6,6 @@
 install.sh - -
 lib/payload.list - -
 lib/payload.py - -
-lib/receive-payload.sh - -
 lib/releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
 lib/agentsview.py lib/agentsview.py 0755
