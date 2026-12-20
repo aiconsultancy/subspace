@@ -24,7 +24,7 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
-from fixture import passwd  # noqa: E402
+from fixture import firewall_names, passwd  # noqa: E402
 import runtime  # noqa: E402
 import sessions  # noqa: E402
 
@@ -411,6 +411,7 @@ class InstalledFleet(unittest.TestCase):
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
         self.start(patch.object(runtime.mockups, "SOCKETS", root / "run" / "previews"))
+        self.real_write = runtime.write
         self.start(patch.object(runtime, "write", side_effect=write))
         self.start(patch.object(runtime.durable_file, "write_durable", side_effect=durable))
         for name in ("directory", "run", "configure_git", "install_toolchains", "install_screenshots"):
@@ -419,6 +420,7 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime.screenshots, "flint_ready", return_value=False))
         self.start(patch.object(runtime.subprocess, "run"))
         service_uids = self.service_uids = {}
+        self.service_records = {}
         self.start(patch.object(runtime.people, "REGISTRY_OWNER", os.getuid()))
         self.start(patch.object(runtime.engineer_grant, "OWNER", os.getuid()))
 
@@ -431,7 +433,7 @@ class InstalledFleet(unittest.TestCase):
                     try:
                         return lookup(user)
                     except KeyError:
-                        return SimpleNamespace(pw_uid=service_uids[user])
+                        return SimpleNamespace(pw_uid=service_uids[user], pw_gid=service_uids[user])
 
                 self.by_name = named
 
@@ -472,8 +474,12 @@ class InstalledFleet(unittest.TestCase):
         try:
             current = (accounts or runtime.people.Accounts()).by_name(user)
         except KeyError:
-            current = SimpleNamespace(pw_uid=2100 + len(self.service_uids))
+            uid = 2100 + len(self.service_uids)
+            current = SimpleNamespace(pw_uid=uid, pw_gid=uid)
         self.service_uids[user] = current.pw_uid
+        if not hasattr(current, "pw_gid"):
+            current = SimpleNamespace(pw_uid=current.pw_uid, pw_gid=current.pw_uid)
+        self.service_records[user] = current
         return current
 
     def render(self, config, secrets):
@@ -604,6 +610,30 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(registration.read_text(), "1700\n")
         runtime.render_firewall.assert_not_called()
         self.assertFalse((self.etc / "units").exists())
+
+    def test_a_live_group_lookup_failure_after_provisioning_closes_admission_in_real_render(self):
+        config, secrets = crew_fleet("ouzel")
+        stage = self.state / "stage"
+        stage.mkdir(mode=0o700)
+        for name, value in (("fleet.json", config), ("secrets.json", secrets),
+                            ("extra-secrets.json", {"tokens": MANAGEMENT_KEY, "cloud": {}})):
+            runtime.write(stage / name, json.dumps(value))
+        grant = runtime.engineer_grant
+        path = self.etc / grant.FILENAME
+        path.write_text(grant.encode({0: "root", 1700: "maintainer"}))
+        fixture_write = runtime.write.side_effect
+        def write(target, *args, **kwargs):
+            if target == self.etc / "stargate.json":
+                self.assertIn(runtime.GATEWAY, self.service_uids)
+                return self.real_write(target, *args, **kwargs)
+            return fixture_write(target, *args, **kwargs)
+
+        with (passwd({"maintainer": 1700}), patch.multiple(grant, PATH=path, engineer_gid=os.getgid),
+              patch.object(runtime.write, "side_effect", write), patch.object(runtime, "check_inputs"),
+              patch.object(runtime.grp, "getgrnam", side_effect=OSError("fixture group database unavailable")),
+              self.assertRaisesRegex(runtime.people.IdentityError, "Cannot look up Linux group")):
+            runtime.main(["render", "--stage", str(stage), "false"])
+        self.assertEqual(grant.effective(path), {0: "root"})
 
     def test_default_mockups_and_impeccable_are_wired_and_retire_independently(self):
         config, secrets = crew_fleet("ouzel")
@@ -937,7 +967,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         runtime.engineer_admission.finish(grant_path)
         publisher = runtime.mockups.USER
-        self.assertNotIn(publisher, runtime.render_firewall.call_args.args[4].names)
+        self.assertNotIn(publisher, firewall_names(runtime.render_firewall.call_args.args[4]))
         with passwd({**self.service_uids, "maintainer": 1700, publisher: 8800}), \
                 self.assertRaisesRegex(runtime.Invalid, "passwd binding changed"):
             runtime.engineer_admission.main(["publish", str(stage)], state=self.state)
@@ -1233,7 +1263,8 @@ class InstalledFleet(unittest.TestCase):
                 self.assertLess(policy.index(rule), policy.index(deny))
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text()
         self.assertIn(f"ReadWritePaths={self.state}/fleet-control/ouzel", unit.splitlines())
-        directories.assert_any_call(self.state / "fleet-control/ouzel", 0o2750, runtime.GATEWAY, "ss-ouzel")
+        directories.assert_any_call(self.state / "fleet-control/ouzel", 0o2750, self.service_records[runtime.GATEWAY],
+                                    self.service_records["ss-ouzel"].pw_gid)
         # A clean re-run changes nothing.
         self.render(config, secrets)
         self.assertEqual(self.events, [])
@@ -1417,7 +1448,7 @@ class InstalledFleet(unittest.TestCase):
         return config, secrets, extra, token, sockets, tmpfiles
 
     def test_new_signed_fleet_creates_officer_groups_before_signing_socket_directories(self):
-        config, secrets, extra, _, _, _ = self.hosted()
+        config, secrets, extra, _, sockets, _ = self.hosted()
         config["api"]["url"] = "http://127.0.0.1:3000"
         config["agentDispatch"] = {"decisionOutcomeDms": True}
         accounts = set()
@@ -1427,8 +1458,9 @@ class InstalledFleet(unittest.TestCase):
             return self.fixture_account(user, home, *args, **kwargs)
 
         def directory(path, mode, owner="root", group=None):
-            if group and group.startswith("ss-"):
-                self.assertIn(group, accounts, f"Create {group} before its signing directory {path}")
+            if path.parent == sockets:
+                self.assertIn(f"ss-{path.name}", accounts, f"Provision the officer before its signing directory {path}")
+                self.assertEqual(group, os.getgid())
 
         with patch.object(runtime, "account", side_effect=account), \
                 patch.object(runtime, "directory", side_effect=directory), \
@@ -1466,7 +1498,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((gateway_home / runtime.ENROLMENT_TOKEN).stat().st_mode), 0o600)
         self.assertIn(f"d {sockets / 'ouzel'} 2750 {runtime.GATEWAY} ss-ouzel -", tmpfiles.read_text().splitlines())
         self.assertIn(f"d {sockets} 0711 root root -", tmpfiles.read_text().splitlines())
-        runtime.directory.assert_any_call(sockets / "vireo", 0o2750, runtime.GATEWAY, "ss-vireo")
+        runtime.directory.assert_any_call(sockets / "vireo", 0o2750, pwd.getpwuid(os.getuid()), os.getgid())
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text().splitlines()
         self.assertIn(f"ReadWritePaths={sockets / 'ouzel'}", unit)
         # OpenCode engines and the Claude officer's own gateway run Stargate's bridge to their own socket.

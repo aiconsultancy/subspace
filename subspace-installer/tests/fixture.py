@@ -38,6 +38,19 @@ def passwd(accounts):
         yield
 
 
+def firewall_users(cfg, *, collector=False):
+    """The role map from provisioning, without touching host accounts or directories."""
+    import runtime
+    with patch.object(runtime, "directory"):
+        roles = runtime.provision_accounts(cfg, provision=lambda *_: None)
+    return runtime.FirewallUsers(**roles, collector=runtime.PROXY if collector else None)
+
+
+def firewall_names(users):
+    return (*users.officers.values(), *filter(None, (users.gateway, users.view, users.history, users.web,
+                                                    users.engineer, users.collector)))
+
+
 FLEET = "00000000-0000-0000-0000-000000000002"
 ADMIN = "00000000-0000-0000-0000-000000000003"
 COMMAND = command("example-fleet")

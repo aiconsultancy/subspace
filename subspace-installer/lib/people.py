@@ -1,6 +1,7 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
 from dataclasses import dataclass, field
+import errno
 from functools import cache
 import os
 import pwd
@@ -17,18 +18,16 @@ class IdentityError(Invalid):
     """The installer could not verify a service identity."""
 
 
+class BadRegistration(Invalid):
+    """An identity record was inspected and is malformed or not a protected regular file."""
+
+
 class Accounts:
     """One phase's passwd lookups, shared by requests and service exclusions."""
 
     def __init__(self):
         self.by_name = cache(pwd.getpwnam)
         self.by_uid = cache(pwd.getpwuid)
-
-    def owns(self, uid, name):
-        try:
-            return self.matches(uid, name)
-        except OSError:
-            return False
 
     def matches(self, uid, name):
         """An absent or different passwd pair is a mismatch; a read failure is not evidence of one."""
@@ -60,7 +59,7 @@ def proxy_bindings(users, accounts):
             uid = accounts.by_name(user).pw_uid
         except KeyError:
             raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
-        require(uid != 0 and accounts.owns(uid, user),
+        require(uid != 0 and accounts.matches(uid, user),
                 "A Slack participant's modelProxyUser needs its own unprivileged UID.")
         uids[user] = uid
     return uids
@@ -88,9 +87,11 @@ class ServiceIdentities:
         """Current bindings, not registry reservations, which also cover accounts that no longer exist."""
         return (pair for group in (self.fleet, self.proxies, self.overlays, self.gateway) for pair in group.items())
 
-    def service_uids(self, *, gateway=True):
-        return {*self.registered.values(), *self.fleet.values(), *self.proxies.values(), *self.overlays.values(),
-                *(self.gateway.values() if gateway else ())}
+    def conflict(self, uids):
+        """The registered or active service roles with any of these UIDs, with the conflicting names."""
+        wanted = set(uids)
+        return {role: names for role, group in vars(self).items()
+                if (names := tuple(name for name, uid in group.items() if uid in wanted))}
 
 
 @dataclass(frozen=True)
@@ -122,8 +123,7 @@ def resolve(host_inputs, *, state, strict, accounts):
     return HostPeople(identities, gateway)
 
 
-def operator_uids(users) -> set[int]:
-    accounts = Accounts()
+def operator_uids(users, accounts) -> set[int]:
     return {linux_uid(user, "operatorUsers", accounts) for user in users}
 
 
@@ -151,25 +151,35 @@ def gateway_account(user, accounts):
 def check_separation(hosts, operators):
     """Keep fleet and network roles separate, independent of host I/O."""
     identities = hosts.identities
-    registered = set(identities.registered.values()) | set(identities.fleet.values())
-    proxies = set(identities.proxies.values())
-    require(not operators & (registered | proxies),
+    fleet = {"registered", "fleet"}
+    require(not identities.conflict(operators).keys() & (fleet | {"proxies"}),
             "Fleet service and model proxy UIDs cannot be operators.")
-    require(not proxies & registered, "Fleet service UIDs cannot be model proxy accounts.")
+    require(not identities.conflict(identities.proxies.values()).keys() & fleet,
+            "Fleet service UIDs cannot be model proxy accounts.")
     if hosts.gateway_passwd is not None:
-        require(hosts.gateway_passwd.pw_uid not in {0, *operators, *identities.service_uids(gateway=False)},
+        uid = hosts.gateway_passwd.pw_uid
+        require(uid not in {0, *operators} and not identities.conflict({uid}).keys() - {"gateway"},
                 "loopbackGateway needs an existing non-login account separate from operators and fleet services.")
 
 
 def registered_uid(path):
     """Read one root-protected regular record, refusing special files without blocking."""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-    with os.fdopen(fd, "rb") as stream:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise BadRegistration("The fleet's identity record is a symbolic link.") from error
+        raise
+    try:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == REGISTRY_OWNER and not info.st_mode & 0o022,
-                "The fleet's identity record is not a protected regular file.")
-        data = stream.read(16)
-    require(re.fullmatch(rb"[0-9]{1,10}\n?", data) and int(data) < 2**32 - 1, "Invalid fleet identity UID.")
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != REGISTRY_OWNER or info.st_mode & 0o022:
+            raise BadRegistration("The fleet's identity record is not a protected regular file.")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(16)
+    finally:
+        os.close(fd)
+    if not re.fullmatch(rb"[0-9]{1,10}\n?", data) or int(data) >= 2**32 - 1:
+        raise BadRegistration("Invalid fleet identity UID.")
     return int(data)
 
 

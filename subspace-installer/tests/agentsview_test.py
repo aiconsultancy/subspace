@@ -13,7 +13,7 @@ import agentsview  # noqa: E402
 import runtime  # noqa: E402
 import people  # noqa: E402
 import fleet_setup  # noqa: E402
-from fixture import passwd  # noqa: E402
+from fixture import firewall_names, firewall_users, passwd  # noqa: E402
 
 
 class AgentsViewTests(unittest.TestCase):
@@ -57,10 +57,10 @@ class AgentsViewTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
-                users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
                 hosts = people.resolve(inputs, state=runtime.STATE, strict=True, accounts=people.Accounts())
-                runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"]), users)
+                runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"], people.Accounts()), users)
         rules = write.call_args_list[0].args[1]
         self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
         self.assertIn("dport 8086 meta skuid != { 0, 702, 703, 1000 }", rules)

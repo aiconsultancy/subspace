@@ -21,6 +21,7 @@ import engineer  # noqa: E402
 import engineer_install  # noqa: E402
 from engineer_model import ENGINEER_USER, MODEL_AGENT, MODEL_STEPS  # noqa: E402
 from fleet_proxy import PROXY_KEY_ENV  # noqa: E402
+from fixture import firewall_names, firewall_users  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 import people  # noqa: E402
@@ -346,7 +347,7 @@ class SettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state, patch.object(runtime, "STATE", Path(state)), \
                 patch.object(runtime, "write") as write, \
                 patch.object(runtime, "provision_accounts") as provision, \
-                patch.object(runtime, "render_engineer_preflight"), \
+                patch.object(runtime, "check_engineer_identity"), patch.object(engineer_install, "check_sudo"), \
                 patch.object(runtime, "check_crew_ids"), \
                 patch.object(people, "operator_uids", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
@@ -356,7 +357,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_render_only_takes_a_stage_and_prune(self):
         with patch.object(runtime, "read_json", return_value={}), patch.object(runtime, "validate") as check, \
-                patch.object(runtime.engineer_admission, "read_private_json", return_value={}) as staged, \
+                patch.object(runtime, "read_staged_json", return_value={}) as staged, \
                 patch.object(runtime, "installed_fleet_config", return_value=(None, None)), \
                 patch.object(runtime, "render") as render, patch.object(runtime, "captain_roots", return_value={}), \
                 patch.multiple(runtime, require_usage_guard_source=DEFAULT, require_fleet_chat_source=DEFAULT,
@@ -366,7 +367,7 @@ class SettingsTests(unittest.TestCase):
             check.return_value = {**enabled(), "incidentMonitoring": [], "agentDispatch": None}
             runtime.main(["render", "--stage", "/tmp/stage", "false"])
             self.assertIs(render.call_args.args[2], False)
-            staged.assert_called_once_with(Path("/tmp/stage/fleet.json"))
+            staged.assert_called_once_with(Path("/tmp/stage/fleet.json"), owner=runtime.engineer_grant.OWNER)
             runtime.main(["render", "--stage", "/tmp/stage", "true"])
             self.assertIs(render.call_args.args[2], True)
             for argv in (["fleet.json", "secrets.json", "true"], ["--stage", "/tmp/stage"]):
@@ -385,12 +386,12 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
                 hosts = people.resolve(inputs, state=path, strict=True, accounts=people.Accounts())
-                operators = people.operator_uids(cfg["operators"])
+                operators = people.operator_uids(cfg["operators"], people.Accounts())
                 off = {**cfg, "engineer": None}
-                runtime.render_firewall(off, {"atlas": 4097, "ouzel": 4098}, hosts, operators, runtime.firewall_users(off))
+                runtime.render_firewall(off, {"atlas": 4097, "ouzel": 4098}, hosts, operators, firewall_users(off))
                 before = (path / "firewall.nft").read_text().splitlines()
                 with patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("firewall resolved a new UID")):
                     runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, hosts, operators, users)
@@ -535,6 +536,26 @@ class SudoTests(unittest.TestCase):
                 runtime.render(enabled(), {}, install=False)
         resolve.assert_not_called()
         self.assertEqual(order, ["identity", "sudoers", "render"])
+
+    def test_a_malformed_registration_revokes_sudo_only_on_a_real_run(self):
+        self.rule.write_text(RULE)
+        identity = self.root / "identity"
+        identity.mkdir()
+        (identity / ENGINEER_USER).write_text("not a UID\n")
+        current = SimpleNamespace(pw_uid=990, pw_dir=str(self.root / "engineer"))
+        with patch.object(runtime, "STATE", self.root), patch.object(runtime.pwd, "getpwnam", return_value=current):
+            with self.assertRaisesRegex(people.IdentityError, "Malformed registration.*Invalid fleet identity UID"):
+                runtime.check_engineer_identity(real=False)
+            self.assertEqual(self.rule.read_text(), RULE)
+            stderr = io.StringIO()
+            with patch.object(engineer_install, "revoke_sudo", side_effect=OSError("fixture unlink failure")), \
+                    contextlib.redirect_stderr(stderr), \
+                    self.assertRaisesRegex(people.IdentityError, "Malformed registration.*Invalid fleet identity UID"):
+                runtime.check_engineer_identity(real=True)
+            self.assertIn("Could not remove the Chief Engineer's sudo rule: fixture unlink failure", stderr.getvalue())
+            with self.assertRaisesRegex(people.IdentityError, "Malformed registration.*Invalid fleet identity UID"):
+                runtime.check_engineer_identity(real=True)
+            self.assertFalse(self.rule.exists())
 
     def test_a_failing_host_preflight_never_leaves_a_stale_rule(self):
         # The Engineer's account is not this fleet's: its rule goes, by name, before the host preflight could fail.

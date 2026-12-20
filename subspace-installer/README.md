@@ -3152,18 +3152,18 @@ a restart, even if a later step fails or the configuration has another error.
 New identities are admitted only after the configuration checks, service
 activation and commissioning succeed, when the installer resolves the
 prepared requesters and their service-account exclusions again. Render and
-commissioning use the private installation snapshot. Publication also excludes
-the UIDs recorded by render, even if an account's UID has since changed. The
-installer rechecks existing admissions before activating newly registered
-services. While the
-installer publishes the grant and clears the pending markers,
+commissioning use the private installation snapshot. Publication checks the
+service accounts recorded by render and refuses to publish if a binding has
+changed. While the installer publishes the grant and clears the pending markers,
 `engineer-requests.json.publishing` keeps admission root-only. If that
 publication fails, the guard stays. If writing the guard during publication
 fails, the installer deletes the grant rather than publishing it unguarded.
-If revocation cannot obtain the listener lock or cannot remove the grant
-durably, it raises the guard even if the old grant remains. A successful
-operator install can admit non-root requesters again. `--no-systemd` leaves
-only the narrowed grant.
+If the installer cannot narrow the grant, it first raises the guard, then
+waits briefly for any in-flight requests. It keeps the old grant so root
+access remains available. Uninstall deletes the grant only after shutdown,
+and removes the guard only after syncing that deletion. A successful operator
+install can admit non-root requesters again. `--no-systemd` leaves only the
+narrowed grant on install.
 `engineer.py status` reports `publicationGuard`: `true` means non-root requests
 are paused until a managed install successfully publishes the grant and durably
 clears the pending markers.

@@ -26,6 +26,8 @@ MODE = 0o644
 LOCK_GROUP = ENGINEER_USER
 SHARED_WAIT = 0.25  # Seconds; bound the time a waiting listener holds SQLite's writer slot.
 EXCLUSIVE_WAIT = 15.0
+# The bootstrap shell must be able to raise the same guard before Python is available.
+GUARD_SUFFIX = Path(__file__).with_name("engineer-admission.guard").read_text(encoding="ascii").strip()
 
 
 class LockBusy(OSError):
@@ -45,7 +47,7 @@ def engineer_gid():
 
 
 def guard_path(path):
-    return path.with_name(path.name + ".publishing")
+    return path.with_name(path.name + GUARD_SUFFIX)
 
 
 def lock_path(path):

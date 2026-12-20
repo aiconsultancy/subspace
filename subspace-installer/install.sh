@@ -161,53 +161,30 @@ acquire_install_lock() {
     fi
 }
 revoke_request_grant() {
-    (
-        local failure='' guard=$request_grant.publishing status=0
-        request_files_present "$request_grant" "$@" || status=$?
-        case $status in
-            1) return 0 ;;  # Every requested entry is confirmed absent.
-            0) ;;
-            *) failure='Could not inspect the old grant' ;;
-        esac
-        # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
-        if [[ -z $failure ]]; then
-            status=0
-            request_files_present "$request_grant.lock" || status=$?
-            case $status in
-                0) # Same exclusive wait as engineer_grant.EXCLUSIVE_WAIT.
-                    if ! { [[ -f $request_grant.lock && ! -L $request_grant.lock ]] &&
-                           exec 8<"$request_grant.lock" && flock -x -w 15 8; }; then
-                        failure='Could not lock the old grant'
-                    fi ;;
-                1) ;;
-                *) failure='Could not inspect the old grant lock' ;;
-            esac
-        fi
-        if [[ -z $failure ]]; then
-            if rm -f -- "$request_grant" "$@" && sync -- "$etc"; then return 0; fi
-            failure='Could not remove the old grant durably'
-        fi
-        # A listener checks this marker even if the old grant is still present. Creating it needs no lock.
-        if [[ -e $guard || -L $guard ]] || (set -o noclobber; : > "$guard"); then
-            if sync -- "$etc"; then
-                printf 'subspace-fleet: %s; non-root Engineer admissions are guarded.\n' "$failure" >&2
-                return 1
-            fi
-        fi
-        printf 'subspace-fleet: %s and could not durably raise the admission guard.\n' "$failure" >&2
-        return 1
-    )
+    # 0: guarded and drained; 1: guarded, drain unconfirmed; 2: could not durably close admission.
+    local suffix
+    if ! IFS= read -r suffix < "$here/lib/engineer-admission.guard" || [[ ! $suffix =~ ^\.[a-z]+$ ]]; then return 2; fi
+    request_guard=$request_grant$suffix
+    if ! mkdir -p -- "$etc" ||
+        ! { (set -o noclobber; : > "$request_guard") 2>/dev/null || [[ -e $request_guard || -L $request_guard ]]; } ||
+        ! sync -- "$etc"; then
+        printf 'subspace-fleet: Could not durably raise the Engineer admission guard.\n' >&2
+        return 2
+    fi
+    # New non-root requests are already refused. Give existing handlers a bounded drain using the shared lock.
+    if command -v python3 >/dev/null && python3 -B "$here/lib/engineer_admission.py" drain; then return 0; fi
+    printf 'subspace-fleet: Non-root Engineer admissions are guarded; the handler drain could not be confirmed.\n' >&2
+    return 1
+}
+
+guard_request_grant() {
+    local status=0
+    revoke_request_grant || status=$?
+    (( status == 0 || status == 1 ))
 }
 request_files_present() {
     # Unlike Bash's file tests, lstat distinguishes absence from denied access. perl-base is Essential.
-    perl -MErrno=ENOENT -e '
-        my $present = 0;
-        for my $path (@ARGV) {
-            if (lstat($path)) { $present = 1; }
-            elsif ($! != ENOENT) { exit 2; }
-        }
-        exit($present ? 0 : 1);
-    ' -- "$@"
+    perl -MErrno=ENOENT -e 'exit(lstat($ARGV[0]) ? 0 : $! == ENOENT ? 1 : 2)' -- "$1"
 }
 prepare_request_grant() {
     local code
@@ -221,8 +198,8 @@ prepare_request_grant() {
     else code=$?
     fi
     if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
-    revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
-    printf 'subspace-fleet: Could not prepare Engineer admissions; the local request grant was revoked.\n' >&2
+    guard_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+    printf 'subspace-fleet: Could not prepare Engineer admissions; non-root requests are closed.\n' >&2
     return "$code"
 }
 
@@ -257,10 +234,10 @@ snapshot_config() {
 
 acquire_install_lock /run/lock/subspace-fleet.lock
 if [[ $action != uninstall ]]; then
-    scratch=$(mktemp -d) || { revoke_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
+    scratch=$(mktemp -d) || { guard_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
     # Narrow and prepare must see the same policy; a later source edit belongs to the next install.
     if ! snapshot_config "$config" "$scratch/input-fleet.json"; then
-        revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
+        guard_request_grant || die 'Could not revoke the local Engineer request grant.'
         die 'Could not snapshot the fleet config; supply a readable regular file no larger than 1 MiB with --config.'
     fi
     config=$scratch/input-fleet.json
@@ -318,7 +295,7 @@ disable_units() {
     done
     # Stop sockets before stopping any connections they accepted.
     if (( ${#regular[@]} )); then
-        systemctl disable --now "${regular[@]}"
+        systemctl disable --now "${regular[@]}" || return
     fi
     if (( ${#instances[@]} )); then
         systemctl stop "${instances[@]}"
@@ -335,12 +312,12 @@ revoke_engineer_sudo() {
 }
 
 uninstall() {
-    local unit failed=false
+    local unit pid1 failed=false
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
-    revoke_engineer_sudo || { printf 'subspace-fleet: Could not revoke the Chief Engineer sudo rule.\n' >&2; failed=true; }
-    revoke_request_grant "$request_grant.publishing" ||
+    guard_request_grant ||
         { printf 'subspace-fleet: Could not revoke the local Engineer request grant.\n' >&2; failed=true; }
+    revoke_engineer_sudo || { printf 'subspace-fleet: Could not revoke the Chief Engineer sudo rule.\n' >&2; failed=true; }
     if "$failed"; then die 'Uninstall stopped before teardown because access revocation failed.'; fi
     rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
@@ -357,7 +334,7 @@ uninstall() {
             fi
         done
         if ! "$no_systemd" && (( ${#enabled[@]} )); then
-            disable_units "${enabled[@]}"
+            disable_units "${enabled[@]}" || die 'Could not stop the fleet units; non-root requests remain guarded.'
         fi
         for unit in "${enabled[@]}"; do
             rm -f -- "/etc/systemd/system/$unit"
@@ -368,6 +345,15 @@ uninstall() {
                 /usr/sbin/nft delete table inet subspace_fleet
             fi
         fi
+    fi
+    pid1=$(cat /proc/1/comm 2>/dev/null || true)
+    if ! "$no_systemd" || [[ -n $pid1 && $pid1 != systemd ]]; then
+        # Do not reopen admission if deletion fails or is not durable.
+        if ! { rm -f -- "$request_grant" && sync -- "$etc" && rm -f -- "$request_guard"; }; then
+            die 'Could not remove the local Engineer request grant durably; non-root requests remain guarded.'
+        fi
+    else
+        printf 'subspace-fleet: Unit shutdown was not checked; retaining the guarded Engineer grant.\n' >&2
     fi
     rm -rf -- "$app"
     rm -f -- /usr/local/bin/subspace-fleetctl "$etc/units" "$etc/retired-units" "$state/pending"

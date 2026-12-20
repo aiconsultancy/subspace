@@ -117,7 +117,7 @@ class Fixture(unittest.TestCase):
                         patch.object(engineer_grant, "engineer_gid", return_value=os.getgid())):
             patcher.start()
             self.addCleanup(patcher.stop)
-        names = patch.object(people.Accounts, "owns", lambda _, uid, name: self.names.get(uid) == name)
+        names = patch.object(people.Accounts, "matches", lambda _, uid, name: self.names.get(uid) == name)
         names.start()
         self.addCleanup(names.stop)
 
@@ -250,7 +250,7 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            self.assertEqual(people.operator_uids(cfg["operators"]), {OPERATOR})
+            self.assertEqual(people.operator_uids(cfg["operators"], people.Accounts()), {OPERATOR})
             requests = engineer_admission.fresh(engineer_admission.policy({"enabled": True}), people.Accounts())
             self.assertEqual(requests, {0: "root"})
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", requests),
@@ -267,7 +267,7 @@ class RequestsTest(Fixture):
             return json.dumps(submission()).encode() + b"\n"
 
         conn.recv.side_effect = guarded_body
-        with patch.object(people.Accounts, "owns", return_value=True):
+        with patch.object(people.Accounts, "matches", return_value=True):
             self.assertFalse(intake.handle(conn, journal, path, credentials=lambda _: OPERATOR))
         self.assertEqual([json.loads(call.args[0]) for call in conn.sendall.call_args_list],
                          [{"reply": "ready"}, {"reply": "retry"}])
@@ -319,42 +319,48 @@ class RequestsTest(Fixture):
     def test_revocation_timeout_guards_later_connections_before_the_grant_can_be_deleted(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = script[script.index("revoke_request_grant() {"):script.index("prepare_request_grant() {")]
-        self.assertIn(f"flock -x -w {engineer_grant.EXCLUSIVE_WAIT:g} 8", revoke)
         lock = engineer_grant.lock_path(self.grant_file)
         with lock.open("rb") as stalled:
             engineer_grant.fcntl.flock(stalled, engineer_grant.fcntl.LOCK_SH)
-            # Keep the actual lock contention but expire the fixture's wait immediately.
-            shell = 'etc=$1 request_grant=$2\nflock() { command flock -nx "${@: -1}"; }\n' + revoke
-            result = subprocess.run(["bash", "-euc", shell + "\nrevoke_request_grant", "fixture", self.path, self.grant_file],
+            # Keep the actual contention but shorten the wait in the Python drainer.
+            shell = '''
+etc=$1 request_grant=$2 here=$3 python=$4
+python3() {
+    "$python" -B -c 'import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import engineer_admission as admission
+import engineer_grant as grant
+grant.PATH, grant.OWNER = Path(sys.argv[2]), os.getuid()
+grant.engineer_gid, grant.EXCLUSIVE_WAIT = os.getgid, .05
+assert grant.guard_path(grant.PATH).is_file()
+sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
+}
+''' + revoke
+            result = subprocess.run(["bash", "-euc", shell + "\nrevoke_request_grant", "fixture", self.path, self.grant_file,
+                                     Path(__file__).resolve().parents[1], sys.executable],
                                     capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0, result.stderr)
-            self.assertIn("non-root Engineer admissions are guarded", result.stderr)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("handler drain could not be confirmed", result.stderr)
             self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT)
             conn, sent = self.handle(submission())
             self.assertEqual(sent, [{"reply": "not-authorised"}])
             conn.recv.assert_not_called()
         self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
 
-    def test_a_revoke_delete_or_sync_failure_guards_later_connections(self):
+    def test_a_guard_sync_failure_reports_unconfirmed_closure_before_any_drain(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = script[script.index("revoke_request_grant() {"):script.index("prepare_request_grant() {")]
-        for failure, inject in (
-                ("deletion", 'rm() { ! command flock -nx "$request_grant.lock" true || exit 9; return 13; }'),
-                ("sync", 'sync() { if [[ ! -e $request_grant.publishing ]]; then return 13; fi; command sync "$@"; }')):
-            with self.subTest(failure=failure):
-                guard = engineer_grant.guard_path(self.grant_file)
-                guard.unlink(missing_ok=True)
-                self.granted(self.grant_file.name, GRANT)
-                shell = 'etc=$1 request_grant=$2\n' + inject + "\n" + revoke + "\nrevoke_request_grant"
-                result = subprocess.run(["bash", "-euc", shell, "fixture", self.path, self.grant_file],
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("Could not remove the old grant durably; non-root Engineer admissions are guarded", result.stderr)
-                self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT if failure == "deletion" else None)
-                self.assertTrue(guard.exists())
-                conn, sent = self.handle(submission())
-                self.assertEqual(sent, [{"reply": "not-authorised"}])
-                conn.recv.assert_not_called()
+        shell = 'etc=$1 request_grant=$2 here=$3\nsync() { return 13; }\npython3() { exit 9; }\n' + revoke
+        result = subprocess.run(["bash", "-euc", shell + "\nrevoke_request_grant", "fixture", self.path, self.grant_file,
+                                 Path(__file__).resolve().parents[1]], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Could not durably raise the Engineer admission guard", result.stderr)
+        self.assertEqual(engineer_grant.read_file(self.grant_file), GRANT)
+        self.assertTrue(engineer_grant.guard_path(self.grant_file).exists())
+        conn, sent = self.handle(submission())
+        self.assertEqual(sent, [{"reply": "not-authorised"}])
+        conn.recv.assert_not_called()
         self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
 
     def test_missing_or_drifted_lock_reports_unavailable_with_diagnostics(self):

@@ -23,7 +23,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
-from fixture import passwd  # noqa: E402
+from fixture import firewall_names, firewall_users, passwd  # noqa: E402
 import fleet_records  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
@@ -252,14 +252,14 @@ class SiteTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                collector = runtime.firewall_users(cfg, collector=True)
-                inputs = people.inputs(cfg, {name: uids[name] for name in collector.names})
+                collector = firewall_users(cfg, collector=True)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(collector)})
                 hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
-                operators = people.operator_uids(cfg["operators"])
-                runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, runtime.firewall_users(cfg))
+                operators = people.operator_uids(cfg["operators"], people.Accounts())
+                runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, firewall_users(cfg))
                 # Without anything to serve, the web server has no rule of its own.
                 without_web = {**cfg, "sites": []}
-                runtime.render_firewall(without_web, {"example": 4096}, hosts, operators, runtime.firewall_users(without_web))
+                runtime.render_firewall(without_web, {"example": 4096}, hosts, operators, firewall_users(without_web))
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -275,7 +275,7 @@ class SiteTests(unittest.TestCase):
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
                     with_web = {**cfg, "sites": managed}
-                    runtime.render_firewall(with_web, {"example": 4096}, hosts, operators, runtime.firewall_users(with_web))
+                    runtime.render_firewall(with_web, {"example": 4096}, hosts, operators, firewall_users(with_web))
                 runtime.render_firewall(cfg, {"example": 4096}, hosts, operators, collector)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
@@ -475,10 +475,10 @@ class AgentEgressTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
                 hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
-                runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"]), users)
+                runtime.render_firewall(cfg, {}, hosts, people.operator_uids(cfg["operators"], people.Accounts()), users)
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -637,10 +637,10 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                users = runtime.firewall_users(cfg)
-                inputs = people.inputs(cfg, {name: uids[name] for name in users.names})
+                users = firewall_users(cfg)
+                inputs = people.inputs(cfg, {name: uids[name] for name in firewall_names(users)})
                 hosts = people.resolve(inputs, state=root, strict=True, accounts=people.Accounts())
-                operators = people.operator_uids(cfg["operators"])
+                operators = people.operator_uids(cfg["operators"], people.Accounts())
                 runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts, operators, users)
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
@@ -3030,7 +3030,7 @@ class OfficerSlackTests(unittest.TestCase):
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
             with self.assertRaisesRegex(Invalid, "cannot be operators"):
-                runtime.check_hosts({**cfg, "operators": ["fixture-participant"]}, strict=False)
+                runtime.resolve_hosts({**cfg, "operators": ["fixture-participant"]}, accounts=people.Accounts(), strict=False)
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -4169,19 +4169,14 @@ class IrcCertificateTests(unittest.TestCase):
         self.config["captains"][0].update(harness={"type": "claude-sdk", "family": "claude"},
                                           crew={"claude": {"count": 0}, "codex": {"count": 0}})
         cfg = validate(self.config, self.SECRETS)
-        owners = []
         me = pwd.getpwuid(os.getuid())
-
-        def lookup(name):
-            owners.append(name)
-            return me
+        owners = {runtime.GATEWAY: me, "ss-ouzel": me}
 
         certs = self.work / "irc-certs"
         with patch.object(runtime, "IRC_CERTS", certs), patch.object(runtime, "STATE", self.work), \
                 patch.object(runtime, "directory", lambda path, mode, *_: path.mkdir(mode=mode, exist_ok=True)), \
-                patch.object(runtime.pwd, "getpwnam", lookup):
-            runtime.irc_certificates(cfg)
-            self.assertEqual(owners, [runtime.GATEWAY, "ss-ouzel"])
+                patch.object(runtime.pwd, "getpwnam", side_effect=AssertionError("certificate ownership looked up passwd")):
+            runtime.irc_certificates(cfg, owners)
             first = {path.name: path.read_text() for path in certs.iterdir()}
             self.assertEqual(set(first), {"atlas.pem", "ouzel.pem"})
             for name, bundle in first.items():
@@ -4192,13 +4187,13 @@ class IrcCertificateTests(unittest.TestCase):
                 self.assertNotIn("ENCRYPTED", bundle)
             # An upgrade keeps each officer's certificate, so its bound fingerprint stays valid.
             (self.work / "pending").unlink()
-            runtime.irc_certificates(cfg)
+            runtime.irc_certificates(cfg, owners)
             self.assertEqual({path.name: path.read_text() for path in certs.iterdir()}, first)
             self.assertFalse((self.work / "pending").exists())
             # A bundle that is not a certificate and its key stops the render rather than reaching Stargate.
             (certs / "atlas.pem").write_text(self.split(first["ouzel.pem"])[0])
             with self.assertRaisesRegex(Invalid, "certificate and its unencrypted private key"):
-                runtime.irc_certificates(cfg)
+                runtime.irc_certificates(cfg, owners)
 
     def test_an_operator_can_bring_existing_bundles(self):
         cfg = validate(self.config, self.SECRETS)
@@ -4314,8 +4309,12 @@ class PayloadInstallTests(unittest.TestCase):
                    + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
                    + '\nfi\necho unexpected >&2; exit 9\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
+            lib = Path(folder) / "lib"
+            lib.mkdir()
+            shutil.copyfile(Path(runtime.__file__).with_name("engineer-admission.guard"), lib / "engineer-admission.guard")
             (Path(folder) / "source.json").write_text("{}\n")
             grant = Path(folder) / "engineer-requests.json"
+            guard = runtime.engineer_grant.guard_path(grant)
             old = '{"0":"root","1700":"maintainer"}\n'
             grant.write_text(old)
             run = ["bash", "-euc", program, "installer-test", folder]
@@ -4323,11 +4322,13 @@ class PayloadInstallTests(unittest.TestCase):
             busy = subprocess.run(run, capture_output=True, text=True, timeout=5)
             self.assertEqual(busy.returncode, 75, busy.stderr)
             self.assertEqual(grant.read_text(), old)
+            self.assertFalse(guard.exists())
             fcntl.flock(lock, fcntl.LOCK_UN)
             failed = subprocess.run(run, capture_output=True, text=True, timeout=5)
             self.assertEqual(failed.returncode, 2, failed.stderr)
-            self.assertIn("the local request grant was revoked", failed.stderr)
-            self.assertFalse(grant.exists())
+            self.assertIn("non-root requests are closed", failed.stderr)
+            self.assertEqual(grant.read_text(), old)
+            self.assertTrue(guard.exists())
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
