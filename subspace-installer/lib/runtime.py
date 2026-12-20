@@ -6436,8 +6436,9 @@ def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, check
         return handoff
 
     # Selecting, pinning and recording a reused generation are one step for prune (pins_lock); a build is not held.
-    with stargate_source_tools.pins_lock(APP):
-        selected = stargate_source_tools.reusable(APP, source, digest, bun_asset)
+    with stargate_source_tools.pins_lock(APP) as locked:
+        # Without app/src nothing was locked: a first publication could appear meanwhile, so build fresh.
+        selected = stargate_source_tools.reusable(APP, source, digest, bun_asset) if locked else None
         if selected is not None:
             stargate_source_tools.pin(APP, selected.path, stage)
             return record(selected)
@@ -6532,6 +6533,8 @@ def check_prepared(handoff, *, verify_source=False):
             "The installer's pinned Bun release changed after prepare. Re-run setup or the installer.")
     # The repository ID reservations again, before any live change, as preflight and render check them.
     check_repository_reservations(handoff.repositories)
+    # The pins too, so pin directory trouble stops the run before the cutover, not at publication.
+    stargate_source_tools.check_pins(APP)
     if verify_source:
         stargate_source_tools.verify_bun(handoff.directory / "bun", handoff.source.bun_digest)
         candidate = handoff.selected().path
@@ -6548,10 +6551,7 @@ def publish_prepared(directory, late=None):
     stargate_source_tools.verify_bun(directory / "bun", source.bun_digest)
     STATE.mkdir(parents=True, exist_ok=True)
     with stargate_source_tools.pins_lock(APP):
-        # A pin directory unpin would refuse stops apply before the generation selector moves.
-        handle = stargate_source_tools.pins_directory(APP)
-        if handle is not None:
-            os.close(handle)
+        stargate_source_tools.check_pins(APP)  # Again under the pins lock, before the generation selector moves.
         generation = stargate_source_tools.publish(APP, STATE / "pending", source,
                                                     reuse=source.path != directory / "stargate")
         stargate_source_tools.unpin(APP, source.path, directory)
@@ -6953,6 +6953,8 @@ def installer_actions():
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
     render.add_argument("prune", choices=("true", "false"))
+    checked = action("check-prepared", lambda options: check_prepared(PreparedInstall.parse(options.directory)))
+    checked.add_argument("directory", type=Path)
     publish = action("publish-stargate", lambda options: publish_prepared(options.directory, options.late))
     publish.add_argument("directory", type=Path)
     publish.add_argument("--late", type=Path)

@@ -347,6 +347,47 @@ class PreparedInstallTest(SourcePreflightCase):
             self.assertEqual(runtime.PreparedInstall.parse(stage).generation, generation)
         self.assertEqual(legacy.read_bytes(), b"old running gateway Bun\n")
 
+    def test_a_linked_pin_directory_is_refused_at_the_cutover_gate(self):
+        stage = self.root / "gate"
+        stage.mkdir(mode=0o700)
+        with patch.object(runtime, "STATE", self.root / "state"), \
+                patch.object(runtime.os, "geteuid", return_value=os.getuid()):
+            handoff = self.stage_handoff(stage)
+            runtime.check_prepared(handoff)
+            elsewhere = self.root / "elsewhere"
+            elsewhere.mkdir()
+            (runtime.APP / "src" / source_tools.PINS).symlink_to(elsewhere)
+            with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+                runtime.check_prepared(handoff)
+            # Guided setup's gate, under the installer lock and before any live change, refuses it the same way.
+            cutover = setup.InstallerCutover(handoff)
+            with patch.object(runtime, "INSTALL_LOCK", self.root / "install.lock"), \
+                    patch.object(setup, "run", side_effect=AssertionError("a live change")), \
+                    self.assertRaisesRegex(setup.SetupError, "pins cannot be trusted"):
+                cutover.acquire()
+            self.assertIsNone(cutover.lock)
+            with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+                runtime.publish_prepared(stage)
+        self.assertFalse((self.root / "state").exists(), "nothing was published")
+        # install.sh's apply checks the handoff and its pins before its first live change.
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        body = re.search(r"(?ms)^install_fleet\(\) \{\n.*?^\}", script).group(0)
+        self.assertLess(body.index('check-prepared "$prepared_install"'), body.index("ensure_base_packages"))
+
+    def test_prepare_never_reuses_without_the_pins_lock(self):
+        shutil.rmtree(runtime.APP / "src")
+        stage = self.root / "first-install"
+        stage.mkdir(mode=0o700)
+        (stage / "bun").write_bytes(BUN_BINARY)
+        built = source_tools.PreparedStargate(REPO, self.commit, stage / "stargate", bun_digest=BUN_DIGEST,
+                                              lock_digest="b" * 64, bun_asset=BUN_ASSET)
+        with patch.object(source_tools, "reusable", side_effect=AssertionError("reused without the lock")), \
+                patch.object(source_tools, "build_candidate", return_value=built) as build, \
+                patch.object(runtime, "plan_result", return_value=runtime.PlanResult(None, (), False, False, False)):
+            handoff = runtime.prepare_stargate_install(stage, built, {"repositories": {}}, BUN_ASSET, (), (), {})
+        build.assert_called_once()
+        self.assertEqual(handoff.source, built)
+
     def test_prune_waits_while_prepare_pins_and_records_a_reused_generation(self):
         first = self.build(stage_stargate(REPO, self.commit, self.root / "first"))
         cached = self.publish(first)

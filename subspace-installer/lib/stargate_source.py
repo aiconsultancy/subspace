@@ -593,12 +593,12 @@ PINS_LOCK = ".pins.lock"
 
 @contextmanager
 def pins_lock(app):
-    """Hold the pins lock (PINS_LOCK) in app/src, a directory only root can change; without app/src there is nothing
-    to reuse, pin or prune, so nothing to hold."""
+    """Hold the pins lock (PINS_LOCK) in app/src, a directory only root can change, and yield True; without app/src
+    yield False, holding nothing: there is nothing to pin or prune, and the caller must not reuse a generation."""
     handle, why = engineer_trust.walk(app / "src", engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
     if handle is None:
         require(why is None, f"The installed sources cannot be trusted: {why}")
-        yield
+        yield False
         return
     try:
         lock = os.open(PINS_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=handle)
@@ -606,7 +606,7 @@ def pins_lock(app):
         os.close(handle)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        yield True
     finally:
         os.close(lock)
 
@@ -621,6 +621,13 @@ def pins_directory(app, *, create=False):
     handle, why = engineer_trust.walk(pins, engineer_trust.INSTALLER_OWNERS, engineer_trust.DIRECTORY)
     require(handle is not None or why is None, f"The Stargate pins cannot be trusted: {why}")
     return handle
+
+
+def check_pins(app):
+    """Refuse pins that pin, unpin and prune would refuse (pins_directory), before any live change."""
+    handle = pins_directory(app)
+    if handle is not None:
+        os.close(handle)
 
 
 def pin_name(generation, stage):
@@ -640,13 +647,18 @@ def pin(app, generation, stage):
 
 
 def unpin(app, generation, stage):
-    handle = pins_directory(app)
-    if handle is not None:
-        try:
-            with suppress(FileNotFoundError):
-                os.unlink(pin_name(generation, stage), dir_fd=handle)
-        finally:
-            os.close(handle)
+    """Drop the stage's pin once its generation is selected. Cleanup after the selector moved never fails apply: a pin
+    that cannot be removed is kept, which only keeps its generation, and said."""
+    try:
+        handle = pins_directory(app)
+        if handle is not None:
+            try:
+                with suppress(FileNotFoundError):
+                    os.unlink(pin_name(generation, stage), dir_fd=handle)
+            finally:
+                os.close(handle)
+    except (OSError, Invalid) as error:
+        print(f"subspace-fleet: kept the pin for {generation.name}: {error}", file=sys.stderr)
 
 
 PIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,200}--[0-9a-f]{16}")
@@ -686,13 +698,14 @@ def pin_entries(app, *, remove_stale=False):
                     if error.errno in (errno.ENOENT, errno.ELOOP, errno.EMLINK, errno.ENXIO):
                         continue  # Gone, a link or a socket: not a pin.
                     raise  # A pin that may be valid but cannot be read keeps every generation (below).
-                info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid not in engineer_trust.INSTALLER_OWNERS
-                        or info.st_mode & 0o022 or info.st_size > engineer_trust.MAX_LINE_FILE):
-                    os.close(fd)  # A directory or anything else named like a pin is left alone.
-                    continue
-                with os.fdopen(fd, "rb") as stream:
-                    data = stream.read(engineer_trust.MAX_LINE_FILE + 1)
+                try:
+                    info = os.fstat(fd)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in engineer_trust.INSTALLER_OWNERS
+                            or info.st_mode & 0o022 or info.st_size > engineer_trust.MAX_LINE_FILE):
+                        continue  # A directory or anything else named like a pin is left alone.
+                    data = os.read(fd, engineer_trust.MAX_LINE_FILE + 1)
+                finally:
+                    os.close(fd)
                 try:
                     stage = pin_stage(data.decode())
                 except UnicodeDecodeError:

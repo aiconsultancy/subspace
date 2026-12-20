@@ -397,7 +397,7 @@ class SourceTest(SourcePreflightCase):
         self.assertTrue(first.is_dir())
         self.assertIn("kept every Stargate generation", stderr.getvalue())
 
-    def test_pin_and_unpin_refuse_a_linked_pin_directory(self):
+    def test_pin_refuses_and_unpin_keeps_a_linked_pin_directory(self):
         generation = self.publish(self.build(stage_stargate(REPO, self.commit, self.root / "first")))
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
@@ -405,8 +405,10 @@ class SourceTest(SourcePreflightCase):
         lure = elsewhere / source_tools.pin_name(generation, stage)
         lure.write_text(f"{stage}\n")
         (runtime.APP / "src" / source_tools.PINS).symlink_to(elsewhere)
-        with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):  # After the selector moved, unpin warns instead of failing apply.
             source_tools.unpin(runtime.APP, generation, stage)
+        self.assertIn(f"kept the pin for {generation.name}", stderr.getvalue())
         self.assertTrue(lure.is_file(), "unpin removes nothing through the link")
         lure.unlink()
         with self.assertRaisesRegex(runtime.Invalid, "pins cannot be trusted"):
