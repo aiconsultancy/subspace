@@ -469,8 +469,8 @@ def generation_entries(checkout):
 
 def inspect_generation(checkout):
     """(the dependency inventory, whether the generation has its published access) from one walk
-    (generation_entries). The inventory: every file Bun installed under node_modules, by content hash and executable
-    bit, and each link by its target, never running package code. Published access (chmod -R a+rX): the
+    (generation_entries). The inventory: every file Bun installed under node_modules, by content hash and execute
+    mask, and each link by its target, never running package code. Published access (chmod -R a+rX): the
     generation's owner owns every entry, which no one else may change, every file is readable and every folder
     searchable by all."""
     inventory, published, owner = {}, True, None
@@ -486,9 +486,9 @@ def inspect_generation(checkout):
             inventory[relative.as_posix()] = ["link", os.readlink(path)]
         elif stat.S_ISREG(info.st_mode):
             with path.open("rb") as stream:
-                # Its executable bit too: a package's binary that lost it, or a file that gained it, differs.
+                # Its published execute mask too (owner, group and other): one that changes in any of them differs.
                 inventory[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest(),
-                                                  bool(info.st_mode & 0o100)]
+                                                  info.st_mode & 0o111]
         else:
             require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
             inventory[relative.as_posix()] = ["directory"]

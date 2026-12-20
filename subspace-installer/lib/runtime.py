@@ -6235,17 +6235,36 @@ def wait_gateway_ready(generation, seconds=30):
 
 
 def invocation_id(unit):
-    """unit's systemd InvocationID now: empty while it is not running, None if it cannot be read."""
-    shown = subprocess.run(["systemctl", "show", "--property=InvocationID", "--value", "--", unit],
-                           capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+    """unit's systemd InvocationID now: empty while it is not running, None if it cannot be read (a failed, timed-out
+    or unlaunchable systemctl)."""
+    try:
+        shown = subprocess.run(["systemctl", "show", "--property=InvocationID", "--value", "--", unit],
+                               capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
     return shown.stdout.strip() if shown.returncode == 0 else None
 
 
+def recorded_gateway_units():
+    """The gateway units render recorded in gateway-checks.json, for record_invocations and stop_gateways: this
+    installer's records (gateway_checks), or main's [user, settings] rows, each unit named by its settings file
+    (f"{PREFIX}{stem}.service"); none without a record, as on a fresh install. Invalid only for a corrupt record."""
+    path = ETC / "gateway-checks.json"
+    if not os.path.lexists(path):
+        return []
+    rows = read_json(path, private=True)
+    if isinstance(rows, list) and all(isinstance(row, list) and len(row) == 2
+                                      and all(isinstance(value, str) for value in row) for row in rows):
+        return [f"{PREFIX}{Path(settings).stem}.service" for _, settings in rows]
+    return [check.unit for check in gateway_checks()]
+
+
 def record_invocations(path):
-    """Before render writes the gateway settings, record each installed gateway unit's InvocationID (the record's
-    units, else the primary): the evidence stop_gateways judges a pre-commit failure by."""
+    """Before render writes the gateway settings, record each recorded gateway unit's InvocationID
+    (recorded_gateway_units; the primary for a corrupt record): the evidence stop_gateways judges a pre-commit
+    failure by."""
     try:
-        units = [check.unit for check in gateway_checks()]
+        units = recorded_gateway_units()
     except Invalid:
         units = [f"{PREFIX}gateway.service"]
     write_private(path, json_text({unit: invocation_id(unit) for unit in units}).encode())
@@ -6260,7 +6279,7 @@ def stop_gateways(invocations, every=False):
     what it revoked."""
     before = read_json(invocations, private=True)
     try:
-        units = [check.unit for check in gateway_checks()]
+        units = recorded_gateway_units()
     except Invalid as error:
         # Render writes the record before any candidate starts: one that cannot be read leaves the candidates
         # unknown. The primary is stopped as a best effort, and the cleanup still fails.
@@ -6275,8 +6294,8 @@ def stop_gateways(invocations, every=False):
             return recorded is None or now is None or now != recorded
 
         units = [unit for unit in units if changed(unit)]
-    require(stop_units(units), "The candidate gateways could not all be confirmed stopped: the installer's cleanup "
-            "could not be completed. Stop them with systemctl, then run the installer again.")
+    require(not units or stop_units(units), "The candidate gateways could not all be confirmed stopped: the "
+            "installer's cleanup could not be completed. Stop them with systemctl, then run the installer again.")
     print(f"subspace-fleet: stopped and confirmed {', '.join(units)}." if units else
           "subspace-fleet: no gateway ran the new settings, so the live gateways were left running.")
 

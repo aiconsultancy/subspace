@@ -43,6 +43,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -266,14 +267,24 @@ def run(*args, check=True, capture=False, env=None, input_text=None, timeout=Non
 
 
 def run_to_completion(*args, env=None, pass_fds=()):
-    """Run a command to its end and return its exit status, however often setup is interrupted meanwhile: the child,
-    in setup's process group, gets the same SIGINT and runs its own cleanup, whose status alone says what is left."""
+    """Run a command to its end and return its exit status. Under deferred_interrupts a Ctrl-C does not stop the wait:
+    the child, in setup's process group, gets the same SIGINT and runs its own cleanup, whose status alone says what
+    is left."""
     with subprocess.Popen([str(arg) for arg in args], env=env, pass_fds=pass_fds) as child:
-        while True:
-            try:
-                return child.wait()
-            except KeyboardInterrupt:
-                say("interrupted: waiting for the fleet installer to finish its own cleanup")
+        return child.wait()
+
+
+@contextlib.contextmanager
+def deferred_interrupts():
+    """Hold SIGINT from the apply's launch until its outcome is classified: the handler only notes each Ctrl-C in the
+    list it yields, and anything to say about it is said outside the handler. The previous handler comes back on
+    leaving, before the outcome is acted on."""
+    interrupts = []
+    previous = signal.signal(signal.SIGINT, lambda *_: interrupts.append(True))
+    try:
+        yield interrupts
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 # Answers ---------------------------------------------------------------------
@@ -2261,27 +2272,50 @@ def installer_apply(prepared, late, cutover):
         runtime.write_private(prepared.late_path, json.dumps(late).encode())
         args.append(prepared.late_path)
     say("applying the prepared fleet installation")
-    try:
-        code = run_to_completion(INSTALLER / "install.sh", *args, pass_fds=(cutover.fd,),
-                                 env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(cutover.fd)})
-    except SetupError:
-        raise
-    except BaseException as error:
-        # Without the installer's own status, its cleanup's outcome is unknown: nothing is restored.
-        raise CleanupIncompleteError(
-            f"install.sh apply-prepared could not be followed to its end ({type(error).__name__}), so its cleanup "
-            "is unconfirmed and the metadata revocations stay in place. Check the fleet's gateway units with "
-            "systemctl, then run setup again.") from error
+    with deferred_interrupts() as interrupts:
+        try:
+            code = run_to_completion(INSTALLER / "install.sh", *args, pass_fds=(cutover.fd,),
+                                     env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(cutover.fd)})
+        except SetupError:
+            raise  # The tests' stand-in installer (setup_stubs) reports its failure so; the real one by its status.
+        except BaseException as error:
+            # Without the installer's own status, its cleanup's outcome is unknown: nothing is restored.
+            outcome = CleanupIncompleteError(
+                f"install.sh apply-prepared could not be followed to its end ({type(error).__name__}), so its "
+                "cleanup is unconfirmed and the metadata revocations stay in place. Check the fleet's gateway units "
+                "with systemctl, then run setup again.")
+            outcome.__cause__ = error
+        else:
+            outcome = apply_outcome(code, interrupted=bool(interrupts))
+        if interrupts:
+            say("interrupted: setup acts on it now that the fleet installer has finished and its outcome is known")
+    if outcome is not None:
+        raise outcome
+
+
+def apply_outcome(code, *, interrupted=False):
+    """The error install.sh apply-prepared's exit status code means, or None for success: 76 is post-activation; 77
+    is a cleanup that could not confirm every candidate stopped; a negative status (the installer killed) leaves the
+    outcome unknown; any other failure is a pre-activation failure whose cleanup is complete, the only one after
+    which the metadata revocations are restored. A success interrupted meanwhile stops setup as post-activation."""
     if code == runtime.POST_ACTIVATION_EXIT:
-        raise PostActivationError("The new Stargate gateway is active, but a later step of the fleet installer "
-                                  "failed (see above). Run setup again to finish; nothing was rolled back.")
-    # A killed installer (a negative status) may have left candidates running, as may one that says so.
-    if code == runtime.CLEANUP_INCOMPLETE_EXIT or isinstance(code, int) and code < 0:
-        raise CleanupIncompleteError(
-            f"install.sh apply-prepared failed (exit code {code}) and its cleanup could not be completed: the "
-            "candidate gateways are not all confirmed stopped, so the metadata revocations stay in place. Stop the "
-            "fleet's gateway units with systemctl, then run setup again.")
-    require(not code, f"install.sh apply-prepared failed with exit code {code}.")
+        return PostActivationError("The new Stargate gateway is active, but a later step of the fleet installer "
+                                   "failed (see above). Run setup again to finish; nothing was rolled back.")
+    if code == runtime.CLEANUP_INCOMPLETE_EXIT:
+        return CleanupIncompleteError(
+            "install.sh apply-prepared failed and its cleanup could not be completed: the candidate gateways are not "
+            "all confirmed stopped, so the metadata revocations stay in place. Stop them with systemctl, then run "
+            "setup again.")
+    if isinstance(code, int) and code < 0:
+        return CleanupIncompleteError(
+            f"install.sh apply-prepared was killed (status {code}), so its outcome is unknown and the metadata "
+            "revocations stay in place. Check the fleet's gateway units, then run setup again.")
+    if code:
+        return SetupError(f"install.sh apply-prepared failed with exit code {code}.")
+    if interrupted:
+        return PostActivationError("Interrupted once the new Stargate gateway was active: setup stops here and "
+                                   "nothing was rolled back. Run setup again to finish.")
+    return None
 
 
 @contextlib.contextmanager

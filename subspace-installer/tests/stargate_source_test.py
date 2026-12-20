@@ -128,6 +128,19 @@ class SourceTest(SourcePreflightCase):
         self.assertEqual(source_tools.inspect_generation(checkout)[0]["node_modules/.bin/one"],
                          ["link", "../one/cli.js"])
 
+    def test_the_dependency_inventory_records_each_files_whole_execute_mask(self):
+        checkout = self.root / "published"
+        binary = checkout / "node_modules/one/cli.js"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("// fixture\n")
+        inventories = {}
+        for mode in (0o755, 0o744, 0o644):
+            binary.chmod(mode)
+            inventories[mode] = source_tools.inspect_generation(checkout)[0]["node_modules/one/cli.js"]
+        # 0755 to 0744 keeps the owner's bit: the group's and others' still count.
+        self.assertEqual([entry[2] for entry in inventories.values()], [0o111, 0o100, 0])
+        self.assertEqual(len({str(entry) for entry in inventories.values()}), 3)
+
     def test_bun_is_acquired_from_its_cache_or_its_pinned_release_and_verified(self):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as bundle:

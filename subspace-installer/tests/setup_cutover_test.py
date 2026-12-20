@@ -4,8 +4,10 @@ of setup's cutover tests in setup_test.py."""
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -314,35 +316,115 @@ class SetupCutoverTest(SourcePreflightCase):
         recorded = re.search(r'record-invocations\s+"\$scratch/gateway-invocations\.json"', install)
         self.assertLess(recorded.start(), re.search(r"runtime\.py\"\s+render\b", install).start())
 
-    def test_an_interrupted_apply_waits_for_the_installers_own_status_before_restoring(self):
-        # Ctrl-C reaches setup and the installer alike: setup keeps waiting while the installer's own cleanup runs,
-        # and its status decides. Anything else that stops setup following the child leaves the revocations.
+    def test_an_interrupted_apply_records_its_outcome_before_acting_on_the_interrupt(self):
+        # Ctrl-C reaches setup and the installer alike. From the launch until the outcome is classified, setup only
+        # notes it: a SIGINT while waiting, just as wait() returns, or a second one while setup says so, neither stops
+        # it. The installer's status decides; only a pre-activation failure whose cleanup is complete restores.
         cutover = SimpleNamespace(fd=7, release=unittest.mock.Mock())
         prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
-        for waits, error, restored in (((KeyboardInterrupt, runtime.CLEANUP_INCOMPLETE_EXIT),
-                                        setup.CleanupIncompleteError, False),
-                                       ((KeyboardInterrupt, KeyboardInterrupt, 130), setup.SetupError, True),
-                                       (RuntimeError("lost the child"), setup.CleanupIncompleteError, False)):
-            with self.subTest(waits=waits):
-                commands, child = [], unittest.mock.MagicMock()
+
+        def interrupt():
+            os.kill(os.getpid(), signal.SIGINT)
+
+        for status, error, restored in ((runtime.CLEANUP_INCOMPLETE_EXIT, setup.CleanupIncompleteError, False),
+                                        (130, setup.SetupError, True), (-9, setup.CleanupIncompleteError, False),
+                                        (0, setup.PostActivationError, False),
+                                        (RuntimeError("lost the child"), setup.CleanupIncompleteError, False)):
+            with self.subTest(status=status):
+                commands, said, child = [], [], unittest.mock.MagicMock()
                 child.__enter__.return_value = child
-                if isinstance(waits, Exception):
-                    popen = unittest.mock.Mock(side_effect=waits)
+                if isinstance(status, Exception):
+                    popen = unittest.mock.Mock(side_effect=status)
                 else:
-                    child.wait.side_effect = list(waits)
+                    def wait(status=status):
+                        interrupt()  # While the installer runs its own cleanup.
+                        interrupt()  # And as wait() returns.
+                        return status
+                    child.wait.side_effect = wait
                     popen = unittest.mock.Mock(return_value=child)
+
+                def say(message):
+                    said.append(message)
+                    if message.startswith("interrupted"):
+                        interrupt()  # A second Ctrl-C while setup says so.
+
                 with patch.object(setup, "run_to_completion", setup_stubs.REAL["run_to_completion"]), \
-                        patch.object(setup.subprocess, "Popen", popen), \
+                        patch.object(setup.subprocess, "Popen", popen), patch.object(setup, "say", side_effect=say), \
                         patch.object(setup, "run", side_effect=lambda *args, **_: commands.append(args)), \
-                        contextlib.redirect_stdout(io.StringIO()), self.assertRaises(error) as raised:
+                        self.assertRaises(error) as raised:
                     with setup.gateway_cutover(self.root / "revocations.nft"):
                         setup.installer_apply(prepared, {}, cutover)
-                self.assertNotIsInstance(raised.exception, setup.PostActivationError)
+                self.assertNotIsInstance(raised.exception, KeyboardInterrupt)
                 if error is setup.SetupError:
-                    self.assertNotIsInstance(raised.exception, setup.CleanupIncompleteError)
+                    self.assertNotIsInstance(raised.exception,
+                                             (setup.CleanupIncompleteError, setup.PostActivationError))
                 self.assertEqual(any("restore-metadata" in map(str, command) for command in commands), restored)
-                if not isinstance(waits, Exception):
-                    self.assertEqual(child.wait.call_count, len(waits), "waited out every interrupt")
+                if status == -9:
+                    self.assertIn("outcome is unknown", str(raised.exception))
+                    self.assertIn("Check the fleet's gateway units, then run setup again", str(raised.exception))
+                if status == runtime.CLEANUP_INCOMPLETE_EXIT:
+                    self.assertIn("Stop them with systemctl", str(raised.exception))
+                if not isinstance(status, Exception):
+                    self.assertTrue(any(line.startswith("interrupted") for line in said))
+                self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler, "the handler is back")
+
+    def test_an_unreadable_invocation_counts_as_changed_and_the_others_are_still_stopped(self):
+        primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-opencode.service"
+        for failure in (subprocess.TimeoutExpired("systemctl", 5), OSError("no systemctl")):
+            with self.subTest(failure=type(failure).__name__), \
+                    patch.object(runtime.subprocess, "run", side_effect=failure):
+                self.assertIsNone(runtime.invocation_id(primary))
+        invocations = self.root / "invocations.json"
+        runtime.write_private(invocations, json.dumps({primary: "before", secondary: "before"}).encode())
+        runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
+            [{"user": "ss-fleet-gateway", "settings": "/etc/a.json", "unit": unit, "primary": unit == primary}
+             for unit in (primary, secondary)]).encode())
+
+        def show(command, **_):
+            if command[-1] == primary:
+                raise subprocess.TimeoutExpired(command, 5)
+            return subprocess.CompletedProcess(command, 0, "restarted\n", "")
+
+        stopped = []
+        with patch.object(runtime, "ETC", self.etc), patch.object(runtime.subprocess, "run", side_effect=show), \
+                patch.object(runtime, "stop_units", side_effect=lambda units: stopped.append(units) or True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            runtime.stop_gateways(invocations)
+        self.assertEqual(stopped, [[primary, secondary]], "the unreadable one and the changed one alike")
+
+    def test_cleanup_reads_mains_gateway_record_and_leaves_its_live_gateways_running(self):
+        # main's record: [user, settings] rows, each unit named by its settings file. With it, a render failure before
+        # the new record is written stops nothing and fails no cleanup (no exit 77); after render wrote this
+        # installer's record, a later pre-commit failure still leaves the unchanged live officer gateways running.
+        record, invocations = self.etc / "gateway-checks.json", self.root / "invocations.json"
+        old = [["ss-fleet-gateway", str(self.etc / "gateway.json")],
+               ["ss-ouzel", str(self.etc / "gateway-agent-ouzel.json")]]
+        primary, ouzel = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
+        live = {primary: "live-primary", ouzel: "live-ouzel"}
+        stopped = []
+        with patch.object(runtime, "ETC", self.etc), \
+                patch.object(runtime, "invocation_id", side_effect=lambda unit: live.get(unit, "")), \
+                patch.object(runtime, "stop_units", side_effect=lambda units: stopped.append(units) or True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            record.unlink(missing_ok=True)
+            self.assertEqual(runtime.recorded_gateway_units(), [], "a fresh install has none")
+            runtime.write_private(record, json.dumps(old).encode())
+            self.assertEqual(runtime.recorded_gateway_units(), [primary, ouzel])
+            runtime.record_invocations(invocations)
+            self.assertEqual(runtime.read_json(invocations, private=True), live)
+            runtime.stop_gateways(invocations)  # Render failed before writing its record.
+            # Render wrote this installer's record, with a new secondary that never ran, then a step failed.
+            new = f"{runtime.PREFIX}gateway-opencode.service"
+            runtime.write_private(record, json.dumps(
+                [{"user": "ss-fleet-gateway", "settings": "/etc/a.json", "unit": primary, "primary": True},
+                 {"user": "ss-ouzel", "settings": "/etc/b.json", "unit": ouzel, "primary": False},
+                 {"user": "ss-fleet-gateway", "settings": "/etc/c.json", "unit": new, "primary": False}]).encode())
+            runtime.stop_gateways(invocations)
+            # Only a truly corrupt record leaves the candidates unknown (exit 77).
+            runtime.write_private(record, b'[["only one field"]]')
+            with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
+                runtime.stop_gateways(invocations)
+        self.assertEqual(stopped, [[primary]], "nothing live stopped; only the corrupt record stops the primary")
 
     def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
         # install.sh: with no invocations recorded (a failure before render), nothing is stopped. After, the

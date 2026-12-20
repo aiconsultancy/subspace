@@ -15,6 +15,8 @@ cleanup_incomplete=false
 finish_install() {
     local code=$?
     local -a every=()
+    # A child's own 76 or 77 is an ordinary failure: those statuses are this installer's alone (below).
+    if (( code == 76 || code == 77 )); then code=1; fi
     # Before the commit point, a failure after render may have started the candidate's settings: runtime.py
     # stop-gateways stops, and confirms stopped, each gateway whose invocation changed since the record (each one
     # once the start was submitted), leaving the unchanged live ones running.
@@ -26,11 +28,8 @@ finish_install() {
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
     # Reserve 75 for contention on this installer's lock, not a child's EX_TEMPFAIL.
     if (( code == 75 )) && ! "$installer_lock_busy"; then code=1; fi
-    # Likewise 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
-    if (( code == 76 )) && ! "$activated"; then code=1; fi
-    # And 77, for candidates not confirmed stopped (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its
-    # metadata revocations.
-    if (( code == 77 )); then code=1; fi
+    # 77, for candidates not confirmed stopped (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its metadata
+    # revocations; and 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
     if "$cleanup_incomplete"; then code=77; fi
     if (( code != 0 )) && "$activated"; then
         printf 'subspace-fleet: the new Stargate gateway is active, but a later step failed; %s\n' \
