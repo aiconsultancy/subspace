@@ -110,9 +110,16 @@ def classify_source(origins, *, configured, verified, clean, private_fixture):
 
 
 def current_payload(tree, run):
-    record = json.loads((tree / "source.json").read_text())
+    path = tree / "source.json"
+    before = path.stat()
+    record = json.loads(path.read_text())
     manifest = model.APP / "lib/installer-payload.sha256"
-    return record if repair_source_problem(tree, manifest, run) is None else None
+    if repair_source_problem(tree, manifest, run) is not None:
+        return None
+    after = path.stat()
+    if not os.path.samestat(before, after) or before.st_ctime_ns != after.st_ctime_ns:
+        return None
+    return record
 
 
 def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False):
@@ -784,7 +791,7 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        settings = json.loads((model.ENGINEER_CONFIG).read_text())
+        settings = json.loads(model.ENGINEER_CONFIG.read_text())
         config = engineer.load_config(model.ENGINEER_CONFIG)
         locked = SCENARIOS[args.scenario].changes_vm or args.scenario == "boot-baseline"
         lock = acceptance_lock(paths.lock) if locked else nullcontext()

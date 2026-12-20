@@ -417,8 +417,8 @@ class AcceptanceDryRun(unittest.TestCase):
             newest = journal.last_run_id()
             self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], [])
             for updates in ({"checks": {GATEWAY: True, acceptance.model.GATEWAY_CHECK: False}},
-                            {"checks": {GATEWAY: False}}, {"deferred": "installer lock held", "heldSince": since}):
-                journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True}, "lastRunID": newest, **updates})
+                            {"checks": {GATEWAY: False, acceptance.model.GATEWAY_CHECK: True}}, {"deferred": "installer lock held", "heldSince": since}):
+                journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True, acceptance.model.GATEWAY_CHECK: True}, "lastRunID": newest, **updates})
                 self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], ["fresh health pass"])
             journal.set_status("lastPass", {"at": "not a timestamp"})
             with self.assertRaisesRegex(acceptance.Failure, "the Engineer's lastPass is malformed"):
@@ -911,8 +911,12 @@ class SourceEvidenceTest(unittest.TestCase):
             (tree / "source.json").write_text('{"localChanges":false}')
             with patch.object(acceptance, "repair_source_problem", return_value="changed") as verify:
                 self.assertIsNone(acceptance.current_payload(tree, done))
-                verify.assert_called_once()
-
+                verify.assert_called_once_with(tree, acceptance.model.APP / "lib/installer-payload.sha256", done)
+            def replaced(*_):
+                (tree / "source.json").rename(tree / "previous")
+                (tree / "source.json").write_text('{"localChanges":false}')
+            with patch.object(acceptance, "repair_source_problem", side_effect=replaced):
+                self.assertIsNone(acceptance.current_payload(tree, done))
 
     def test_dirty_unknown_and_undeclared_private_pins_do_not_claim_provenance(self):
         public = {key: {"repo": repo, "ref": "a" * 40} for key, repo in acceptance.PUBLIC_SOURCES.items()}
