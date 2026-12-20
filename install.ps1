@@ -708,8 +708,10 @@ function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblo
         & $Prepare $upload
         $code = Invoke-SetupUpload $upload 'install' ($SetupArgs + $Passthrough) ([ref]$keep) $BeforeLaunch
         $outcome = Get-SetupOutcome $code $Failure 'install' (Read-SetupReceipt $upload)
-        $keep = $outcome.Keep
+        # If the result stream stalls or exceeds its cap, don't block again in remote cleanup.
+        $keep = $outcome.Keep -or $outcome.Action -ceq 'results'
         $encoded = Complete-UploadOutcome $outcome $upload
+        $keep = $outcome.Keep
         $id = $outcome.Id
     } finally { Finish-VmUpload $upload $keep }
     $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"
@@ -733,8 +735,46 @@ function Invoke-SetupRun([scriptblock]$Prepare, [string[]]$SetupArgs, [scriptblo
 }
 
 function Receive-SetupResults([string]$Upload) {
-    # This run's results archive, Base64-encoded, read before its upload is removed from the VM.
-    return Get-VmOutput @('sudo', '-n', 'base64', '-w0', "$Upload/result.tgz")
+    # Read raw Base64 bytes, bounded before PowerShell can buffer a line. The cap encodes 32 MiB of archive data.
+    $limit = 44739244
+    $sshArgs = @('-F', (Join-Path $State 'ssh_config'), '-o', 'BatchMode=yes', '-o', 'ControlMaster=no',
+              '-o', 'ControlPath=none', '-o', 'ConnectTimeout=10', 'subspace-target',
+              'sudo', '-n', 'base64', '-w0', "$Upload/result.tgz")
+    $ssh = (Get-Command ssh.exe -CommandType Application).Path
+    $start = [Diagnostics.ProcessStartInfo]::new($ssh, ((Format-Arguments $sshArgs) -join ' '))
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $process = [Diagnostics.Process]::Start($start)
+    $response = [IO.MemoryStream]::new()
+    try {
+        $stream = $process.StandardOutput.BaseStream
+        $buffer = [byte[]]::new(65536)
+        while ($true) {
+            $remaining = 35000 - $clock.ElapsedMilliseconds
+            if ($remaining -le 0) { Die 'Setup results did not arrive within 35 seconds.' }
+            $read = $stream.ReadAsync($buffer, 0, [int][Math]::Min($buffer.Length, $limit + 1 - $response.Length))
+            if (-not $read.Wait([int]$remaining)) { Die 'Setup results did not arrive within 35 seconds.' }
+            $count = $read.GetAwaiter().GetResult()
+            if ($count -eq 0) { break }
+            if ($response.Length + $count -gt $limit) { Die 'Setup results exceed the 32 MiB archive limit.' }
+            $response.Write($buffer, 0, $count)
+        }
+        $remaining = [int][Math]::Max(0, 35000 - $clock.ElapsedMilliseconds)
+        if (-not $process.WaitForExit($remaining)) { Die 'Setup results did not arrive within 35 seconds.' }
+        if ($process.ExitCode -ne 0) { Die 'Could not read the setup results.' }
+        # A full final quartet without padding would decode to one byte more than 32 MiB.
+        if ($response.Length -eq $limit -and $response.GetBuffer()[$limit - 1] -ne 61) {
+            Die 'Setup results exceed the 32 MiB archive limit.'
+        }
+        return [Text.Encoding]::ASCII.GetString($response.GetBuffer(), 0, [int]$response.Length)
+    } finally {
+        if (-not $process.HasExited) {
+            try { $process.Kill(); $null = $process.WaitForExit(2000) } catch { Write-Verbose $_.Exception.Message }
+        }
+        $process.Dispose()
+        $response.Dispose()
+    }
 }
 
 function Expand-SetupResults([string]$Encoded, [string]$Results) {
@@ -998,10 +1038,7 @@ function Resolve-IrcRoute($Binding, [bool]$Installing) {
     if ($null -eq $endpoint) { Die 'The shared IRC summary has no valid endpoint.' }
     if ($route.Source -eq 'saved' -and ($route.HostName -cne $endpoint.HostName -or
                                       $route.Port -cne $endpoint.Port)) {
-        if ($route.Legacy) {
-            if ($Installing) { Die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.' }
-            Note 'The legacy IRC server has moved; the desktop will not use the saved binding.'
-        }
+        if ($route.Legacy) { Die 'The legacy IRC server has moved; run install with --irc-server to select it explicitly.' }
         return $route
     }
     $route.HostName = $endpoint.HostName

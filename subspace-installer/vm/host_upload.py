@@ -122,7 +122,7 @@ class SetupResults:
     def ignore(self, *_):
         pass
 
-    applying = confirmation = add = artifact = finish = ignore
+    applying = confirmation = add = artifact = finish = start_demo_network = ignore
 
     def apply_lockdown(self, command, run):
         self.applying()
@@ -231,6 +231,10 @@ class HostResults(SetupResults):
             self.add(name, produce())
         except Exception as error:  # Any failure: the host must still read the bundle and confirm the lockdown.
             self.errors.append(f"{name}: {error}")
+
+    def start_demo_network(self):
+        # A failed run can no longer promise that this port is unused, even before lockdown begins.
+        write_private(self.upload / "demo-network-started", b"")
 
     def finish(self, values):
         """Publish the archive last; setup's exit path ends any remaining deadline."""

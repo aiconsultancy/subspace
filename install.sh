@@ -144,6 +144,8 @@ upload=  # This run's private upload directory on the VM (open_upload), removed 
 keep_upload=false  # Retain the upload until the outcome table authorises deletion.
 payload_scratch=  # The payload as packed here for this run (run_setup_upload), removed once spooled or when the run ends.
 setup_results=  # This run's private copy of setup's results here (receive_setup_results).
+demo_port_reservation=  # Only this invocation's new port; keep it if Headscale may have used it.
+demo_port_may_be_used=false
 
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 say() { printf '==> %s\n' "$*"; }
@@ -319,6 +321,9 @@ retain_upload() {
 }
 
 cleanup_setup_run() {
+    if [ -n "$demo_port_reservation" ] && ! "$demo_port_may_be_used"; then
+        rm -f -- "$demo_port_reservation" || note 'Could not discard the unused local demo port reservation.'
+    fi
     remove_upload
     if [ -n "$payload_scratch" ]; then rm -rf -- "$payload_scratch"; fi
     if [ -n "$setup_results" ]; then rm -rf -- "$setup_results"; fi
@@ -491,10 +496,7 @@ resolve_irc_route() {
         die 'The shared IRC summary has no valid endpoint.'
     server_host=${endpoint% *} server_port=${endpoint#* }
     if [ "$source" = saved ] && [ "$host $port" != "$endpoint" ]; then
-        if "$legacy"; then
-            if "$installing"; then die 'The legacy IRC server has moved; specify --irc-server to select it explicitly.'; fi
-            note 'The legacy IRC server has moved; the desktop will not use the saved binding.'
-        fi
+        if "$legacy"; then die 'The legacy IRC server has moved; run install with --irc-server to select it explicitly.'; fi
         return 0
     fi
     if [ "$source" = given ] && ! "$installing" &&
@@ -634,6 +636,10 @@ finish_setup_run() {
     run_setup_upload install "$before" "$@" || status=$?
     receipt=$(read_setup_receipt 2>/dev/null) || code=$?
     setup_outcome install "$failure" "$status" "$receipt" "$code"
+    if [ -n "$demo_port_reservation" ] && [ "$code" = 0 ] && [ "$status" -lt 128 ] &&
+        [ "$receipt" = none ] && vm_fresh_bounded sudo -n test ! -e "$upload/demo-network-started"; then
+        demo_port_may_be_used=false
+    fi
     complete_upload_outcome
     file=$(setup_result summary.env) || exit 1
     read_summary "$file"
@@ -696,11 +702,16 @@ vm_fresh() {
 
 vm_fresh_bounded() (
     # macOS has no coreutils timeout. Capture into a file so a lingering proxy cannot hold the caller's pipe open.
-    local scratch child timer code=0
+    local scratch child timer code=0 result=false
+    if [ "$1" = --result ]; then result=true; shift; fi
     scratch=$(mktemp -d) || return 124
     fresh_ssh_opts
-    # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
-    (exec ssh "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-) > "$scratch/output" &
+    (
+        # Bound writes in the SSH child even if the VM ignores its own limits. Bash measures this in KiB.
+        if "$result"; then ulimit -f 32768 || exit 1; fi
+        # shellcheck disable=SC2029 # The arguments are the remote command line, as vm's are.
+        exec ssh "${ssh_args[@]}" "$@" 6>&- 7>&- 8>&-
+    ) > "$scratch/output" &
     child=$!
     (
         local nap=''
@@ -714,7 +725,8 @@ vm_fresh_bounded() (
     wait "$child" 2>/dev/null || code=$?
     kill "$timer" 2>/dev/null || true
     wait "$timer" 2>/dev/null || true
-    if [ -f "$scratch/expired" ]; then code=124; else cat "$scratch/output"; fi
+    if [ -f "$scratch/expired" ]; then code=124
+    elif ! "$result" || [ "$code" = 0 ]; then cat "$scratch/output" || code=$?; fi
     rm -rf -- "$scratch"
     return "$code"
 )
@@ -961,6 +973,7 @@ run_setup_upload() {
     payload_scratch=
     [ -z "$before" ] || "$before"
     keep_upload=true
+    if [ -n "$demo_port_reservation" ]; then demo_port_may_be_used=true; fi
     vm_tty sudo -n bash "$upload/receiver.sh" "$upload" "$mode" -- "$(quote_args "$@")" || code=$?
     return "$code"
 }
@@ -988,7 +1001,11 @@ receive_setup_results() {
     local archive members name size file
     setup_results=$(mktemp -d) || die 'Could not create a private results directory.'
     archive=$setup_results/result.tgz
-    write_private "$archive" 0600 vm sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
+    # Do not let an unresponsive result source hold the target locks again during error cleanup.
+    keep_upload=true
+    write_private "$archive" 0600 vm_fresh_bounded --result sudo -n cat "$upload/result.tgz" ||
+        die 'Could not read setup results within the 32 MiB and 35 second limits.'
+    keep_upload=false
     # GNU tar and bsdtar show the byte count in different columns (use numeric owners). Reject the whole
     # archive before reading any member unless every entry is a unique, expected regular file of at most 4 MiB.
     members=$(LC_ALL=C tar -tvzf "$archive" --numeric-owner | LC_ALL=C awk '
@@ -1668,7 +1685,8 @@ prepare_local_demo() {
     dir=$(desktop_dir)
     install -d -m 0700 "$dir"
     if [ ! -f "$state/local-demo-port" ]; then
-        python3 - "$state/local-demo-port" <<'PY' || die 'Could not choose a port for the local demo.'
+        demo_port_reservation=$state/local-demo-port
+        python3 - "$demo_port_reservation" <<'PY' || die 'Could not choose a port for the local demo.'
 import socket
 import sys
 
