@@ -6585,14 +6585,15 @@ def wait_gateway_ready(generation, seconds=30):
 
 
 def invocation_id(unit):
-    """unit's systemd InvocationID now: empty while it is not running, None if it cannot be read (a failed, timed-out
-    or unlaunchable systemctl)."""
+    """Return no evidence for a pending job. Even an unchanged ID can mask a queued start."""
     try:
-        shown = subprocess.run(["systemctl", "show", "--property=InvocationID", "--value", "--", unit],
+        shown = subprocess.run(["systemctl", "show", "--property=InvocationID,Job", "--", unit],
                                capture_output=True, text=True, timeout=PROBE_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
-    return shown.stdout.strip() if shown.returncode == 0 else None
+    fields = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+    return fields.get("InvocationID") if shown.returncode == 0 and fields.get("Job") == "" else None
+
 
 
 def first_gateway_install():
@@ -6619,6 +6620,16 @@ def first_gateway_install():
     except (OSError, subprocess.SubprocessError):
         return False
     return True
+
+
+def gateway_job_clear(unit):
+    """Confirm stop did not leave a start queued for an inactive gateway."""
+    try:
+        shown = subprocess.run(["systemctl", "show", "--property=Job", "--value", "--", unit],
+                               capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return shown.returncode == 0 and not shown.stdout.strip()
 
 
 def record_invocations(path):
@@ -6648,7 +6659,8 @@ def stop_gateways(invocations, every=False):
             return recorded is None or now is None or now != recorded
 
         units = [unit for unit in units if changed(unit)]
-    require(not units or stop_units(units), "The candidate gateways could not all be confirmed stopped: the "
+    # A pending start may have no InvocationID yet. A synchronous stop cancels that job.
+    require(not units or (stop_units(units) and all(gateway_job_clear(unit) for unit in units)), "The candidate gateways could not all be confirmed stopped: the "
             "installer's cleanup could not be completed. Stop them with systemctl, then run the installer again.")
     print(f"subspace-fleet: stopped and confirmed {', '.join(units)}." if units else
           "subspace-fleet: no gateway ran the new settings, so the live gateways were left running.")

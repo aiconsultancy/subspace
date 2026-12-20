@@ -466,9 +466,11 @@ class SetupCutoverTest(SourcePreflightCase):
              for unit in (primary, secondary)]).encode())
 
         def show(command, **_):
+            if "--property=Job" in command:
+                return subprocess.CompletedProcess(command, 0, "", "")
             if command[-1] == primary:
                 raise subprocess.TimeoutExpired(command, 5)
-            return subprocess.CompletedProcess(command, 0, "restarted\n", "")
+            return subprocess.CompletedProcess(command, 0, "Job=\nInvocationID=restarted\n", "")
 
         stopped = []
         with patch.object(runtime, "ETC", self.etc), patch.object(runtime.subprocess, "run", side_effect=show), \
@@ -476,6 +478,18 @@ class SetupCutoverTest(SourcePreflightCase):
                 contextlib.redirect_stdout(io.StringIO()):
             runtime.stop_gateways(invocations)
         self.assertEqual(stopped, [[primary, secondary]], "the unreadable one and the changed one alike")
+
+    def test_pending_start_without_an_invocation_is_cancelled_and_checked(self):
+        unit = runtime.PRIMARY_GATEWAY
+        before = self.root / "invocations.json"
+        runtime.write_private(before, b"{}")
+        job = subprocess.CompletedProcess([], 0, "Job=123\nInvocationID=\n", "")
+        with (patch.object(runtime, "gateway_record", return_value=[SimpleNamespace(unit=unit)]),
+              patch.object(runtime.subprocess, "run", return_value=job),
+              patch.object(runtime, "stop_units", return_value=True) as stop,
+              self.assertRaisesRegex(runtime.Invalid, "could not all be confirmed stopped")):
+            runtime.stop_gateways(before)
+        stop.assert_called_once_with([unit])
 
     def test_cleanup_reads_mains_gateway_record_and_leaves_its_live_gateways_running(self):
         # main's record: [user, settings] rows, each unit named by its settings file. With it, a render failure before
@@ -587,7 +601,7 @@ class SetupCutoverTest(SourcePreflightCase):
         runtime.write_private(invocations, json.dumps({primary: "before", healthy: "live"}).encode())
         now = {primary: "restarted", healthy: "live", new: ""}
         stopped, confirmed = [], [True]
-        with patch.object(runtime, "ETC", self.etc), patch.object(runtime, "invocation_id", side_effect=now.get), \
+        with patch.object(runtime, "gateway_job_clear", return_value=True), patch.object(runtime, "ETC", self.etc), patch.object(runtime, "invocation_id", side_effect=now.get), \
                 patch.object(runtime, "stop_units", side_effect=lambda units: stopped.append(units) or confirmed[0]), \
                 contextlib.redirect_stdout(io.StringIO()):
             runtime.stop_gateways(invocations)
