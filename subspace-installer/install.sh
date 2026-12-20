@@ -288,15 +288,20 @@ fi
 apt_get() { (cd / && DEBIAN_FRONTEND=noninteractive apt-get "$@"); }
 package_installed() { [[ $(cd / && dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
 
+# ensure_packages [-o OPTION]... PACKAGE...: install the packages not yet installed, passing each -o to apt-get.
 ensure_packages() {
     local package
-    local -a missing=()
+    local -a missing=() options=()
+    while [[ ${1:-} == -o ]]; do
+        options+=("$1" "$2")
+        shift 2
+    done
     for package in "$@"; do
         package_installed "$package" || missing+=("$package")
     done
     if (( ${#missing[@]} )); then
         apt_get update -qq
-        apt_get install -y --no-install-recommends "${missing[@]}"
+        apt_get "${options[@]}" install -y --no-install-recommends "${missing[@]}"
     fi
 }
 
@@ -522,9 +527,10 @@ install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
 install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
 mapfile -t source < "$scratch/sources"
 ensure_packages ca-certificates curl git openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
-# A removed sudo package can leave its configuration behind. Check that policy once the tools are installed.
+# A removed sudo package can leave its configuration behind. Keep an edited /etc/sudoers rather than prompt for it
+# without a terminal (confold), then check that policy once the tools are installed.
 if [[ -e $scratch/engineer-sudo && ( ! -x /usr/bin/sudo || ! -x /usr/sbin/visudo ) ]]; then
-    ensure_packages sudo
+    ensure_packages -o Dpkg::Options::=--force-confold sudo
     python3 -B "$here/lib/engineer_install.py" check-sudo
 fi
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.

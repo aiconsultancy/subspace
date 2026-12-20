@@ -4425,6 +4425,30 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
                 with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected"):
                     payload.verify_installed(stage, app)
 
+    def test_a_plan_checks_the_payload_destination_and_defers_only_what_it_cannot_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage, app = root / "stage", root / "app"
+            stage.mkdir()
+            (app / "lib").mkdir(parents=True)
+            app.chmod(0o755)
+            (app / "lib").chmod(0o755)
+            (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755\n")
+            with patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root), patch.object(runtime, "APP", app):
+                runtime.check_payload_destination(stage)
+                (app / "lib").chmod(0o775)
+                with self.assertRaisesRegex(runtime.Invalid, "Installer payload directory is not protected: .*/lib"):
+                    runtime.check_payload_destination(stage)
+                denied = PermissionError(13, "Permission denied", str(app / "lib"))
+                with patch.object(payload, "check_destination", side_effect=denied), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    with patch.object(runtime.os, "geteuid", return_value=1000):
+                        runtime.check_payload_destination(stage)
+                    self.assertIn("The real run checks the installer payload destination", output.getvalue())
+                    with patch.object(runtime.os, "geteuid", return_value=0), \
+                            self.assertRaisesRegex(runtime.Invalid, "Cannot check the installer payload destination"):
+                        runtime.check_payload_destination(stage)
+
     def test_release_install_uses_the_table_hashed_into_the_candidate_manifest(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) {{\n.*?^}}\n", script).group(0)
@@ -4500,8 +4524,9 @@ install_releases
 
     def test_sudo_prerequisites_are_installed_and_checked_only_when_needed(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        block = re.search(r'^if \[\[ -e \$scratch/engineer-sudo.*\n    ensure_packages sudo\n    python3 .*check-sudo\nfi$',
-                          script, re.M).group()
+        block = re.search(r'^if \[\[ -e \$scratch/engineer-sudo.*\n'
+                          r'    ensure_packages -o Dpkg::Options::=--force-confold sudo\n'
+                          r'    python3 .*check-sudo\nfi$', script, re.M).group()
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             (scratch / "engineer-sudo").touch()
@@ -4518,8 +4543,20 @@ install_releases
                             executable.unlink(missing_ok=True)
                     result = subprocess.run(["bash", "-euc", program], env={**os.environ, "scratch": folder},
                                             capture_output=True, text=True, check=True)
-                    expected = "" if sudo_present and visudo_present else "install sudo\ncheck-sudo\n"
+                    expected = ("" if sudo_present and visudo_present
+                                else "install -o\ninstall Dpkg::Options::=--force-confold\ninstall sudo\ncheck-sudo\n")
                     self.assertEqual(result.stdout, expected)
+
+    def test_ensure_packages_passes_apt_options_only_for_missing_packages(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        function = re.search(r"(?ms)^ensure_packages\(\) {\n.*?^}\n", script).group(0)
+        program = ('package_installed() { [[ $1 == present ]]; }\napt_get() { printf "%s|" "$@"; echo; }\n' + function
+                   + 'ensure_packages -o Dpkg::Options::=--force-confold present sudo\nensure_packages present\n'
+                   + 'ensure_packages curl\n')
+        result = subprocess.run(["bash", "-euc", program], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            "update|-qq|", "-o|Dpkg::Options::=--force-confold|install|-y|--no-install-recommends|sudo|",
+            "update|-qq|", "install|-y|--no-install-recommends|curl|"])
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]

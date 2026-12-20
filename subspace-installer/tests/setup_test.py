@@ -4537,6 +4537,54 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
         self.assertEqual(list(drop_ins.iterdir()), [])
 
+    def test_guided_plan_refuses_an_unsafe_payload_destination_before_any_fleet_change(self):
+        import payload
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        stage = self.root / "scratch"
+        stage.mkdir()
+        (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755\n")
+        manifest = stage / payload.MANIFEST
+        manifest.write_text(payload.MANIFEST_HEADER + "\n")
+        app, elsewhere = self.root / "app", self.root / "elsewhere"
+        (elsewhere / "lib").mkdir(parents=True)
+
+        def installer(path, *, dry_run, secrets_dir=None, **_):
+            self.assertTrue(dry_run)
+            try:
+                runtime.main(["plan", "--payload-manifest", str(manifest), str(path),
+                              str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
+            except runtime.Invalid as error:
+                raise fleet_setup.SetupError(str(error)) from None
+
+        def linked():
+            app.symlink_to(elsewhere, target_is_directory=True)
+
+        def group_writable():
+            (app / "lib").mkdir(parents=True)
+            (app / "lib").chmod(0o775)
+        for engineer in (False, True):
+            for unsafe in (linked, group_writable):
+                with self.subTest(engineer=engineer, unsafe=unsafe.__name__):
+                    config = json.loads(live.read_text())
+                    config["engineer"] = {"enabled": True, "account": "example-engineer"} if engineer else {}
+                    fleet_setup.write_json(live, config)
+                    before = inputs_snapshot(fleet_setup.INPUTS)
+                    if app.is_symlink():
+                        app.unlink()
+                    shutil.rmtree(app, ignore_errors=True)
+                    unsafe()
+                    with patch.object(runtime, "APP", app), patch.object(runtime, "ETC", fleet_setup.FLEET_ETC), \
+                         patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=self.root), \
+                         patch.object(runtime, "validate",
+                                      side_effect=lambda *a, **k: validate(*a, **{**k, "check_files": False})), \
+                         patch.object(fleet_setup.setup_inputs.Staging, "publish",
+                                      side_effect=AssertionError("published unsafe inputs")):
+                        error, order = self.hosted_rerun(installer=installer, preflight=fleet_setup.preflight)
+                    self.assertIn("Installer payload directory is not protected", error)
+                    self.assertEqual(order, [])
+                    self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+
     def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the
         # answers, the stored token and the toolchain record are as they were, byte for byte.

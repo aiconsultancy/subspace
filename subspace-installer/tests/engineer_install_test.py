@@ -360,12 +360,19 @@ class SudoTests(unittest.TestCase):
     def test_each_missing_prerequisite_stops_before_anything_is_written(self):
         cases = (("SUDO", ("/nonexistent/sudo",), "needs sudo: /nonexistent/sudo is not executable"),
                  ("VISUDO", "/nonexistent/visudo", "needs sudo: /nonexistent/visudo is not executable"),
-                 ("SUDOERS_D", self.root / "absent", r"needs the directory \S+/absent"),
-                 ("SUDOERS", self.root / "absent-sudoers", r"visudo -c refused the sudo policy"))
+                 ("SUDOERS_D", self.root / "absent", r"needs the directory \S+/absent"))
         for name, value, message in cases:
             with self.subTest(name=name), patch.object(engineer_install, name, value), \
+                    patch.object(engineer_install, "parsed_policy", side_effect=AssertionError("not parsed")), \
                     self.assertRaisesRegex(Invalid, message):
                 engineer_install.check_sudo()
+        self.assertEqual(os.listdir(self.drop_ins), [])
+
+    @unittest.skipUnless(HAS_VISUDO, "needs visudo")
+    def test_visudo_refuses_a_missing_policy(self):
+        with patch.object(engineer_install, "SUDOERS", self.root / "absent-sudoers"), \
+                self.assertRaisesRegex(Invalid, r"visudo -c refused the sudo policy"):
+            engineer_install.check_sudo()
         self.assertEqual(os.listdir(self.drop_ins), [])
 
     def test_a_directory_in_place_of_the_rule_is_refused(self):
@@ -577,15 +584,40 @@ class SudoTests(unittest.TestCase):
             self.assertFalse(self.rule.exists())
             grant.assert_not_called()
 
-    def test_only_an_unreadable_sudoers_path_is_left_to_the_real_run(self):
+    def test_with_sudo_present_a_missing_or_unreadable_policy_is_refused_up_front(self):
+        sudoers = engineer_install.SUDOERS
+        self.enterContext(patch.object(engineer_install, "parsed_policy", return_value=set()))
         self.drop_ins.rmdir()
         with self.assertRaisesRegex(Invalid, "needs the directory"):
             engineer_install.preflight()
         self.drop_ins.mkdir()
         self.assertIsNone(engineer_install.preflight())
-        with patch.object(engineer_install.os, "access", lambda path, _mode: path != self.drop_ins):
-            with self.assertRaisesRegex(engineer_install.Deferred, "Cannot read"):
-                engineer_install.preflight()
+        text = sudoers.read_text()
+        sudoers.unlink()
+        with self.assertRaisesRegex(Invalid, "needs sudo's policy .*, which is missing"):
+            engineer_install.preflight()
+        sudoers.write_text(text)
+        for unreadable in (sudoers, self.drop_ins):
+            with patch.object(engineer_install.os, "access", lambda path, _mode: path != unreadable):
+                with self.subTest(unreadable=unreadable.name, root=True), \
+                        patch.object(engineer_install.os, "geteuid", return_value=0), \
+                        self.assertRaisesRegex(Invalid, "Cannot read") as refused:
+                    engineer_install.preflight()
+                self.assertNotIsInstance(refused.exception, engineer_install.Deferred, "root refuses it then")
+                with self.subTest(unreadable=unreadable.name, root=False), \
+                        patch.object(engineer_install.os, "geteuid", return_value=1000), \
+                        self.assertRaisesRegex(engineer_install.Deferred, "Cannot read"):
+                    engineer_install.preflight()
+
+    def test_only_while_sudo_is_still_to_be_installed_is_its_policy_left_to_install(self):
+        engineer_install.SUDOERS.unlink()  # As after the package was purged; a retained conffile is not read yet.
+        absent = (("SUDO", (str(self.root / "absent-sudo"),)), ("VISUDO", str(self.root / "absent-visudo")))
+        for name, missing in absent:
+            with self.subTest(missing=name), patch.object(engineer_install, name, missing), \
+                    patch.object(engineer_install, "check_sudoers") as check:
+                self.assertTrue(engineer_install.needs_sudo())
+                self.assertIsNone(engineer_install.preflight())
+                check.assert_not_called()
 
     def test_a_render_without_the_engineer_revokes_its_sudo_before_anything_can_fail(self):
         self.rule.write_text(RULE)
@@ -605,6 +637,8 @@ class PrepareTests(unittest.TestCase):
         bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
+        # The payload destination check has its own tests (policy_test, setup_test).
+        self.enterContext(patch.object(runtime, "check_payload_destination"))
 
     def test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -697,7 +731,10 @@ class PrepareTests(unittest.TestCase):
                                         output.getvalue().index("stock %sudo/%admin rules"))
                         sudoers.touch()
                         for argv in (prepare, plan):
+                            # sudo and visudo are present, so the policy is checked before anything changes.
                             with patch.object(runtime.pwd, "getpwnam", side_effect=KeyError("ss-fleet-engineer")), \
+                                    patch.object(engineer_install, "SUDO", (sys.executable,)), \
+                                    patch.object(engineer_install, "VISUDO", sys.executable), \
                                     patch.object(engineer_install, "check_sudoers", side_effect=Invalid("fixture sudoers")), \
                                     self.assertRaisesRegex(Invalid, "fixture sudoers"):
                                 runtime.main(argv)

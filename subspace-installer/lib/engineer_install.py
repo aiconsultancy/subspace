@@ -53,20 +53,23 @@ def credentials(cfg, supplied, previous, prune):
         saved = {} if prune else dict(previous)
     else:
         identity = irc_identity(cfg)
-        same = old_identity == identity
-        is_local = identity["mode"] == "local"
+        same, is_local = old_identity == identity, identity["mode"] == "local"
+        # The candidate: the supplied password, else the one saved for this same endpoint and account.
         password = secret_text(supplied, "/".join(IRC_PASSWORD)) if supplied is not None else None
         candidate = password if password is not None else old if same else None
+        # A remote server never gets a password used on local IRC, nor one saved for another endpoint.
         if not is_local and candidate is not None:
             require(digest(candidate) not in local,
                     f"The Chief Engineer's password was used on local IRC. Supply {key} in the {IRC_PASSWORD[0]} "
                     "secrets directory with the remote server's credential.")
-            require(same or password != old or old_identity.get("mode") != "remote",
+            require(same or candidate != old,
                     "The supplied Chief Engineer IRC password matches the credential saved for the previous "
                     f"endpoint; supply this server's password in {'/'.join(IRC_PASSWORD)}.")
-        if password is not None and (is_local or same or password != old):
+        # The record: supplied, kept, generated for local IRC, or refused.
+        kept = same and old is not None and (not prune or previous.get("generated"))
+        if password is not None:
             saved = {key: password, "generated": False, "identity": identity}
-        elif same and old is not None and (not prune or previous.get("generated")):
+        elif kept:
             saved = dict(previous)
         elif is_local:
             saved = {key: secrets.token_urlsafe(32), "generated": True, "identity": identity}
@@ -150,11 +153,14 @@ def check_identity(state):
 
 
 def preflight():
-    """Check an existing policy when visudo is available; install checks it after supplying sudo otherwise."""
-    if not os.access(VISUDO, os.X_OK) or not SUDOERS.exists():
+    """Check sudo's policy before anything changes. Only when sudo or visudo is still to be installed is it left to
+    install.sh, which checks it once they are (check-sudo); a dry run without root leaves only what it cannot read."""
+    if needs_sudo():
         return
+    require(SUDOERS.exists(), f"The Chief Engineer needs sudo's policy {SUDOERS}, which is missing.")
     if not os.access(SUDOERS, os.R_OK) or SUDOERS_D.exists() and not os.access(SUDOERS_D, os.R_OK | os.X_OK):
-        raise Deferred(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
+        error = Deferred if os.geteuid() != 0 else Invalid
+        raise error(f"Cannot read {SUDOERS} or {SUDOERS_D} to check the Chief Engineer's rule.")
     check_sudoers()
 
 
