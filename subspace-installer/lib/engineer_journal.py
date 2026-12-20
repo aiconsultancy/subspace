@@ -275,6 +275,15 @@ class Journal:
         return self.db.execute(f"SELECT 1 FROM runs WHERE outcome=? AND action NOT IN ({','.join('?' * len(OBSERVED))})"
                                " LIMIT 1", (Outcome.STARTED.value, *(a.value for a in OBSERVED))).fetchone() is not None
 
+    @contextmanager
+    def request_write_slot(self):
+        """Wait for the SQLite writer before final authorisation; a refused request rolls back the empty write."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        finally:
+            self.db.rollback()
+
     def enqueue_request(self, request: Request):
         identity = (JobKind.REQUEST.value, request.caller, request.request_id)
         with self.db:

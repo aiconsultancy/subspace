@@ -4084,7 +4084,7 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
     It reads the service registry after provisioning, and checks only what a first install's new
     service accounts can change: that none of them is a person's UID."""
     admins, services, proxies = firewall.operators, people.fleet_service_uids(STATE, strict=True), firewall.proxies
-    people.check_service_uids(admins, services | proxies)
+    people.check_service_uids(admins, services | proxies, "operators")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
     gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
     clients = {*officers.values(), gateway_uid}
@@ -4150,8 +4150,7 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
     gateway_rules = None
     overlays = people.overlay_uids(people.overlay_users(cfg["sites"]))
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = (people.gateway_protected(firewall, services) | clients | proxy_clients | {web_uid}
-                     | set(overlays.values()))
+        protected = people.gateway_protected(firewall, services, overlays) | clients | proxy_clients | {web_uid}
         local_gateway_uid = web.gateway_uid(local_gateway, people.gateway_account(local_gateway["user"]), protected)
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
@@ -4165,7 +4164,7 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
                 engine_clients[port].add(local_gateway_uid)
                 targets.add(port)
         gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases, local_gateway["httpsEgress"])
-    # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
+    # A loopback site's listener is for its resolved overlay node's forwarding alone.
     loopback_sites = {(site["address"], site["port"]): {overlays[site["overlayUser"]]}
                       for site in cfg["sites"] if "overlayUser" in site}
     config = ETC / "firewall.nft"
@@ -5291,15 +5290,14 @@ def engineer_preflight(*, real):
 def render(cfg, extra, prune=False, *, install=True):
     """Converge the system from cfg. The Engineer's sudo goes first, before anything can fail: revoked without the
     Engineer, and revoked by name if its account is not this fleet's."""
-    if not (engineer := cfg["engineer"]):
-        engineer_install.revoke_sudo()
-    else:
+    if cfg["engineer"]:
         check_engineer_identity(real=True)
-    if engineer:
         engineer_install.check_sudo()
-    render_fleet(cfg, extra, prune, install=install)
-    if engineer:
+        render_fleet(cfg, extra, prune, install=install)
         engineer_install.grant_sudo(write)
+    else:
+        engineer_install.revoke_sudo()
+        render_fleet(cfg, extra, prune, install=install)
 
 
 def render_fleet(cfg, extra, prune, *, install: bool):
@@ -5831,11 +5829,10 @@ def compose(args):
 
 def check_network_hosts(cfg, exclusions, accounts):
     """Network preflight only: validate dashboard operators, dedicated proxies and the bind-capable gateway."""
-    firewall = people.resolve_firewall(cfg["operators"], people.slack_model_proxy_users(cfg),
-                                       accounts.by_name, accounts.by_uid)
-    people.check_service_uids(firewall.operators, exclusions.registered | firewall.proxies)
+    firewall = people.resolve_firewall(cfg["operators"], people.slack_model_proxy_users(cfg), accounts)
+    people.check_service_uids(firewall.operators, exclusions.registered | firewall.proxies, "operators")
     if gateway := cfg["loopbackGateway"]:
-        protected = people.gateway_protected(firewall, exclusions.registered) | set(exclusions.overlays.values())
+        protected = people.gateway_protected(firewall, exclusions.registered, exclusions.overlays)
         web.gateway_uid(gateway, exclusions.gateway, protected)
 
 
@@ -5894,7 +5891,8 @@ def check_inputs(cfg, saved_config, *, installed_only):
         require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=installed_only)
 
 
-COMMANDS = {"grant-requests": lambda tail: engineer_request_install.grant_requests(
+COMMANDS = {"finish-request-grant": lambda _: engineer_admission.finish_request_grant(engineer_grant.PATH),
+            "grant-requests": lambda tail: engineer_request_install.grant_requests(
                 tail, state=STATE, path=engineer_grant.PATH, read_json=read_json),
             "usage-guard-summary": usage_guard_summary, "render": render_command}
 
@@ -5941,9 +5939,9 @@ def main(args):
         web.check_listeners(cfg["sites"])
         # Both checks use this phase's same passwd lookups. Publication repeats only the requester check.
         inputs = engineer_request_install.admission_input(cfg)
-        accounts = engineer_admission.Accounts()
-        requests = engineer_admission.configured_requests(inputs["users"], reapply=reapply,
-                                                          path=engineer_grant.PATH, accounts=accounts)
+        accounts = people.Accounts()
+        requests = engineer_request_install.configured_requests(inputs.users, reapply=reapply,
+                                                                path=engineer_grant.PATH, accounts=accounts)
         exclusions = engineer_request_install.resolve_exclusions(inputs, state=STATE, strict=preparing, accounts=accounts)
         check_network_hosts(cfg, exclusions, accounts)
         engineer_request_install.check_eligible(requests, exclusions)
@@ -5965,7 +5963,7 @@ def main(args):
             print("Installing sudo also activates the distribution's stock %sudo/%admin rules for existing members.")
         if preparing:
             stage = Path(tail[2])
-            (stage / engineer_request_install.REQUEST_INPUT).write_text(json_text(inputs))
+            (stage / engineer_request_install.REQUEST_INPUT).write_text(json_text(inputs.to_json()))
             if cfg["irc"]["mode"] == "local":
                 config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
             (stage / "fleet.json").write_text(json_text(config))

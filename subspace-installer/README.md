@@ -3156,6 +3156,9 @@ installer publishes the grant and clears the pending markers,
 `engineer-requests.json.publishing` keeps admission root-only. If that
 publication fails, the guard stays; a successful operator install can admit
 non-root requesters again. `--no-systemd` leaves only the narrowed grant.
+`engineer.py status` reports `publicationGuard`: `true` means non-root requests
+are paused until a managed install successfully publishes the grant and durably
+clears the pending markers.
 Revoke before removing an account so a later account with the
 same UID is not granted. `engineer.py status` shows the grant in effect and
 the observed listener (`stopped` without its runtime directory, `listening`

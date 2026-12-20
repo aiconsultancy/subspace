@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import mockups  # noqa: E402
 import network  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
+import people  # noqa: E402
 import web  # noqa: E402
 
 
@@ -281,26 +282,25 @@ class HostTests(unittest.TestCase):
     def test_an_address_the_vm_lacks_or_a_taken_port_is_refused(self):
         with patch.object(web, "owned", return_value=False), \
                 self.assertRaisesRegex(Invalid, "Site fleet-api: this VM does not have the address 10.20.0.6"):
-            web.check_host(self.sites)
+            web.check_listeners(self.sites)
         overlay = web.config([site(address="127.0.0.1", port=18444, overlayUser="subspace-missing-router",
                                    allow=["127.0.0.1/32"])], UPSTREAMS, RESERVED)
-        with patch.object(web, "owned", return_value=True), \
-                self.assertRaisesRegex(Invalid, "overlayUser subspace-missing-router is not a Linux account"):
-            web.check_host(overlay)
+        with self.assertRaisesRegex(Invalid, "overlayUser subspace-missing-router is not a Linux account"):
+            people.overlay_uids(people.overlay_users(overlay))
         ss = ("LISTEN 0 511 10.20.0.6:443 0.0.0.0:* users:((\"httpd\",pid=123,fd=6)) uid:0 ino:1 sk:1\n"
               "LISTEN 0 511 [::]:80 [::]:* uid:0 ino:2 sk:2\n")
         with patch.object(web, "owned", return_value=True), \
                 patch.object(web.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ss, "")):
             self.assertEqual(web.listening()[1], ("::", 80, None, 0))
             with self.assertRaisesRegex(Invalid, r"httpd \(root\) already listens on 10.20.0.6:443"):
-                web.check_host(self.sites)
+                web.check_listeners(self.sites)
         accounts = {0: "root", 33: "www-data", 997: "ss-fleet-officer-code", 999: "ss-fleet-web", 1001: "ss-ouzel"}
 
         def check(line):
             with patch.object(web, "owned", return_value=True), \
                     patch.object(web.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, line, "")), \
                     patch.object(web.pwd, "getpwuid", side_effect=lambda uid: SimpleNamespace(pw_name=accounts[uid])):
-                web.check_host(self.sites)
+                web.check_listeners(self.sites)
 
         refused = [
             ("LISTEN 0 4096 *:443 *:* uid:33", r"another process \(www-data\) already listens on \*:443"),

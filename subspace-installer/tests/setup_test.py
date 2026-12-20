@@ -965,11 +965,9 @@ class SetupInputsTests(unittest.TestCase):
             runtime.web.check_files([site], files)
         self.assertFalse(source.exists())
         # The real run creates the overlay account before its preflight; a dry run on a fresh VM reports it.
-        with patch.object(runtime.web, "owned", return_value=True), \
-                patch.object(runtime.web, "listening", return_value=[]), \
-                patch.object(runtime.web.pwd, "getpwnam", side_effect=KeyError), \
+        with patch.object(runtime.people.pwd, "getpwnam", side_effect=KeyError), \
                 self.assertRaisesRegex(runtime.Invalid, "overlayUser subspace-local-network is not a Linux account"):
-            runtime.web.check_host([site])
+            runtime.people.overlay_uids(runtime.people.overlay_users([site]))
         with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), patch.object(fleet_setup, "run") as run:
             fleet_setup.local_demo_network_user()
         self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))

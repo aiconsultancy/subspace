@@ -1126,6 +1126,7 @@ assert not Path({str(root / 'etc/engineer-requests.json')!r}).exists()
                          root / "sudoers.d" / "90-other"):
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
+                                  "request_grant=$etc/engineer-requests.json",
                                   "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', '. "$1"', revoke_requests,
                                   revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
                                   function.replace("/usr/local/bin", str(root / "bin")),
@@ -1146,6 +1147,7 @@ assert not Path({str(root / 'etc/engineer-requests.json')!r}).exists()
             rule.rmdir()
             rule.write_text("fixture\n")
             path.write_text("fixture\n")
+            path.with_suffix(".json.publishing").touch()
             subprocess.run(run, check=True, capture_output=True, env=environment)
             self.assertEqual(sorted(path.name for path in root.rglob("*") if path.is_file()),
                              ["90-other", "private_network.py"])

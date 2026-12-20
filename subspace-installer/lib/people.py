@@ -1,9 +1,18 @@
 """Resolve the fleet's people and keep their UIDs separate from service accounts."""
 
 from dataclasses import dataclass
+from functools import cache
 import pwd
 
 from fleet_validate import Invalid, require
+
+
+class Accounts:
+    """One phase's passwd lookups, shared by requests and service exclusions."""
+
+    def __init__(self):
+        self.by_name = cache(pwd.getpwnam)
+        self.by_uid = cache(pwd.getpwuid)
 
 
 def slack_model_proxy_users(cfg):
@@ -11,17 +20,16 @@ def slack_model_proxy_users(cfg):
     return sorted({entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry})
 
 
-def slack_model_proxy_uids(users, lookup=None, primary=None):
+def slack_model_proxy_uids(users, accounts=None):
     """Resolve dedicated proxy accounts. The host checks exclude UID overlap with people."""
     uids = set()
-    lookup = lookup or pwd.getpwnam
-    primary = primary or pwd.getpwuid
+    accounts = accounts or Accounts()
     for user in users:
         require(not user.startswith("ss-"),
                 "A Slack participant's modelProxyUser must be its dedicated service account.")
         try:
-            uid = lookup(user).pw_uid
-            primary_name = primary(uid).pw_name
+            uid = accounts.by_name(user).pw_uid
+            primary_name = accounts.by_uid(uid).pw_name
         except KeyError:
             raise Invalid(f"Create the Slack participant service account {user} before the installer upgrade.") from None
         require(uid != 0 and primary_name == user,
@@ -36,9 +44,10 @@ class FirewallPeople:
     proxies: set[int]
 
 
-def resolve_firewall(operators, proxies, lookup=None, primary=None):
-    return FirewallPeople({linux_uid(user, "operatorUsers", lookup) for user in operators},
-                          slack_model_proxy_uids(proxies, lookup, primary))
+def resolve_firewall(operators, proxies, accounts=None):
+    accounts = accounts or Accounts()
+    return FirewallPeople({linux_uid(user, "operatorUsers", accounts) for user in operators},
+                          slack_model_proxy_uids(proxies, accounts))
 
 
 def firewall_uids(cfg):
@@ -51,32 +60,31 @@ def overlay_users(sites):
     return sorted({site["overlayUser"] for site in sites if site.get("overlayUser")})
 
 
-def overlay_uids(users, lookup=None):
-    lookup = lookup or pwd.getpwnam
+def overlay_uids(users, accounts=None):
+    accounts = accounts or Accounts()
     result = {}
     for user in users:
         try:
-            result[user] = lookup(user).pw_uid
+            result[user] = accounts.by_name(user).pw_uid
         except KeyError:
             raise Invalid(f"overlayUser {user} is not a Linux account on this VM.") from None
     return result
 
 
-def gateway_account(user, lookup=None):
+def gateway_account(user, accounts=None):
     try:
-        return (lookup or pwd.getpwnam)(user)
+        return (accounts or Accounts()).by_name(user)
     except KeyError:
         raise Invalid("The loopbackGateway account does not exist.") from None
 
 
-def check_service_uids(people, services):
-    require(not people & services,
-            "Fleet service and model proxy UIDs cannot be operators or Engineer request users.")
+def check_service_uids(uids, services, label):
+    require(not uids & services, f"Fleet service and model proxy UIDs cannot be {label}.")
 
 
-def gateway_protected(firewall, services):
-    """The firewall's exclusions for the loopback gateway: root, operators, proxies and services."""
-    return {0, *firewall.operators, *firewall.proxies, *services}
+def gateway_protected(firewall, services, overlays):
+    """The loopback gateway's exclusions: root, operators, proxies, services and overlay accounts."""
+    return {0, *firewall.operators, *firewall.proxies, *services, *overlays.values()}
 
 
 def fleet_service_uids(state, *, strict):
@@ -92,8 +100,8 @@ def fleet_service_uids(state, *, strict):
     return set()
 
 
-def linux_uid(user, label, lookup=None):
+def linux_uid(user, label, accounts=None):
     try:
-        return (lookup or pwd.getpwnam)(user).pw_uid
+        return (accounts or Accounts()).by_name(user).pw_uid
     except KeyError:
         raise Invalid(f"Every {label} entry must name an existing Linux account.") from None

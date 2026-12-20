@@ -3015,8 +3015,8 @@ class OfficerSlackTests(unittest.TestCase):
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
             firewall = people.firewall_uids({**cfg, "operators": ["fixture-participant"]})
-            with self.assertRaisesRegex(Invalid, "cannot be operators or Engineer request users"):
-                people.check_service_uids(firewall.operators, firewall.proxies)
+            with self.assertRaisesRegex(Invalid, "cannot be operators"):
+                people.check_service_uids(firewall.operators, firewall.proxies, "operators")
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -4286,8 +4286,10 @@ class PayloadInstallTests(unittest.TestCase):
     def test_missing_request_helper_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        lock_and_load = script[script.index("\nacquire_install_lock() {"):script.index("\n    scratch=$(mktemp -d) ||")]
+        start = script.index("\nacquire_install_lock() {")
+        lock_and_load = script[start:script.index("\n    check_secrets_directory\n", start)]
         program = ('here=$1 etc=$1 action=install wait_for_install_lock=false\n'
+                   'request_grant=$etc/engineer-requests.json\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
                    + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
                    + '\nfi\necho unexpected >&2; exit 9\n')
@@ -4303,7 +4305,7 @@ class PayloadInstallTests(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_UN)
             failed = subprocess.run(run, capture_output=True, text=True, timeout=5)
             self.assertEqual(failed.returncode, 1, failed.stderr)
-            self.assertIn("helper; local requests were revoked", failed.stderr)
+            self.assertIn("the local request grant was revoked", failed.stderr)
             self.assertFalse(grant.exists())
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):

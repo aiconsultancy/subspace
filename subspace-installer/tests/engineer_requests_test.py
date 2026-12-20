@@ -22,6 +22,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_admission  # noqa: E402
+import engineer_request_install  # noqa: E402
 import engineer_grant  # noqa: E402
 from engineer_grant import encode as encode_grant  # noqa: E402
 from engineer_install_test import enabled  # noqa: E402
@@ -122,8 +123,10 @@ class Fixture(unittest.TestCase):
 
     def granted(self, name, grant):
         """A grant file for grant, as an install writes it."""
-        (self.path / name).write_text(encode_grant(grant))
-        return self.path / name
+        path = self.path / name
+        engineer_grant.lock_path(path).touch(mode=0o644)
+        path.write_text(encode_grant(grant))
+        return path
 
     def handle(self, body, uid=OPERATOR, raw=None):
         conn = Mock()
@@ -246,7 +249,7 @@ class RequestsTest(Fixture):
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
             self.assertEqual(people.firewall_uids(cfg), people.FirewallPeople({OPERATOR}, set()))
-            requests = engineer_admission.fresh(engineer_admission.policy({"enabled": True}))
+            requests = engineer_request_install.fresh(engineer_admission.policy({"enabled": True}))
             self.assertEqual(requests, {0: "root"})
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", requests),
                                            credentials=lambda _: OPERATOR))
@@ -255,7 +258,7 @@ class RequestsTest(Fixture):
 
     def test_publication_guard_also_blocks_a_connection_that_already_received_ready(self):
         path = self.granted("installed.json", {OPERATOR: "example-operator"})
-        conn, journal = Mock(), Mock()
+        conn, journal = Mock(), MagicMock()
 
         def guarded_body(_size):
             engineer_grant.guard_path(path).touch()
@@ -267,6 +270,34 @@ class RequestsTest(Fixture):
         self.assertEqual([json.loads(call.args[0]) for call in conn.sendall.call_args_list],
                          [{"reply": "ready"}, {"reply": "retry"}])
         journal.enqueue_request.assert_not_called()
+
+    def test_request_waiting_for_sqlite_is_refused_when_publication_raises_the_guard(self):
+        conn = Mock()
+        conn.recv.return_value = json.dumps(submission()).encode() + b"\n"
+        waiting = threading.Event()
+
+        def request():
+            with closing(sqlite3.connect(self.database)) as db:
+                journal = engineer_journal.Journal(db)
+                db.set_trace_callback(lambda sql: waiting.set() if sql == "BEGIN IMMEDIATE" else None)
+                intake.handle(conn, journal, self.grant_file, credentials=lambda _: OPERATOR)
+
+        with closing(sqlite3.connect(self.database)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            thread = threading.Thread(target=request, daemon=True)
+            thread.start()
+            try:
+                self.assertTrue(waiting.wait(2), "the request is waiting for SQLite's write lock")
+                # The caller would still be authorised under the new grant, but not while it is provisional.
+                engineer_admission.commit_request_grant({**GRANT, 1705: "example-added"}, path=self.grant_file)
+                self.assertTrue(intake.describe()["publicationGuard"])
+            finally:
+                writer.rollback()
+                thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual([json.loads(call.args[0]) for call in conn.sendall.call_args_list],
+                         [{"reply": "ready"}, {"reply": "retry"}])
+        self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
 
     def test_one_validation_rule_refuses_bad_text_ids_and_numbers(self):
         conn, sent = self.handle(None, raw=b"x" * (intake.MAX_FRAME + 1))
@@ -453,7 +484,7 @@ class RequestsTest(Fixture):
                 redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
-        self.assertEqual(result["localIntake"], {"grant": {"0": "root"}, "listener": "retrying"})
+        self.assertEqual(result["localIntake"], {"grant": {"0": "root"}, "listener": "retrying", "publicationGuard": False})
         self.assertIn("summary unavailable", result["summaryError"])
 
     def test_status_shows_local_intake_whatever_the_config_path_or_summary_raises(self):

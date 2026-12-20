@@ -816,7 +816,7 @@ class InstalledFleet(unittest.TestCase):
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
         inputs = self.etc / runtime.engineer_request_install.REQUEST_INPUT
-        inputs.write_text(json.dumps(runtime.engineer_request_install.admission_input(cfg)))
+        inputs.write_text(json.dumps(runtime.engineer_request_install.admission_input(cfg).to_json()))
         inputs.chmod(0o600)
         with passwd({"maintainer": 1700}):
             runtime.main(["grant-requests", str(self.etc)])

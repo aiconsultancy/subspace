@@ -1,6 +1,6 @@
 """The fleet's one web server: Caddy serving previews, the officer code view and the operator's sites.
 
-config() checks fleet.json's sites; site_files(), check_files() and check_host() check what they need on this
+config() checks fleet.json's sites; site_files(), check_files() and check_listeners() check what they need on this
 VM before anything changes; render() turns the checked configuration into the files Caddy reads, doing no I/O
 beyond asking Caddy to adapt its Caddyfile; migrate() is the upgrade from the separate servers this one replaced.
 """
@@ -28,7 +28,6 @@ from uuid import UUID
 from agent_files import private_directory, private_file, write_private
 import mockups
 import officer_code
-import people
 from fleet_validate import LINUX_USER, Invalid
 
 
@@ -620,15 +619,8 @@ def web_server(name, uid):
     return account_name(uid) in (USER, *REPLACED_ACCOUNTS) and name in (None, "caddy")
 
 
-def check_host(sites):
-    """Refuse an address this VM does not have, an overlay account it does not have, and a port another process
-    already listens on there."""
-    people.overlay_uids(people.overlay_users(sites))
-    check_listeners(sites)
-
-
 def check_listeners(sites):
-    """Check addresses and port ownership, without resolving the overlay accounts again."""
+    """Check addresses and port ownership. Overlay accounts are checked by the people resolvers."""
     if not sites:
         return
     for site in sites:

@@ -17,7 +17,7 @@ policy would be more machinery than a local operator intake needs."""
 
 import argparse
 from collections import namedtuple
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import asdict, fields
 from enum import Enum
 import json
@@ -74,7 +74,8 @@ REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid requ
 def describe():
     """The grant in effect, a dict or None, why it cannot be read if it cannot (grantError: every request is then
     refused), and the listener as observed."""
-    path, status = engineer_grant.PATH, {"grant": None, "listener": intake_state(SOCKET)}
+    path = engineer_grant.PATH
+    status = {"grant": None, "listener": intake_state(SOCKET), "publicationGuard": engineer_grant.guarded(path)}
     try:
         grant = engineer_grant.load(path)
     except ValueError:
@@ -240,13 +241,18 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
         except (KeyError, TypeError, ValueError, RecursionError):
             reply(conn, COMMON, Reply.INVALID)
             return False
-        if uid != 0 and engineer_grant.effective(grant_path).get(uid) != grant[uid]:
-            reply(conn, COMMON, Reply.RETRY)
-            return False
         try:
-            kind, body = operation.handle(journal, query)
-            reply(conn, replies(operation), kind, body)
-            return True
+            # A request queued behind SQLite is not admitted yet. Take its write slot before the shared lock,
+            # then keep authorisation stable through the durable enqueue and reply (or receipt delivery).
+            slot = journal.request_write_slot() if operation.name == "request" else nullcontext()
+            with slot, engineer_grant.admission_lock(grant_path):
+                if (engineer_grant.effective(grant_path).get(uid) != grant[uid]
+                        or account_name(uid) != grant[uid]):
+                    reply(conn, COMMON, Reply.RETRY)
+                    return False
+                kind, body = operation.handle(journal, query)
+                reply(conn, replies(operation), kind, body)
+                return True
         except sqlite3.Error as error:
             log(operation.name, f"failed: {failure(error)}")
             with suppress(OSError):

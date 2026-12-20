@@ -3,6 +3,8 @@
 can widen it after success. The Engineer reads it for every connection, so a revocation applies as soon as it is
 written. Root's, mode 0644: UIDs and names are not secret."""
 
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,27 @@ OWNER = 0
 
 def guard_path(path):
     return path.with_name(path.name + ".publishing")
+
+
+def lock_path(path):
+    return path.with_name(path.name + ".lock")
+
+
+@contextmanager
+def admission_lock(path, *, exclusive=False):
+    """One stable inode for publication and final admission. Do not remove it when revoking the grant."""
+    access = os.O_RDWR | os.O_CREAT if exclusive else os.O_RDONLY
+    fd = os.open(lock_path(path), access | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o022:
+            raise OSError("The Engineer admission lock is not a protected regular file owned by root")
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        if exclusive and stat.S_IMODE(info.st_mode) != 0o644:
+            os.fchmod(fd, 0o644)
+        yield
+    finally:
+        os.close(fd)
 
 
 def guarded(path):

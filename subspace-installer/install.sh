@@ -19,6 +19,7 @@ trap finish_install EXIT
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 app=/opt/subspace-fleet
 etc=/etc/subspace-fleet
+request_grant=$etc/engineer-requests.json
 state=/var/lib/subspace-fleet
 docker_gpg_sha256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
 action=install
@@ -151,18 +152,48 @@ acquire_install_lock() {
     fi
 }
 revoke_request_grant() {
-    [[ -e $etc || -L $etc ]] || return 0
-    rm -f -- "$etc/engineer-requests.json" && sync -- "$etc"
+    (
+        [[ -e $etc || -L $etc ]] || return 0
+        # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
+        if [[ -f $request_grant.lock && ! -L $request_grant.lock ]]; then
+            exec 8<"$request_grant.lock" && flock -x 8 || return
+        fi
+        rm -f -- "$request_grant" "$@" && sync -- "$etc"
+    )
 }
+prepare_request_grant() {
+    local code
+    local -r invalid_policy=65  # Narrowed successfully, but bad policy stops the installation.
+    # shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
+    if . "$here/lib/request-grant.sh" && declare -F stage_request_config narrow_request_grant publish_request_grant >/dev/null; then
+        if scratch=$(mktemp -d); then
+            if stage_request_config; then return 0; else code=$?; fi
+            if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
+        else
+            code=$?
+        fi
+    else
+        code=1
+    fi
+    revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+    printf 'subspace-fleet: Could not prepare Engineer admissions; the local request grant was revoked.\n' >&2
+    return "$code"
+}
+
+finalise_install() {
+    local admission_error=0
+    publish_request_grant "$@" || admission_error=$?
+    # Fleet activation is complete independently of admission. A changed grant remains guarded through this sync.
+    rm -f -- "$state/pending-fleet-checkouts" "$state/pending" && sync -- "$state" || return
+    (( admission_error == 0 )) || return "$admission_error"
+    if [[ -e $request_grant.publishing || -L $request_grant.publishing ]]; then
+        python3 "$app/lib/runtime.py" finish-request-grant
+    fi
+}
+
 acquire_install_lock /run/lock/subspace-fleet.lock
 if [[ $action != uninstall ]]; then
-    # shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
-    . "$here/lib/request-grant.sh" || {
-        revoke_request_grant || die 'Could not load the request grant helper or durably revoke the grant.'
-        die 'Could not load the request grant helper; local requests were revoked.'
-    }
-    scratch=$(mktemp -d) || { revoke_request_grant; die 'Could not stage fleet inputs.'; }
-    stage_request_config
+    prepare_request_grant
     check_secrets_directory
 fi
 if ! "$no_systemd"; then
@@ -237,7 +268,8 @@ uninstall() {
     local -a units=() enabled=()
     local -a ingress_cleanup=(remove)
     revoke_engineer_sudo || { printf 'subspace-fleet: Could not revoke the Chief Engineer sudo rule.\n' >&2; failed=true; }
-    revoke_request_grant || { printf 'subspace-fleet: Could not revoke the local Engineer request grant.\n' >&2; failed=true; }
+    revoke_request_grant "$request_grant.publishing" ||
+        { printf 'subspace-fleet: Could not revoke the local Engineer request grant.\n' >&2; failed=true; }
     if "$failed"; then die 'Uninstall stopped before teardown because access revocation failed.'; fi
     rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
     if "$no_systemd"; then ingress_cleanup+=(--no-systemd); fi
@@ -637,6 +669,6 @@ summary=(memory-summary)
 if "$no_systemd"; then summary+=(no-systemd); fi
 python3 "$app/lib/runtime.py" "${summary[@]}" || printf 'subspace-fleet: the memory summary could not run.\n' >&2
 if ! "$no_systemd"; then
-    publish_request_grant "${grant_options[@]}"
+    finalise_install "${grant_options[@]}"
 fi
 printf 'Fleet installation complete.\n'
