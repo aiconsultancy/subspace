@@ -4682,6 +4682,7 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
 
     @unittest.skipIf(os.geteuid() == 0, "the dry-run dispatch regression must not run as root")
     def test_dry_runs_leave_the_fleet_untouched(self):
+        """Detect escape attempts, not sandbox them: hard-coded writes can still reach files writable by the test UID."""
         # Exercise the real shell dispatch with fixture-local paths. Stub Python at the subprocess boundary so
         # this test is about host-side effects, not plan validation or whether an upstream Git server is reachable.
         installer = Path(__file__).resolve().parents[1]
@@ -4703,6 +4704,10 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                               "/etc/os-release", "/proc/1/comm")
                 for path in host_paths:
                     source = source.replace(path, f"{root}{path}")
+                # Check literal host executables before running, even on hosts without strace.
+                statements = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
+                absolute_commands = re.findall(r"(?<![\w/.-])/(?:usr/)?s?bin/[\w.+-]+", statements)
+                self.assertEqual(absolute_commands, [], "literal host executables must be redirected into the fixture")
                 script = root / "install.sh"
                 script.write_text(source)
                 (root / "lib").mkdir()
@@ -4719,28 +4724,43 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                     target.write_text(text)
                 scratch = root / "scratch"
                 scratch.mkdir()
+                writable = {"HOME": str(root / "home")}
+                writable.update({f"XDG_{kind}": str(root / kind.lower())
+                                 for kind in ("CACHE_HOME", "CONFIG_HOME", "DATA_HOME", "STATE_HOME", "RUNTIME_DIR")})
+                for path in writable.values():
+                    Path(path).mkdir(mode=0o700)
                 bin_, guarded = root / "bin", root / "guarded"
                 bin_.mkdir()
                 guarded.mkdir()
-                for directory, commands in ((bin_, ("bash", "dirname", "dpkg", "grep", "mktemp", "realpath")),
-                                            (guarded, ("cp", "mkdir", "rm"))):
+                allowed_execs = set()
+                for directory, commands in ((bin_, ("bash", "dirname", "dpkg", "grep", "realpath")),
+                                            (guarded, ("cp", "mkdir", "mktemp", "rm"))):
                     for name in commands:
                         executable = shutil.which(name, path=os.defpath)
                         self.assertIsNotNone(executable, f"dry-run fixture needs {name}")
                         (directory / name).symlink_to(executable)
+                        allowed_execs.add(str(directory / name))
+                missing = root / "missing-commands"
+                missing.touch()
                 environment = {"PATH": str(bin_), "LC_ALL": "C", "TMPDIR": str(scratch),
-                               "FIXTURE": folder, "STUB_LOG": str(root / "calls")}
+                               "FIXTURE": folder, "STUB_LOG": str(root / "calls"), "MISSING_COMMANDS": str(missing),
+                               **writable}
+                environment["BASH_FUNC_command_not_found_handle%%"] = (
+                    '() { printf "%s\\n" "$1" >> "$MISSING_COMMANDS"; return 127; }')
                 record = 'printf "%s\\n" "$FUNCNAME $*" >> "$STUB_LOG"; return 91'
                 recorder = root / "record"
                 recorder.write_text(f'#!{bin_}/bash\nprintf "%s %s\\n" "${{0##*/}}" "$*" >> "$STUB_LOG"\nexit 91\n')
                 recorder.chmod(0o700)
                 for name in ("systemctl", "nft", "sudo", "visudo", "apt-get", "sync", "flock", "useradd", "perl",
-                             "python3", "cp", "mkdir", "rm"):
+                             "python3", "cp", "mkdir", "mktemp", "rm"):
                     (bin_ / name).symlink_to(recorder)
                 for path in (root / "usr/sbin/nft", root / "usr/bin/sudo", root / "usr/sbin/visudo"):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.symlink_to(bin_ / path.name)
                 # Only ordinary mktemp scratch creation and removal may reach the real commands.
+                environment["BASH_FUNC_mktemp%%"] = (
+                    '() { if [[ $# == 1 && $1 == -d && $TMPDIR == "$FIXTURE/scratch" ]]; then '
+                    f'"$FIXTURE/guarded/mktemp" "$@"; else {record}; fi; }}')
                 for name, options, path in (("rm", '-rf --', "$3"), ("mkdir", '-m 0700 --', "$4")):
                     count = len(options.split()) + 1
                     args = " ".join(f"${index}" for index in range(1, count))
@@ -4771,8 +4791,18 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
 
                 before = tree()
                 args = flags if action == "uninstall" else ["--config", root / "fleet.json"]
-                result = subprocess.run([bin_ / "bash", "--noprofile", "--norc", script, action, "--dry-run", *args],
-                                        env=environment, capture_output=True, text=True, timeout=20)
+                command = [bin_ / "bash", "--noprofile", "--norc", script, action, "--dry-run", *args]
+                tracer = shutil.which("strace", path=os.defpath)
+                trace = root / "exec.trace"
+                if tracer:
+                    command = [tracer, "-f", "-qq", "-e", "trace=execve,execveat", "-o", trace, "--", *command]
+                result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=20)
+                if tracer:
+                    paths = re.findall(r'\bexecve(?:at)?\((?:[^",\n]+, )?"([^"\n]*)"', trace.read_text())
+                    trace.unlink()
+                    self.assertTrue(paths, result.stderr)
+                    self.assertEqual(set(paths) - allowed_execs, set(), "executables must come from the fixture")
+                self.assertEqual(missing.read_text(), "", "unexpected command lookup, even if its status was ignored")
                 self.assertEqual(tree(), before, "no mutating calls, state changes or scratch left behind")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(plan, result.stdout)
