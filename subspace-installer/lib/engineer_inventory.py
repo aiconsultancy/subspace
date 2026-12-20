@@ -58,7 +58,7 @@ from engineer_observe import (Observed, Roster, containers, observe_deployed, ob
                               read_input, read_unit)
 from engineer_source_cache import FetchError, credential_config, source_cache
 import engineer_trust
-from engineer_trust import named_uids, read_trusted, trusted_uids
+from engineer_trust import named_uids, trusted_uids
 from fleet_validate import Invalid, plain_absolute
 from git_source import display_url, redact_urls, remote_key
 
@@ -204,11 +204,11 @@ def deployment_pins(path, repositories, evidence):
 ROSTER_CHANGED = "the installer's unit lists changed while their gateways were sampled"
 
 
-def roster_lists():
+def roster_lists(runner):
     """The valid unit names and any evidence gaps from each installer list, including malformed lines."""
     lists, failures = [], []
     for path, required in ((UNITS, True), (RETIRED_UNITS, False)):
-        text, why = read_trusted(path, engineer_trust.INSTALLER_OWNERS)
+        text, why = read_input(runner, path, engineer_trust.INSTALLER_OWNERS)
         if text is None and (why or required):
             failures.append(f"installer unit list {path} {f'refused: {why}' if why else 'is absent'}")
             lists.append(None)
@@ -227,10 +227,10 @@ def gateway_roster(host, evidence):
     units are sampled: if either changed meanwhile (an install added or retired a gateway, even one that only moved
     from one list to the other), the samples still show any drift they prove, but the roster is unavailable, so it
     establishes no match or running consensus. Only the sampling uses the lists' union."""
-    lists, failures = roster_lists()
+    lists, failures = roster_lists(host.runner)
     names = dict.fromkeys(unit for listed in lists if listed for unit in listed if GATEWAY_UNIT.fullmatch(unit))
     units = [read_unit(unit, host.runner, host.process) for unit in names]
-    if roster_lists() != (lists, failures):
+    if roster_lists(host.runner) != (lists, failures):
         failures += (ROSTER_CHANGED,)
     evidence += [f"systemctl show {unit.name} failed: {unit.error}" for unit in units if unit.error]
     evidence.extend(failures)

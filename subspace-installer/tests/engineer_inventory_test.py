@@ -513,7 +513,7 @@ class InventoryTests(InventoryTestCase):
             config = fx.config(units=[main], roster=[main, shared], fleet=fleet)
             runner = Runner(fx.started({main: fx.gateway(fx.st2), shared: fx.gateway(fx.st2)}))
             report = inventory(config, runner, fetch_upstream=False)["components"]["stargate"]
-        self.assertEqual(inv.roster_lists()[0], ((main,), (shared,)), "the same union, main then shared")
+        self.assertEqual(inv.roster_lists(runner)[0], ((main,), (shared,)), "the same union, main then shared")
         self.assertEqual((report["status"], report["runningRevision"]["commit"]), ("unknown", None))
         self.assertIn(f"unknown: {inv.ROSTER_CHANGED}", report["evidence"])
 
