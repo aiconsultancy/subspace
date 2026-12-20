@@ -14,7 +14,7 @@ from typing import Literal, NamedTuple
 from uuid import uuid4
 
 from engineer_model import ENGINEER_PATH
-from engineer_systemd import SYSTEMCTL
+from engineer_systemd import SYSTEMCTL, command
 
 
 LIMIT = 64 * 1024
@@ -183,7 +183,7 @@ def _collect(argv, log, timeout, *, spawn) -> _Outcome:
             raise
 
 
-def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subprocess.Popen, stop=subprocess.run) -> dict:
+def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subprocess.Popen, run=command) -> dict:
     """Run from a trusted supervisor, not sudo. The caller provisions an isolated
     checkout writable by the dynamic user and includes no credentials in it.
     Worktree writes must be bounded by a caller-provisioned quota or dedicated
@@ -205,10 +205,6 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
     # systemd-run client; otherwise retain the client's actual exit status.
     outcome = _collect(argv, log, check.timeout_seconds + 15, spawn=spawn)
     if outcome.status == "timedOut":
-        try:
-            stop((SYSTEMCTL, "stop", "--", unit), timeout=10, stdin=subprocess.DEVNULL,
-                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            pass  # The unit still has its own independent deadline.
+        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
     return {"name": check.name, "outcome": outcome.status, "exitCode": outcome.exit_code,
             "durationSeconds": round(time.monotonic() - start, 3), "tail": log.text(), "sha256": log.digest.hexdigest()}
