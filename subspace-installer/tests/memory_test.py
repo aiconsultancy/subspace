@@ -18,6 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import memory  # noqa: E402
 from memory import GIB, OFF  # noqa: E402
 import runtime  # noqa: E402
+import setup_stubs  # noqa: E402
+
+
+def setUpModule():
+    setup_stubs.stub_runtime(runtime)
 
 runtime.readable_without_credentials = lambda url: True
 

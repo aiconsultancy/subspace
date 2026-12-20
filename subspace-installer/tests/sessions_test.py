@@ -24,6 +24,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
 import runtime  # noqa: E402
+import setup_stubs  # noqa: E402
+
+
+def setUpModule():
+    setup_stubs.stub_runtime(runtime)
 import sessions  # noqa: E402
 
 MANAGEMENT_KEY = {"proxy-management-key": "fixture-proxy-management-key"}
@@ -1349,9 +1354,6 @@ class InstalledFleet(unittest.TestCase):
                 (claude_only, secrets_for("example-atlas", "example-vireo"), "needs an OpenCode officer")):
             with self.subTest(message), self.assertRaisesRegex(runtime.Invalid, message):
                 runtime.validate({**config, **change}, private)
-        with patch.object(runtime, "STARGATE_RELEASE", "v0.43.0"), \
-                self.assertRaisesRegex(runtime.Invalid, "pinned release, v0.43.0, has not got it"):
-            runtime.validate({**config, "stargate": {}}, secrets)
         runtime.validate({**config, "stargate": {}}, secrets)
         cfg = runtime.validate(config, secrets)
         with self.assertRaisesRegex(runtime.Invalid, "needs the fleet's enrolment token"):
@@ -1366,37 +1368,25 @@ class InstalledFleet(unittest.TestCase):
         config, private = crew_fleet("ouzel")
         config["stargate"] = {"ref": "a" * 40}
         cfg = runtime.validate(config, private)
-        runtime.subprocess.run.return_value.returncode = 1
+        source = runtime.stargate_checkout(cfg["stargate"]["ref"])
         with self.assertRaisesRegex(runtime.Invalid, "Usage guard requires a newer Stargate"):
-            runtime.require_usage_guard_source(cfg)
-        check = runtime.subprocess.run.call_args
-        self.assertEqual(check.args[0][-3:], ["cat-file", "-e", f"FETCH_HEAD:{runtime.USAGE_GUARD_SOURCE}"])
-        runtime.subprocess.run.return_value.returncode = 0
-        runtime.require_usage_guard_source(cfg)
+            runtime.require_usage_guard_source(cfg, source)
+        guard = source / runtime.USAGE_GUARD_SOURCE
+        guard.parent.mkdir(parents=True)
+        guard.touch()
+        runtime.require_usage_guard_source(cfg, source)
 
-    def test_usage_guard_allows_the_published_pin_to_repair_its_checkout(self):
-        cfg = runtime.validate(*crew_fleet("ouzel"))
-        with tempfile.TemporaryDirectory() as root, patch.object(runtime, "APP", Path(root)):
-            (Path(root) / "src" / f"stargate-{runtime.STARGATE_REF}").mkdir(parents=True)
-            runtime.require_usage_guard_source(cfg)
-            with self.assertRaisesRegex(runtime.Invalid, "Usage guard requires a newer Stargate"):
-                runtime.require_usage_guard_source(cfg, installed_only=True)
-
-    def test_peer_messages_check_the_requested_pin_before_repair_and_the_installed_plugin_after(self):
+    def test_peer_messages_check_the_plugin_in_the_supplied_checkout(self):
         cfg = runtime.validate(*crew_fleet("ouzel", "vireo"))
         cfg["captainPeerMessages"] = True
         with tempfile.TemporaryDirectory() as root, patch.object(runtime, "APP", Path(root)):
-            plugin = Path(root) / "src" / f"stargate-{runtime.STARGATE_REF}" / "plugins/opencode/fleet/plugin.ts"
+            source = runtime.stargate_checkout(runtime.STARGATE_REF)
+            plugin = source / "plugins/opencode/fleet/plugin.ts"
             plugin.parent.mkdir(parents=True)
-            runtime.subprocess.run.return_value.returncode = 1
             with self.assertRaisesRegex(runtime.Invalid, "Captain peer messages require"):
-                runtime.require_peer_message_source(cfg)
-            runtime.subprocess.run.return_value.returncode = 0
-            runtime.require_peer_message_source(cfg)
-            with self.assertRaisesRegex(runtime.Invalid, "Captain peer messages require"):
-                runtime.require_peer_message_source(cfg, installed_only=True)
+                runtime.require_peer_message_source(cfg, source)
             plugin.write_text("if (options.peerMessages) {}")
-            runtime.require_peer_message_source(cfg, installed_only=True)
+            runtime.require_peer_message_source(cfg, source)
 
     def test_peer_messages_render_for_pinned_crew_captains_without_dispatch(self):
         config, private = crew_fleet("ouzel", "vireo")

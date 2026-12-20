@@ -30,17 +30,19 @@ dry_run=false
 no_systemd=false
 verify_toolchains=false
 wait_for_install_lock=true
+stargate_checkout=()
 
 usage() {
     cat <<'USAGE'
 Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
-                  [--verify-toolchains] [--no-wait]
+                  [--verify-toolchains] [--no-wait] [--stargate-checkout DIR]
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
+--stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
 USAGE
 }
 
@@ -57,13 +59,15 @@ while (( $# )); do
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
         --no-wait) wait_for_install_lock=false; shift ;;
+        --stargate-checkout) stargate_checkout=(--stargate-checkout "$(realpath -- "${2:?missing Stargate checkout}")"); shift 2 ;;
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
 done
 
 if [[ $action == uninstall ]]; then
-    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
+    [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && ${#stargate_checkout[@]} == 0 ]] ||
+        die 'Uninstall uses the installed fleet.'
 else
     config=${config:-$etc/fleet.json}
     [[ -f $config ]] || die 'Supply a fleet config with --config.'
@@ -110,11 +114,12 @@ if "$dry_run"; then
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
+        command -v git >/dev/null || die 'Install git before checking the Stargate source.'
+        [[ -r /etc/ssl/certs/ca-certificates.crt ]] || die 'Install ca-certificates before checking the Stargate source.'
+        plan=(plan "${stargate_checkout[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
-        scratch=$(mktemp -d)
-        SUBSPACE_STARGATE_SCRATCH="$scratch" python3 "$runtime" "${plan[@]}"
+        python3 "$runtime" "${plan[@]}"
         printf 'Would install packages and pinned %s binaries, converge service files, and apply optional fleet registration.\n' "$arch"
         if "$no_systemd"; then
             printf 'Would skip systemd and container startup.\n'
@@ -374,28 +379,16 @@ install_impeccable() {
 }
 
 checkout_source() {
-    local name=$1 repo=$2 revision=$3 verified=${4:-} destination=$app/src/$1-$3 staging=$app/src/.$1-$3
+    local name=$1 repo=$2 revision=$3 destination=$app/src/$1-$3 staging=$app/src/.$1-$3
     if [[ -d $destination ]]; then
         [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
-        # Restore the immutable installer-owned source on upgrades from patched releases.
-        if [[ $name == stargate ]] && ! git -C "$destination" diff --quiet HEAD --; then
-            (umask 022; git -C "$destination" restore --source=HEAD --staged --worktree -- .)
-            touch "$state/pending"
-        fi
-        if [[ -n $verified && $verified != "$destination" ]]; then
-            install_file "$verified/.git/subspace-source" "$destination/.git/subspace-source" 0644
-        fi
         return
     fi
     rm -rf -- "$staging"
-    if [[ -n $verified ]]; then
-        cp -a -- "$verified" "$staging"
-    else
-        git init -q "$staging"
-        git -C "$staging" -c advice.detachedHead=false fetch -q --depth=1 "$repo" "$revision" ||
-            die "Could not fetch $name $revision from $repo. Check Git access and that the commit is available there."
-        git -C "$staging" checkout -q --detach FETCH_HEAD
-    fi
+    git init -q "$staging"
+    git -C "$staging" -c advice.detachedHead=false fetch -q --depth=1 "$repo" "$revision" ||
+        die "Could not fetch $name $revision from $repo. Check Git access and that the commit is available there."
+    git -C "$staging" checkout -q --detach FETCH_HEAD
     [[ $(git -C "$staging" rev-parse HEAD) == "$revision" ]] || die "Unexpected $name revision."
     # Fetch the release tag that points at this commit, if any, so the checkout knows its
     # version (Stargate reports `git tag --points-at HEAD` through its Fleet API).
@@ -409,6 +402,30 @@ checkout_source() {
     chmod -R a+rX "$staging"
     mv -T -- "$staging" "$destination"
     touch "$state/pending"
+}
+
+install_stargate_checkout() {
+    local verified=$1 revision=$2 destination=$app/src/stargate-$2 staging=$app/src/.stargate-$2 tag
+    if [[ ! -d $destination ]]; then
+        rm -rf -- "$staging"
+        cp -a -- "$verified" "$staging"
+        chmod -R a+rX "$staging"
+        mv -T -- "$staging" "$destination"
+        touch "$state/pending"
+        return
+    fi
+    [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
+    if ! git -C "$destination" diff --quiet HEAD --; then
+        (umask 022; git -C "$destination" restore --source=HEAD --staged --worktree -- .)
+        touch "$state/pending"
+    fi
+    if ! cmp -s "$verified/.git/subspace-source" "$destination/.git/subspace-source"; then
+        git -C "$destination" for-each-ref --format='delete %(refname)' refs/tags | git -C "$destination" update-ref --stdin
+        while IFS= read -r tag; do
+            (umask 022; git -C "$destination" fetch -q --no-tags --depth=1 "$verified" "$tag:$tag")
+        done < <(git -C "$verified" for-each-ref --format='%(refname)' refs/tags)
+        replace_file "$verified/.git/subspace-source" "$destination/.git/subspace-source" 0644
+    fi
 }
 
 start_services() {
@@ -467,17 +484,15 @@ start_services() {
 if ! command -v python3 >/dev/null; then
     ensure_packages python3
 fi
-if ! command -v git >/dev/null; then
-    ensure_packages git
-fi
+ensure_packages git ca-certificates
 # prepare checks the sites' certificates with openssl.
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
-SUBSPACE_STARGATE_SCRATCH="$scratch" python3 "$runtime" prepare "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+python3 "$runtime" prepare "${stargate_checkout[@]}" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
 mapfile -t source < "$scratch/sources"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-checkout_source stargate "${source[0]}" "${source[1]}" "$(<"$scratch/stargate-checkout")"
+install_stargate_checkout "$(<"$scratch/stargate-checkout")" "${source[1]}"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
 install_file "$scratch/fleet.json" "$etc/fleet.json" 0600

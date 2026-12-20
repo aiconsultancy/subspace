@@ -34,7 +34,8 @@ import setup_stubs  # noqa: E402
 
 def setUpModule():
     # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stargate_files")
+    setup_stubs.install(fleet_setup, "stargate_files", "latest_stargate", "check_usage_guard_source")
+    setup_stubs.stub_runtime(runtime)
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -1607,7 +1608,7 @@ class SetupRecordTests(unittest.TestCase):
                 "--system-packages", "zsh", "--dry-run"]
         planned, said = [], []
 
-        def installer(config_path, dry_run=False, secrets_dir=None):
+        def installer(config_path, dry_run=False, secrets_dir=None, **_):
             self.assertTrue(dry_run)
             planned.append(json.loads(Path(config_path).read_text()))
 

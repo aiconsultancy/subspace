@@ -32,6 +32,15 @@ from payload import payload_entries
 import roles
 from roles import default_permissions
 import runtime
+import setup_stubs
+
+
+def setUpModule():
+    setup_stubs.stub_runtime(runtime)
+
+
+def officer_tools(cfg):
+    runtime.require_officer_tool_sources(cfg, runtime.stargate_checkout(cfg.get("stargate", {}).get("ref", "fixture")))
 from fleet_validate import Invalid
 from runtime import repository_config, toolchain_config, validate
 import standard_channels
@@ -485,13 +494,19 @@ def copy_installer_lib(copy):
 
 
 class FleetPolicyTests(unittest.TestCase):
-    def test_enrolment_applies_the_published_release_version_to_the_same_commit_from_a_fork(self):
+    def test_enrolment_checks_the_fork_checkout_not_the_published_release_version(self):
         config = example_config()
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
         config["stargate"] = {"repo": "https://git.example.com/team/stargate.git", "ref": runtime.STARGATE_REF}
-        with patch.object(runtime, "STARGATE_RELEASE", "v0.1.0"):
-            with self.assertRaisesRegex(Invalid, "this installer's pinned release, v0.1.0"):
-                validate(config, officer_secrets(), check_files=False)
+        with patch.object(runtime, "STARGATE_RELEASE", "v0.1.0"), tempfile.TemporaryDirectory() as work:
+            source = Path(work)
+            cfg = validate(config, officer_secrets(), check_files=False)
+            with self.assertRaisesRegex(Invalid, "has not got it"):
+                runtime.require_subspace_agents(cfg, source)
+            bridge = source / runtime.SUBSPACE_AGENTS_FILE
+            bridge.parent.mkdir(parents=True)
+            bridge.touch()
+            runtime.require_subspace_agents(cfg, source)
 
     def test_subspace_permissions_replace_local_irc_and_teams_lists(self):
         config = example_config()
@@ -2343,7 +2358,7 @@ class AgentDispatchTests(unittest.TestCase):
             self.assertEqual(block.get("humanDirectedCaptains", []), excluded)
             with patch.object(runtime, "stargate_checkout", return_value=Path("/nonexistent")):
                 with self.assertRaisesRegex(Invalid, "crewScheduling requires a compatible"):
-                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+                    officer_tools(cfg)
 
     def test_reserved_captain_does_not_enable_dispatch(self):
         captain = self.config["captains"][0]
@@ -2452,9 +2467,9 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertEqual(block["readyOfferParentId"], tracker)
         self.assertIsNone(block["assignmentRequests"])
         with patch.object(runtime, "check_stargate_source") as support_check:
-            runtime.require_ready_offer_parent_source(cfg, installed_only=False)
-        self.assertFalse(support_check.call_args.args[5])
-        self.assertTrue(support_check.call_args.kwargs["pinned"])
+            runtime.require_ready_offer_parent_source(cfg, Path("/example"))
+        self.assertEqual(support_check.call_args.args[0], Path("/example"))
+        self.assertEqual(support_check.call_args.kwargs["marker"], "readyOfferParentId: Schema.optional")
 
     def test_channel_status_requires_signed_officers_and_explicit_configuration(self):
         api = self.config["api"]
@@ -2479,7 +2494,7 @@ class AgentDispatchTests(unittest.TestCase):
         # Stop at the status probe before unrelated officer tools can fetch their manifest.
         with patch.object(runtime, "check_stargate_source", side_effect=Invalid("fixture source probe")) as check:
             with self.assertRaisesRegex(Invalid, "fixture source probe"):
-                runtime.require_officer_tool_sources(cfg)
+                officer_tools(cfg)
         mixed = {**self.config, "captains": list(self.config["captains"])}
         mixed["captains"][0] = {**mixed["captains"][0], "harness": {"type": "claude-sdk", "family": "claude"},
                                 "crew": {"claude": {"count": 0}, "codex": {"count": 0}}}
@@ -2498,7 +2513,7 @@ class AgentDispatchTests(unittest.TestCase):
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(file.read_text() + "\n" + required if file.exists() else required)
             def probe():
-                runtime.check_stargate_source(source, "", "", check.call_args.args[3], "unsupported", True,
+                runtime.check_stargate_source(source, check.call_args.args[1], "unsupported",
                                               **check.call_args.kwargs)
             with self.assertRaisesRegex(Invalid, "unsupported"):
                 probe()
@@ -2507,7 +2522,6 @@ class AgentDispatchTests(unittest.TestCase):
             file.unlink()
             with self.assertRaisesRegex(Invalid, "unsupported"):
                 probe()
-        self.assertTrue(check.call_args.kwargs["pinned"])
         for person in cfg["members"]:
             docs = roles.role_documents(cfg, person, None, Path("/example"))
             self.assertIn("Do not send routine progress reports", docs["instructions"])
@@ -3461,8 +3475,6 @@ class PlainNamesTests(unittest.TestCase):
             runtime.check_crew_ids(cfg)
         with patch.object(runtime, "stargate_crew_names_free", return_value=True):
             runtime.check_crew_ids(cfg)
-        # The dry run cannot read a Stargate that is not checked out yet (a release newer than the installed one):
-        # it says the install checks it, and refuses only a checkout that is there and has the rule.
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             paths = [work / "fleet.json", work / "fleet.secrets.json"]
@@ -3472,22 +3484,22 @@ class PlainNamesTests(unittest.TestCase):
             ref = validate(self.config, self.secrets)["stargate"]["ref"]
 
             def plan():
-                output = io.StringIO()
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                         patch.object(runtime, "SESSIONS", work / "none"), patch.object(runtime, "APP", work / "app"), \
-                        patch.object(runtime, "check_new_crew_named"), patch.object(runtime, "require_officer_tool_sources"), \
-                        contextlib.redirect_stdout(output):
+                        patch.object(runtime, "check_new_crew_named"), \
+                        patch.object(runtime, "stage_stargate", return_value=runtime.StagedStargate(
+                            runtime.STARGATE_REPO, ref, work / "staged")), \
+                        patch.object(runtime, "require_stargate_capabilities", side_effect=lambda cfg, source:
+                                     runtime.check_crew_ids(cfg, source.path)), contextlib.redirect_stdout(io.StringIO()):
                     runtime.main(["plan", *map(str, paths), "", "false"])
-                return output.getvalue()
 
-            self.assertIn("is not checked out here yet: the install checks", plan())
-            team = work / "app/src" / f"stargate-{ref}" / "src/coordination/crew/team.ts"
+            team = work / "staged/src/coordination/crew/team.ts"
             team.parent.mkdir(parents=True)
             team.write_text("throw new Error('Agent IDs must match assigned names')\n")
             with self.assertRaisesRegex(Invalid, "requires a crew member's name to match its ID"):
                 plan()
             team.write_text("export {}\n")
-            self.assertNotIn("is not checked out here yet", plan())
+            plan()
         self.config["captains"][0]["crewIds"] = {"claude-9": "x"}
         with self.assertRaisesRegex(Invalid, "crewIds may give only enabled crew slots"):
             validate(self.config, self.secrets)
@@ -3723,11 +3735,11 @@ class RepositoryAccessTests(unittest.TestCase):
             scripts = source / "scripts"
             scripts.mkdir(parents=True)
             with self.assertRaisesRegex(Invalid, "lacks scripts/repo-refresh.ts"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             (scripts / "repo-refresh.ts").touch()
             (scripts / "repo-refresh-host.ts").touch()
             with self.assertRaisesRegex(Invalid, "lacks scripts/officer-files.ts"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             (scripts / "officer-files.ts").touch()
             (scripts / "officer-rest-files.ts").touch()
             (scripts / "markdown-preview.ts").touch()
@@ -3737,12 +3749,12 @@ class RepositoryAccessTests(unittest.TestCase):
                                  {"files": 1, "refresh": 2, "preview": 1}):
                 contract.write_text(json.dumps(capabilities))
                 with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+                    officer_tools(cfg)
             contract.write_text(json.dumps({"files": 1, "refresh": 2, "preview": 1, "sandboxFiles": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             cfg["repositories"]["project"]["url"] = "https://github.com/example/project.git"
             with self.assertRaisesRegex(Invalid, "lacks scripts/github-officer.ts"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
 
     def test_signed_crew_publication_requires_a_complete_installed_plugin(self):
         cfg = {
@@ -3755,19 +3767,19 @@ class RepositoryAccessTests(unittest.TestCase):
             (source / "plugin.ts").write_text("createSignedCrewPlugin")
             (source / "local-app.ts").write_text("createCrewAdapter")
             with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
 
             (source / "package.json").write_text('{"name":"stargate-signed-github-publication"}')
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
             (source / "plugin.ts").write_text("publishCrewCommit")
             with self.assertRaisesRegex(Invalid, "Signed crew publication requires a compatible Stargate"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
 
     def test_no_officer_tools_needs_no_stargate_source(self):
         with patch.object(runtime.subprocess, "run") as git:
-            runtime.require_officer_tool_sources({})
-            runtime.require_officer_tool_sources({"members": [{"githubApp": {"botLogin": "fixture[bot]"}}]})
+            officer_tools({})
+            officer_tools({"members": [{"githubApp": {"botLogin": "fixture[bot]"}}]})
         git.assert_not_called()
 
     def test_issue_reply_dispatch_requires_the_selected_gateway_capability(self):
@@ -3778,9 +3790,9 @@ class RepositoryAccessTests(unittest.TestCase):
             contract.parent.mkdir(parents=True)
             contract.write_text("{}")
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             contract.write_text(json.dumps({"commentReplyDispatch": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
     def test_explicit_http_previews_require_the_http_publisher_contract(self):
         cfg = {"mockupPreviews": {"enabled": True},
@@ -3792,15 +3804,15 @@ class RepositoryAccessTests(unittest.TestCase):
                 (source / path).touch()
             contract = source / "scripts/officer-tools-contract.json"
             contract.write_text(json.dumps({"mockupPreviews": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             cfg["mockupPreviews"]["url"] = "https://previews.example.com"
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             for origin in ("http://previews.example.com", "HTTP://PREVIEWS.EXAMPLE.COM"):
                 cfg["mockupPreviews"]["url"] = origin
                 with self.subTest(origin=origin), self.assertRaisesRegex(Invalid, "HTTPS origin or --preview-url tunnel"):
-                    runtime.require_officer_tool_sources(cfg, installed_only=True)
+                    officer_tools(cfg)
             contract.write_text(json.dumps({"mockupPreviews": 1, "mockupPreviewsHttp": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
     def test_enabled_teams_file_hosts_require_the_selected_gateway_capability(self):
         teams = {"attachmentFileHosts": ["contoso-my.sharepoint.com"]}
@@ -3811,47 +3823,20 @@ class RepositoryAccessTests(unittest.TestCase):
             contract.parent.mkdir(parents=True)
             contract.write_text(json.dumps({"files": 1, "sandboxFiles": 1}))
             with self.assertRaisesRegex(Invalid, "incompatible officer tool interfaces"):
-                runtime.require_officer_tool_sources(cfg, installed_only=True)
+                officer_tools(cfg)
             contract.write_text(json.dumps({"teamsAttachmentFiles": 1}))
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
             teams["attachmentFileHosts"] = []
             cfg.pop("stargate")
-            runtime.require_officer_tool_sources(cfg, installed_only=True)
+            officer_tools(cfg)
 
-    def test_officer_tools_accept_a_compatible_fetched_stargate_ref(self):
-        cfg = {"repositories": {"project": {"url": "https://git.example.test/team/project.git"}},
-               "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40}}
-        paths = ("scripts/repo-refresh.ts", "scripts/repo-refresh-host.ts", "scripts/officer-tools-contract.json")
-        listing = "\n".join(f"100644 blob {'b' * 40}\t{path}" for path in paths)
-        responses = ["", "", listing, json.dumps({"refresh": 2})]
-        with patch.object(runtime, "APP", self.work / "app"), \
-                patch.object(runtime.subprocess, "run", side_effect=[
-                    subprocess.CompletedProcess([], 0, stdout=output) for output in responses]) as git:
-            runtime.require_officer_tool_sources(cfg)
-        self.assertEqual(git.call_args_list[1].args[0][-2:], [cfg["stargate"]["repo"], cfg["stargate"]["ref"]])
-        self.assertEqual(git.call_args.args[0][-1], "FETCH_HEAD:scripts/officer-tools-contract.json")
-
-    def test_usage_guard_shortcut_depends_only_on_the_published_pin(self):
+    def test_usage_guard_checks_the_published_pin_like_any_other_pin(self):
         cfg = {"usageGuard": {"enabled": True},
                "stargate": {"repo": runtime.STARGATE_REPO, "ref": runtime.STARGATE_REF}}
-        with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime.subprocess, "run") as git:
-            runtime.require_usage_guard_source(cfg)
+        with patch.object(runtime.subprocess, "run") as git:
+            with self.assertRaisesRegex(runtime.Invalid, "Usage guard requires a newer Stargate"):
+                runtime.require_usage_guard_source(cfg, self.work)
             git.assert_not_called()
-            repo = cfg["stargate"]["repo"] = "https://git.example.com/team/stargate.git"
-            runtime.require_usage_guard_source(cfg)
-            git.assert_not_called()
-            ref = cfg["stargate"]["ref"] = "b" * 40
-            for url, hint in ((repo, "Check the VM's Git access"), (runtime.STARGATE_REPO, "Open outbound HTTPS")):
-                with self.subTest(repo=url):
-                    cfg["stargate"]["repo"] = url
-                    git.reset_mock()
-                    git.side_effect = [subprocess.CompletedProcess([], 0), subprocess.CalledProcessError(128, "git")]
-                    with self.assertRaises(runtime.StargateSourceUnavailable) as error:
-                        runtime.require_usage_guard_source(cfg)
-                    self.assertIn(f"Stargate {ref[:12]} from {url}", str(error.exception))
-                    self.assertIn(hint, str(error.exception))
-                    self.assertEqual(git.call_count, 2)
-                    self.assertEqual(git.call_args.args[0][-2:], [url, ref])
 
     def test_the_check_asks_git_with_no_credentials_or_prompt(self):
         with patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 128)) as run:

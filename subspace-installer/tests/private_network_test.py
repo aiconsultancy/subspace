@@ -27,7 +27,7 @@ import setup_stubs  # noqa: E402
 def setUpModule():
     # Setup reaches no network here: no pinned Stargate commit is fetched and no Stargate source is checked, which
     # setup_test covers.
-    setup_stubs.install(fleet_setup, "stargate_files", "check_usage_guard_source", "check_officer_tool_source")
+    setup_stubs.install(fleet_setup, "stargate_files", "latest_stargate", "check_usage_guard_source", "check_officer_tool_source")
 
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
