@@ -12,7 +12,7 @@ from engineer_model import CompletedPass, GATEWAY, HeldPass, INSTALLER_HELD, Las
 
 class LastPassTest(unittest.TestCase):
     def test_completed_and_deferred_status_round_trip(self):
-        completed = LastPass.completed(100, ScanResult({GATEWAY: True}, {}, None, {}), 8)
+        completed = LastPass.completed(100, ScanResult({GATEWAY: True}, {}, None, {}, sampled_at=None), 8)
         deferred = LastPass.held(100, 90)
         self.assertEqual(completed.to_status(), {"at": 100, "checks": {GATEWAY: True}, "faults": [], "lastRunID": 8})
         self.assertEqual(deferred.to_status(), {"at": 100, "deferred": INSTALLER_HELD, "heldSince": 90,

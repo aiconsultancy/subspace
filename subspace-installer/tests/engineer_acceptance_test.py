@@ -22,7 +22,7 @@ import engineer_acceptance as acceptance  # noqa: E402
 import engineer_install  # noqa: E402
 import engineer_journal  # noqa: E402
 from engineer_acceptance_fixture import FakeVM, done  # noqa: E402
-from engineer_fixtures import GATEWAY  # noqa: E402
+from engineer_fakes import GATEWAY  # noqa: E402
 
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
 
@@ -33,10 +33,16 @@ class AcceptanceDryRun(unittest.TestCase):
         root = Path(self.temp.name)
         self.now = 1_000_000.0
         app, etc, state = root / "app", root / "etc", root / "engineer"
-        for module in (acceptance.model, acceptance.probes, acceptance.engineer):  # each imports APP and ETC
+        for module in (acceptance.model, acceptance.probes):  # each imports APP and ETC
             patcher = patch.multiple(module, APP=app, ETC=etc)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(acceptance.model, "ENGINEER_CONFIG", etc / "engineer.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.multiple(acceptance.engineer.reapplier, APP=app, HELPER=app / "lib/engineer_reapply_unit.py")
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.app = app
         for path in (app / "lib", etc, state):
             path.mkdir(parents=True)
@@ -45,7 +51,7 @@ class AcceptanceDryRun(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             engineer_journal.prepare(db)
         self.settings = etc / "stargate.json"
-        self.gateway_data = root / "gateway-data"
+        self.gateway_data = Path("/var/lib/example-gateway")
         self.settings.write_text(json.dumps({"dashboard": True, "dataDirectory": str(self.gateway_data)}))
         self.settings.chmod(0o640)
         self.fleet = etc / "fleet.json"
@@ -241,7 +247,7 @@ class AcceptanceDryRun(unittest.TestCase):
         evidence = next(self.paths.out.iterdir())
         runs = json.loads((evidence / "engineer-runs.json").read_text())
         self.assertTrue(runs)
-        self.assertTrue(all(run["target"] == GATEWAY and run["outcome"] != "restored" for run in runs))
+        self.assertTrue(all(run["target"] in {GATEWAY, acceptance.model.FLEET} and run["outcome"] != "restored" for run in runs))
         self.assertEqual(json.loads((evidence / "gateway-after.json").read_text())["activeState"], "active")
         self.assertIn("cleaned up: restored the settings file's mode and owner", text)
         self.assertIn("cleaned up: started the gateway", text)
@@ -272,7 +278,7 @@ class AcceptanceDryRun(unittest.TestCase):
         def interrupt_capture(*args, **kwargs):
             result = vm(*args, **kwargs)
             if args[1:2] == ("show",) and args[-1] == GATEWAY:
-                result.stdout += "\nfixture output: hunter2-synthetic\n"
+                result = done(result.returncode, result.stdout + "\nfixture output: hunter2-synthetic\n")
                 signal.raise_signal(signal.SIGTERM)
             return result
 
@@ -367,10 +373,10 @@ class AcceptanceDryRun(unittest.TestCase):
                 with contextlib.closing(sqlite3.connect(self.db)) as db:
                     journal = engineer_journal.Journal(db, clock=self.clock)
                     fault = acceptance.model.Fault(GATEWAY, "failed", "fixture fault", acceptance.model.Action.RESTART)
-                    run = journal.begin(fault)
-                    journal.settle(run, fault, acceptance.model.Outcome.RESTORED,
+                    run = journal.begin(fault, ()).id
+                    journal.settle(run, acceptance.model.Settlement(acceptance.model.Outcome.RESTORED,
                                    {"checks": {GATEWAY: True, "unlisted journal field": True},
-                                    "unlisted journal detail": "raw fixture text"}, "pre-stop queued", retry_after=0)
+                                    "unlisted journal detail": "raw fixture text"}, "pre-stop queued", ()))
             return vm(*args, **kwargs)
 
         def observe_without_repair(seconds):
@@ -440,7 +446,8 @@ class AcceptanceDryRun(unittest.TestCase):
             result = vm(*args, **kwargs)
             if args[1:2] == ("stop",):
                 vm.gateway_properties = "LoadState=bad-setting\nActiveState=inactive\n"
-                vm.engineer()
+                vm.engineer()  # Launch the transient unit.
+                vm.engineer()  # Observe its exit and verify the gateway.
             return result
 
         self.runner = commands
@@ -523,7 +530,7 @@ class AcceptanceDryRun(unittest.TestCase):
         with patch.object(acceptance.pwd, "getpwall", return_value=accounts):
             status, outcome, text = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
-        self.assertTrue(any("systemd-run" in call and "install.sh upgrade" in call for call in self.fake.command_lines))
+        self.assertTrue(any("systemd-run" in call and "engineer_reapply_unit.py" in call for call in self.fake.command_lines))
         pair = json.loads((next(self.paths.out.iterdir()) / "reinstall.json").read_text())
         self.assertEqual(pair, {"beforeCaptured": True, "afterCaptured": True, "problems": []})
         self.assertIn("getent group", (self.private() / "commands.tsv").read_text())
@@ -545,12 +552,12 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual(pair["problems"], ["units changed"])
 
     def test_reinstall_never_runs_an_installer_that_differs_from_the_installed_payload(self):
-        self.fake.manifest_ok = False
+        self.fake.reapply_refusal = acceptance.model.MISMATCH
         status, outcome, text = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: the installer did not complete"))
         self.assertIn("installer reapply: failed", text)
         self.assertIn("does not match the installed payload", (self.private() / "reapply-reason.txt").read_text())
-        self.assertFalse(any("/usr/bin/systemd-run" in call for call in self.fake.commands))
+        self.assertFalse(any("install.sh" in call for call in self.fake.command_lines))
 
     def test_reinstall_reports_contention_separately(self):
         self.fake.reapply_contended = True
@@ -558,7 +565,7 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual((status, outcome), (1, "failed: the installer is busy; retry after it exits"))
 
     def test_reinstall_does_not_launch_when_the_reapply_unit_is_active(self):
-        self.fake.reapply_active = True
+        self.fake.reapplies["subspace-fleet-engineer-reapply-1-0.service"] = "ActiveState=activating"
         status, outcome, _ = self.run_scenario("reinstall", "--yes")
         self.assertEqual((status, outcome), (1, "failed: the installer is busy; retry after it exits"))
         self.assertFalse(any("/usr/bin/systemd-run" in call for call in self.fake.commands))
@@ -588,7 +595,7 @@ class AcceptanceDryRun(unittest.TestCase):
             pass
 
     def test_installer_contention_prevents_any_gateway_or_irc_fault(self):
-        self.fake.reapply_active = True
+        self.fake.reapplies["subspace-fleet-engineer-reapply-1-0.service"] = "ActiveState=activating"
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (1, "failed: " + acceptance.INSTALLER_BUSY))
         self.assertFalse(self.fake.nft_batches)
@@ -704,7 +711,7 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, text = self.run_scenario("queued-report", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
         with engineer_journal.Journal.read_only(self.db) as journal:
-            restart, reapply = journal.runs_after(0, target=GATEWAY)
+            restart, reapply = [row for row in journal.runs_after(0) if row["target"] in {GATEWAY, acceptance.model.FLEET}]
         self.assertEqual((restart["action"], restart["outcome"]), ("restart", "unresolved"))
         self.assertEqual((reapply["action"], reapply["outcome"]), ("reapply", "restored"))
         self.assertIn(f"report {reapply['id']} queued, then sent", text)
@@ -758,8 +765,8 @@ class AcceptanceDryRun(unittest.TestCase):
                 with contextlib.closing(sqlite3.connect(self.db)) as db:
                     journal = engineer_journal.Journal(db, clock=self.clock)
                     fault = acceptance.model.Fault("IRC", "fixture", "fixture")
-                    late.append(journal.begin(fault))
-                    journal.settle(late[-1], fault, acceptance.model.Outcome.OBSERVED, {}, "later report", retry_after=0)
+                    late.append(journal.begin(fault, ()).id)
+                    journal.settle(late[-1], acceptance.model.Settlement(acceptance.model.Outcome.OBSERVED, {}, "later report", ()))
 
         def deliver(room, message):
             vm.inbox.echo_lost = message == "later report"
@@ -783,8 +790,8 @@ class AcceptanceDryRun(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             journal = engineer_journal.Journal(db, clock=lambda: self.clock() - 300)
             fault = acceptance.model.Fault("IRC", "unreachable", "fixture fault")
-            run = journal.begin(fault)
-            journal.settle(run, fault, acceptance.model.Outcome.UNRESOLVED, {}, "fixture report", retry_after=0)
+            run = journal.begin(fault, ()).id
+            journal.settle(run, acceptance.model.Settlement(acceptance.model.Outcome.UNRESOLVED, {}, "fixture report", ()))
             journal.mark_report(run, state=state)
 
     def test_signal_after_nft_transaction_still_unblocks_egress(self):
@@ -939,10 +946,8 @@ class InstalledLibraryTests(unittest.TestCase):
             (tree / "lib").mkdir()
             (install / "lib").mkdir(parents=True)
             script = tree / "tests/engineer_acceptance.py"
-            shutil.copyfile(acceptance.__file__, script)
+            script.write_text(Path(acceptance.__file__).read_text().replace("/opt/subspace-fleet/lib", str(install / "lib")))
             source = Path(acceptance.model.__file__)
-            # The source constant locates installed modules, even when the script is elsewhere.
-            (tree / "lib" / source.name).write_text(source.read_text() + f"\nAPP = Path({str(install)!r})\n")
             for old_library in (False, True):
                 with self.subTest(old_library=old_library):
                     if old_library:

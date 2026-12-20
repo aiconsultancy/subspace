@@ -24,7 +24,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import DEFAULT, MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
 from install_ps1_fixture import posix_install_ps1  # noqa: E402
 import fleet_records  # noqa: E402
+import fleet_sections  # noqa: E402
 import fleet_setup  # noqa: E402
 import irc_accounts  # noqa: E402
 import network  # noqa: E402
@@ -85,7 +86,7 @@ def fleet_installer(root, output=None):
     real run's 'prepare' makes the same checks before it installs anything, which here it never does. Git's reading
     of public repositories and the fixture Stargate's feature checks are left out. Each run's (dry_run, quiet, plan
     text) goes to output."""
-    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, **_):
         if secrets_dir is None and (beside := Path(config_path).with_name("fleet.secrets")).is_dir():
             secrets_dir = beside  # As install.sh takes the secrets directory beside the configuration.
         text = io.StringIO()
@@ -125,7 +126,7 @@ StargateSource = fleet_setup.StargateSource
 
 
 def public_stargate(ref=runtime.STARGATE_REF, tag=None):
-    return StargateSource(runtime.STARGATE_REPO, ref, tag)
+    return StargateSource(fleet_sections.STARGATE_REPO, ref, tag)
 
 
 class UniverseAnswersTests(unittest.TestCase):
@@ -407,7 +408,7 @@ class StagingTests(unittest.TestCase):
 
             def editor(*command, **_):
                 # The editor runs while setup's lock, made 0600 from nothing, is held.
-                edited.append((command, stat.S_IMODE(lock.stat().st_mode), setup_inputs.LOCKED))
+                edited.append((command, stat.S_IMODE(lock.stat().st_mode), lock in setup_inputs.HELD))
             with patch.object(fleet_setup, "INPUTS", inputs), patch.object(fleet_setup, "SETUP_LOCK", lock), \
                     patch.object(fleet_setup.os, "geteuid", return_value=0), \
                     patch.dict(fleet_setup.os.environ, {"EDITOR": "fixture-editor --wait"}), \
@@ -419,7 +420,7 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(edited, [
                 (("fixture-editor", "--wait", inputs / "fleet.json"), 0o600, True),
                 (("fixture-editor", "--wait", inputs / "fleet.secrets/token"), 0o600, True)])
-            self.assertFalse(setup_inputs.LOCKED)
+            self.assertFalse(setup_inputs.HELD)
 
     def test_one_setup_runs_at_a_time_under_a_lock_only_its_account_holds(self):
         said, held = [], threading.Event()
@@ -438,7 +439,7 @@ class StagingTests(unittest.TestCase):
         thread.join(5)
         self.assertTrue(held.is_set())
         self.assertEqual(said, ["waiting"])
-        self.assertFalse(setup_inputs.LOCKED)
+        self.assertFalse(setup_inputs.HELD)
         # Created 0600 whatever the umask; one another account made is refused, naming it.
         os.chmod(path, 0o644)
         with setup_inputs.lock(path, None):
@@ -450,6 +451,62 @@ class StagingTests(unittest.TestCase):
         # A dry run as another user changes nothing and takes no lock.
         with patch.object(fleet_setup.os, "geteuid", return_value=1000):
             self.assertIsInstance(fleet_setup.setup_lock(), contextlib.nullcontext)
+
+
+class GuidedEngineerPreflightTest(unittest.TestCase):
+    def test_waits_for_the_installer_then_keeps_its_fresh_grant(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "sudoers.d"
+        directory.mkdir(mode=0o755)
+        rule = directory / "ss-fleet-engineer"
+        state = root / "state"
+        identity = state / "identity/ss-fleet-engineer"
+        identity.parent.mkdir(parents=True)
+        identity.write_text("990\n")
+        lock_path = root / "installer.lock"
+        account = SimpleNamespace(pw_uid=999, pw_dir=str(state / "engineer"))
+        waiting, plans, errors = threading.Event(), [], []
+
+        def installer(*args, **kwargs):
+            with lock_path.open("a") as lock:
+                # The read-only plan must not inherit the installer lock.
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                plans.append(kwargs["dry_run"])
+
+        def preflight():
+            try:
+                with setup_inputs.lock(root / "setup.lock", lambda: None):
+                    config = {"engineer": {"enabled": True}}
+                    fleet_setup.guard_engineer_grant()
+                    fleet_setup.preflight(config, {})
+            except BaseException as error:
+                errors.append(error)
+
+        with patch.object(fleet_setup, "INSTALLER_LOCK", lock_path), patch.object(runtime, "STATE", state), \
+             patch.object(fleet_setup, "INPUTS", root / "inputs"), \
+             patch.object(fleet_setup, "say", side_effect=lambda text: waiting.set() if "waiting for the fleet installer" in text else None), \
+             patch.object(fleet_setup, "installer", side_effect=installer), \
+             patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
+             patch.object(runtime.installer_io, "ROOT_DIRECTORY", root), \
+             patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()), \
+             patch.object(runtime.pwd, "getpwnam", return_value=account) as lookup:
+            with lock_path.open("w") as other_installer:
+                fcntl.flock(other_installer, fcntl.LOCK_EX)
+                worker = threading.Thread(target=preflight, daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(waiting.wait(3))
+                    lookup.assert_not_called()
+                    identity.write_text("999\n")
+                    rule.write_text(runtime.engineer_install.SUDO_RULE)
+                    rule.chmod(0o440)
+                finally:
+                    fcntl.flock(other_installer, fcntl.LOCK_UN)
+                    worker.join(3)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(plans, [True])
+        self.assertEqual(rule.read_text(), runtime.engineer_install.SUDO_RULE)
 
 
 class UsageGuardAnswersTests(unittest.TestCase):
@@ -492,7 +549,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     patch.object(fleet_setup, "run") as run, \
                     self.assertRaisesRegex(fleet_setup.SetupError, "requires a newer Stargate"):
                 fleet_setup.setup(args)
-            self.assertEqual(check.call_args.args[0]["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "a" * 40})
+            self.assertEqual(check.call_args.args[0]["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": "a" * 40})
             run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
@@ -663,7 +720,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                         patch.object(fleet_setup, "local_irc_tls"), \
                         patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                         patch.object(fleet_setup, "preflight",
-                                     side_effect=lambda config, private: planned.append(config)), \
+                                     side_effect=lambda config, private, **_: planned.append(config)), \
                         patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
                         patch.object(fleet_setup, "run"), patch.object(runtime, "provision_accounts"), \
                         self.assertRaisesRegex(fleet_setup.SetupError, "installed" if expected else "names stargate"):
@@ -688,7 +745,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     self.assertRaisesRegex(fleet_setup.SetupError, "lacks scripts/officer-files.ts"):
                 fleet_setup.setup(args)
             fetch = next(call.args[0] for call in git.call_args_list if "fetch" in call.args[0])
-            self.assertEqual(fetch[-2:], [runtime.STARGATE_REPO, "a" * 40])
+            self.assertEqual(fetch[-2:], [fleet_sections.STARGATE_REPO, "a" * 40])
             api.assert_not_called()
             register.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
@@ -778,7 +835,7 @@ class StargateRepositoryTests(unittest.TestCase):
 
     def test_public_repo_is_the_default_and_still_selects_latest(self):
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), {})
-        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": None})
+        self.assertEqual(answers["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": None})
         self.assertEqual(fleet_setup.stargate_release(answers), public_stargate("b" * 40, "v0.60.0"))
         self.latest.assert_called_once_with()
 
@@ -838,8 +895,8 @@ class StargateRepositoryTests(unittest.TestCase):
     def test_switching_repositories_discards_the_old_pin_unless_given_a_new_one(self):
         source = {"repo": PRIVATE_STARGATE, "ref": "c" * 40}
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": source}))
-        public = fleet_setup.parse_args([*self.argv, "--stargate-repo", runtime.STARGATE_REPO])
-        self.assertEqual(fleet_setup.gather(public, {})["stargate"], {"repo": runtime.STARGATE_REPO, "ref": None})
+        public = fleet_setup.parse_args([*self.argv, "--stargate-repo", fleet_sections.STARGATE_REPO])
+        self.assertEqual(fleet_setup.gather(public, {})["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": None})
         another = "https://other.example.com/team/stargate.git"
         private = fleet_setup.parse_args([*self.argv, "--stargate-repo", another, "--stargate-ref", "d" * 40])
         self.assertEqual(fleet_setup.gather(private, {})["stargate"], {"repo": another, "ref": "d" * 40})
@@ -848,7 +905,7 @@ class StargateRepositoryTests(unittest.TestCase):
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": {"ref": "d" * 40}}))
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv),
                                      {"stargate": {"repo": PRIVATE_STARGATE, "ref": "c" * 40}})
-        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": "d" * 40})
+        self.assertEqual(answers["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": "d" * 40})
         self.latest.assert_not_called()
 
     def test_migrates_the_legacy_public_pin_without_an_installed_definition(self):
@@ -860,14 +917,14 @@ class StargateRepositoryTests(unittest.TestCase):
         (self.installed / "fleet.json").write_text(json.dumps({"slug": "example-fleet"}))
         saved = {"stargate": {"repo": PRIVATE_STARGATE, "ref": "c" * 40}}
         answers = fleet_setup.gather(fleet_setup.parse_args(self.argv), saved)
-        self.assertEqual(answers["stargate"], {"repo": runtime.STARGATE_REPO, "ref": None})
+        self.assertEqual(answers["stargate"], {"repo": fleet_sections.STARGATE_REPO, "ref": None})
 
     def test_public_url_variants_share_the_installed_pin_and_allow_explicit_latest(self):
-        source = {"repo": runtime.STARGATE_REPO, "ref": "d" * 40}
+        source = {"repo": fleet_sections.STARGATE_REPO, "ref": "d" * 40}
         (self.installed / "fleet.json").write_text(json.dumps({"stargate": source}))
         for repo in ("https://github.com/aiconsultancy/stargate", "HTTPS://GITHUB.COM/aiconsultancy/stargate.git/"):
             with self.subTest(repo=repo):
-                self.assertTrue(runtime.is_public_stargate(repo))
+                self.assertTrue(fleet_sections.is_public_stargate(repo))
                 args = [*self.argv, "--stargate-repo", repo]
                 self.assertEqual(fleet_setup.gather(fleet_setup.parse_args(args), {})["stargate"], source)
                 latest = fleet_setup.parse_args([*args, "--stargate-ref", "latest"])
@@ -888,17 +945,17 @@ class StargateRepositoryTests(unittest.TestCase):
 
     def test_explicit_repository_can_replace_an_invalid_prior_repository_without_inheriting_its_pin(self):
         prior = {"repo": "ssh://git.example.com/team/stargate.git", "ref": "c" * 40}
-        source = fleet_setup.select_stargate_source(runtime.STARGATE_REPO, None, prior)
-        self.assertEqual(source, {"repo": runtime.STARGATE_REPO, "ref": None})
+        source = fleet_setup.select_stargate_source(fleet_sections.STARGATE_REPO, None, prior)
+        self.assertEqual(source, {"repo": fleet_sections.STARGATE_REPO, "ref": None})
         with self.assertRaisesRegex(fleet_setup.SetupError, "requires --stargate-ref <full SHA>"):
             fleet_setup.select_stargate_source(PRIVATE_STARGATE, None, prior)
         self.assertEqual(fleet_setup.select_stargate_source(PRIVATE_STARGATE, "b" * 40, prior),
                          {"repo": PRIVATE_STARGATE, "ref": "b" * 40})
 
     def test_bad_explicit_pin_uses_the_runtime_validation_error(self):
-        pin = {"repo": runtime.STARGATE_REPO, "ref": "main"}
+        pin = {"repo": fleet_sections.STARGATE_REPO, "ref": "main"}
         with self.assertRaisesRegex(runtime.Invalid, "Invalid Stargate source full commit SHA") as failure:
-            runtime.stargate_source(pin, runtime.STARGATE_REF, "Stargate source")
+            fleet_sections.stargate_source(pin, "Stargate source")
         with self.assertRaises(fleet_setup.SetupError) as refused:
             fleet_setup.select_stargate_source(None, pin["ref"], {})
         self.assertEqual(str(refused.exception), str(failure.exception))
@@ -920,7 +977,7 @@ class StargateRepositoryTests(unittest.TestCase):
                 self.assertRaisesRegex(fleet_setup.SetupError, r"Could not fetch Stargate .* Open outbound HTTPS"):
             fleet_setup.setup(args)
         self.assertIn("fetch", git.call_args.args)
-        self.assertEqual(git.call_args.args[-2:], (runtime.STARGATE_REPO, "a" * 40))
+        self.assertEqual(git.call_args.args[-2:], (fleet_sections.STARGATE_REPO, "a" * 40))
 
     def test_custom_source_requires_a_pin_and_refuses_credentials_in_its_url(self):
         for extra in ([], ["--stargate-ref", "latest"]):
@@ -1965,7 +2022,7 @@ class SetupInputsTests(unittest.TestCase):
         def dry_run():
             seen = []
 
-            def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+            def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, **_):
                 self.assertTrue(dry_run)
                 folder = Path(config_path).parent
                 seen.append((json.loads(Path(config_path).read_text()),
@@ -2258,7 +2315,7 @@ class SetupInputsTests(unittest.TestCase):
     def test_dispatch_selects_a_compatible_source_before_the_next_release(self):
         older = ("v0.54.0", "a" * 40)
         current = ("v0.54.1", "b" * 40)
-        answers = {"stargate": {"repo": runtime.STARGATE_REPO, "ref": None}}
+        answers = {"stargate": {"repo": fleet_sections.STARGATE_REPO, "ref": None}}
         with patch.object(fleet_setup, "latest_stargate", return_value=older):
             self.assertEqual(fleet_setup.stargate_release({**answers, "agentDispatch": True}),
                              public_stargate(runtime.SHARED_FLEET_DISPATCH_REF, "v0.54.0"))
@@ -2996,7 +3053,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "say"):
             stargate = public_stargate(runtime.SHARED_FLEET_DISPATCH_REF)
             stargate_api = fleet_setup.fleet_api_choice(answers["stargateApi"], stargate)
-        files.assert_called_once_with(runtime.STARGATE_REPO, runtime.SHARED_FLEET_DISPATCH_REF)
+        files.assert_called_once_with(fleet_sections.STARGATE_REPO, runtime.SHARED_FLEET_DISPATCH_REF)
         self.assertIs(stargate_api, True)
         config, secrets = fleet_setup.planned_run_inputs(
             answers, members, store, stargate, stargate_api=stargate_api,
@@ -3388,10 +3445,11 @@ class ExternalDatabaseTests(unittest.TestCase):
                 "--database-url-file", self.url_file, "--dry-run"]
         output, written, vm_inputs = [], [], fleet_setup.INPUTS
 
-        def dry_installer(config_path, dry_run=False, secrets_dir=None):
+        def dry_installer(config_path, dry_run=False, secrets_dir=None, *, bootstrap_preview=None):
             self.assertTrue((secrets_dir / runtime.ENROLMENT_TOKEN).exists())
             # The installer validates inputs written to a private copy, never to the VM's inputs.
             self.assertTrue(dry_run)
+            self.assertEqual(bootstrap_preview, fleet_setup.PAYLOAD)
             self.assertFalse(Path(config_path).is_relative_to(vm_inputs))
             written.extend(path.read_text() for path in Path(config_path).parent.iterdir()
                            if path.is_file() and path.name != "database-url")
@@ -4363,9 +4421,10 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
 
-    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None):
+    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None, pwnam=None, prove=None):
         """Rerun an installed hosted fleet (saved answers, a toolchain record and its enrolment token) up to the
-        installer, with this run's options."""
+        installer, with this run's options. prove stands in for the sudo inclusion proof, which no test VM's own
+        policy should answer."""
         ref = "a" * 40
         if not (fleet_setup.INPUTS / "answers.json").exists():
             saved, _ = self.answers("--api-url", "https://subspace.example.com", "--stargate-ref", ref, "--no-demo",
@@ -4382,17 +4441,20 @@ class HostedApiSetupTests(unittest.TestCase):
             if run is not None:
                 return run(*command, **kwargs)
 
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                patch.object(fleet_setup, "say"), \
-                patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+        # The sudo inclusion probe is written with root's owner; here the test account's.
+        self.enterContext(patch.multiple(runtime.engineer_install.installer_io, ROOT_UID=os.getuid(),
+                                         ROOT_GID=os.getgid()))
+        with patch.object(fleet_setup.pwd, "getpwnam", side_effect=pwnam), \
+                patch.object(fleet_setup.os, "geteuid", return_value=0), \
+                patch.multiple(fleet_setup, say=DEFAULT, configure_decision_outcome_dms=DEFAULT,
+                               hosted_checks=DEFAULT, local_irc_tls=DEFAULT), \
                 patch.object(fleet_setup, "stargate_files", return_value={runtime.SUBSPACE_AGENTS_FILE}), \
-                patch.object(fleet_setup, "hosted_checks"), \
                 patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                 patch.object(fleet_setup, "hosted_name_problems", return_value=[]), \
-                patch.object(fleet_setup, "local_irc_tls"), \
                 patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                 patch.object(fleet_setup, "ownership_check"), \
-                patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_: order.append("check"))), \
+                patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_, **__: order.append("check"))), \
+                patch.object(fleet_setup, "prove_sudo_inclusion", side_effect=prove or (lambda _config: None)), \
                 patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
                 patch.object(runtime, "provision_accounts", side_effect=provision), \
@@ -4404,6 +4466,215 @@ class HostedApiSetupTests(unittest.TestCase):
                 self.assertRaises((fleet_setup.SetupError, setup_inputs.Refused)) as stopped:
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
+
+    @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
+    def test_a_real_run_proves_sudo_includes_the_drop_ins_before_any_fleet_change(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        drop_ins = self.root / "sudoers.d"
+        drop_ins.mkdir()
+        policy = self.root / "sudoers"
+        engineer = runtime.engineer_install
+        with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
+                patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=drop_ins, POLICY_CHECKS=(),
+                            SUDO=(sys.executable,)), \
+                patch.object(fleet_setup, "INSTALLER_LOCK", self.root / "installer.lock"):
+            # A policy that does not include the directory: nothing the run would change has happened.
+            policy.write_text("Defaults env_reset\n")
+            before = inputs_snapshot(fleet_setup.INPUTS)
+            with patch.object(fleet_setup.setup_inputs.Staging, "publish",
+                              side_effect=AssertionError("published before the proof")):
+                error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion)
+            self.assertIn(f"needs {policy} to include", error)
+            self.assertEqual(order, ["check"])
+            self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+            # An empty directory the policy does include is proved with a probe, which leaves nothing behind.
+            policy.write_text(f"Defaults env_reset\n@includedir {drop_ins}\n")
+            error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion)
+            self.assertNotIn("include", error)
+            self.assertEqual(order[:1], ["check"])
+            self.assertEqual(list(drop_ins.iterdir()), [])
+            # A dry run never probes: it reaches its plan, which says what it cannot prove.
+
+            def planned(*_, **__):
+                raise fleet_setup.SetupError("planned")
+            with patch.object(engineer, "check_sudo", side_effect=AssertionError("probed")):
+                error, _ = self.hosted_rerun("--dry-run", installer=planned, prove=fleet_setup.prove_sudo_inclusion)
+            self.assertEqual(error, "planned")
+
+    @unittest.skipUnless(os.access(runtime.engineer_install.VISUDO, os.X_OK), "needs visudo")
+    def test_guided_run_restores_missing_tools_but_a_retained_policy_stops_publication(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        policy, directory = self.root / "sudoers", self.root / "sudoers.d"
+        policy.write_text("Defaults env_reset\n")  # The retained conffile does not include sudoers.d.
+        directory.mkdir()
+        engineer = runtime.engineer_install
+        visudo = engineer.VISUDO
+        lock_path = self.root / "installer.lock"
+
+        def installer(*command, **_):
+            self.assertEqual(command, (fleet_setup.INSTALLER / "install.sh", "prepare-engineer-sudo"))
+            # The child installer's package step restored the tools without replacing the conffile.
+            with setup_inputs.lock(lock_path, None), patch.object(engineer, "VISUDO", visudo):
+                try:
+                    engineer.check_sudo()
+                except runtime.Invalid as error:
+                    raise fleet_setup.SetupError(str(error)) from None
+
+        def dry_plan(*_, **kwargs):
+            self.assertTrue(kwargs["dry_run"])
+            raise fleet_setup.SetupError("planned")
+
+        with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
+                patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=directory, POLICY_CHECKS=(),
+                            SUDO=(sys.executable,), VISUDO=str(self.root / "missing-visudo")), \
+             patch.object(fleet_setup, "INSTALLER_LOCK", lock_path), \
+             patch.object(fleet_setup.setup_inputs.Staging, "publish", side_effect=AssertionError("published first")):
+            error, order = self.hosted_rerun(prove=fleet_setup.prove_sudo_inclusion, run=installer)
+            dry = self.hosted_rerun("--dry-run", prove=fleet_setup.prove_sudo_inclusion,
+                                    installer=dry_plan, run=installer)
+        self.assertIn(f"needs {policy} to include", error)
+        self.assertEqual(order, ["check", "install.sh prepare-engineer-sudo"])
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(list(directory.iterdir()), [])
+        self.assertEqual(dry, ("planned", []))
+
+    def test_real_guided_setup_revokes_before_preflight_but_an_explicit_plan_does_not(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        state = self.root / "state"
+        (state / "identity").mkdir(parents=True)
+        (state / "identity/ss-fleet-engineer").write_text("990\n")
+        drop_ins = self.root / "sudoers.d"
+        drop_ins.mkdir()
+        rule = drop_ins / "ss-fleet-engineer"
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        calls = []
+
+        def installer(path, *, dry_run, bootstrap_preview, **_):
+            calls.append(dry_run)
+            self.assertTrue(json.loads(path.read_text())["engineer"]["enabled"])
+            self.assertEqual(bootstrap_preview, fleet_setup.PAYLOAD)
+            try:
+                runtime.engineer_install.check_identity(runtime.STATE)  # The real installer's plan calls the same read-only guard.
+            except runtime.Invalid as error:
+                raise fleet_setup.SetupError(str(error)) from None
+
+        def user(_name):
+            return SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
+
+        with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", drop_ins), \
+             patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
+             patch.object(runtime.installer_io, "ROOT_UID", os.getuid()):
+            error, _ = self.hosted_rerun("--dry-run", installer=installer, pwnam=user)
+            self.assertIn("outside this fleet", error)
+            self.assertEqual(calls, [True])
+            self.assertEqual(rule.read_text(), runtime.engineer_install.SUDO_RULE)
+            error, order = self.hosted_rerun(installer=installer, pwnam=user, preflight=fleet_setup.preflight)
+            self.assertIn("outside this fleet", error)
+            self.assertFalse(rule.exists())
+            self.assertEqual(calls, [True])
+            self.assertEqual(order, [], "no fleet operations run after the guard refuses the account")
+
+    def test_guided_root_preflight_refuses_an_unsafe_retained_identity_without_a_drop_in(self):
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        config = json.loads(live.read_text())
+        config["engineer"] = {"enabled": True, "account": "example-engineer"}
+        fleet_setup.write_json(live, config)
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        state = self.root / "state"
+        record = state / "identity" / runtime.engineer_install.USER
+        record.parent.mkdir(parents=True)
+        record.write_text("990\n")
+        record.chmod(0o666)
+        drop_ins = self.root / "sudoers.d"
+        drop_ins.mkdir()
+        account = SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
+
+        def installer(path, *, dry_run, secrets_dir=None, **_):
+            self.assertTrue(dry_run)
+            try:
+                runtime.main(["plan", str(path), str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
+            except runtime.Invalid as error:
+                raise fleet_setup.SetupError(str(error)) from None
+
+        with patch.object(runtime, "STATE", state), patch.object(runtime, "ETC", fleet_setup.FLEET_ETC), \
+             patch.multiple(runtime.installer_io, ROOT_DIRECTORY=self.root, ROOT_UID=os.getuid()), \
+             patch.object(runtime.engineer_install, "SUDOERS_D", drop_ins), \
+             patch.object(runtime, "validate", side_effect=lambda *a, **k: validate(*a, **{**k, "check_files": False})), \
+             patch.object(fleet_setup.setup_inputs.Staging, "publish", side_effect=AssertionError("published unsafe inputs")):
+            error, order = self.hosted_rerun(installer=installer, pwnam=lambda _: account, preflight=fleet_setup.preflight)
+        self.assertIn("unprotected registration", error)
+        self.assertEqual(order, [])
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(list(drop_ins.iterdir()), [])
+
+    def test_guided_plan_refuses_an_unsafe_payload_destination_before_any_fleet_change(self):
+        import payload
+        self.hosted_rerun()
+        live = fleet_setup.INPUTS / "fleet.json"
+        stage = self.root / "scratch"
+        stage.mkdir()
+        rows = [("lib/runtime.py", "lib/runtime.py", "0755", "present")]
+        manifest = stage / payload.MANIFEST
+        manifest.write_text(payload.MANIFEST_HEADER + "\n")
+        app, elsewhere = self.root / "app", self.root / "elsewhere"
+        (elsewhere / "lib").mkdir(parents=True)
+
+        def installer(path, *, dry_run, secrets_dir=None, **_):
+            # install.sh --dry-run: its destination check right after the payload snapshot, then its plan.
+            self.assertTrue(dry_run)
+            try:
+                payload.check_destination(rows, app)
+                runtime.main(["plan", "--payload-manifest", str(manifest), str(path),
+                              str(path.with_suffix(".secrets.json")), str(secrets_dir or ""), "false"])
+            except (runtime.Invalid, ValueError, SystemExit) as error:
+                raise fleet_setup.SetupError(str(error)) from None
+
+        def linked():
+            app.symlink_to(elsewhere, target_is_directory=True)
+
+        def group_writable():
+            (app / "lib").mkdir(parents=True)
+            (app / "lib").chmod(0o775)
+
+        def regular_bin():
+            # A directory install.sh makes outside the payload list, as a regular file.
+            app.mkdir()
+            (app / "bin").write_text("not a directory\n")
+        for engineer in (False, True):
+            for unsafe in (linked, group_writable, regular_bin):
+                with self.subTest(engineer=engineer, unsafe=unsafe.__name__):
+                    config = json.loads(live.read_text())
+                    config["engineer"] = {"enabled": True, "account": "example-engineer"} if engineer else {}
+                    fleet_setup.write_json(live, config)
+                    before = inputs_snapshot(fleet_setup.INPUTS)
+                    if app.is_symlink():
+                        app.unlink()
+                    shutil.rmtree(app, ignore_errors=True)
+                    unsafe()
+                    with patch.object(runtime, "APP", app), patch.object(runtime, "ETC", fleet_setup.FLEET_ETC), \
+                         patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=self.root), \
+                         patch.object(runtime, "validate",
+                                      side_effect=lambda *a, **k: validate(*a, **{**k, "check_files": False})), \
+                         patch.object(fleet_setup.setup_inputs.Staging, "publish",
+                                      side_effect=AssertionError("published unsafe inputs")):
+                        error, order = self.hosted_rerun(installer=installer, preflight=fleet_setup.preflight)
+                    self.assertIn("Installer payload directory is not protected", error)
+                    self.assertEqual(order, [])
+                    self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
 
     def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the
@@ -4418,6 +4689,38 @@ class HostedApiSetupTests(unittest.TestCase):
                                          "--toolchains", "python@3.13", preflight=refused)
         self.assertEqual((error, order), (str(refused), []))
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+
+    def test_disabled_candidate_guards_existing_rule_before_a_later_preflight_failure(self):
+        self.hosted_rerun()
+        state, directory = self.root / "state", self.root / "sudoers.d"
+        identity = state / "identity/ss-fleet-engineer"
+        identity.parent.mkdir(parents=True)
+        identity.write_text("990\n")
+        directory.mkdir(mode=0o755)
+        rule = directory / runtime.engineer_install.USER
+        account = SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
+
+        for verified in (False, True):
+            with self.subTest(verified=verified):
+                rule.write_text(runtime.engineer_install.SUDO_RULE)
+                rule.chmod(0o440)
+
+                def pwnam(name):
+                    if name == runtime.engineer_install.USER and not verified:
+                        raise KeyError(name)
+                    return account
+
+                def preflight(config, *_):
+                    self.assertFalse((config.get("engineer") or {}).get("enabled", False))
+                    self.assertEqual(rule.exists(), verified)
+                    raise fleet_setup.SetupError("later preflight failure")
+
+                with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
+                     patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
+                     patch.multiple(runtime.installer_io, ROOT_UID=os.getuid(), ROOT_GID=os.getgid()):
+                    error, order = self.hosted_rerun(preflight=preflight, pwnam=pwnam)
+                self.assertEqual((error, order), ("later preflight failure", []))
+                self.assertEqual(rule.exists(), verified)
 
     def test_an_edit_after_the_check_stops_the_run_before_it_is_used_or_installed(self):
         self.hosted_rerun()
@@ -4669,7 +4972,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     installed.write_text(before)
                     checked = []
 
-                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, **_):
                         config = json.loads(Path(config_path).read_text())
                         private = json.loads((Path(config_path).parent / "fleet.secrets.json").read_text())
                         cfg = validate(config, private, check_files=False)
@@ -4680,10 +4983,8 @@ class HostedApiSetupTests(unittest.TestCase):
                     args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra, *dry])
                     with patch.object(fleet_setup.pwd, "getpwnam"), \
                             patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                            patch.object(fleet_setup, "say"), patch.object(fleet_setup, "check_outbound"), \
-                            patch.object(fleet_setup, "check_usage_guard_source"), \
-                            patch.object(fleet_setup, "check_officer_tool_source"), \
-                            patch.object(fleet_setup, "configure_decision_outcome_dms"), \
+                            patch.multiple(fleet_setup, say=DEFAULT, check_outbound=DEFAULT, check_usage_guard_source=DEFAULT,
+                                           check_officer_tool_source=DEFAULT, configure_decision_outcome_dms=DEFAULT), \
                             patch.object(fleet_setup, "stargate_files", return_value={
                                 runtime.SUBSPACE_AGENTS_FILE, "src/observability/dashboard/api/v1/server.ts"}), \
                             patch.object(fleet_setup, "hosted_checks") as hosted, \
@@ -5001,6 +5302,46 @@ class HostedApiSetupTests(unittest.TestCase):
         return {person["id"]: [(worker["id"], worker["name"]) for worker in person["crew"]]
                 for person in cfg["members"][1:]}
 
+    def test_only_real_rename_revokes_an_unverified_installed_grant_missing_from_saved_inputs(self):
+        api, _, _ = self.installed_crew_fleet()
+        for root in (fleet_setup.INPUTS, fleet_setup.FLEET_ETC):
+            path = root / "fleet.json"
+            config = fleet_setup.read_json(path)
+            if root == fleet_setup.FLEET_ETC:
+                config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            else:
+                config.pop("engineer", None)
+            fleet_setup.write_json(path, config)
+        state, directory = self.root / "state", self.root / "sudoers.d"
+        identity = state / "identity/ss-fleet-engineer"
+        identity.parent.mkdir(parents=True, exist_ok=True)
+        identity.write_text("990\n")
+        directory.mkdir()
+        rule = directory / "ss-fleet-engineer"
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        writes = list(api.writes)
+
+        def installer(*_, **kwargs):
+            self.assertTrue(kwargs["dry_run"])
+            runtime.engineer_install.check_identity(runtime.STATE)
+
+        account = SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
+        with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
+             patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
+             patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
+             patch.object(runtime.pwd, "getpwnam", return_value=account), \
+             patch.object(fleet_setup, "installer", side_effect=installer) as plan:
+            with self.assertRaisesRegex(runtime.Invalid, "outside this fleet"):
+                fleet_setup.rename_officers([*self.rename, "--dry-run"])
+            self.assertTrue(rule.exists())
+            with self.assertRaisesRegex(fleet_setup.SetupError, "outside this fleet"):
+                fleet_setup.rename_officers(self.rename)
+            self.assertFalse(rule.exists())
+            plan.assert_called_once()
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(api.writes, writes)
+
     def test_a_fleet_whose_crew_share_ids_across_ships_is_renamed_with_names_unique_in_the_fleet(self):
         api, output, plans = self.installed_crew_fleet()
         snapshot = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
@@ -5060,7 +5401,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     seen[worker["id"]] = f"captain {person['id']}'s {worker['name']}"
         # That release had no check of the switch before the rename changed anything.
         with patch.object(runtime, "check_crew_names", side_effect=check_crew_names_by_id), \
-                patch.object(fleet_setup, "check_switch", return_value=[]), \
+                patch.object(fleet_setup, "check_switch", return_value={"engineer": None, "members": []}), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "Crew member Osprey of captain cygnus has the same "
                                        "name as captain draco's Kestrel, ignoring case"):
             fleet_setup.rename_officers([*self.rename, "--crew-names", self.CREW_NAMES])
@@ -5093,6 +5434,24 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertTrue(saved["officerRename"]["switched"])
         self.assertEqual(self.crew_after_the_switch()["cygnus"], list(zip(self.SLOTS, self.CREW["cygnus"], strict=True)))
         self.assertIn("desktops: run the host installer again", "\n".join(output))
+
+    def test_rename_proves_sudo_only_after_a_successful_switch_check(self):
+        api, _, _ = self.installed_crew_fleet()
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        writes = list(api.writes)
+        with patch.object(fleet_setup, "check_switch", side_effect=fleet_setup.SetupError("plan refused")) as check, \
+             patch.object(fleet_setup, "prove_sudo_inclusion", side_effect=fleet_setup.SetupError("policy refused")) as proof:
+            with self.assertRaisesRegex(fleet_setup.SetupError, "plan refused"):
+                fleet_setup.rename_officers(self.rename)
+            proof.assert_not_called()
+            check.side_effect = None
+            check.return_value = {"engineer": {"account": "example-engineer"}, "members": []}
+            with self.assertRaisesRegex(fleet_setup.SetupError, "policy refused"):
+                fleet_setup.rename_officers(self.rename)
+            self.assertEqual(check.call_count, 2)
+            proof.assert_called_once_with(check.return_value)
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(api.writes, writes)
 
     def test_an_ordinary_setup_run_on_a_stuck_rename_installs_the_same_and_leaves_the_rename_to_finish(self):
         api, output, plans = self.stuck_fleet()

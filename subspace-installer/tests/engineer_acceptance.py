@@ -27,7 +27,6 @@ import os
 from pathlib import Path
 import pwd
 import re
-import runpy
 import signal
 import stat
 import subprocess
@@ -38,8 +37,7 @@ from uuid import uuid4
 try:
     lib = Path(__file__).resolve().parents[1] / "lib"
     if __name__ == "__main__":
-        # Use the source model only to locate the installation, never as a fallback for installed modules.
-        lib = runpy.run_path(str(lib / "engineer_model.py"))["APP"] / "lib"
+        lib = Path("/opt/subspace-fleet/lib")
     sys.path.insert(0, str(lib))
     import engineer_model as model
     # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
@@ -48,11 +46,11 @@ try:
     from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
     from engineer_journal import InvalidJournal, Journal
     import engineer_probes as probes
-    from fleet_validate import (COMMIT_SHA, GATEWAY_ACCOUNT, GIT_URL, STARGATE_REPO, SUBSPACE_REPO, fleet_member_id,
+    from fleet_validate import (COMMIT_SHA, GATEWAY_ACCOUNT, HTTPS_GIT_URL, STARGATE_REPO, SUBSPACE_REPO, fleet_member_id,
                                 same_repository)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from engineer_evidence import Evidence, Failure, PassObservation, Skipped, defer_interrupts, known, run_evidence
-    from engineer_acceptance_reapply import OwnedReapply
+    from engineer_acceptance_reapply import OwnedReapply, flags
 except (ImportError, AttributeError, KeyError):
     if __name__ != "__main__":
         raise
@@ -120,7 +118,7 @@ def source_evidence(settings, deployment=None, *, payload=None, private_fixture=
         component = components.get(name, {})
         ref = component.get("ref")
         repo = component.get("repo")
-        valid = isinstance(repo, str) and GIT_URL.fullmatch("https://" + repo[8:]) and repo[:8].lower() == "https://"
+        valid = isinstance(repo, str) and HTTPS_GIT_URL.fullmatch("https://" + repo[8:]) and repo[:8].lower() == "https://"
         origin = Origin.PUBLIC if same_repository(repo, public) else Origin.CUSTOM if valid else Origin.UNKNOWN
         origins[name] = origin, ref if isinstance(ref, str) and COMMIT_SHA.fullmatch(ref) else None
     configured = bool(settings.get("deploymentRepositoryUrl"))
@@ -144,7 +142,7 @@ def record_engineer(evidence, config, checkpoint):
     """Capture only recognised check names, enumerated outcomes and journal IDs, not journal messages."""
     def capture_unit(label, unit):
         result = evidence.record(f"{label}.out", unit_state(evidence.run, unit))
-        state = engineer.flags(result.stdout).get("ActiveState")
+        state = flags(result.stdout).get("ActiveState")
         states = {"active", "inactive", "failed", "activating", "deactivating"}
         evidence.write(f"{label}.json", {"activeState": known(state, states),
                                           "exitCode": result.returncode})
@@ -247,7 +245,13 @@ def gateway_restored(checkpoint, run_id, last_pass, gateway, dashboard, officer)
 
 
 def restored_gateway(row):
-    return row["target"] == model.GATEWAY and row["outcome"] == model.Outcome.RESTORED.value
+    if row["outcome"] != model.Outcome.RESTORED.value:
+        return False
+    if row["target"] == model.GATEWAY:
+        return True
+    verification = row.get("verification") or {}
+    return (row["target"] == model.FLEET and row["action"] == model.Action.REAPPLY.value
+            and verification.get("units", {}).get(model.GATEWAY) == model.Outcome.RESTORED.value)
 
 
 @dataclass(frozen=True)
@@ -285,7 +289,7 @@ class Harness:
         self.run = evidence.run
         self.fleet = engineer.Fleet(config, run=self.run)
         # The dashboard socket lives in the gateway account's private directory.
-        self.probes = probes.Probes(self.run)
+        self.probes = probes.Probes(self.run, self.run)
         self.settings_path = model.ETC / GATEWAY_SETTINGS
         with self.journal() as journal:
             self.checkpoint = journal.last_run_id()
@@ -325,9 +329,8 @@ class Harness:
     def officer_check(self):
         """Read the route once, then make the actual officer request on each verification."""
         installed = probes.fleet_input(Path(self.config.fleet_config).read_text())
-        probe = probes.Probes(lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
-        first = probe.officer(installed)
-        if first is None:
+        probe = probes.Probes(self.as_engineer, lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
+        if not probes.officer_applies(installed):
             self.evidence.log("officer request: not applicable")
             return lambda: None
         label = "signed enrolment" if installed.enrolment else "the agent URL"
@@ -398,9 +401,14 @@ class Harness:
             (window.wait_for if window else self.wait_for)("the current Engineer pass finishes", available)
             yield
 
+    def reapply_busy(self):
+        result = self.run(engineer.SYSTEMCTL, "list-units", "--no-legend", "--no-pager",
+                          "--state=activating,running,deactivating", "--", model.REAPPLY + "-*.service", capture=True)
+        return bool(result.returncode or result.stdout.strip())
+
     def require_idle_installer(self):
-        state = engineer.installer_gate(self.fleet)
-        if state is model.LockState.HELD:
+        state = self.fleet.installer_lock()
+        if state is model.LockState.HELD or self.reapply_busy():
             raise Failure(INSTALLER_BUSY)
         if state is not model.LockState.FREE:
             raise Failure("could not check the installer locks")
@@ -415,7 +423,7 @@ class Harness:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as error:
                     raise Failure(INSTALLER_BUSY) from error
-            if self.fleet.reapply_busy():
+            if self.reapply_busy():
                 raise Failure(INSTALLER_BUSY)
             yield
 
@@ -443,7 +451,7 @@ class Harness:
                 if not self.active(model.GATEWAY) or not self.probes.gateway().ok:
                     raise Failure("the gateway must be running and healthy before injection")
                 account = unit_state(self.run, model.GATEWAY, "User")
-                if account.returncode or engineer.flags(account.stdout).get("User") != GATEWAY_ACCOUNT:
+                if account.returncode or flags(account.stdout).get("User") != GATEWAY_ACCOUNT:
                     raise Failure("could not verify the gateway service identity")
                 if self.gateway_settings_read(self.settings_path):
                     raise Failure("the gateway service cannot read its settings before injection")
@@ -527,7 +535,7 @@ class Harness:
         if previous == boot:
             raise Failure("the fixture has not rebooted since its baseline")
         result = unit_state(self.run, ENGINEER_UNIT, "ActiveState,UnitFileState")
-        shown = engineer.flags(self.evidence.record("boot-engineer.out", result).stdout)
+        shown = flags(self.evidence.record("boot-engineer.out", result).stdout)
         if shown.get("ActiveState") != "active" or shown.get("UnitFileState") != "enabled":
             raise Failure("the Engineer is not active and enabled after boot")
         started = self.journal_first("journal-engineer-start.out", f"UNIT={ENGINEER_UNIT}", f"MESSAGE_ID={UNIT_STARTED}")
@@ -588,7 +596,7 @@ class Harness:
         for index, user in enumerate(users):
             result = self.evidence.record(f"{phase}-sudo-policy-{index}.out", self.run(
                 "/usr/bin/env", "LC_ALL=C", *engineer.SUDO, "-l", "-U", user, timeout=30, capture=True))
-            output, error = result.stdout or "", result.stderr or ""
+            output, error = result.stdout or "", getattr(result, "stderr", "") or ""
             if result.returncode == 0 and output.strip() and not error.strip():
                 sudo[user] = SudoPolicy(True, output)
             elif result.returncode == 1 and re.fullmatch(
@@ -733,7 +741,18 @@ SCENARIOS = {"break-gateway": Scenario(Harness.break_gateway), "after-reboot": S
              "inventory": Scenario(Harness.inventory, changes_vm=False)}
 
 
-def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, clock=time.monotonic, sleep=time.sleep, poll=15):
+def command(*args, timeout=8, capture=False, input=None, text=True):
+    """Keep stderr for private diagnostics, including sudo's negative policy verdict."""
+    result = subprocess.run(args, timeout=timeout, input=input, text=text,
+                            stdin=subprocess.DEVNULL if input is None else None,
+                            stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                            stderr=subprocess.PIPE if capture else subprocess.DEVNULL,
+                            errors="replace" if text else None)
+    result.started = True
+    return result
+
+
+def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.monotonic, sleep=time.sleep, poll=15):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenario", choices=SCENARIOS)
     parser.add_argument("--yes", action="store_true")
@@ -758,7 +777,7 @@ def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, cloc
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         settings = json.loads((model.ETC / model.ENGINEER_CONFIG).read_text())
-        config = engineer.parse_config(settings)
+        config = engineer.load_config(model.ENGINEER_CONFIG)
         locked = SCENARIOS[args.scenario].changes_vm or args.scenario == "boot-baseline"
         lock = acceptance_lock(paths.lock) if locked else nullcontext()
         with lock, Evidence(paths.out, args.scenario, run, clock) as evidence:
@@ -766,7 +785,7 @@ def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, cloc
             harness = Harness(evidence, config, args.minutes, paths, clock=clock, sleep=sleep, poll=poll)
             try:
                 try:
-                    payload = json.loads(((config.checkout or model.BOOTSTRAP_CHECKOUT) / "source.json").read_text())
+                    payload = json.loads(((model.reapply_paths(settings).checkout or model.BOOTSTRAP_CHECKOUT) / "source.json").read_text())
                 except (OSError, ValueError):
                     payload = None
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,

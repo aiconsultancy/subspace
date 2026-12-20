@@ -1,13 +1,16 @@
 # The fleet installer's payload, one file per line: <source> <installed path> <mode> [optional]. The source is
 # relative to subspace-installer/ and the installed path to /opt/subspace-fleet; an installed path of - means the
 # installer reads the file where it is. install.sh installs these and lists them in lib/installer-payload.sha256,
-# which the Chief Engineer checks a bootstrap against. An optional file is installed and listed only when it is
-# present, and dispatch.py ships only the required files to a VM.
+# which the Chief Engineer checks a bootstrap against. Optional files are hashed when present and marked absent
+# otherwise. dispatch.py ships only the required files to a VM.
 install.sh - -
 lib/payload.list - -
-lib/payload.py - -
+# Installed too, as the parser the Chief Engineer's reapply checks a bootstrap's list with.
+lib/payload.py lib/payload.py 0644
 lib/releases.tsv - -
 lib/runtime.py lib/runtime.py 0755
+lib/installer_io.py lib/installer_io.py 0644
+lib/payload_manifest.py lib/payload_manifest.py 0644
 lib/agentsview.py lib/agentsview.py 0755
 lib/dashboard.py lib/dashboard.py 0755
 lib/fleetctl.py lib/fleetctl.py 0755
@@ -21,24 +24,32 @@ lib/roles.py lib/roles.py 0755
 lib/irc_client.py lib/irc_client.py 0755
 lib/medical.py lib/medical.py 0755
 lib/engineer.py lib/engineer.py 0755
-lib/engineer_model.py lib/engineer_model.py 0755
-lib/engineer_probes.py lib/engineer_probes.py 0755
-lib/engineer_journal.py lib/engineer_journal.py 0755
-lib/engineer_report.py lib/engineer_report.py 0755
+lib/engineer_model.py lib/engineer_model.py 0644
+lib/engineer_probes.py lib/engineer_probes.py 0644
+lib/engineer_journal.py lib/engineer_journal.py 0644
+lib/engineer_report.py lib/engineer_report.py 0644
 lib/engineer_install.py lib/engineer_install.py 0755
+lib/engineer_credentials.py lib/engineer_credentials.py 0644
+lib/engineer_source.py lib/engineer_source.py 0644
 lib/sessions.py lib/sessions.py 0755
 lib/standard_channels.py lib/standard_channels.py 0755
 lib/fleet_records.py lib/fleet_records.py 0755
 lib/fleet_validate.py lib/fleet_validate.py 0755
+lib/fleet_sections.py lib/fleet_sections.py 0755
+lib/engineer_git.py lib/engineer_git.py 0644
+lib/git_source.py lib/git_source.py 0644
+lib/engineer_trust.py lib/engineer_trust.py 0644
 lib/toolchains.py lib/toolchains.py 0755
 lib/build_health.py lib/build_health.py 0755
 lib/screenshots.py lib/screenshots.py 0755
 lib/memory.py lib/memory.py 0755
+lib/systemd_show.py lib/systemd_show.py 0644
 lib/mockups.py lib/mockups.py 0755
 lib/officer_code.py lib/officer_code.py 0755
 lib/web.py lib/web.py 0755
 lib/crew_mapping.py lib/crew_mapping.py 0755
 lib/fleet_checkout.py lib/fleet_checkout.py 0755
+lib/fleet_proxy.py lib/fleet_proxy.py 0755
 # The paired CLIProxyAPI panel's sign-in script, which the web server serves for a management site.
 lib/cliproxy-panel.js lib/cliproxy-panel.js 0644
 vm/postgres_check.py lib/postgres_check.py 0644
@@ -63,3 +74,12 @@ lib/roles/crew/SKILL.md lib/roles/crew/SKILL.md 0644
 # The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py), from
 # agent-skills/ beside subspace-installer/. dispatch.py does not ship it.
 ../agent-skills/opencode/subspace-tracker/SKILL.md lib/agent-skills/subspace-tracker/SKILL.md 0644 optional
+lib/engineer_config.py lib/engineer_config.py 0644
+lib/engineer_reapplier.py lib/engineer_reapplier.py 0644
+lib/engineer_reapply_unit.py lib/engineer_reapply_unit.py 0644
+
+lib/engineer_launcher.py lib/engineer_launcher.py 0755
+lib/engineer_systemd.py lib/engineer_systemd.py 0755
+lib/engineer-shell lib/engineer-shell 0755
+lib/engineer_settlement.py lib/engineer_settlement.py 0755
+lib/engineer_jobs.py lib/engineer_jobs.py 0755

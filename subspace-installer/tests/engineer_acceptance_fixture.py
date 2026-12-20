@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 
 import engineer_acceptance as acceptance
-from engineer_fixtures import GATEWAY, FleetVM, Inbox
+from engineer_fakes import GATEWAY, FleetVM, Inbox
 
 
 def done(code=0, stdout="", stderr=""):
@@ -16,7 +16,7 @@ def done(code=0, stdout="", stderr=""):
 
 class FakeVM(FleetVM):
     def __init__(self, test):
-        super().__init__(test.db.parent, test.fleet)
+        super().__init__(test.db.parent)
         self.test, self.gateway_up, self.blocked = test, True, False
         self.nft_batches = []
         self.nft_table = self.owned_unit = None
@@ -50,17 +50,20 @@ class FakeVM(FleetVM):
     def command_lines(self):
         return [" ".join(args) for args in self.commands]
 
-    def read_file(self, path):
-        actual = Path(path)
-        if actual in {self.test.settings, self.test.fleet}:
-            return actual.read_text() if actual.is_file() else None
-        return super().read_file(path)
+    def run(self, *args, **kwargs):
+        self.settings = json.loads(self.test.fleet.read_text())
+        self.gateway_setting_broken = self.settings_broken()
+        self.files[str(self.test.settings)] = self.test.settings.read_text()
+        result = super().run(*map(str, args), **kwargs)
+        if not self.gateway_setting_broken and self.settings_broken():
+            self.fix_gateway_settings()
+        return result
 
     def engineer(self):
         self.inbox.up = not self.blocked
         config = acceptance.engineer.load_config(self.test.config_path)
         fleet = acceptance.engineer.Fleet(config, run=self.run, irc_probe=lambda _: not self.blocked,
-                                          clock=self.test.clock, sleep=lambda _: None)
+                                          clock=self.test.clock, sleep=lambda _: None, spawn=self.spawn)
         with contextlib.closing(sqlite3.connect(self.test.db)) as db:
             job = acceptance.engineer.Engineer(db, fleet, config, self.inbox.connect, self.test.clock)
             job.check()
@@ -87,7 +90,7 @@ class FakeVM(FleetVM):
         name = Path(args[0]).name
         if name == "systemd-run" and "--no-block" in args:
             self.owned_unit = next(arg.removeprefix("--unit=") for arg in args if arg.startswith("--unit="))
-            self.owned_status = 75 if self.reapply_contended else 0
+            self.owned_status = 75 if self.reapply_contended else self.reapply_refusal or 0
             if not self.owned_status:
                 self.fix_gateway_settings()
             return done()

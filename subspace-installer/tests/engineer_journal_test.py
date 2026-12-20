@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
-from engineer_model import GATEWAY, Action, Fault, Outcome, ReportState  # noqa: E402
+from engineer_model import GATEWAY, Action, Fault, Outcome, ReportState, Settlement  # noqa: E402
 
 TIMER = "example-medical.timer"
 
@@ -41,15 +41,15 @@ class JournalTest(unittest.TestCase):
 
     def test_journal_filters_runs_and_keeps_a_consistent_read_snapshot(self):
         journal = self.journal
-        earlier = journal.begin(fault())
-        journal.settle(earlier, fault(), Outcome.UNRESOLVED, {}, "earlier", retry_after=60)
+        earlier = journal.begin(fault(), ()).id
+        journal.settle(earlier, Settlement(Outcome.UNRESOLVED, {}, "earlier", ()))
         self.now += 60
         verification = {"checks": {GATEWAY: True}}
-        current = journal.begin(fault())
-        journal.settle(current, fault(), Outcome.RESTORED, verification, "current", retry_after=60)
+        current = journal.begin(fault(), ()).id
+        journal.settle(current, Settlement(Outcome.RESTORED, verification, "current", ()))
         other_fault = fault(TIMER)
-        other = journal.begin(other_fault)
-        journal.settle(other, other_fault, Outcome.RESTORED, {}, "other", retry_after=60)
+        other = journal.begin(other_fault, ()).id
+        journal.settle(other, Settlement(Outcome.RESTORED, {}, "other", ()))
         journal.mark_report(current, state=ReportState.SENT)
         with engineer_journal.Journal.read_only(self.path / "engineer.sqlite3") as reader:
             self.assertEqual([run["id"] for run in reader.runs_after(0)], [earlier, current, other])
@@ -72,19 +72,19 @@ class JournalTest(unittest.TestCase):
         self.journal.set_status("lastPass", {"at": "not an integer"})
         with self.assertRaises(engineer_journal.InvalidLastPass):
             self.journal.last_pass()
-        self.assertIsNone(self.journal.summary()["lastPass"])
+        self.assertEqual(self.journal.summary()["lastPass"], {"at": "not an integer"})
 
     def test_invalid_report_state_is_not_a_verdict(self):
         with self.db:
-            self.db.execute("INSERT INTO reports VALUES (1, 'fixture', 'made-up')")
+            self.db.execute("INSERT INTO reports (run,message,state) VALUES (1, 'fixture', 'made-up')")
         with self.assertRaises(engineer_journal.InvalidJournal):
             self.journal.snapshot(0)
         self.assertFalse(self.db.in_transaction)
 
     def test_writer_cannot_change_report_state_halfway_through_a_snapshot(self):
         self.db.execute("PRAGMA journal_mode=WAL")
-        run = self.journal.begin(fault())
-        self.journal.settle(run, fault(), Outcome.RESTORED, {}, "fixture", retry_after=0)
+        run = self.journal.begin(fault(), ()).id
+        self.journal.settle(run, Settlement(Outcome.RESTORED, {}, "fixture", ()))
         with engineer_journal.Journal.read_only(self.path / "engineer.sqlite3") as reader:
             read_runs = reader.runs_after
 

@@ -5,32 +5,25 @@ import subprocess
 from uuid import uuid4
 
 import engineer
+from engineer_reapplier import launch_argv
 import engineer_model as model
 from engineer_evidence import defer_interrupts
+
+
+def flags(output):
+    return dict(line.split("=", 1) for line in (output or "").splitlines() if "=" in line)
 
 
 class OwnedReapply:
     def __init__(self, fleet, evidence, clock, sleep):
         self.fleet, self.evidence, self.clock, self.sleep = fleet, evidence, clock, sleep
-        self.unit = f"subspace-fleet-acceptance-reapply-{uuid4().hex}.service"
-
-    def legacy_command(self):
-        """Only the pre-#478 adapter; afterwards Fleet.launch_reapply runs the private staged copy."""
-        tree = self.fleet.config.checkout or model.BOOTSTRAP_CHECKOUT
-        if not self.fleet.root_owned_tree(tree):
-            return None, "installer checkout is not a protected root-owned tree"
-        installer = tree / "subspace-installer"
-        if self.fleet.root("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check", "--status",
-                           model.APP / "lib/installer-payload.sha256", timeout=30).returncode:
-            return None, "installer checkout does not match the installed payload"
-        return (*engineer.TRY_LOCK, engineer.SETUP_LOCK, installer / "install.sh", "upgrade", "--no-wait",
-                "--config", self.fleet.config.fleet_config), None
+        self.unit = f"{model.REAPPLY}-{uuid4().int}-0.service"
 
     def status(self, deadline):
         result = self.evidence.run(engineer.SYSTEMCTL, "show",
                                    "--property=LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus",
                                    "--", self.unit, capture=True, timeout=8)
-        info = engineer.flags(result.stdout)
+        info = flags(result.stdout)
         if info.get("Job") not in {"", "0", None}:
             return None
         if info.get("LoadState") == "not-found" and self.clock() >= deadline:
@@ -77,19 +70,8 @@ class OwnedReapply:
                 self.evidence.run(engineer.SYSTEMCTL, "reset-failed", "--", self.unit, timeout=8)
 
     def apply(self):
-        native = getattr(self.fleet, "launch_reapply", None)
-        if native is None:
-            argv, reason = self.legacy_command()
-            if argv is None:
-                return model.Repair(model.RepairStatus.FAILED, reason)
         # A failed systemd-run call may still have queued work. Arm cleanup before submitting it.
         with self.retain_until_terminal(self.clock() + 60) as finish:
             with defer_interrupts():
-                if native is not None:
-                    native(self.unit)
-                else:
-                    self.evidence.run("/usr/bin/systemd-run", "--quiet", "--no-block", "--unit=" + self.unit,
-                                      "--service-type=oneshot", "--property=RemainAfterExit=yes",
-                                      "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal",
-                                      "--property=StandardError=journal", *argv, timeout=30)
+                self.evidence.run(*launch_argv(self.unit), timeout=30)
             return finish()

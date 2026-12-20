@@ -13,7 +13,7 @@ import tempfile
 import engineer_model as model
 
 KNOWN_UNITS = model.SELF | {model.GATEWAY, model.PROXY, model.DAILY_TIMER}
-KNOWN_CHECKS = KNOWN_UNITS | set(model.REPORTED_CHECKS) | {
+KNOWN_CHECKS = {model.FLEET} | KNOWN_UNITS | set(model.REPORTED_CHECKS) | {
     model.CONFIG, model.INSTALLER, model.INSTALLER_CHECK, model.GATEWAY_CHECK, model.PROXY_CHECK,
 }
 
@@ -97,7 +97,7 @@ class Evidence:
 
     def record(self, filename, result):
         self.private_text(filename, result.stdout or "")
-        self.private_text(str(Path(filename).with_suffix(".err")), result.stderr or "")
+        self.private_text(str(Path(filename).with_suffix(".err")), getattr(result, "stderr", "") or "")
         return result
 
     def private_text(self, filename, text):

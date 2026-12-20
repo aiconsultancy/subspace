@@ -47,7 +47,7 @@ class AgentsViewTests(unittest.TestCase):
             "dashboard": {"port": 8070}, "proxy": {"port": 8317}, "stargate": {"api": None},
             "operators": ["operator"], "members": [{"id": "example", "harness": {"type": "opencode"}}],
             "irc": {"mode": "remote"}, "agentEgress": [], "mockupPreviews": {"enabled": False},
-            "officerCode": None, "sites": [],
+            "officerCode": None, "engineer": None, "sites": [],
         }
         uids = {"operator": 1000, runtime.VIEW: 701, runtime.VIEW_READER: 702,
                 "ss-example": 703, runtime.GATEWAY: 704}
@@ -57,7 +57,7 @@ class AgentsViewTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, \
                     patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
                     patch.object(runtime.network, "resolvers", return_value=[]):
-                runtime.render_firewall(cfg, {})
+                runtime.render_firewall(cfg, {}, runtime.operator_uids(cfg))
         rules = write.call_args_list[0].args[1]
         self.assertIn("dport 8080 meta skuid != { 0, 701, 1000 }", rules)
         self.assertIn("dport 8086 meta skuid != { 0, 702, 703, 1000 }", rules)
