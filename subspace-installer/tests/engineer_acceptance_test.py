@@ -19,10 +19,13 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import engineer_acceptance as acceptance  # noqa: E402
+import engineer_git  # noqa: E402
 import engineer_install  # noqa: E402
 import engineer_journal  # noqa: E402
+from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_acceptance_fixture import FakeVM, done  # noqa: E402
 from engineer_fakes import GATEWAY  # noqa: E402
+from engineer_inventory_fixture import git  # noqa: E402
 
 SECRETS = ("vm-private-host", "10.20.30.40", "hunter2-synthetic", "user:tok@", "atlas", "Rigel", "irc.private.test")
 
@@ -887,6 +890,60 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual(json.loads((self.private() / "inventory.json").read_text()), raw)
         for value in ("apiKeys", "credentials", "fixture-array-secret", "fixture-id", "ss-fleet-private"):
             self.assertNotIn(value, text)
+
+    def test_inventory_private_pin_reads_the_published_cache_without_an_origin(self):
+        (self.app / "lib/engineer_inventory.py").write_text("")
+        settings = json.loads(self.config_path.read_text())
+        components = {name: {"repo": acceptance.PUBLIC_SOURCES[name], "ref": char * 40}
+                      for name, char in (("subspace", "a"), ("stargate", "b"))}
+        pins = {name: {"repository": item["repo"].removeprefix("https://github.com/").removesuffix(".git"),
+                       "commit": item["ref"]} for name, item in components.items()}
+        deployment = self.db.parent.parent / "fixture-deployment"
+        git("init", "--quiet", str(deployment))
+        (deployment / "pins.json").write_text(json.dumps(pins))
+        git("add", "pins.json", cwd=deployment)
+        git("commit", "--quiet", "-m", "Fixture pins", cwd=deployment)
+        cache = self.db.parent / "deployment.git"
+        sources = self.db.parent / "sources"
+        sources.mkdir(mode=0o700)
+        SourceCache(sources, engineer_git.run, schemes=("file",)).refresh_deployment(deployment.as_uri())
+        self.assertEqual(git("remote", cwd=cache), "")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=cache), git("rev-parse", "refs/engineer/pin", cwd=cache))
+        settings.update(components=components, deploymentRepository=str(cache),
+                        deploymentRepositoryUrl="https://git.example.com/team/deployment.git")
+        self.config_path.write_text(json.dumps(settings))
+        payload = {"repo": components["subspace"]["repo"], "commit": components["subspace"]["ref"], "localChanges": False}
+        git_calls = []
+
+        def runner(*args, **kwargs):
+            if Path(args[0]).name == "runuser":
+                self.assertEqual(args[1:4], ("-u", acceptance.ENGINEER_ACCOUNT, "--"))
+                if args[4] == "/usr/bin/git":
+                    git_calls.append(args[5:])
+                    if scenario == "unreadable":
+                        return done(128, stderr="permission denied")
+                    return subprocess.run(args[4:], capture_output=True, text=True, timeout=kwargs["timeout"])
+                if args[4] == "/usr/bin/python3":
+                    return done(0, "{}")
+            return self.fake(*args, **kwargs)
+
+        self.runner = runner
+        for scenario in ("readable", "interrupted-refresh", "unreadable", "missing"):
+            with self.subTest(scenario=scenario), patch.object(acceptance, "current_payload", return_value=payload):
+                self.paths = replace(self.paths, out=self.paths.out.with_name(scenario))
+                if scenario == "interrupted-refresh":
+                    git("update-ref", "-d", "refs/engineer/pin", cwd=cache)
+                if scenario == "missing":
+                    cache.rename(cache.with_name("moved.git"))
+                git_calls.clear()
+                status, outcome, text = self.run_scenario("inventory", "--fixture-cell", "private-pin")
+                self.assertEqual((status, outcome), (0, "passed"))
+                report = json.loads((next(self.paths.out.iterdir()) / "source.json").read_text())
+                self.assertEqual((report["classification"], report["deploymentPins"]),
+                                 ("private-pin", "verified") if scenario in ("readable", "interrupted-refresh")
+                                 else ("unknown", "unverified"))
+                self.assertEqual(git_calls, [("--no-replace-objects", "--git-dir", str(cache), "show", "HEAD:pins.json")])
+                self.assertNotIn(settings["deploymentRepositoryUrl"], text)
 
 
 class ReinstallProblemsTest(unittest.TestCase):
