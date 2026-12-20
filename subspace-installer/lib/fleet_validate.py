@@ -17,11 +17,6 @@ COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 PROXY_PORT = 8317
 
 
-def model_reference(provider, model, variant=None):
-    """The OpenCode selector for a provider, model and optional reasoning variant."""
-    return f"{provider}/{model}" + (f"#{variant}" if variant else "")
-
-
 class Invalid(ValueError):
     """A setting or installed input has the wrong shape. The message names the field, never its value."""
 

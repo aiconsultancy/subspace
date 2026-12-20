@@ -36,7 +36,7 @@ def check_model_settings(settings):
     absolute(data.get("opencodeConfig"), "opencodeConfig")
     require(isinstance(data.get("proxyKey"), str) and data["proxyKey"].strip(), "proxyKey must be set")
     session = mapping(data.get("sessionModel"), "sessionModel")
-    parts = (session.get("providerID"), session.get("id"), session.get("variant", "default"))
+    parts = (session.get("providerID"), session.get("id"), *((session["variant"],) if "variant" in session else ()))
     require(all(isinstance(value, str) and MODEL_PART.fullmatch(value) for value in parts),
             "sessionModel must identify a provider and model, with an optional variant")
 

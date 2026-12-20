@@ -1,26 +1,19 @@
 """Model worker policy; the Journal owns durable admission and the launcher owns attempts."""
 
 from dataclasses import asdict
-from functools import partial
 import sys
 import time
 
 from engineer_launcher import active_attempt, discard_attempt, model_run, recover_attempt
-from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus, Outcome, ScanResult
+from engineer_model import BAD_INPUT, PROXY, PROXY_CHECK, Action, Fault, JobKind, LockState, ModelStatus
 from engineer_report import report
-from engineer_settlement import retirement, scan_retry_after, settle
+from engineer_settlement import retirement, scan_retry_after, settlement_for
 from fleet_validate import UNIT
 
 
 PRELAUNCH_DELAY = 60
 POLL_INTERVAL = 3
 LAUNCH_GRACE = 15  # Bridge the short interval between a durable claim and systemd admitting its unit.
-
-
-def overlaps(job, fault):
-    """Only a unit-scoped job can be safely concurrent with repairs to other units."""
-    return (not job.target or not UNIT.fullmatch(job.target) or job.target == fault.key
-            or fault.action in {Action.REAPPLY, Action.RELOAD})
 
 
 def retire(journal, scan):
@@ -30,10 +23,15 @@ def retire(journal, scan):
             journal.retire_job(job, reason)
 
 
-def conflicts(journal, fleet, fault):
-    return any(overlaps(job, fault) and ((job.started is not None and journal.now() - job.started < LAUNCH_GRACE)
-                                         or active_attempt(fleet.run, job.id))
-               for job in journal.running_jobs())
+def attempt_live(journal, run, job):
+    """Whether job's attempt may be running: claimed within LAUNCH_GRACE, or its unit not yet stopped."""
+    return (job.started is not None and journal.now() - job.started < LAUNCH_GRACE) or active_attempt(run, job.id)
+
+
+def conflicts(journal, fleet):
+    """Whether any model attempt may be live. The model has general sudo, so any live attempt blocks any repair,
+    as any started repair blocks a claim (Journal.claim)."""
+    return any(attempt_live(journal, fleet.run, job) for job in journal.running_jobs())
 
 
 class ModelWorker:
@@ -62,29 +60,31 @@ class ModelWorker:
         return True
 
     def complete(self, job, result, scan):
+        """Settle a finished attempt with scan, the pass after it, or None if the fleet could not be re-scanned."""
         if active_attempt(self.fleet.run, job.id):
             return  # Do not release a live or unconfirmed attempt, even if its launcher call failed.
-        settlement = settle(job, result, scan)
-        checks = scan or ScanResult({}, {}, None, {})
+        settlement = settlement_for(job, result, scan)
         verification = {"job": job.id, "sessionVerified": result.status is ModelStatus.VERIFIED,
-                        "retryAfterSeconds": settlement.delay, "checks": checks.checks()}
-        after = "responding" if settlement.outcome in {Outcome.RESTORED, Outcome.CLEARED} else "not verified healthy"
+                        "retryAfterSeconds": settlement.delay, "checks": scan.checks() if scan is not None else None}
+        after = scan.after(job.target) if scan is not None else "not re-scanned"
+        fault = Fault(job.target, settlement.observed, settlement.cause, Action.MODEL)
         # A fault's outcome is reported to the channel; a request's goes only to whoever asked.
-        line = None if job.kind is JobKind.REQUEST else partial(
-            report, fault=Fault(job.target, settlement.observed, settlement.cause, Action.MODEL),
-            outcome=settlement.outcome, after=after, scan=checks, channel=self.config.irc.channel)
+        line = None if job.kind is JobKind.REQUEST else (
+            lambda run: report(run, fault, settlement.outcome, after, scan, self.config.irc.channel))
         if self.journal.settle_job(job, settlement, verification, report_for=line):
             if scan is not None:
                 retire(self.journal, scan)
             self.discard(job)
 
     def reconcile(self, job):
-        if job.started is not None and self.journal.now() - job.started < LAUNCH_GRACE:
+        """A running job found at start or left by a lost launcher call: wait while its attempt may be live, then
+        settle what it published, or return it to the queue uncharged if it never started."""
+        if attempt_live(self.journal, self.fleet.run, job):
             return
         result = recover_attempt(self.config.state_dir, job.id, run=self.fleet.run)
         if result is not None:
             self.complete(job, result, self.scan())
-        elif not active_attempt(self.fleet.run, job.id):
+        else:
             self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
 
     def step(self):
@@ -95,20 +95,23 @@ class ModelWorker:
         if running:
             self.reconcile(job)
             return
+        if self.journal.repair_in_progress():
+            return  # A claim would lose to it; wait without re-scanning the fleet.
         scan = self.scan()
         if scan is None:
             self.journal.defer_after_scan_failure(job, scan_retry_after(job))
             return
+        retire(self.journal, scan)
         if job.kind is JobKind.FAULT and job.target not in scan.faults:
-            if not scan.covers(job.target):
-                retire(self.journal, scan)
+            if not retirement(job, scan):  # Still open: the fault may come back.
+                self.journal.defer_job(job, PRELAUNCH_DELAY)
+            return
+        # The model reaches its provider only through the proxy: never spend an attempt while it is down or unknown.
+        if scan.endpoints.get(PROXY_CHECK) is not True or PROXY in scan.faults or not self.discard(job):
             self.journal.defer_job(job, PRELAUNCH_DELAY)
             return
-        if not self.discard(job):
-            self.journal.defer_job(job, PRELAUNCH_DELAY)
-            return
-        context = self.context(job, scan)
         if (claimed := self.journal.claim(job)) is not None:
+            context = self.context(claimed, scan)
             result = self.invoke(self.settings, self.config.state_dir, context, claimed.id, self.fleet.root)
             self.complete(claimed, result, self.scan())
 

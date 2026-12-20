@@ -1,4 +1,4 @@
-"""Pure policy for model jobs: how an attempt settles and when an open fault job is retired. No I/O."""
+"""Model settlement and retirement. Retirement leaves the retry row: another escalation waits for expiry on a healthy pass."""
 
 from engineer_model import RETIRABLE, JobKind, JobState, ModelStatus, Outcome, Settlement
 
@@ -11,21 +11,23 @@ def scan_retry_after(job):
     return BACKOFF[min(job.scan_failures, len(BACKOFF) - 1)]
 
 
-def settle(job, result, scan):
-    """Settle a model run, retrying only claimed attempts with a retryable failure and remaining backoff."""
+def settlement_for(job, result, scan):
+    assert job.attempts > 0, "an attempt must be claimed before settlement"
     cause = "model " + result.status.value.replace("_", " ")
     verified = result.status is ModelStatus.VERIFIED
     if job.kind is JobKind.REQUEST:
         observed, terminal = "operator request", Outcome.FAILED
-        if verified and result.answer is not None:
-            return Settlement(0, Outcome.ANSWERED, observed, cause, result.answer)
+        if verified:
+            if result.answer is not None:
+                return Settlement(0, Outcome.ANSWERED, observed, cause, result.answer)
+            cause += "; no answer"
     else:
         observed, terminal = "model repair", Outcome.HELD
         if scan is None:
             cause += "; fleet re-scan failed"
         elif scan.restored(job.target):
             return Settlement(0, Outcome.RESTORED if verified else Outcome.CLEARED, observed, cause)
-    if result.status.retryable and 0 < job.attempts <= len(BACKOFF):
+    if result.status.retryable and job.attempts <= len(BACKOFF):
         return Settlement(BACKOFF[job.attempts - 1], Outcome.BACKOFF, observed, cause)
     return Settlement(0, terminal, observed, cause)
 

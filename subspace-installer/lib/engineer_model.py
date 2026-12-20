@@ -156,6 +156,16 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Receipt:
+    id: int
+    state: JobState
+    attempts: int
+    due: int | None
+    answer: str | None
+    cause: str | None
+
+
+@dataclass(frozen=True)
 class Settlement:
     """A model run's outcome and retry delay, observation, cause and optional answer."""
     delay: int
@@ -163,6 +173,10 @@ class Settlement:
     observed: str
     cause: str
     answer: str | None = None
+
+    def __post_init__(self):
+        if self.outcome not in JOB_STATE:
+            raise ValueError("Invalid model settlement outcome")
 
     @property
     def state(self):
@@ -229,3 +243,14 @@ class ScanResult:
         """Require health plus a pass for each applicable dependent check."""
         return (key not in self.faults and self.checks().get(key) is True
                 and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))
+
+    def after(self, key):
+        """What this pass saw of key, as a report says it: its fault, not checked, responding, or a dependent check
+        that did not pass."""
+        remaining = self.faults.get(key)
+        if remaining or not self.covers(key):
+            return remaining.observed if remaining else "not checked"
+        return "responding" if self.restored(key) else "dependent checks not passing"
+
+    def unverified(self, key):
+        return [check for check in DEPENDENT_CHECKS.get(key, ()) if self.endpoints.get(check, True) is None]
