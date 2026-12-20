@@ -53,7 +53,7 @@ agent_reader = fleet_setup.agent_reader
 latest_stargate = fleet_setup.latest_stargate
 require_capabilities = runtime.require_stargate_capabilities
 git_stage = stargate_source.stage_stargate
-real_preflight = fleet_setup.preflight
+real_preflight = fleet_setup.installer_inputs
 
 
 def stage_stargate(repo, ref, directory, release=None):
@@ -372,6 +372,12 @@ class StagingTests(unittest.TestCase):
             linked.symlink_to(Path(root) / "elsewhere")
             with self.assertRaisesRegex(setup_inputs.Refused, f"{linked} is a symbolic link"):
                 setup_inputs.Staging(linked, Path(root) / "scratch", publishing=False)
+            # Only an absent root is absent inputs: a file in its place is refused, never read as none.
+            plain = Path(root) / "plain"
+            plain.write_text("not a folder\n")
+            with self.assertRaisesRegex(setup_inputs.Refused, f"{plain} is not a folder"):
+                setup_inputs.tree(plain)
+            self.assertEqual(setup_inputs.tree(Path(root) / "absent"), ({}, {}))
 
     def test_a_first_runs_inputs_are_published_as_one_new_folder(self):
         with tempfile.TemporaryDirectory() as root:
@@ -579,7 +585,7 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                 patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
                 patch.object(fleet_setup.private_network, "remove") as remove, \
-                patch.object(fleet_setup, "preflight", side_effect=refused) as preflight, \
+                patch.object(fleet_setup, "installer_inputs", side_effect=refused) as preflight, \
                 setup_stubs.host_commands(fleet_setup) as run, patch.object(fleet_setup, "api_up") as api, \
                 self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
             fleet_setup.setup(args)
@@ -607,7 +613,8 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "say", side_effect=said.append), \
                     patch.object(fleet_setup, "configure_decision_outcome_dms"), \
                     patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
-                    patch.object(fleet_setup, "preflight", side_effect=fixture_preflight), setup_stubs.host_commands(fleet_setup), \
+                    patch.object(fleet_setup, "installer_inputs", side_effect=fixture_preflight), \
+                    setup_stubs.host_commands(fleet_setup), \
                     patch.object(runtime, "provision_selected_accounts"), \
                     setup_stubs.patch_installer(fleet_setup, side_effect=stop_after_prepare), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
@@ -633,7 +640,8 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "say", side_effect=said.append), \
                     patch.object(fleet_setup, "configure_decision_outcome_dms"), \
                     patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
-                    patch.object(fleet_setup, "preflight", side_effect=fixture_preflight), setup_stubs.host_commands(fleet_setup), \
+                    patch.object(fleet_setup, "installer_inputs", side_effect=fixture_preflight), \
+                    setup_stubs.host_commands(fleet_setup), \
                     patch.object(runtime, "provision_selected_accounts"), \
                     patch.object(fleet_setup, "check_certificates", side_effect=lambda *a, **_: [
                         self.assertEqual(path.read_bytes(), (Path(root) / "fleet.secrets" / path.name.removesuffix(".pem")
@@ -721,7 +729,7 @@ class UsageGuardAnswersTests(setup_stubs.OfflineStargateTest):
                         patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
                         patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
                         patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
-                        patch.object(fleet_setup, "preflight",
+                        patch.object(fleet_setup, "installer_inputs",
                                      side_effect=lambda config, private, before: planned.append(config)
                                      or fixture_preflight(config, private, before)), \
                         setup_stubs.patch_installer(fleet_setup, side_effect=stop_after_prepare), \
@@ -1279,7 +1287,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
              patch.object(fleet_setup, "local_demo_api_tls"), patch.object(fleet_setup, "local_irc_tls"), \
              patch.object(fleet_setup, "say"), setup_stubs.host_commands(fleet_setup, side_effect=run), \
              patch.object(fleet_setup, "irc_name_problems", return_value=[]), \
-             patch.object(fleet_setup, "preflight", side_effect=preflight), \
+             patch.object(fleet_setup, "installer_inputs", side_effect=preflight), \
              self.assertRaisesRegex(fleet_setup.SetupError, "stop at preflight"):
             fleet_setup.prepare_configuration(args, None, fleet_setup.Scratch(root), None)
         self.assertEqual(events, ["prepare"])
@@ -4569,7 +4577,7 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "local_irc_tls", fixture_local_irc_tls), \
                 patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                 patch.object(fleet_setup, "ownership_check"), \
-                patch.object(fleet_setup, "preflight", side_effect=preflight or checked), \
+                patch.object(fleet_setup, "installer_inputs", side_effect=preflight or checked), \
                 patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
                 patch.object(runtime, "provision_selected_accounts", side_effect=provision), \

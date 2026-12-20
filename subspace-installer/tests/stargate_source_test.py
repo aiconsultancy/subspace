@@ -427,8 +427,8 @@ class SourcePreflightTest(unittest.TestCase):
         handoff = self.stage_handoff(stage, required_late=("enrolmentToken",))
         fleet = {"irc": {"mode": "remote"}, "api": {"url": "http://127.0.0.1:3000", "enrolment": True}}
         extra = {"tokens": {}, "cloud": {"ouzel": {"kubeconfig": "c" * (1 << 20)}}}  # One record of every credential.
-        runtime.write_record(stage / "fleet.json", json.dumps(fleet).encode())
-        runtime.write_record(stage / "extra-secrets.json", runtime.json_text(extra).encode())
+        runtime.write_private(stage / "fleet.json", json.dumps(fleet).encode())
+        runtime.write_private(stage / "extra-secrets.json", runtime.json_text(extra).encode())
         unchanged = (stage / "extra-secrets.json").stat()
         self.assertGreater(unchanged.st_size, 1 << 20, "over a credential file's limit")
         # With no late values the record is unchanged, and left as it is.
@@ -545,9 +545,31 @@ class SourcePreflightTest(unittest.TestCase):
                 runtime.activate_prepared(replace_stage)
             self.assertTrue(cached.is_dir())
             runtime.activate_prepared(replace_stage)
+            self.assertTrue(cached.is_dir(), "activation is the commit point; pruning comes after it")
+            runtime.prune_prepared(replace_stage)
         self.assertEqual([call.args for call in readiness.call_args_list], [(active,), (active,)])
         self.assertFalse(cached.exists())
         self.assertTrue(active.is_dir())
+
+    def test_a_pruning_failure_after_activation_is_retried_never_rolled_back(self):
+        kept = [self.publish(self.build(stage_stargate(REPO, self.commit, self.root / name), binary=bun))
+                for name, bun in (("one", b"one Bun\n"), ("two", b"two Bun\n"), ("three", b"three Bun\n"))]
+        rmtree, removed = shutil.rmtree, []
+
+        def fails_second(path, *args, **kwargs):
+            if removed:
+                raise OSError("fixture: device busy")
+            removed.append(Path(path))
+            return rmtree(path, *args, **kwargs)
+
+        with patch.object(source_tools.shutil, "rmtree", side_effect=fails_second), self.assertRaises(OSError):
+            source_tools.prune(runtime.APP, REPO, self.commit)
+        self.assertEqual(sorted(path.exists() for path in kept[:2]), [False, True], "one deletion, then the failure")
+        self.assertTrue(kept[2].is_dir(), "the selected generation stays")
+        # In install.sh pruning runs once activation has passed, so its failure exits 76: retried, never undone.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        activated = script.index('activate-stargate "$inputs"\n        activated=true')
+        self.assertLess(activated, script.index('prune-stargate "$inputs"'))
 
     def test_a_gateway_is_ready_only_once_it_answers_its_fleet_endpoint(self):
         bun, path = self.root / "generation" / source_tools.BUN, self.root / "ready.sock"
@@ -588,9 +610,11 @@ class SourcePreflightTest(unittest.TestCase):
                 thread.start()
                 shown = SimpleNamespace(stdout=f"MainPID={main_pid}\nActiveState=active\n")
                 started = time.monotonic()
+                checks = [["ss-fleet-gateway", "/etc/x.json", "primary.service", True]]
+                runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
                 with patch.object(runtime.subprocess, "run", return_value=shown), \
                         patch.object(runtime.os.path, "samefile", return_value=same_bun):
-                    ready = runtime.gateway_socket_ready(path, bun, 0.5)
+                    ready = runtime.gateways_ready(bun.parent.parent, path, time.monotonic() + 0.5)
                 self.assertLess(time.monotonic() - started, 0.9, "one deadline bounds the whole attempt")
                 if not same_bun:
                     server.close()  # Never connected to.
@@ -602,7 +626,9 @@ class SourcePreflightTest(unittest.TestCase):
     def test_every_rendered_gateway_runs_the_selected_generation_before_pruning(self):
         generation = self.root / "generation"
         primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
-        (self.etc / "units").write_text(f"{primary}\n{secondary}\n{runtime.PREFIX}dashboard.service\n")
+        runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
+            [["ss-fleet-gateway", "/etc/gateway.json", primary, True],
+             ["ss-ouzel", "/etc/gateway-agent-ouzel.json", secondary, False]]).encode())
         states = {secondary: "ActiveState=failed\nMainPID=0\n"}
         asked = []
 
@@ -613,10 +639,10 @@ class SourcePreflightTest(unittest.TestCase):
         with patch.object(runtime, "gateway_socket_ready", return_value=True) as primary_ready, \
                 patch.object(runtime.subprocess, "run", side_effect=show), \
                 patch.object(runtime.os.path, "samefile", return_value=True):
-            self.assertFalse(runtime.gateways_ready(generation, self.root / "dashboard.sock", 1))
+            self.assertFalse(runtime.gateways_ready(generation, self.root / "dashboard.sock", time.monotonic() + 1))
             states[secondary] = "ActiveState=active\nMainPID=42\n"
-            self.assertTrue(runtime.gateways_ready(generation, self.root / "dashboard.sock", 1))
-        self.assertEqual(asked, [secondary, secondary], "the primary has its own check; other units are not gateways")
+            self.assertTrue(runtime.gateways_ready(generation, self.root / "dashboard.sock", time.monotonic() + 1))
+        self.assertEqual(asked, [secondary, secondary], "the primary has its own check, the units render recorded")
         self.assertEqual(primary_ready.call_count, 2)
 
     def test_publication_rechecks_a_warm_generations_worktree_and_dependencies(self):
@@ -798,6 +824,54 @@ class SourcePreflightTest(unittest.TestCase):
         with patch.object(setup, "run", side_effect=lambda *args, **kwargs: events.append(kwargs["pass_fds"]) or 0):
             setup.installer_apply(prepared, {}, cutover)
         self.assertEqual(events, [(7,)])
+
+    def test_credentials_outlive_the_units_that_load_them(self):
+        # Previews turned off: the preview publisher's LoadCredential file is no longer staged. Apply installs the
+        # staged files without removing it; only once start_services has replaced or retired the units does it go.
+        script = (setup.INSTALLER / "install.sh").read_text()
+        install = script[script.index("install_fleet() {"):]
+        install = install[:install.index("\n}\n")]
+        self.assertNotIn("rm -f", install[install.index('for family in "${credential_families[@]}"'):
+                                          install.index('install_file "$inputs/secrets.json"')])
+        self.assertLess(install.rindex("start_services"), install.index('remove_unstaged_credentials "$inputs"'))
+        families = re.search(r"(?m)^credential_families=.*$", script).group(0)
+        function = re.search(r"(?ms)^remove_unstaged_credentials\(\) \{\n.*?^\}\n", script).group(0)
+        etc, inputs = self.root / "etc-fleet", self.root / "stage"
+        for root in (etc, inputs):
+            (root / "render-files").mkdir(parents=True)
+        (etc / "render-files/preview-publisher-token").write_text("still loaded until retired\n")
+        (etc / "render-files/kept").write_text("staged\n")
+        (inputs / "render-files/kept").write_text("staged\n")
+        self.assertTrue((etc / "render-files/preview-publisher-token").exists(), "an interrupted apply keeps it")
+        subprocess.run(["bash", "-euc", f"etc={etc}\n{families}\n{function}remove_unstaged_credentials {inputs}\n"],
+                       check=True)
+        self.assertEqual(sorted(path.name for path in (etc / "render-files").iterdir()), ["kept"])
+
+    def test_warm_reuse_checks_every_dependency_root_and_nested_workspace(self):
+        checkout = self.root / "published"
+        nested = checkout / "packages/tool/node_modules/dep"
+        for directory in (checkout / "node_modules/one", nested):
+            directory.mkdir(parents=True)
+            (directory / "package.json").write_text("{}\n")
+        subprocess.run(["chmod", "-R", "a+rX,go-w", checkout], check=True)
+        self.assertTrue(source_tools.published_access(checkout))
+        for path, mode in ((checkout / "node_modules", 0o700), (nested / "package.json", 0o600)):
+            with self.subTest(path=path.relative_to(checkout)):
+                original = stat.S_IMODE(path.stat().st_mode)
+                path.chmod(mode)
+                self.assertFalse(source_tools.published_access(checkout))
+                path.chmod(original)
+        self.assertIn("packages/tool/node_modules/dep/package.json", source_tools.dependency_inventory(checkout))
+
+    def test_prepare_derives_the_late_values_from_the_stand_ins_it_stages(self):
+        api = {"api": {"url": "http://127.0.0.1:3000"}}
+        planned = {key: value for key, value in runtime.PLANNED_TOKENS.items()}
+        enrolment = {"tokens": {runtime.ENROLMENT_TOKEN: runtime.PLANNED_ENROLMENT_TOKEN}}
+        self.assertEqual(runtime.stood_in(api, planned, {"tokens": {}}),
+                         ("apiToken", "initiatives", "rearAdmiralApiToken"))
+        self.assertEqual(runtime.stood_in(api, {}, enrolment), ("enrolmentToken", "initiatives"))
+        self.assertEqual(runtime.stood_in(api, {"apiToken": "a real token"}, {"tokens": {}}), (),
+                         "a run without stand-ins, such as the installer's own, needs no late values")
 
     def test_a_failure_after_activation_is_retried_never_rolled_back(self):
         # install.sh: once activate-stargate has passed readiness and pruned, a failing fleetctl register exits 76.
@@ -1088,7 +1162,7 @@ install_releases "$scratch"
         ca.write_text("changed after prepare\n")
         self.assertEqual((stage / "irc-files/caFile").read_text(), "fixture CA\n")
         script = (Path(setup.INSTALLER) / "install.sh").read_text()
-        self.assertIn('for family in irc-files render-files', script)
+        self.assertIn('credential_families=(irc-files render-files)', script)
 
     def test_prepared_render_files_are_snapshotted_then_rebased_only_for_install(self):
         stage = self.root / "prepared"

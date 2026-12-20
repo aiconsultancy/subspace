@@ -111,7 +111,7 @@ def api_token():
     cfg = read_json(ETC / "stargate.json")
     require("api" in cfg, "Stargate's Fleet API is not enabled. Set stargate.api in the fleet config and upgrade.")
     checks = read_json(ETC / "gateway-checks.json", private=True)
-    user, settings = next(((user, path) for user, path in checks if path.endswith("/gateway.json")), (None, None))
+    user, settings = next(((user, path) for user, path, _, primary in checks if primary), (None, None))
     require(user, "No primary Stargate gateway is installed.")
     os.execvp("runuser", ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway", settings, "api", "token"])
 

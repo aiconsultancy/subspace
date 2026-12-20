@@ -114,7 +114,6 @@ STUBS = {
     "agent_reader": lambda answers, members, config: (None, "the tests reach no Subspace API"),
     # Stargate's newest release: a run without --stargate-ref installs this one.
     "latest_stargate": lambda: ("v0.0.0", "d" * 40),
-    # A pinned commit's files: none has a Fleet API unless a test says so.
 }
 
 
@@ -197,7 +196,7 @@ def fake_install(fleet_setup, args, capture, inspect):
         shutil.copytree(checkout, candidate, symlinks=True)
         prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64,
                                     bun_asset=BUN_ASSET)
-        late = tuple(sorted(args[index + 1] for index, arg in enumerate(args) if arg == "--late-field"))
+        late = runtime.stood_in(config, private, extra)
         runtime.PreparedInstall(stage, prepared, plan, required_late=late, repositories=cfg["repositories"],
                                 checkout_rows=tuple(rows), installed=runtime.installed_inputs()).record()
     elif not result.exists():

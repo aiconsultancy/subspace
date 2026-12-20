@@ -2212,14 +2212,12 @@ def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, qui
 
 
 def installer_prepare(config, secrets, staged, output, *, secrets_dir=None, audit=None, quiet=False, demo=False,
-                      late=(), irc_checkout=None):
-    """Prepare the run with explicit inputs, and read the private handoff: late names the values setup's inputs
-    stand in for until its local API runs, and irc_checkout its local IRC checkout (irc_source)."""
+                      irc_checkout=None):
+    """Prepare the run with explicit inputs, and read the private handoff; irc_checkout is setup's local IRC
+    checkout (irc_source)."""
     args = ["prepare-stargate", staged.path, output, "--config", config, "--secrets", secrets]
     if secrets_dir:
         args += ["--secrets-dir", secrets_dir]
-    for field in late:
-        args += ["--late-field", field]
     if irc_checkout:
         args += ["--irc-checkout", irc_checkout]
     if audit:
@@ -2251,8 +2249,9 @@ def installer_apply(prepared, late, cutover):
 
 
 @contextlib.contextmanager
-def preflight(config, private, before):
-    """Yield the private scratch inputs for the installer's check, before setup changes the API or database."""
+def installer_inputs(config, private, before):
+    """Write config and private to a private scratch folder, with their secrets directory, for the installer's
+    check before setup changes the API or database (before), and yield their paths."""
     with tempfile.TemporaryDirectory(prefix="subspace-setup-check-") as scratch:
         config_path = Path(scratch) / FLEET_CONFIG
         secrets_path = Path(scratch) / FLEET_SECRETS
@@ -2260,10 +2259,7 @@ def preflight(config, private, before):
         write_json(secrets_path, private)
         secrets_dir = planned_secrets(config, Path(scratch))
         say(f"checking the fleet's configuration before {before}")
-        try:
-            yield config_path, secrets_path, secrets_dir
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            raise SetupError(f"The fleet installer did not produce a valid plan and Stargate handoff: {error}") from None
+        yield config_path, secrets_path, secrets_dir
 
 
 def planned_secrets(config, scratch):
@@ -2444,18 +2440,6 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
                       dispatch_token=dispatch, hook=hook)
 
 
-def deferred_late(answers, config):
-    """The late values (runtime.LATE_VALUES) planned_run_inputs stands in for, which setup declares when it prepares:
-    with a local API, its initiatives and the administrator's token, or with signed access the fleet's enrolment
-    token instead; and the rear admiral's token for agent dispatch without decision outcome DMs."""
-    if not planned_api_block(answers):
-        return ()
-    late = {"initiatives", "enrolmentToken" if local_signed_api(config) else "apiToken"}
-    if answers.get("agentDispatch") and not answers.get("decisionOutcomeDms"):
-        late.add("rearAdmiralApiToken")
-    return tuple(sorted(late))
-
-
 def finished_inputs(checked, late):
     """Setup's saved inputs: the completed stage's inputs re-rooted on the live setup inputs."""
     try:
@@ -2520,14 +2504,19 @@ def select(answers, members, *, real, scratch, renaming=False):
                                          hook=hook)
     before, audit = ("the rename changes anything", "installed") if renaming else ("the API changes", None)
     paths = {key: block[key] for key, block, _ in runtime.prepared_file_paths(config)}
-    with preflight(config, private, before) as (config_path, secrets_path, secrets_dir):
+    with installer_inputs(config, private, before) as (config_path, secrets_path, secrets_dir):
         args = config_path, secrets_path, stargate
         options = dict(secrets_dir=secrets_dir, audit=audit, quiet=renaming)
-        if real:
-            prepared = installer_prepare(*args, scratch.candidate, **options, demo=answers.get("localDemo", False),
-                                         late=deferred_late(answers, config), irc_checkout=irc_checkout)
-            return Preflight(prepared, prepared.plan, prepared.config(), prepared.secrets(), paths, INPUTS, store, hook)
-        return Preflight(None, installer_plan(*args, **options), config, private, paths, INPUTS, store, hook)
+        try:
+            if real:
+                prepared = installer_prepare(*args, scratch.candidate, **options,
+                                             demo=answers.get("localDemo", False), irc_checkout=irc_checkout)
+                return Preflight(prepared, prepared.plan, prepared.config(), prepared.secrets(), paths, INPUTS,
+                                 store, hook)
+            return Preflight(None, installer_plan(*args, **options), config, private, paths, INPUTS, store, hook)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise SetupError("The fleet installer did not produce a valid plan and Stargate handoff: "
+                             f"{error}") from None
 
 
 def installed_features():
@@ -4215,16 +4204,14 @@ def setup_lock():
 
 
 class InstallerCutover:
-    """The installer's lock (runtime.install_lock), taken with the prepared install's freshness checked, and held
-    from the cutover until the apply has finished. The apply child inherits its open description (fd). Entering a
-    cutover already held hands it over: its holder's exit releases it, and releasing it again does nothing."""
+    """The installer's lock (runtime.install_lock) for one cutover: acquire() takes it with the prepared install's
+    freshness checked, and its owner releases it once the apply has finished (release(), which may run again). The
+    apply child inherits its open description (fd)."""
 
     def __init__(self, prepared):
         self.prepared, self.lock, self.held = prepared, None, contextlib.ExitStack()
 
-    def __enter__(self):
-        if self.lock is not None:
-            return self
+    def acquire(self):
         with contextlib.ExitStack() as stack:
             try:
                 self.lock = stack.enter_context(runtime.install_lock())
@@ -4243,9 +4230,6 @@ class InstallerCutover:
     def release(self):
         self.held.close()
         self.lock = None
-
-    def __exit__(self, *_exc):
-        self.release()
 
 
 def staged_configure(args, *, checked=None, installer=None, baseline=None):
@@ -4409,14 +4393,16 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None, ins
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
         answers["stargate"] = checked.prepared.source.pin()  # The resolved pin is saved; the request was this run's.
-        # The installer lock, from here until the apply has finished: a rename hands over the one it holds.
-        lock = InstallerCutover(checked.prepared) if installer is None else installer
-        with lock as cutover:
+        # The installer lock, from here until the apply has finished: a rename hands over the one it acquired.
+        cutover = InstallerCutover(checked.prepared).acquire() if installer is None else installer
+        try:
             staging.require_unchanged()
             if answers.get("localDemo"):
                 local_demo_network_user()
             finish = configure(args, staging, scratch, checked, answers, saved, members, ingress, certificates,
                                operator, record, cutover)
+        finally:
+            cutover.release()
         return finish()
     if ingress:
         save_answers(answers)
@@ -4895,10 +4881,9 @@ def rename_officers(argv):
     args = rename_parser().parse_args(argv)
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
-    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as folder, \
-            contextlib.ExitStack() as live:
+    with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as folder:
         try:
-            return rename(args, Scratch(folder), live)
+            return rename(args, Scratch(folder))
         finally:
             GUARD = None
 
@@ -4913,8 +4898,9 @@ def rename_subjects(plan, record, call):
     return {**record, "subjects": subjects}
 
 
-def rename(args, scratch, live):
-    """rename-officers, with the setup lock held."""
+def rename(args, scratch):
+    """rename-officers, with the setup lock held: its checks, which change nothing (all a dry run does), then, with
+    the installer lock acquired, its changes and the switch, which releases the lock once its apply has finished."""
     global GUARD
     baseline = setup_inputs.tree(INPUTS)  # The one snapshot the rename and its switch both go by.
     answers = read_json(INPUTS / "answers.json", {})
@@ -5031,64 +5017,68 @@ def rename(args, scratch, live):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
-    cutover = live.enter_context(InstallerCutover(checked.prepared))
-    # The inputs as the rename read them before its prepare, checked under the installer lock before its first write;
-    # from here its writes are tracked (guarded), and the switch publishes against that same baseline.
-    GUARD = setup_inputs.Guard(INPUTS, (".",), baseline)
+    cutover = InstallerCutover(checked.prepared).acquire()
     try:
-        GUARD.check()
-    except setup_inputs.Refused as error:  # Changed, or an entry that is no plain file or folder.
-        raise SetupError(f"{error} The rename stops here. Nothing was changed.") from None
-    if officers and certificate:
-        # Saved for a resumed rename: the very bytes prepare checked, which registration and the switch use too.
-        for officer in checked_bundles:
-            destination = INPUTS / "rename" / officer / runtime.IRC_CLIENT_PEM
-            bundle = staged[officer].read_text()
-            if not destination.is_file() or destination.read_text() != bundle:
-                destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                write_private(destination, bundle)
-    checked.store.flush()
-    write_json(checked.store.path, checked.store.values)
-    if crew:
-        for key in ("crewNames", "crewIds"):
-            answers.setdefault(key, {}).update(crew[key])
-        save_answers(answers)
-    if officers:
-        answers["officerRename"] = record = {**record, "from": {person["id"]: old for person, old, *_ in plan}}
-        save_answers(answers)
-        # 1. IRC: the new accounts, while the officers keep signing in to the old ones.
-        if certificate:
-            rename_irc_certificates(answers, plan, staged, operator)
-        elif answers.get("irc") == "remote":
-            rename_irc_passwords(answers, members, checked.store)
-        require_audit_access(answers, checked)
-        # 2. The API's agent records, in place, and the ships' channels.
-        renames = [{"old": old, "name": new_api, "nick": new, "channel": channel}
-                   for _, old, new, _, new_api, channel in plan]
-        if hosted:
-            fleet_records.rename(lambda method, path, body: hosted_call(answers["apiUrl"], admin, method, path, body),
-                                 answers["slug"], renames, say=say)
-            for _, _, _, old_api, new_api, _ in plan:
-                copy_gateway_key(old_api, new_api)
-        elif local_api:
-            fleet_records.rename(lambda method, path, body: api_call(local_token, method, path, body), answers["slug"],
-                                 renames, say=say)
-        # 3. The new certificates, kept beside the old ones for a rollback.
-        for person, *_ in plan:
-            if staged.get(person["id"]):
-                current = INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM
-                previous = INPUTS / "rename" / person["id"] / "irc-client.previous.pem"
-                if current.is_file() and current.read_text() != staged[person["id"]].read_text() \
-                        and not previous.exists():
-                    write_private(previous, current.read_text())
-                write_private(current, staged[person["id"]].read_text())
-        answers["officerNames"] = "plain"
-        save_answers(answers)
-    # 4. Switch: the fleet's inputs, Stargate, the officers' configuration and the summary, as a re-run does. A run
-    # that stops here, or whose certificates do not sign in yet, is resumed from here by the next one.
-    say("running setup with the new names")
-    baseline, GUARD = GUARD.snapshot(), None
-    staged_configure(parse_args(["--non-interactive"]), checked=checked, installer=cutover, baseline=baseline)
+        # The inputs as the rename read them before its prepare, checked under the installer lock before its first
+        # write; from here its writes are tracked (guarded), and the switch publishes against that same baseline.
+        GUARD = setup_inputs.Guard(INPUTS, (".",), baseline)
+        try:
+            GUARD.check()
+        except setup_inputs.Refused as error:  # Changed, or an entry that is no plain file or folder.
+            raise SetupError(f"{error} The rename stops here. Nothing was changed.") from None
+        if officers and certificate:
+            # Saved for a resumed rename: the very bytes prepare checked, which registration and the switch use too.
+            for officer in checked_bundles:
+                destination = INPUTS / "rename" / officer / runtime.IRC_CLIENT_PEM
+                bundle = staged[officer].read_text()
+                if not destination.is_file() or destination.read_text() != bundle:
+                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    write_private(destination, bundle)
+        checked.store.flush()
+        write_json(checked.store.path, checked.store.values)
+        if crew:
+            for key in ("crewNames", "crewIds"):
+                answers.setdefault(key, {}).update(crew[key])
+            save_answers(answers)
+        if officers:
+            answers["officerRename"] = record = {**record, "from": {person["id"]: old for person, old, *_ in plan}}
+            save_answers(answers)
+            # 1. IRC: the new accounts, while the officers keep signing in to the old ones.
+            if certificate:
+                rename_irc_certificates(answers, plan, staged, operator)
+            elif answers.get("irc") == "remote":
+                rename_irc_passwords(answers, members, checked.store)
+            require_audit_access(answers, checked)
+            # 2. The API's agent records, in place, and the ships' channels.
+            renames = [{"old": old, "name": new_api, "nick": new, "channel": channel}
+                       for _, old, new, _, new_api, channel in plan]
+            if hosted:
+                fleet_records.rename(
+                    lambda method, path, body: hosted_call(answers["apiUrl"], admin, method, path, body),
+                    answers["slug"], renames, say=say)
+                for _, _, _, old_api, new_api, _ in plan:
+                    copy_gateway_key(old_api, new_api)
+            elif local_api:
+                fleet_records.rename(lambda method, path, body: api_call(local_token, method, path, body),
+                                     answers["slug"], renames, say=say)
+            # 3. The new certificates, kept beside the old ones for a rollback.
+            for person, *_ in plan:
+                if staged.get(person["id"]):
+                    current = INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM
+                    previous = INPUTS / "rename" / person["id"] / "irc-client.previous.pem"
+                    if current.is_file() and current.read_text() != staged[person["id"]].read_text() \
+                            and not previous.exists():
+                        write_private(previous, current.read_text())
+                    write_private(current, staged[person["id"]].read_text())
+            answers["officerNames"] = "plain"
+            save_answers(answers)
+        # 4. Switch: the fleet's inputs, Stargate, the officers' configuration and the summary, as a re-run does. A run
+        # that stops here, or whose certificates do not sign in yet, is resumed from here by the next one.
+        say("running setup with the new names")
+        baseline, GUARD = GUARD.snapshot(), None
+        staged_configure(parse_args(["--non-interactive"]), checked=checked, installer=cutover, baseline=baseline)
+    finally:
+        cutover.release()
     if officers or pending:
         finish_rename(plan)
 

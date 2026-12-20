@@ -7,7 +7,6 @@ import contextlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import difflib
-from functools import cache
 import fcntl
 import grp
 import hashlib
@@ -5448,12 +5447,13 @@ def render(cfg, extra, source, prune=False, *, install=True, bundles, sites=None
             "entrypoint": str(source.entry),
             "bun": str(source.bun),
         }, user)
-        checks.append([user, str(runtime_path)])
         units.append(serve_unit(
             group, "Stargate fleet gateway", f"{APP}/lib/runtime.py gateway {runtime_path} start", user, after,
             user_paths=writable, unit_options=[f"ConditionPathExists={path}" for path in options["ready"]],
             toolchain=not options["native"], service_options=options["service"],
         ))
+        # Each gateway: its account, its settings, its unit, and whether it is the primary (activation's checks).
+        checks.append([user, str(runtime_path), units[-1], is_primary])
     write(ETC / "gateway-checks.json", json_text(checks))
     dash = cfg["dashboard"]
     bind = dash["bind"]
@@ -5762,40 +5762,19 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     return InstallInputs(keys, extra, bundles, site_files)
 
 
-def write_record(path, data):
-    """Install one of the installer's aggregate records (a stage's fleet.json, secrets.json, extra-secrets.json or
-    installed-fleet.json) atomically with mode 0600, unless it already holds data. Unlike a credential file
-    (agent_files.write_private), a record has no size limit: it holds every credential the fleet keeps."""
-    try:
-        info = path.lstat()
-        if stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and path.read_bytes() == data:
-            return
-    except FileNotFoundError:
-        pass
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temp = Path(stream.name)
-        try:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(data)
-            stream.close()
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
-
-
 def write_prepare_stage(stage, cfg, config, private, inputs):
     keys, extra, bundles, site_files = inputs.keys, inputs.extra, inputs.bundles, inputs.site_files
     if cfg["irc"]["mode"] == "local":
         config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
-        write_record(stage / name, json_text(value).encode())
+        write_private(stage / name, json_text(value).encode())
     for member_id, key in keys.items():
         checked = subprocess.run(["openssl", "rsa", "-passin", "pass:", "-noout", "-check"], input=key,
                                  capture_output=True, text=True, timeout=30)
         require(checked.returncode == 0, f"Invalid RSA private key for {member_id}.")
         directory = stage / "github-apps" / member_id
-        directory.mkdir(parents=True)
-        (directory / "github-app.pem").write_text(key)
+        directory.mkdir(mode=0o700, parents=True)
+        write_private(directory / "github-app.pem", key.encode())
     # fleet.json's systemPackages, validated as Debian package names, which install.sh installs with apt.
     (stage / "system-packages").write_text("".join(f"{name}\n" for name in cfg["systemPackages"]))
     # The base screenshot tools' packages for this distribution, unless screenshots are off.
@@ -5808,7 +5787,7 @@ def write_prepare_stage(stage, cfg, config, private, inputs):
     # Every file the sites name, which install.sh makes the whole of /etc/subspace-fleet/sites/.
     for name, contents in site_files.items():
         (stage / web.SECRETS).mkdir(mode=0o700, exist_ok=True)
-        (stage / web.SECRETS / name).write_bytes(contents)
+        write_private(stage / web.SECRETS / name, contents)
     if not cfg["impeccable"] or len(cfg["members"]) == 1:
         (stage / "skip-impeccable").touch()
     sources = [cfg["irc"]["mode"]]
@@ -6122,10 +6101,22 @@ def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, check
 
 
 # The values guided setup learns only once the local API runs, after prepare: nothing else crosses into the
-# prepared run. Setup declares the ones it stands in for when it prepares (--late-field), with these stand-ins.
+# prepared run. Until then its inputs hold these stand-ins, from which prepare derives what publication requires.
 LATE_VALUES = {"initiatives", "apiToken", "rearAdmiralApiToken", "enrolmentToken"}
 PLANNED_TOKENS = {"apiToken": "planned.administrator.token", "rearAdmiralApiToken": "planned.rear-admiral.token"}
 PLANNED_ENROLMENT_TOKEN = "senr1." + "A" * 64
+
+
+def stood_in(config, private, extra):
+    """The late values the prepared inputs still stand in for: each token still its stand-in, the enrolment token's
+    stand-in, and, with any of them, the loopback API's initiatives."""
+    late = {key for key, value in PLANNED_TOKENS.items() if private.get(key) == value}
+    if (extra.get("tokens") or {}).get(ENROLMENT_TOKEN) == PLANNED_ENROLMENT_TOKEN:
+        late.add("enrolmentToken")
+    api = config.get("api") or {}
+    if late and urlsplit(api.get("url", "")).hostname in LOOPBACK_HOSTS:
+        late.add("initiatives")
+    return tuple(sorted(late))
 
 
 def apply_late(config, private, extra, late):
@@ -6170,7 +6161,7 @@ def finalise_prepared(stage, late_path):
     any other change needs a new prepare."""
     values = completed_inputs(PreparedInstall.parse(stage), read_json(late_path, private=True) if late_path else {})
     for name, value in zip(("fleet.json", "secrets.json", "extra-secrets.json"), values, strict=True):
-        write_record(stage / name, json_text(value).encode())
+        write_private(stage / name, json_text(value).encode())
 
 
 def installed_inputs():
@@ -6212,17 +6203,14 @@ def publish_prepared(directory, late=None):
     stargate_source_tools.unpin(APP, source.path, directory)
     replace(handoff, generation=generation).record()
     config = rebase(handoff.config(), ETC)
-    write_record(directory / "installed-fleet.json", json_text(config).encode())
+    write_private(directory / "installed-fleet.json", json_text(config).encode())
 
 
-# The installer's gateway units, as render names them: the primary and each group's.
-GATEWAY_UNITS = re.compile(rf"{PREFIX}gateway(?:-[a-z0-9-]+)?\.service")
-
-
-def unit_main_pid(unit, bun, timeout):
-    """unit's main PID if it is active with a main process running bun (the selected generation's), else None."""
-    shown = subprocess.run(["systemctl", "show", "--property=ActiveState,MainPID", unit],
-                           capture_output=True, text=True, check=True, timeout=timeout)
+def unit_main_pid(unit, bun, deadline):
+    """unit's main PID if, before deadline (time.monotonic), it is active with a main process running bun (the
+    selected generation's), else None."""
+    shown = subprocess.run(["systemctl", "show", "--property=ActiveState,MainPID", unit], capture_output=True,
+                           text=True, check=True, timeout=max(deadline - time.monotonic(), 0.001))
     props = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
     pid = int(props.get("MainPID", "0"))
     return pid if props.get("ActiveState") == "active" and pid > 0 and os.path.samefile(f"/proc/{pid}/exe", bun) \
@@ -6230,8 +6218,8 @@ def unit_main_pid(unit, bun, timeout):
 
 
 def answers_fleet(sock, deadline):
-    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline
-    (time.monotonic): a response however slowly it arrives is bounded, and its body is not read."""
+    """Whether GET /api/fleet, the Engineer probe's endpoint, has a successful status line on sock before deadline:
+    a response however slowly it arrives is bounded, and its body is not read."""
     sock.settimeout(max(deadline - time.monotonic(), 0.001))
     sock.sendall(b"GET /api/fleet HTTP/1.1\r\nHost: stargate\r\nConnection: close\r\n\r\n")
     line = b""
@@ -6247,51 +6235,46 @@ def answers_fleet(sock, deadline):
     return re.fullmatch(rb"HTTP/1\.[01] 2\d\d(?: .*)?", line.split(b"\r\n", 1)[0]) is not None
 
 
-def gateway_socket_ready(path, bun, timeout):
-    """Within timeout: the primary gateway's listening dashboard socket belongs to the unit's active generation, not
-    a stale peer, and the gateway answers on it (answers_fleet)."""
-    deadline = time.monotonic() + timeout
+def gateway_socket_ready(unit, path, bun, deadline):
+    """Before deadline: the primary gateway unit's listening dashboard socket belongs to its active generation, not
+    a stale peer, and the gateway answers on it (answers_fleet). Each blocking call takes only the time left."""
     with socket.socket(socket.AF_UNIX) as sock:
-        try:
-            pid = unit_main_pid(f"{PREFIX}gateway.service", bun, timeout)
-            if pid is None:
-                return False
-            sock.settimeout(max(deadline - time.monotonic(), 0.001))
-            sock.connect(str(path))
-            peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                                             struct.calcsize("3i")))
-            return peer == pid and answers_fleet(sock, deadline)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        pid = unit_main_pid(unit, bun, deadline)
+        if pid is None:
             return False
+        sock.settimeout(max(deadline - time.monotonic(), 0.001))
+        sock.connect(str(path))
+        peer, _, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        return peer == pid and answers_fleet(sock, deadline)
 
 
-def gateways_ready(generation, path, timeout):
-    """Within timeout: the primary gateway answers (gateway_socket_ready), and every other gateway unit render
-    installed (the units file's) is active with a main process running the selected generation's Bun."""
+def gateways_ready(generation, path, deadline):
+    """Before deadline: every gateway unit render recorded (gateway-checks.json) runs the selected generation's Bun,
+    and the primary also answers on its socket (gateway_socket_ready)."""
     bun = generation / stargate_source_tools.BUN
-    others = [unit for unit in (ETC / "units").read_text().splitlines()
-              if GATEWAY_UNITS.fullmatch(unit) and unit != f"{PREFIX}gateway.service"]
     try:
-        return gateway_socket_ready(path, bun, timeout) and all(unit_main_pid(unit, bun, timeout) for unit in others)
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return all(gateway_socket_ready(unit, path, bun, deadline) if primary else unit_main_pid(unit, bun, deadline)
+                   for _, _, unit, primary in read_json(ETC / "gateway-checks.json", private=True))
+    except (OSError, ValueError, Invalid, subprocess.SubprocessError):
         return False
 
 
 def wait_gateway_ready(generation, seconds=30):
-    """Whether every rendered gateway is ready (gateways_ready) before one deadline: each attempt may take the
-    Engineer's probe timeout, or what is left."""
+    """Whether every rendered gateway is ready (gateways_ready) before one deadline: each attempt has one deadline
+    of its own, the Engineer's probe timeout or what is left."""
     settings = read_json(ETC / "stargate.json")
     path = Path(settings["dataDirectory"]) / "dashboard.sock"
     deadline = time.monotonic() + seconds
     while (remaining := deadline - time.monotonic()) > 0:
-        if gateways_ready(generation, path, min(PROBE_TIMEOUT, remaining)):
+        if gateways_ready(generation, path, time.monotonic() + min(PROBE_TIMEOUT, remaining)):
             return True
         time.sleep(max(min(0.25, deadline - time.monotonic()), 0))
     return False
 
 
 def activate_prepared(directory):
-    """Prune only after the selected gateway is ready; a failed activation leaves the previous one intact."""
+    """The commit point: the selected generation is the one applied, and every rendered gateway runs it, the
+    primary answering. Nothing is pruned yet (prune_prepared): a failed activation leaves the previous one intact."""
     handoff = PreparedInstall.parse(directory)
     require(handoff.generation is not None and applied_stargate() == handoff.generation,
             "The activated gateway does not match the prepared generation.")
@@ -6299,6 +6282,11 @@ def activate_prepared(directory):
             "The activated gateway does not match the selected Stargate generation.")
     require(wait_gateway_ready(handoff.generation), "The new Stargate gateway did not become ready. "
             "Previous Stargate generations were kept; check the gateway and run the installer again.")
+
+
+def prune_prepared(directory):
+    """After activation, a post-activation step: remove the selected generation's unpinned peers."""
+    handoff = PreparedInstall.parse(directory)
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
@@ -6391,7 +6379,8 @@ def install_prepare(options):
     bun_asset = stargate_source_tools.acquire_bun(stargate_source_tools.release_row("bun"), STATE / "release-cache",
                                                   options.stage)
     prepare_stargate_install(options.stage, checked.source, checked.cfg, bun_asset,
-                             tuple(sorted(set(options.late_field))), checked.checkout_rows, checked.installed)
+                             stood_in(checked.config, checked.private, checked.inputs.extra), checked.checkout_rows,
+                             checked.installed)
 
 
 def stage_irc_checkout(checkout, cfg, stage):
@@ -6426,7 +6415,6 @@ def render_install(options):
            bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS)
 
 
-@cache
 def installer_actions():
     """The install-time actions, each with its own arguments."""
     def parser(verb, handler):
@@ -6442,15 +6430,16 @@ def installer_actions():
     publish.add_argument("--late", type=Path)
     activate = parser("activate-stargate", lambda options: activate_prepared(options.directory))
     activate.add_argument("directory", type=Path)
-    actions = {"render": render_parser, "publish-stargate": publish, "activate-stargate": activate}
+    prune = parser("prune-stargate", lambda options: prune_prepared(options.directory))
+    prune.add_argument("directory", type=Path)
+    actions = {"render": render_parser, "publish-stargate": publish, "activate-stargate": activate,
+               "prune-stargate": prune}
     plan = actions["plan"] = parser("plan", install_plan)
     add_input_arguments(plan)
     plan.add_argument("--plan-result", type=Path)
     plan.add_argument("--no-systemd", action="store_true")
     prepare = actions["prepare"] = parser("prepare", install_prepare)
     add_input_arguments(prepare)
-    # The values setup's inputs stand in for until its local API runs (LATE_VALUES), which publication requires.
-    prepare.add_argument("--late-field", action="append", choices=sorted(LATE_VALUES), default=[])
     # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
     prepare.add_argument("--irc-checkout", type=Path)
     return actions
@@ -6518,7 +6507,7 @@ def main(args):
     elif verb == "mirror-claude":
         agentsview.mirror_claude(*map(Path, tail))
     elif verb == "check":
-        for user, path in read_json(ETC / "gateway-checks.json", private=True):
+        for user, path, *_ in read_json(ETC / "gateway-checks.json", private=True):
             run(APP / "lib/runtime.py", "gateway", path, "config", "check", user=user)
     elif verb == "cloud":
         provision_cloud(json.load(sys.stdin), tail == ["true"])

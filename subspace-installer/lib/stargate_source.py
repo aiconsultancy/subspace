@@ -426,42 +426,46 @@ def lockfile(directory):
     raise Invalid("Stargate needs a committed bun.lock or bun.lockb.")
 
 
-def dependency_inventory(checkout):
-    """Every file Bun installed under node_modules, by content hash, and each link by its target: never following a
-    link or running package code. Bun alone resolves the dependencies; this records what it left."""
-    result = {}
+def dependency_entries(checkout):
+    """(relative path, lstat) of every dependency entry Bun installed: each node_modules folder itself, at the top
+    or in a nested workspace, and everything under it, never following a link."""
     for parent, directories, files in os.walk(checkout, followlinks=False):
         root = Path(parent).relative_to(checkout)
         if root == Path("."):
             directories[:] = [name for name in directories if name != ".git"]
         for name in (*directories, *files):
             relative = root / name
-            if "node_modules" not in relative.parts:
-                continue
-            path = checkout / relative
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                result[relative.as_posix()] = ["link", os.readlink(path)]
-            elif stat.S_ISREG(info.st_mode):
-                with path.open("rb") as stream:
-                    result[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest()]
-            else:
-                require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
-                result[relative.as_posix()] = ["directory"]
+            if "node_modules" in relative.parts:
+                yield relative, (checkout / relative).lstat()
+
+
+def dependency_inventory(checkout):
+    """Every file Bun installed under node_modules, by content hash, and each link by its target: never following a
+    link or running package code. Bun alone resolves the dependencies; this records what it left."""
+    result = {}
+    for relative, info in dependency_entries(checkout):
+        path = checkout / relative
+        if stat.S_ISLNK(info.st_mode):
+            result[relative.as_posix()] = ["link", os.readlink(path)]
+        elif stat.S_ISREG(info.st_mode):
+            with path.open("rb") as stream:
+                result[relative.as_posix()] = ["file", hashlib.file_digest(stream, "sha256").hexdigest()]
+        else:
+            require(stat.S_ISDIR(info.st_mode), "The Stargate dependency tree has a special file.")
+            result[relative.as_posix()] = ["directory"]
     return result
 
 
 def published_access(checkout):
-    """Whether the dependency tree has the access publication gave it (chmod -R a+rX): the generation's owner owns
-    every entry, which no one else may change, every file is readable and every folder searchable by all."""
+    """Whether every dependency entry (dependency_entries: each node_modules root included) has the access
+    publication gave it (chmod -R a+rX): the generation's owner owns it, no one else may change it, every file is
+    readable and every folder searchable by all."""
     owner = checkout.lstat().st_uid
-    for parent, directories, files in os.walk(checkout / "node_modules", followlinks=False):
-        for name in (*directories, *files):
-            info = (Path(parent) / name).lstat()
-            wanted = 0o055 if stat.S_ISDIR(info.st_mode) else 0o044  # A link's own mode means nothing.
-            if info.st_uid != owner or not stat.S_ISLNK(info.st_mode) and (
-                    info.st_mode & 0o022 or info.st_mode & wanted != wanted):
-                return False
+    for _, info in dependency_entries(checkout):
+        wanted = 0o055 if stat.S_ISDIR(info.st_mode) else 0o044  # A link's own mode means nothing.
+        if info.st_uid != owner or not stat.S_ISLNK(info.st_mode) and (
+                info.st_mode & 0o022 or info.st_mode & wanted != wanted):
+            return False
     return True
 
 

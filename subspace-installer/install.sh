@@ -45,7 +45,6 @@ late_values=
 audit_identity=
 defer_demo_overlay_user=false
 irc_checkout=
-late_fields=()
 
 usage() {
     cat <<'USAGE'
@@ -81,7 +80,6 @@ prepare_stargate_entry() {
             --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
             --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
             --defer-demo-overlay-user) defer_demo_overlay_user=true; shift ;;
-            --late-field) late_fields+=(--late-field "${2:?missing late field}"); shift 2 ;;  # runtime.py checks it.
             --irc-checkout) irc_checkout=$(realpath -- "${2:?missing IRC checkout}"); shift 2 ;;
             --audit-identity)
                 [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
@@ -211,7 +209,7 @@ acquire_install_lock() {
         [[ $SUBSPACE_INSTALL_LOCK_FD =~ ^[0-9]+$ && /proc/self/fd/$SUBSPACE_INSTALL_LOCK_FD -ef $1 ]] ||
             die 'The inherited installer lock is not the fleet installer lock.'
         exec 9>&"$SUBSPACE_INSTALL_LOCK_FD"
-        flock -n 9 || die 'The inherited installer lock is not held by setup.'
+        flock -n 9 || die 'Another process holds the fleet installer lock, not the setup run that passed it on.'
         return
     fi
     exec 9>"$1"
@@ -400,9 +398,7 @@ fetch_release_archive() {
     local version repo asset checksum url
     read -r _ _ version repo asset checksum _ <<< "$1"
     url="https://github.com/$repo/releases/download/v$version/$asset"
-    if [[ ! -f $scratch/$asset ]]; then
-        curl -fsSL --retry 3 "$url" -o "$scratch/$asset" || return
-    fi
+    curl -fsSL --retry 3 "$url" -o "$scratch/$asset" || return
     (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status) || return
     printf '%s\n' "$scratch/$asset"
 }
@@ -580,13 +576,25 @@ prepare_inputs() {
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
     if [[ -n $irc_checkout ]]; then options+=(--irc-checkout "$irc_checkout"); fi
-    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" "${late_fields[@]}" --stage "$stage" \
+    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" \
         "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
     mkdir -m 0700 -- "$stargate_output"
     prepare_inputs "$stargate_output"
+}
+
+# The credential files render installs for units' LoadCredential (irc-files, render-files): staged ones are installed
+# before render; those no longer staged are removed only after the units are replaced or retired.
+credential_families=(irc-files render-files)
+remove_unstaged_credentials() {
+    local family file
+    for family in "${credential_families[@]}"; do
+        for file in "$etc/$family/"*; do
+            if [[ -f $file && ! -f $1/$family/${file##*/} ]]; then rm -f -- "$file"; fi
+        done
+    done
 }
 
 install_fleet() {
@@ -633,11 +641,8 @@ install_fleet() {
         done
     fi
     local family
-    for family in irc-files render-files; do
+    for family in "${credential_families[@]}"; do
         install -d -m 0700 "$etc/$family"
-        for file in "$etc/$family/"*; do
-            if [[ -f $file && ! -f $inputs/$family/${file##*/} ]]; then rm -f -- "$file"; fi
-        done
         if [[ -d $inputs/$family ]]; then
             for file in "$inputs/$family/"*; do
                 install_file "$file" "$etc/$family/${file##*/}" 0600
@@ -707,7 +712,11 @@ install_fleet() {
         "$commissioned" || die 'Commissioning did not complete (see above). Running services keep running. Fix the cause and run the installer again.'
         python3 "$app/lib/runtime.py" activate-stargate "$inputs"
         activated=true
+        # Post-activation, retried by the next run if it fails (exit 76): the previous generations go.
+        python3 "$app/lib/runtime.py" prune-stargate "$inputs"
     fi
+    # Credentials no longer staged go once the units that loaded them are replaced or retired (start_services).
+    remove_unstaged_credentials "$inputs"
     if "$prune_secrets"; then
         python3 "$app/lib/runtime.py" prune-app-keys
     fi

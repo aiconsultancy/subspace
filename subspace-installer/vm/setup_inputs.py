@@ -67,9 +67,13 @@ def tree(root):
     snapshot and check uses. Setup keeps the inputs as plain files and folders, so anything else, a symbolic link
     (root itself included), a socket, pipe or device, is refused (Refused) and never read or followed."""
     files, folders = {}, {}
-    if not root.is_symlink() and not root.is_dir():
-        return files, folders
-    unsupported(root, root.lstat())
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return files, folders  # Only an absent root is absent inputs.
+    if not stat.S_ISDIR(unsupported(root, info).st_mode):
+        raise Refused(f"{root} is not a folder: setup keeps the fleet's inputs there as plain files and folders. "
+                      "Move it away, then run setup again.")
     for top, names, entries in os.walk(root):
         base = Path(top)
         folders[str(base.relative_to(root))] = stat.S_IMODE(base.lstat().st_mode)
