@@ -32,6 +32,16 @@ class EffectiveSettingsTests(unittest.TestCase):
         self.assertEqual(result["secretLengths"], [{"path": [key], "length": len(value)}
                                                    for key, value in sorted(fixtures["secrets"].items())])
 
+    def test_redacts_the_private_paths_the_runtime_declares(self):
+        def validate(config, secrets, *, check_files, checkout_rows):
+            return {"proxy": {"key": "fixture-derived-key", "port": 8300},
+                    "example": {"dsn": "fixture-derived-dsn"}}
+
+        runtime = SimpleNamespace(read_json=lambda path, private: {}, validate=validate,
+                                  EFFECTIVE_PRIVATE_PATHS=frozenset({("example", "dsn")}))
+        self.assertEqual(json.loads(effective_settings(runtime, "config", "secrets"))["settings"],
+                         {"proxy": {"key": "fixture-derived-key", "port": 8300}, "example": {"dsn": "[redacted]"}})
+
     def legacy(self, source):
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)

@@ -15,11 +15,11 @@ import sys
 
 
 REDACTED = "[redacted]"
-PRIVATE_PATHS = {
+# runtime.EFFECTIVE_PRIVATE_PATHS as it stood when the verb was added: only for older payloads, which lack it.
+LEGACY_PRIVATE_PATHS = frozenset({
     ("proxy", "key"), ("passwords",), ("operatorPassword",), ("historyPassword",), ("token",),
-    ("agentDispatch", "token"), ("incidentMonitoringEnv",),
-    ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
-}
+    ("agentDispatch", "token"), ("incidentMonitoringEnv",), ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
+})
 PRIVATE_FIELD = re.compile(r"(?:passwords?|secrets?|tokens?|apikey|privatekey|credentials?|authorization)$", re.I)
 # validate() passes incident monitoring sources through, so their fields are exported only when classified here (from
 # Stargate's incident monitoring guide). Anything else is omitted, including a trusted module's opaque options, which
@@ -43,15 +43,15 @@ def _secret_leaves(value, path=()):
         yield path, value
 
 
-def _redact(value, needles, path=()):
-    if path in PRIVATE_PATHS or (path and PRIVATE_FIELD.search(path[-1])):
+def _redact(value, needles, private, path=()):
+    if path in private or (path and PRIVATE_FIELD.search(path[-1])):
         return REDACTED if value is not None and value != "" else value
     if isinstance(value, dict):
         # A credential embedded in a key cannot safely be used as a path or a label.
-        return {key: _redact(child, needles, (*path, key)) for key, child in value.items()
+        return {key: _redact(child, needles, private, (*path, key)) for key, child in value.items()
                 if not any(secret in key for secret in needles)}
     if isinstance(value, (tuple, list)):
-        return [_redact(child, needles, path) for child in value]
+        return [_redact(child, needles, private, path) for child in value]
     if isinstance(value, str) and any(secret in value for secret in needles):
         return REDACTED
     return value
@@ -76,7 +76,7 @@ def effective_settings(runtime, config, secrets):
                                      check_files=False, checkout_rows=[])
         if effective.get("incidentMonitoring"):
             effective = {**effective, "incidentMonitoring": _monitoring(effective["incidentMonitoring"])}
-        settings = _redact(effective, needles)
+        settings = _redact(effective, needles, getattr(runtime, "EFFECTIVE_PRIVATE_PATHS", LEGACY_PRIVATE_PATHS))
         lengths = [{"path": list(path), "length": len(value)} for path, value in sorted(leaves)
                    if not any(secret in key for key in path for secret in needles)]
         # Check serialisability inside the same diagnostic boundary.

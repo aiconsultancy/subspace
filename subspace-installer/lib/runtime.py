@@ -1656,6 +1656,14 @@ def checkout_registry(*, allow_unreadable=False):
     return read_json(path, private=True)
 
 
+# Where validate() puts credentials in the settings it returns: effective-config redacts these paths. Add a path here
+# with any new credential-bearing field in validate()'s result.
+EFFECTIVE_PRIVATE_PATHS = frozenset({
+    ("proxy", "key"), ("passwords",), ("operatorPassword",), ("historyPassword",), ("token",),
+    ("agentDispatch", "token"), ("incidentMonitoringEnv",), ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
+})
+
+
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
     cfg = config
     context = fleet_context(cfg)
