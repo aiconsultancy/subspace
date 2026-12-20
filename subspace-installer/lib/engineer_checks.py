@@ -18,6 +18,8 @@ from engineer_systemd import SYSTEMCTL
 
 LIMIT = 64 * 1024
 MAX_TIMEOUT = 3600
+DEFAULT_MEMORY_MIB = 1024
+MAX_MEMORY_MIB = 4096
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 WORKTREE = re.compile(r"/[a-zA-Z0-9._/-]+")
 HIDDEN = ("/root", "/home", "/etc/subspace-fleet", "/etc/opencode", "/var/lib/subspace-fleet",
@@ -31,6 +33,7 @@ class Check:
     run: tuple[str, ...]
     timeout_seconds: int
     network: bool = False
+    memory_mib: int = DEFAULT_MEMORY_MIB
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not NAME.fullmatch(self.name):
@@ -43,6 +46,8 @@ class Check:
             raise ValueError("An Engineer check timeout must be between 1 and 3600 seconds.")
         if type(self.network) is not bool:
             raise ValueError("Engineer check network must be a boolean.")
+        if type(self.memory_mib) is not int or not 1 <= self.memory_mib <= MAX_MEMORY_MIB:
+            raise ValueError(f"Engineer check memoryMiB must be between 1 and {MAX_MEMORY_MIB}.")
 
 
 def _read_manifest(worktree):
@@ -87,10 +92,11 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
     checks = {}
     required = {"name", "run", "timeoutSeconds"}
     for row in manifest["checks"]:
-        if (not isinstance(row, dict) or not required <= row.keys() <= required | {"network"}
+        if (not isinstance(row, dict) or not required <= row.keys() <= required | {"network", "memoryMiB"}
                 or not isinstance(row["run"], list)):
-            raise ValueError("Expected name, run and timeoutSeconds, with optional network.")
-        check = Check(row["name"], tuple(row["run"]), row["timeoutSeconds"], row.get("network", False))
+            raise ValueError("Expected name, run and timeoutSeconds, with optional network and memoryMiB.")
+        check = Check(row["name"], tuple(row["run"]), row["timeoutSeconds"], row.get("network", False),
+                      row.get("memoryMiB", DEFAULT_MEMORY_MIB))
         if check.name in checks:
             raise ValueError("Duplicate Engineer check name.")
         checks[check.name] = check
@@ -104,8 +110,10 @@ def _unit_args(check, worktree, unit):
         "ProtectProc=invisible", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
         "ProtectControlGroups=yes", "RestrictNamespaces=yes", "RestrictSUIDSGID=yes",
         "KillMode=control-group", "TimeoutStopSec=5s", "UMask=0077", "TasksMax=256",
+        f"MemoryMax={check.memory_mib}M", "MemorySwapMax=0",
         # Exclude host service sockets even when a check is allowed Internet access.
-        "TemporaryFileSystem=/run:ro", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        "TemporaryFileSystem=/run:ro /tmp:mode=1777,size=256M /var/tmp:mode=1777,size=256M",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
         "InaccessiblePaths=" + " ".join(f"-{path}" for path in HIDDEN),
         f"ReadWritePaths={worktree}", f"WorkingDirectory={worktree}",
         f"RuntimeMaxSec={check.timeout_seconds}s", f"PrivateNetwork={'no' if check.network else 'yes'}",
@@ -175,6 +183,9 @@ def _collect(argv, log, timeout, *, spawn):
 def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subprocess.Popen, stop=subprocess.run) -> dict:
     """Run from a trusted supervisor, not sudo. The caller provisions an isolated
     checkout writable by the dynamic user and includes no credentials in it.
+    Worktree writes must be bounded by a caller-provisioned quota or dedicated
+    size-limited filesystem. The unit caps its private temporary filesystems,
+    not allocations on the existing filesystem backing ReadWritePaths.
     """
     worktree = worktree.resolve(strict=True)
     if (worktree == Path("/") or not worktree.is_dir() or not WORKTREE.fullmatch(str(worktree))

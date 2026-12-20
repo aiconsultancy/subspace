@@ -116,6 +116,24 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(denied, {"localhost", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16",
                                   "169.254.0.0/16", "fc00::/7", "fe80::/10"})
 
+    def test_resource_default_and_memory_ceiling(self):
+        vm = FleetVM()
+        run_check(Check("default", ("true",), 10), Path("/srv"), spawn=vm.spawn)
+        argv = vm.launches[0][0]
+        self.assertIn("--property=MemoryMax=1024M", argv)
+        self.assertIn("--property=MemorySwapMax=0", argv)
+        self.assertIn("--property=TemporaryFileSystem=/run:ro /tmp:mode=1777,size=256M /var/tmp:mode=1777,size=256M", argv)
+        with tempfile.TemporaryDirectory() as worktree:
+            path = Path(worktree) / ".subspace" / "engineer-checks.json"
+            path.parent.mkdir()
+            path.write_text('{"checks":[{"name":"fixture","run":["true"],"timeoutSeconds":10,"memoryMiB":4096}]}')
+            (limit,) = read_checks(Path(worktree))
+        run_check(limit, Path("/srv"), spawn=vm.spawn)
+        self.assertIn("--property=MemoryMax=4096M", vm.launches[1][0])
+        for invalid in (4097, 0, True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Check("invalid", ("true",), 10, memory_mib=invalid)
+
     def test_hash_covers_combined_output_while_tail_is_bounded(self):
         prefix = b"<<<<<<< fixture\n"
         chunks = (prefix,) + (b"\xff" * 1024,) * 70
