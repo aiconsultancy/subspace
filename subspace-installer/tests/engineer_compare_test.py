@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_compare import ComparisonError, DeploymentBaseline, compare, sql_code  # noqa: E402
+from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record, compare, sql_code  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_source_cache import FetchError, SourceCache  # noqa: E402
@@ -53,7 +53,7 @@ class CompareTests(unittest.TestCase):
         backport = self.commit(self.upstream, "Upstream change", {"backport.txt": "Same change"})
         candidate = self.commit(self.upstream, "Next release", {"src/area/api/v1/server.ts": "Contract"})
         with self.cache.work_store(self.upstream.as_uri(), pins=[(fork.as_uri(), equivalent)]) as store:
-            self.assertEqual(store.path.name[:len("integration-")], "integration-")
+            self.assertTrue(store.path.name.startswith("integration-"))
             self.assertEqual(store.objects("rev-parse", "--is-shallow-repository").stdout.strip(), "false")
             self.assertEqual(store.objects("show", f"{mid}:new config").stdout, "A\nB\n")
             result = compare(store.objects, base, candidate, fork=equivalent,
@@ -126,14 +126,15 @@ class CompareTests(unittest.TestCase):
         base = self.commit(self.upstream, "Original", {"README": "Old"})
         head = self.commit(self.upstream, "New", {"README": "New"})
         saved = {}
-        with self.cache.work_store(self.upstream.as_uri()) as store, patch("engineer_compare.MAX_RECORD", 32):
-            with self.assertRaisesRegex(ComparisonError, "no evidence writer"):
-                compare(store.objects, base, head)
-            result = compare(store.objects, base, head, save_detail=saved.__setitem__)
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            full = compare(store.objects, base, head)
+        self.assertIs(bounded_record(full, saved.__setitem__), full, "a small record stays inline")
+        self.assertEqual(saved, {})
+        result = bounded_record(full, saved.__setitem__, limit=32)
         digest, raw = next(iter(saved.items()))
         self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
-        self.assertEqual(result["detailSha256"], digest)
-        self.assertEqual(json.loads(raw)["paths"][0]["after"], "README")
+        self.assertEqual(json.loads(raw), full)
+        self.assertEqual((result["detailSha256"], result["counts"]["paths"]), (digest, 1))
 
     def test_every_migration_the_candidate_can_run_is_assessed_and_unknowns_need_review(self):
         drizzle = "subspace-api/drizzle/"

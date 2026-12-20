@@ -425,12 +425,10 @@ def path_classes(contracts, deployment):
     )
 
 
-def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_catalogue=None,
-            save_detail=None):
-    """Return a bounded JSON-ready comparison of one component's commit range.
+def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_catalogue=None):
+    """The JSON-ready comparison of one component's commit range, in full (bounded_record keeps a large one apart).
 
     Call once per component (including Stargate); effective settings and agent-kit checks are separate steps.
-    The planner can provide save_detail(sha256, bytes) for private evidence exceeding the inline size limit.
     """
     for commit in (base, candidate, *((fork,) if fork is not None else ())):
         require_commit(objects, commit)
@@ -456,12 +454,16 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
               "localPatches": [patch.to_json(upstream_paths) for patch in patches],
               "overlap": sorted(upstream_paths & frozenset().union(*(patch.paths for patch in patches))),
               **sections}
-    detail = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    if len(detail) > MAX_RECORD:
-        if save_detail is None:
-            raise ComparisonError("the comparison record exceeds its size limit and has no evidence writer")
-        digest = hashlib.sha256(detail).hexdigest()
-        save_detail(digest, detail)
-        return {"base": base, "candidate": candidate, "fork": fork, "detailSha256": digest,
-                "counts": {key: len(value) for key, value in result.items() if isinstance(value, (list, dict))}}
     return result
+
+
+def bounded_record(result, save_detail, limit=MAX_RECORD):
+    """result as stored inline, or, past limit bytes, saved whole through save_detail(sha256, bytes) and referred to
+    by its digest with the size of each section."""
+    detail = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    if len(detail) <= limit:
+        return result
+    digest = hashlib.sha256(detail).hexdigest()
+    save_detail(digest, detail)
+    return {"base": result["base"], "candidate": result["candidate"], "fork": result["fork"], "detailSha256": digest,
+            "counts": {key: len(value) for key, value in result.items() if isinstance(value, (list, dict))}}
