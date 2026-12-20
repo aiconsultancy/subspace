@@ -43,6 +43,7 @@ try:
     # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
     from engineer_model import ReportState
     import engineer
+    from engineer_source import repair_source_problem
     from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
     from engineer_journal import InvalidJournal, Journal
     import engineer_probes as probes
@@ -106,6 +107,12 @@ def classify_source(origins, *, configured, verified, clean, private_fixture):
     if configured:
         return "mixed" if custom else "private-pin" if private_fixture else "unknown"
     return "OSS" if not custom else "fork" if custom == {"stargate"} else "mixed"
+
+
+def current_payload(tree, run):
+    record = json.loads((tree / "source.json").read_text())
+    manifest = model.APP / "lib/installer-payload.sha256"
+    return record if repair_source_problem(tree, manifest, run) is None else None
 
 
 def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False):
@@ -235,7 +242,8 @@ class Recovery:
 
 def gateway_restored(checkpoint, run_id, last_pass, gateway, dashboard, officer):
     healthy = (run_id is not None and isinstance(last_pass, model.CompletedPass)
-               and last_pass.healthy(model.GATEWAY, run_id))
+               and last_pass.healthy(model.GATEWAY, run_id)
+               and last_pass.healthy(model.GATEWAY_CHECK, run_id))
     unmet = [label for label, ok in (("gateway active", gateway), ("dashboard endpoint", dashboard),
                                      ("officer request", officer is not False), ("restored run", run_id is not None),
                                      ("fresh health pass", healthy)) if not ok]
@@ -721,7 +729,7 @@ class Harness:
         if not script.is_file():
             raise Skipped("engineer_inventory.py is not installed")
         result = self.evidence.record("inventory.json", self.as_engineer("/usr/bin/python3", script, "--config",
-                                      model.ETC / model.ENGINEER_CONFIG, timeout=600, capture=True))
+                                      model.ENGINEER_CONFIG, timeout=600, capture=True))
         if result.returncode:
             raise Failure("engineer_inventory.py failed")
         # Inventory output is untrusted and may contain structured secrets. Export only the command outcome.
@@ -776,7 +784,7 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        settings = json.loads((model.ETC / model.ENGINEER_CONFIG).read_text())
+        settings = json.loads((model.ENGINEER_CONFIG).read_text())
         config = engineer.load_config(model.ENGINEER_CONFIG)
         locked = SCENARIOS[args.scenario].changes_vm or args.scenario == "boot-baseline"
         lock = acceptance_lock(paths.lock) if locked else nullcontext()
@@ -785,7 +793,8 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
             harness = Harness(evidence, config, args.minutes, paths, clock=clock, sleep=sleep, poll=poll)
             try:
                 try:
-                    payload = json.loads(((model.reapply_paths(settings).checkout or model.BOOTSTRAP_CHECKOUT) / "source.json").read_text())
+                    tree = model.reapply_paths(settings).checkout or model.BOOTSTRAP_CHECKOUT
+                    payload = current_payload(tree, evidence.run)
                 except (OSError, ValueError):
                     payload = None
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,

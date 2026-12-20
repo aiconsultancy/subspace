@@ -416,7 +416,8 @@ class AcceptanceDryRun(unittest.TestCase):
             journal = engineer_journal.Journal(db)
             newest = journal.last_run_id()
             self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], [])
-            for updates in ({"checks": {GATEWAY: False}}, {"deferred": "installer lock held", "heldSince": since}):
+            for updates in ({"checks": {GATEWAY: True, acceptance.model.GATEWAY_CHECK: False}},
+                            {"checks": {GATEWAY: False}}, {"deferred": "installer lock held", "heldSince": since}):
                 journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True}, "lastRunID": newest, **updates})
                 self.assertEqual(harness.observe_recovery(journal.snapshot(0), lambda: True, 0)[0], ["fresh health pass"])
             journal.set_status("lastPass", {"at": "not a timestamp"})
@@ -454,6 +455,14 @@ class AcceptanceDryRun(unittest.TestCase):
         status, outcome, text = self.run_scenario("break-gateway", "--yes")
         self.assertEqual((status, outcome), (0, "passed"), text)
         self.assertIn("passed after 0s: the Engineer restores", text)
+
+    def test_after_reboot_rejects_the_original_boot(self):
+        self.baseline_then_reboot()
+        self.paths.boot_id.write_text("11111111-1111-1111-1111-111111111111")
+        status, outcome, _ = self.run_scenario("after-reboot", "--yes")
+        self.assertEqual(status, 1)
+        self.assertIn("has not rebooted since its baseline", outcome)
+        self.assertNotIn(("/usr/bin/systemctl", "stop", "--", GATEWAY), self.fake.commands)
 
     def test_after_reboot_needs_the_engineer_before_the_first_login(self):
         self.baseline_then_reboot()
@@ -896,6 +905,15 @@ class ReinstallProblemsTest(unittest.TestCase):
 
 
 class SourceEvidenceTest(unittest.TestCase):
+    def test_dirty_bootstrap_invalidates_a_clean_source_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tree = Path(folder)
+            (tree / "source.json").write_text('{"localChanges":false}')
+            with patch.object(acceptance, "repair_source_problem", return_value="changed") as verify:
+                self.assertIsNone(acceptance.current_payload(tree, done))
+                verify.assert_called_once()
+
+
     def test_dirty_unknown_and_undeclared_private_pins_do_not_claim_provenance(self):
         public = {key: {"repo": repo, "ref": "a" * 40} for key, repo in acceptance.PUBLIC_SOURCES.items()}
         pins = {name: {"repository": item["repo"].removeprefix("https://github.com/").removesuffix(".git"),
@@ -962,10 +980,3 @@ class InstalledLibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-    def test_after_reboot_rejects_the_original_boot(self):
-        self.baseline_then_reboot()
-        self.paths.boot_id.write_text("11111111-1111-1111-1111-111111111111")
-        status, outcome, _ = self.run_scenario("after-reboot", "--yes")
-        self.assertEqual(status, 1)
-        self.assertIn("has not rebooted since its baseline", outcome)
-        self.assertNotIn(("/usr/bin/systemctl", "stop", "--", GATEWAY), self.fake.commands)

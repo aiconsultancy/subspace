@@ -822,6 +822,8 @@ class ModelSettlement:
 
 
 INSTALLER_HELD = LOCK_HELD
+
+
 class ReportState(str, Enum):
     """The journal's delivery state for an IRC report."""
 

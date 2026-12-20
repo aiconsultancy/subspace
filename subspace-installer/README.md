@@ -3241,7 +3241,12 @@ exit
 
 Every destructive scenario refuses without both `--yes` and the marker and
 locks out other destructive acceptance runs through cleanup. Recovery
-waits use `--minutes` (20 by default). After the run, read the outcome and
+waits use `--minutes` (20 by default). Reinstall cleanup holds the acceptance
+lock until systemd confirms that the installer has stopped. If it stalls,
+inspect the reapply unit and restore systemd access before retrying.
+The login check counts all sessions, including user managers on versions
+of systemd that list those separately. Use the supported Ubuntu 24.04 or
+Debian 12 image without lingering users. After the run, read the outcome and
 evidence path with `sudo journalctl -u engineer-acceptance.service`. Each run
 uses the Engineer's installed modules and opens its journal read-only. The
 shareable bundle under `/root/engineer-acceptance/` contains allowlisted
