@@ -197,10 +197,10 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                         (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
                         (fleet_setup, "say", {"side_effect": said.append}), (fleet_setup, "print", {"create": True}),
                         (fleet_setup, "installer", {}),
-                        (fleet_setup.runtime, "provision_accounts", {}),
+                        (fleet_setup.runtime, "provision_selected_accounts", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
-                        (fleet_setup, "installed_stargate_source", {}),
+                        (fleet_setup, "installed_features", {}),
                         (fleet_setup, "summary", {"side_effect": summary})):
                     stack.enter_context(patch.object(target, attribute, **value))
                 argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral",

@@ -31,6 +31,9 @@ no_systemd=false
 verify_toolchains=false
 wait_for_install_lock=true
 stargate_checkout=()
+plan_result=()
+prepare_stargate=
+bun_asset=
 
 usage() {
     cat <<'USAGE'
@@ -60,10 +63,14 @@ while (( $# )); do
         --verify-toolchains) verify_toolchains=true; shift ;;
         --no-wait) wait_for_install_lock=false; shift ;;
         --stargate-checkout) stargate_checkout=(--stargate-checkout "$(realpath -- "${2:?missing Stargate checkout}")"); shift 2 ;;
+        --stargate-candidate) stargate_checkout=(--stargate-candidate "$(realpath -- "${2:?missing Stargate candidate}")"); shift 2 ;;
+        --prepare-stargate) prepare_stargate=$(realpath -- "${2:?missing candidate destination}"); shift 2 ;;
+        --plan-result) plan_result=(--plan-result "$(realpath -- "${2:?missing plan result}")"); shift 2 ;;
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
 done
+[[ -z $prepare_stargate || ( $dry_run == false && $action != uninstall ) ]] || die 'Preparing a candidate requires a real install.'
 
 if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false && ${#stargate_checkout[@]} == 0 ]] ||
@@ -114,7 +121,7 @@ if "$dry_run"; then
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        plan=(plan "${stargate_checkout[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets")
+        plan=(plan "${stargate_checkout[@]}" "${plan_result[@]}" "$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
         python3 "$runtime" "${plan[@]}"
@@ -145,7 +152,7 @@ acquire_install_lock() {
     fi
 }
 acquire_install_lock /run/lock/subspace-fleet.lock
-if ! "$no_systemd"; then
+if [[ -z $prepare_stargate ]] && ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
 
@@ -319,19 +326,25 @@ SOURCE
 
 install_releases() {
     local tool target_arch version repo asset checksum member tag record previous
+    local bin=${2:-$app/bin}
     while read -r tool target_arch version repo asset checksum member; do
         [[ ${1:-$tool} == "$tool" ]] || continue
         [[ $target_arch == "$arch" ]] || continue
         [[ $tool != agentsview || ! -e $scratch/skip-agentsview ]] || continue
         [[ $tool != caddy || ! -e $scratch/skip-caddy ]] || continue
-        record="$app/bin/.$tool"
-        if [[ -x $app/bin/$tool && -f $record ]] &&
+        if [[ $tool == bun ]]; then bun_asset=$asset; fi
+        record="$bin/.$tool"
+        if [[ -x $bin/$tool && -f $record ]] &&
             read -r previous < "$record" && [[ $previous == "$checksum" ]]; then
             continue
         fi
         tag=v$version
         [[ $tool != bun ]] || tag=bun-$tag
-        curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset"
+        if [[ $tool == bun && ${stargate_checkout[0]:-} == --stargate-candidate ]]; then
+            cp -- "${stargate_checkout[1]}.bun-archive" "$scratch/$asset"
+        else
+            curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset"
+        fi
         (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status)
         case $asset in
             *.zip) unzip -p "$scratch/$asset" "$member" > "$scratch/$tool" ;;
@@ -341,7 +354,11 @@ install_releases() {
                 cp -- "$scratch/$asset" "$scratch/$tool"
                 ;;
         esac
-        install_file "$scratch/$tool" "$app/bin/$tool" 0755
+        if [[ $bin == "$app/bin" ]]; then
+            install_file "$scratch/$tool" "$bin/$tool" 0755
+        else
+            replace_file "$scratch/$tool" "$bin/$tool" 0755
+        fi
         printf '%s\n' "$checksum" > "$record"
         printf 'Installed %s %s\n' "$tool" "$version"
     done < "$here/lib/releases.tsv"
@@ -459,23 +476,31 @@ start_services() {
 if ! command -v python3 >/dev/null; then
     ensure_packages python3
 fi
-command -v git >/dev/null || die 'Install git before checking the Stargate source.'
+ensure_packages git ca-certificates
 # prepare checks the sites' certificates with openssl.
 if ! command -v openssl >/dev/null; then
     ensure_packages openssl
 fi
 python3 "$runtime" prepare "${stargate_checkout[@]}" "$config" "$secrets" "$scratch" "$app_secrets" "$prune_secrets"
+ensure_packages curl unzip
+if [[ -n $prepare_stargate ]]; then
+    install -d -m 0700 "$scratch/bin"
+    install_releases bun "$scratch/bin"
+    python3 "$runtime" build-stargate "$scratch" "$scratch/bin/bun" "$prepare_stargate"
+    cp -- "$scratch/$bun_asset" "$prepare_stargate.bun-archive"
+    exit
+fi
 mapfile -t source < "$scratch/sources"
 install -d -m 0755 "$app" "$app/bin" "$app/src" "$app/lib" "$state"
-ensure_packages curl unzip
 install_releases bun
-python3 "$here/lib/stargate_source.py" "$app" "$scratch"
+python3 "$runtime" build-stargate "$scratch" "$app/bin/bun"
+python3 "$runtime" publish-stargate "$scratch"
 install -d -m 0711 "$etc"
 # Copy and use the validated snapshots so startup never reads a changed input file.
 install_file "$scratch/fleet.json" "$etc/fleet.json" 0600
 install_file "$scratch/secrets.json" "$etc/secrets.json" 0600
 install_file "$scratch/extra-secrets.json" "$etc/extra-secrets.json" 0600
-ensure_packages curl openssh-client tmux unzip zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
+ensure_packages openssh-client tmux zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
 # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
 mapfile -t system_packages < "$scratch/system-packages"
 if (( ${#system_packages[@]} )); then

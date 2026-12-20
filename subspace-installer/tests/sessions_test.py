@@ -34,7 +34,7 @@ GOLDEN = Path(__file__).resolve().parent / "golden" / "default-render.json"
 
 
 def render_fixture(cfg, extra):
-    runtime.render(cfg, extra, setup_stubs.installed_source(cfg))
+    runtime.render(cfg, extra, runtime.stargate_features(setup_stubs.installed_source(cfg).path))
 
 # Tests never reach the network (policy_test.py checks the anonymous repository check itself).
 runtime.readable_without_credentials = lambda url: True
@@ -687,7 +687,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         config, secrets = crew_fleet("ouzel")
         with patch.object(runtime.screenshots, "flint_ready", return_value=True):
             self.render(config, secrets)
-        self.assertEqual(runtime.policy_lines(runtime.validate(config, secrets), fixture.stargate_path()),
+        self.assertEqual(runtime.policy_lines(runtime.validate(config, secrets), fixture.stargate_features()),
                          ["Tool policy unchanged: atlas, ouzel."])
         # Delegate captains, a new captain and an extra rule for every officer.
         config["captainTools"] = "delegate"
@@ -696,7 +696,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         config["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark"})
         cfg = runtime.validate(config, {**secrets, "ircPasswords": {**secrets["ircPasswords"],
                                                                     "example-lark": "fixture-password"}})
-        lines = runtime.policy_lines(cfg, fixture.stargate_path(cfg))
+        lines = runtime.policy_lines(cfg, fixture.stargate_features(cfg))
         ouzel = lines.index(next(line for line in lines if line.startswith("Tool policy of ouzel changes:")))
         changes = lines[ouzel + 1:lines.index(next(line for line in lines[ouzel + 1:] if not line.startswith("  ")))]
         self.assertIn('  - edit "*" allow', changes)
@@ -712,11 +712,11 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                       "matching rule wins):", lines)
         self.assertIn('  + shell "kubectl get *" allow', lines[lines.index(next(
             line for line in lines if line.startswith("Tool policy of atlas"))) + 1])
-        lark = len(runtime.harness_permissions(cfg, fixture.stargate_path(cfg), cfg["members"][2], flint=True))
+        lark = len(runtime.harness_permissions(cfg, fixture.stargate_features(cfg), cfg["members"][2], flint=True))
         self.assertEqual(lines[-1], f"Tool policy of officers with none installed yet: lark ({lark} rules).")
         # One whose installed policy this user cannot read is named.
         with patch.object(runtime.os, "access", side_effect=lambda path, mode: not str(path).endswith("ouzel.json")):
-            lines = runtime.policy_lines(cfg, fixture.stargate_path(cfg))
+            lines = runtime.policy_lines(cfg, fixture.stargate_features(cfg))
         self.assertEqual(lines[-1], "Run the dry run as root to compare the tool policy of ouzel with the installed one.")
 
     def test_the_fleet_api_looks_up_pull_requests_for_each_crew_worktree_of_a_github_repository(self):
@@ -726,7 +726,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                                    {"id": "library", "url": "https://github.com/example/library"}]
         config["stargate"] = {"api": {"port": 8484}}
         # Only a Stargate whose Fleet API takes the key gets it: v0.40 and v0.41 refuse it in their config check.
-        checkout = runtime.stargate_checkout(runtime.STARGATE_REF, runtime.STARGATE_REPO)
+        checkout = fixture.stargate_generation(runtime.STARGATE_REF, runtime.STARGATE_REPO)
         schema = checkout / "src/api/v1/config.ts"
         schema.parent.mkdir(parents=True)
         schema.write_text("const ApiConfig = Schema.Struct({ listen: Schema.String })\n")
@@ -735,13 +735,13 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         # v0.42 and v0.43 keep it in src/api/v1, v0.44 on in src/observability/dashboard/api/v1.
         schema.write_text("  pullRequestRepositories: Schema.optional(pullRequestRepositories),\n")
         cfg = runtime.validate(config, secrets)
-        self.assertTrue(runtime.stargate_has_pull_request_repositories(fixture.stargate_path(cfg)))
+        self.assertTrue(fixture.stargate_features(cfg).has("pull_request_repositories"))
         schema.unlink()
-        self.assertFalse(runtime.stargate_has_pull_request_repositories(fixture.stargate_path(cfg)))
+        self.assertFalse(fixture.stargate_features(cfg).has("pull_request_repositories"))
         schema = checkout / "src/observability/dashboard/api/v1/config.ts"
         schema.parent.mkdir(parents=True)
         schema.write_text("  pullRequestRepositories: Schema.optional(pullRequestRepositories),\n")
-        self.assertTrue(runtime.stargate_has_pull_request_repositories(fixture.stargate_path(cfg)))
+        self.assertTrue(fixture.stargate_features(cfg).has("pull_request_repositories"))
         self.render(config, secrets)
         api = json.loads((self.etc / "stargate.json").read_text())["api"]
         worktrees = {captain: self.state / "agents" / captain / "worktrees" for captain in ("ouzel", "vireo")}
@@ -962,7 +962,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             runtime.commission(False, existing=True)
         render.assert_not_called()
         self.assertEqual(servers[4097].sessions[session_id]["permissions"],
-                         runtime.captain_permissions(cfg := runtime.validate(*crew_fleet("ouzel", "vireo")), fixture.stargate_path(cfg),
+                         runtime.captain_permissions(cfg := runtime.validate(*crew_fleet("ouzel", "vireo")), fixture.stargate_features(cfg),
                                                      cfg["members"][1]))
         # Unconfirmed captains are left to the full commission after the restart.
         self.assertEqual(len(servers[4098].creates), 1)
@@ -1009,7 +1009,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         # The rear admiral's root is created with its own policy, no crew grants.
         validated = runtime.validate(config, secrets)
         self.assertEqual(servers[4096].sessions[rear_session]["permissions"],
-                         runtime.harness_permissions(validated, fixture.stargate_path(validated), validated["members"][0]))
+                         runtime.harness_permissions(validated, fixture.stargate_features(validated), validated["members"][0]))
         self.assertIn(runtime.DISPATCH_GRANT, servers[4097].sessions[captain_session]["permissions"])
         stargate = json.loads((self.etc / "stargate.json").read_text())
         rear, ouzel = stargate["irc"]
@@ -1032,7 +1032,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                 captain = validated["members"][1]
                 deny = {**rule, "effect": "deny"}
                 captain["harness"]["permissions"].append(deny)
-                policy = runtime.captain_permissions(validated, fixture.stargate_path(validated), captain)
+                policy = runtime.captain_permissions(validated, fixture.stargate_features(validated), captain)
                 self.assertLess(policy.index(rule), policy.index(deny))
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text()
         self.assertIn(f"ReadWritePaths={self.state}/fleet-control/ouzel", unit.splitlines())
@@ -1210,7 +1210,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         sockets, tmpfiles = Path(self.root.name) / "run/agents", runtime.AGENT_TMPFILES
         self.request = runtime.SUBSPACE_REQUEST
         self.start(patch.object(runtime, "AGENT_SOCKETS", sockets))
-        self.start(patch.object(runtime, "stargate_has_subspace_agents", return_value=True))
+        self.start(fixture.feature("subspace_agents", True))
         (self.state / "gateway").mkdir()  # account() makes it on a VM
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=runtime.pwd.getpwuid(os.getuid())))
         servers = {4096 + index: FakeOpenCode() for index in range(3)}
@@ -1234,7 +1234,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
 
         with patch.object(runtime, "account", side_effect=account), \
                 patch.object(runtime, "directory", side_effect=directory), \
-                patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
+                fixture.feature("assignment_requests", True):
             render_fixture(runtime.validate(config, secrets), extra)
 
         stargate = json.loads((self.etc / "stargate.json").read_text())
@@ -1251,7 +1251,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         gateway_home = self.state / "gateway"
         stargate = json.loads((self.etc / "stargate.json").read_text())
         bridge = [f"{runtime.APP}/bin/bun",
-                  str(runtime.stargate_checkout(runtime.SUBSPACE_AGENTS_COMMIT, runtime.STARGATE_REPO) / "src/main.ts"), "subspace", "mcp"]
+                  str(fixture.stargate_generation(runtime.SUBSPACE_AGENTS_COMMIT, runtime.STARGATE_REPO) / "src/main.ts"), "subspace", "mcp"]
         self.assertEqual(stargate["subspaceAgents"], {
             "enabled": True, "api": {"baseUrl": "https://subspace.example.com"},
             "enrolment": {"tokenFile": str(gateway_home / runtime.ENROLMENT_TOKEN)},
@@ -1358,9 +1358,9 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         with self.assertRaisesRegex(runtime.Invalid, "needs the fleet's enrolment token"):
             runtime.extra_snapshot(cfg, None, {}, False)
         self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["tokens"], extra["tokens"])
-        with patch.object(runtime, "stargate_has_subspace_agents", return_value=False), \
+        with fixture.feature("subspace_agents", False), \
                 patch.object(runtime, "require_stargate_capabilities",
-                             side_effect=lambda cfg, source: runtime.require_subspace_agents(cfg, source.path)), \
+                             side_effect=lambda cfg, source: fixture.require_feature(cfg, source, "subspace_agents")), \
                 self.assertRaisesRegex(runtime.Invalid, "has not got it"):
             render_fixture(cfg, extra)
         self.assertFalse((self.etc / "stargate.json").exists())
@@ -1369,25 +1369,25 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         config, private = crew_fleet("ouzel")
         config["stargate"] = {"ref": "a" * 40}
         cfg = runtime.validate(config, private)
-        source = runtime.stargate_checkout(cfg["stargate"]["ref"], runtime.STARGATE_REPO)
+        source = fixture.stargate_generation(cfg["stargate"]["ref"], runtime.STARGATE_REPO)
         with self.assertRaisesRegex(runtime.Invalid, "Usage guard requires a newer Stargate"):
-            runtime.require_usage_guard_source(cfg, source)
+            fixture.require_feature(cfg, source, "usage_guard")
         guard = source / runtime.USAGE_GUARD_SOURCE
         guard.parent.mkdir(parents=True)
         guard.touch()
-        runtime.require_usage_guard_source(cfg, source)
+        fixture.require_feature(cfg, source, "usage_guard")
 
     def test_peer_messages_check_the_plugin_in_the_supplied_checkout(self):
         cfg = runtime.validate(*crew_fleet("ouzel", "vireo"))
         cfg["captainPeerMessages"] = True
         with tempfile.TemporaryDirectory() as root, patch.object(runtime, "APP", Path(root)):
-            source = runtime.stargate_checkout(runtime.STARGATE_REF, runtime.STARGATE_REPO)
+            source = fixture.stargate_generation(runtime.STARGATE_REF, runtime.STARGATE_REPO)
             plugin = source / "plugins/opencode/fleet/plugin.ts"
             plugin.parent.mkdir(parents=True)
             with self.assertRaisesRegex(runtime.Invalid, "Captain peer messages require"):
-                runtime.require_peer_message_source(cfg, source)
+                fixture.require_feature(cfg, source, "peer_messages")
             plugin.write_text("if (options.peerMessages) {}")
-            runtime.require_peer_message_source(cfg, source)
+            fixture.require_feature(cfg, source, "peer_messages")
 
     def test_peer_messages_render_for_pinned_crew_captains_without_dispatch(self):
         config, private = crew_fleet("ouzel", "vireo")
@@ -1401,7 +1401,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                                                "role": "captain", "channel": peer["channel"], "sessionID": "ses_vireo"}])
         self.assertIsNone(runtime.fleet_control(cfg, rear, "ses_rear", None, gateway, pins))
         self.assertIsNone(runtime.fleet_control(cfg, captain, "ses_ouzel", None, gateway, {}))
-        grants = [rule for rule in runtime.captain_permissions(cfg, fixture.stargate_path(cfg), captain) if rule["action"] == "fleet_peer_message"]
+        grants = [rule for rule in runtime.captain_permissions(cfg, fixture.stargate_features(cfg), captain) if rule["action"] == "fleet_peer_message"]
         self.assertEqual(grants, [{"action": "fleet_peer_message", "resource": peer["id"], "effect": "allow"}])
 
     def test_usage_guard_defaults_route_all_captains_and_all_crew_engines_read_one_file(self):
@@ -1437,7 +1437,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
         runtime.render_proxy.side_effect = self.render_proxy
         config["stargate"] = {**config.get("stargate", {}), "ref": "b" * 40}
-        source = runtime.stargate_checkout(config["stargate"]["ref"], runtime.STARGATE_REPO) / "src/backends/quota"
+        source = fixture.stargate_generation(config["stargate"]["ref"], runtime.STARGATE_REPO) / "src/backends/quota"
         source.mkdir(parents=True)
         for name in ("collector-snapshot.ts", "usage-guard.ts"):
             (source / name).touch()
@@ -1531,7 +1531,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.use_snapshot_checkout(config)
         # A paired management panel also needs the operator's key.
         with patch.object(runtime.web, "management", return_value=True):
-            self.assertFalse(runtime.collects_usage(runtime.validate(config, private), fixture.stargate_path()))
+            self.assertFalse(runtime.collects_usage(runtime.validate(config, private), fixture.stargate_features()))
         config["stakeholders"] = {"slack": {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}}
         config["usage"] = {"reportChannel": "CFIXTURE1"}
         cfg = runtime.validate(config, private)
@@ -1569,7 +1569,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             "previous": [], "staged": staged, "phase": "activating", "ircKeys": [],
             "signature": {"stargateRef": cfg["stargate"]["ref"], "repositories": ["example/library"]},
         }))
-        self.start(patch.object(runtime, "stargate_has_pull_request_repositories", return_value=True))
+        self.start(fixture.feature("pull_request_repositories", True))
         workspace = self.state / "agents/ouzel/workspace"
         self.store.save({"sessionID": "ses_fixture", "directory": str(workspace), "project": str(workspace / "project"),
                          "crew": list(fixture.CREW), "confirmed": True})

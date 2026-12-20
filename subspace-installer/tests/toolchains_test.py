@@ -1646,9 +1646,9 @@ class SetupRecordTests(unittest.TestCase):
                 patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
-                patch.object(fleet_setup, "installed_stargate_source"), \
+                patch.object(fleet_setup, "installed_features"), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
-                patch.object(runtime, "provision_accounts"), \
+                patch.object(runtime, "provision_selected_accounts"), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))

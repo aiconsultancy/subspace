@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import runtime
-from stargate_source import StagedStargate
+from stargate_source import StagedStargate, checkout_path, selected_checkout
 
 
 def staged_files(runtime, files=()):
@@ -23,9 +23,16 @@ def staged_files(runtime, files=()):
     return stage
 
 
-def installed_source(cfg):
+def installed_source(cfg, **_):
     source = cfg["stargate"]
-    return StagedStargate(source["repo"], source["ref"], runtime.stargate_checkout(source["ref"], source["repo"]))
+    repo, ref = source["repo"], source["ref"]
+    base = checkout_path(runtime.APP, repo, ref)
+    checkout = base.with_name(base.name + "-fixture")
+    checkout.mkdir(parents=True, exist_ok=True)
+    link = base.with_suffix(".current")
+    if not link.is_symlink():
+        link.symlink_to(checkout.name)
+    return StagedStargate(repo, ref, selected_checkout(runtime.APP, repo, ref))
 
 
 class OfflineStargateTest(unittest.TestCase):

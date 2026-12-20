@@ -19,6 +19,7 @@ from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, url2pathname, urlopen
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from standard_channels import command  # noqa: E402
@@ -38,11 +39,40 @@ SENTRY_TOKEN = "fixture-sentry-read-token"
 MEDICAL_ACCOUNT = "example-medical"
 
 
+def stargate_generation(ref, repo):
+    import runtime
+
+    base = runtime.stargate_source_tools.checkout_path(runtime.APP, repo, ref)
+    return base.with_name(base.name + "-fixture")
+
+
 def stargate_path(cfg=None):
     import runtime
 
     pin = (cfg or {}).get("stargate", {})
-    return runtime.stargate_checkout(pin.get("ref", runtime.STARGATE_REF), pin.get("repo", runtime.STARGATE_REPO))
+    return stargate_generation(pin.get("ref", runtime.STARGATE_REF), pin.get("repo", runtime.STARGATE_REPO))
+
+
+def stargate_features(cfg=None):
+    import runtime
+
+    return runtime.stargate_features(stargate_path(cfg))
+
+
+def feature(name, value):
+    import runtime
+
+    has = runtime.StargateFeatures.has
+    return patch.object(runtime.StargateFeatures, "has", lambda features, key: value if key == name else has(features, key))
+
+
+def require_feature(cfg, source, *names):
+    import runtime
+
+    features = source if isinstance(source, runtime.StargateFeatures) else runtime.stargate_features(source)
+    for enabled, name, message in runtime.stargate_requirements(cfg):
+        if enabled and name in names:
+            runtime.require(features.has(name), message)
 
 
 def legacy_names(config):

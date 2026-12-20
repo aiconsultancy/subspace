@@ -70,11 +70,10 @@ import sys
 sys.path.insert(0, sys.argv[1])
 import runtime
 
-source = Path(sys.argv[2])
-for probe in ("stargate_has_subspace_agents", "stargate_has_officer_model", "stargate_has_pull_request_repositories",
-              "stargate_has_assignment_requests", "stargate_has_morning_summary"):
-    if not getattr(runtime, probe)(source):
-        sys.exit(f"{probe} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
+features = runtime.stargate_features(Path(sys.argv[2]))
+for feature in ("subspace_agents", "officer_model", "pull_request_repositories", "assignment_requests", "morning_summary"):
+    if not features.has(feature):
+        sys.exit(f"{feature} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
 PY
 python3 -B /installer/tests/policy_test.py
 python3 -B /installer/tests/agentsview_test.py
