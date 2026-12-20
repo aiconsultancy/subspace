@@ -11,6 +11,7 @@ from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PRO
                             Fault, runs)
 from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
+from systemd_show import main_exit
 
 
 INVALID_LOAD = {"not-found", "bad-setting", "error"}
@@ -23,6 +24,19 @@ class Skip:
 
 
 SKIP = Skip()
+
+
+class InvalidInput(ValueError):
+    """An installed health input could not be read or decoded; its contents are not reported."""
+
+
+def decode_input(parse, result, label):
+    if result.returncode == 0:
+        try:
+            return parse(result.stdout)
+        except (KeyError, ValueError, TypeError):
+            pass
+    raise InvalidInput(label) from None
 
 
 def number(value):
@@ -55,7 +69,7 @@ def completed_run(props):
     state = props.get("ActiveState")
     success = (state in {"active", "inactive"} and props.get("Result") == "success"
                and number(props.get("ExecMainExitTimestampMonotonic")) > 0
-               and props.get("ExecMainCode") == "1" and props.get("ExecMainStatus") == "0")
+               and main_exit(props) == 0)
     return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
@@ -187,12 +201,10 @@ class Probes:
         if result.returncode and missing is not None and self.root("/usr/bin/test", "-e", path).returncode == 1:
             return missing
         try:
-            if result.returncode == 0:
-                return parse(result.stdout)
-        except (KeyError, ValueError, TypeError):
-            pass
-        self.invalid.add(label)
-        return None
+            return decode_input(parse, result, label)
+        except InvalidInput:
+            self.invalid.add(label)
+            return None
 
     def http(self, url, *, unix=None, header=None, privileged=False):
         args = ["/usr/bin/curl", "-q", "--proto", "=http,https", "--noproxy", "*", "--silent", "--max-time", "5",

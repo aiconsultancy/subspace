@@ -532,14 +532,14 @@ class PassWiringTest(Fixture):
     def test_invalid_input_after_a_free_lock_still_ends_the_held_episode(self):
         self.db.execute("INSERT INTO status VALUES (?, '500')", (keys.HELD_SINCE,))
         self.db.commit()
-        with patch.object(self.fleet, "scan", side_effect=TypeError("private detail")):
+        with patch.object(self.fleet, "scan", side_effect=engineer_probes.InvalidInput("private detail")):
             self.passes(1000)
         self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
         self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer.CONFIG, "observed")])
 
     def test_invalid_input_while_another_installer_holds_the_lock_shows_the_lock_held(self):
         self.fleet.busy = True
-        with patch.object(self.job.reapplies, "poll", side_effect=ValueError("private detail")):
+        with patch.object(self.job.reapplies, "poll", side_effect=engineer_probes.InvalidInput("private detail")):
             self.passes(1000)
         last = self.job.journal.status(keys.LAST_PASS)
         self.assertEqual((last["installerLock"], last["faults"], last["deferred"]),
@@ -943,8 +943,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
         self.assertEqual(self.sleeps, [2, engineer.SETTLE_SECONDS])
-        self.assertEqual(scan.faults[GATEWAY].observed, "restarted again")
-        self.assertNotIn(engineer.PROXY, scan.faults)
+        self.assertEqual(scan.stability_failures[GATEWAY].observed, "restarted again")
+        self.assertNotIn(engineer.PROXY, scan.stability_failures)
 
     def test_a_stalled_systemctl_costs_the_settle_check_one_timeout_and_leaves_its_units_unverified(self):
         self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
@@ -956,7 +956,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         after = self.vm.commands[settled[-1]:]
         self.assertEqual(after, [(engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES, "--", GATEWAY,
                                   engineer.PROXY)], "one command, so one timeout, for every unit")
-        self.assertEqual({unit: scan.faults[unit].observed for unit in (GATEWAY, engineer.PROXY)},
+        self.assertEqual({unit: scan.stability_failures[unit].observed for unit in (GATEWAY, engineer.PROXY)},
                          dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
         self.assertFalse(scan.restored(GATEWAY) or scan.restored(engineer.PROXY))
 
@@ -966,8 +966,8 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.vm.show_omits = {engineer.PROXY}  # systemctl exits non-zero and gives no block for it.
         scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
-        self.assertEqual(scan.faults[engineer.PROXY].observed, "stability unverified")
-        self.assertNotIn(GATEWAY, scan.faults, "a valid sample counts, whatever systemctl's exit status")
+        self.assertEqual(scan.stability_failures[engineer.PROXY].observed, "stability unverified")
+        self.assertNotIn(GATEWAY, scan.stability_failures, "a valid sample counts, whatever systemctl's exit status")
         self.assertTrue(scan.restored(GATEWAY))
         # Blocks are taken by the unit each names, never by their order.
         shown = engineer.Fleet(self.job.fleet.config, run=lambda *args, **kwargs: subprocess.CompletedProcess(

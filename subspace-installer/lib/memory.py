@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from systemd_show import show_blocks
+
 MIB = 1024 * 1024
 GIB = 1024  # MiB
 OFF = "none"
@@ -861,17 +863,6 @@ def apply_swap(setting, state, total, run=subprocess.run):
 
 PROPERTIES = ("Id", "ActiveState", "MemoryCurrent", "MemoryPeak", "MemorySwapCurrent", "MemoryHigh", "MemoryMax",
               "MemorySwapMax", "TasksCurrent", "TasksMax", "OOMPolicy", "NRestarts", "Result", "ControlGroup")
-
-
-def show_blocks(output):
-    """systemctl show's output for several units as {Id: {property: value}}: each block by the unit it names, so a unit
-    it gave no block for has none, whatever the others say. Ask for Id."""
-    result = {}
-    for block in output.split("\n\n"):
-        values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-        if values.get("Id"):
-            result[values["Id"]] = values
-    return result
 
 
 def show_units(units, run=subprocess.run):

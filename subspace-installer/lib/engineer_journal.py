@@ -23,7 +23,7 @@ record, including every attempt count, backoff and due time.
     journal.refuse_report(run_id, refusals, due, first)   IRC refused it: queued again until due
     journal.reject_refused(before, run_id=None)   hold as rejected every queued report (or run_id's) first refused
                                                   before then; returns whether any was
-    journal.due_rows()                            (target, action) of every ladder row past its backoff
+    journal.retry_rows()                          (target, action, after) of every ladder row
     journal.drop(rows)                            delete those ladder rows
     journal.status(key) / journal.set_status(key, value) / journal.set_statuses(values)
                                                   small JSON values, such as the last pass
@@ -170,7 +170,9 @@ class Journal:
                             after=max(retry.after, excluded.after), outcome=excluded.outcome""",
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value))
         for target, kept in settlement.clears:
-            self.db.execute("DELETE FROM retry WHERE target=? AND action<>?", (target, kept.value))
+            value = None if kept is None else kept.value
+            self.db.execute("DELETE FROM retry WHERE target=? AND action<>? AND (? IS NULL OR action<>?)",
+                            (target, Action.WATCH.value, value, value))
         for key, value in (status or {}).items():
             self.put_status(key, value)
 
@@ -203,9 +205,9 @@ class Journal:
         return [target for target, in self.db.execute("SELECT target FROM retry WHERE action=? ORDER BY target",
                                                       (action.value,))]
 
-    def due_rows(self):
-        return [(target, Action(action)) for target, action in self.db.execute(
-            "SELECT target, action FROM retry WHERE after<=? ORDER BY target, action", (self.now(),))]
+    def retry_rows(self):
+        return [(target, Action(action), after) for target, action, after in self.db.execute(
+            "SELECT target, action, after FROM retry ORDER BY target, action")]
 
     def drop(self, rows):
         with self.db:

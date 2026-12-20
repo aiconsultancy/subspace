@@ -571,7 +571,7 @@ class EngineerTest(unittest.TestCase):
 
         def malformed():
             if broken:
-                raise TypeError("private error text")
+                raise engineer.InvalidInput("private error text")
             return scan()
 
         def sleep(interval):

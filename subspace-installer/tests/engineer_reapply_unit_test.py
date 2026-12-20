@@ -180,7 +180,7 @@ class ReapplyUnitTest(unittest.TestCase):
                 self.assertEqual(raced, [75, (False, ["install.sh", "lib", "payload.list", "payload.py"],
                                               ["upgrade", "--no-wait", "--config", "/etc/example/fleet.json"],
                                               True, 75)])
-                self.assertEqual(self.receipt_record(), {"started": True, "exit": expected})
+                self.assertEqual(self.receipt_record(), {"started": True, "exit": self.child})
         self.receipt.unlink()
         for code, check, effect in ((reapply.UNPROTECTED, "stage", reapply.Untrusted("install.sh")),
                                     (reapply.MISMATCH, "matches", None)):

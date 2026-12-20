@@ -7,6 +7,7 @@ import json
 
 from engineer_journal import REAPPLY_SHOWN
 from engineer_model import APP, BUSY, BUSY_REASON, ERRORS, REAPPLY, SYSTEMCTL, Action, Repair, RepairStatus
+from systemd_show import main_exit
 
 # A reapply unit not seen this long after its run began was never taken: longer than systemd-run's own timeout (30)
 # and D-Bus's (25).
@@ -51,7 +52,7 @@ def launch_argv(name, tree, fleet_config, state_dir):
 
 
 def exited(code):
-    """The Repair a reapply that exited with code made, as its unit or receipt records it: BUSY for 75."""
+    """The Repair reported by the helper's unit exit code: BUSY for 75."""
     if code == 0:
         return Repair(RepairStatus.APPLIED)
     if code == BUSY:
@@ -68,7 +69,7 @@ def unit_state(props, ok):
     read for the helper's own status, each with a normal exit (ExecMainCode 1, CLD_EXITED): active/exited with
     success and status 0, or failed with an exit-code result and a nonzero status. Anything else, such as a signal, a
     failure to start or samples that disagree, is ENDED, which the receipt then settles."""
-    state, code, status = props.get("ActiveState"), props.get("ExecMainCode"), props.get("ExecMainStatus", "")
+    state = props.get("ActiveState")
     job = props.get("Job", "0") not in {"", "0"}
     if props.get("LoadState") == "not-found" and not job:
         return None  # Said outright, even if systemctl also exits non-zero for it.
@@ -76,19 +77,19 @@ def unit_state(props, ok):
         return UNREADABLE
     if job or state in {"activating", "deactivating", "reloading"}:
         return WAITING
-    if state == "inactive" and code in {None, "0"}:
+    if state == "inactive" and props.get("ExecMainCode") in {None, "0"}:
         return None
-    result, normal = props.get("Result"), code == "1" and status.isdecimal()
-    if state == "active" and props.get("SubState") == "exited" and result == "success" and normal and status == "0":
+    result, status = props.get("Result"), main_exit(props)
+    if state == "active" and props.get("SubState") == "exited" and result == "success" and status == 0:
         return exited(0)
-    if state == "failed" and result == "exit-code" and normal and int(status) != 0:
-        return exited(int(status))
+    if state == "failed" and result == "exit-code" and status:
+        return exited(status)
     return ENDED
 
 
 def completed(data):
     """The Repair a completed receipt's bytes record, or None if they hold no whole exit status or cannot be read.
-    The helper records install.sh's own status, never BUSY or a refusal: 0 is APPLIED, anything else FAILED."""
+    This is install.sh's own status, not the helper's: 0 is APPLIED, anything else FAILED, even a reserved code."""
     try:
         receipt = json.loads(data)
     except ValueError:

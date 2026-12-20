@@ -115,9 +115,9 @@ def matches(installer):
 
 def write_receipt(path, record):
     """Write record as the receipt at path, in the receipts directory beside the Engineer's state, made here if
-    missing. Neither it nor the state directory may be a link, and the receipts directory must be root's and writable
-    by nobody else, so the Engineer can read a receipt but never forge one. A new run prunes the others'. Raises
-    OSError or ValueError."""
+    missing. Refuse linked directories and require the opened receipts directory to be root-owned and not writable
+    by group or others. These checks protect the helper's writes, not the authenticity of receipts subsequently
+    read from the Engineer's state directory. A new run prunes the others'. Raises OSError or ValueError."""
     if not RECEIPT.fullmatch(path.name):
         raise ValueError("not a reapply receipt")
     state = os.open(path.parent.parent, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW)
@@ -191,12 +191,11 @@ def run_staged(tree, private, install, config, receipt):
     except (OSError, ValueError):
         return UNRECORDED
     code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)
-    code = 1 if code < 0 or code == BUSY or code in ERRORS else code
     try:
         write_receipt(receipt, {"started": True, "exit": code})
     except (OSError, ValueError):
         pass  # The unit's own result still says how it ended; the receipt only says it ran.
-    return code
+    return 1 if code < 0 or code == BUSY or code in ERRORS else code
 
 
 if __name__ == "__main__":

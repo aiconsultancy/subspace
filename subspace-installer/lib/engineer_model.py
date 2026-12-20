@@ -39,6 +39,7 @@ MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the inst
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
+PASS_CHECK = "Engineer pass"
 GATEWAY_CHECK = "gateway endpoint"
 PROXY_CHECK = "model proxy"
 API_CHECK = "Subspace API"
@@ -102,7 +103,7 @@ class Run(namedtuple("Run", "id started fault units")):
 
 
 # What settling a run writes besides the run itself: a ladder row (Journal.settle's climbs), and a target whose
-# other rows are dropped, keeping the row for the action that restored it (its clears).
+# repair rows are dropped, keeping the action that restored it, or none if it was removed (its clears).
 Climb = namedtuple("Climb", "target action attempts after outcome")
 Clear = namedtuple("Clear", "target kept")
 # How a run is settled: its outcome, the verification and report stored with it, and its ladder rows; results, each
@@ -170,18 +171,16 @@ class ScanResult:
     stability_failures: dict = field(default_factory=dict)
 
     def checks(self):
-        return {**self.units, **self.endpoints, **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
-
-    def with_fault(self, fault):
-        """This pass with fault found as well, its unit, if it watched one, unhealthy."""
-        units = {**self.units, fault.key: False} if fault.key in self.units else self.units
-        return replace(self, units=units, faults={**self.faults, fault.key: fault})
+        return {**self.units, **dict.fromkeys(self.stability_failures, False), **self.endpoints,
+                **({CONFIG: self.config_ok} if self.config_ok is not None else {})}
 
     def with_stability_failures(self, failures):
-        """Keep the pass's failed settle checks even when a later snapshot sees the unit up again."""
+        """Keep failed settle checks without changing the later scan's diagnoses or raw observations."""
         remaining = {unit: fault for unit, fault in failures.items() if not self.gone(unit)}
-        return replace(self, units={**self.units, **dict.fromkeys(remaining, False)},
-                       faults={**self.faults, **remaining}, stability_failures=remaining)
+        return replace(self, stability_failures=remaining)
+
+    def assessment_fault(self, key):
+        return self.faults.get(key) or self.stability_failures.get(key)
 
     def covers(self, key):
         """Whether this pass looked at key, so a key it did not see is reported as not checked: a timer job's runs
@@ -204,7 +203,7 @@ class ScanResult:
         """Whether this pass saw key, a unit, its runs or a check, healthy, with every check it depends on passed: the
         one assessment a settlement, an escalation, a report and a ladder's expiry all make. A key it did not observe
         is never restored."""
-        return key not in self.faults and self.covers(key) and not self.failing_dependents(key)
+        return self.assessment_fault(key) is None and self.covers(key) and not self.failing_dependents(key)
 
 
 # Why a pass stopped before its repairs were done, as status shows it (PassResult.stopped).
@@ -234,7 +233,7 @@ class PassResult:
         """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
         status = {"installerLock": self.checked.value}
         if self.scan is not None:
-            status.update(checks=self.scan.checks(), faults=list(self.scan.faults))
+            status.update(checks=self.scan.checks(), faults=list(self.scan.faults | self.scan.stability_failures))
         if self.reapply_run is not None:
             status["reapplyRun"] = self.reapply_run.id
         if self.stopped is not None:
