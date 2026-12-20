@@ -466,6 +466,17 @@ reconcile the rule.
 join its channel, and look at `reports` and `ircRejected` in `status`.
 Reports queue until IRC accepts them.
 
+**"Installer reapply did not complete."** The installer's output is in
+the fleet journal namespace, not the default journal or the IRC report:
+
+```sh
+sudo journalctl --namespace=subspace-fleet -u 'subspace-fleet-engineer-reapply-*'
+```
+
+If the log says Git could not fetch a private source, check root's Git
+access as you would for a manual install. A reapply reads Git settings
+from root's home, not the Engineer account's home. Keep the journal on the VM.
+
 **Drift reported after an upgrade.** The inventory compares what runs with
 what is pinned. Run the inventory command and read each component's
 `evidence`, and check the committed pins in the deployment repository.

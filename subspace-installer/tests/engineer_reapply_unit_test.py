@@ -1,8 +1,10 @@
 """engineer_reapply_unit.py, the reapply unit's helper, in a temporary tree with its locks and the installed
 manifest, made by install.sh's own install_payload_manifest."""
 
+import base64
 from contextlib import contextmanager, redirect_stderr
 import fcntl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -12,6 +14,8 @@ import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -368,6 +372,61 @@ class ReapplyUnitTest(unittest.TestCase):
                 spawn.assert_called_once()
                 wait.assert_not_called()
                 self.assertEqual(self.receipt_record(), {"started": fail_record})
+
+    def test_spawn_uses_root_home_and_no_inherited_environment(self):
+        home = str(self.path / "root-home")
+        argv = [reapply.BASH, "fixture.sh"]
+        for parent in ({}, {"HOME": "/wrong-home", "PATH": "/wrong-bin", "BASH_ENV": "/wrong-startup",
+                            "GIT_CONFIG_GLOBAL": "/wrong-gitconfig", "USER": "fixture-operator"}):
+            with self.subTest(parent=parent), patch.dict(os.environ, parent, clear=True), \
+                    patch.object(reapply.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=home)) as passwd, \
+                    patch.object(os, "posix_spawn", return_value=100) as spawn, patch.object(os, "waitpid", return_value=(100, 0)):
+                self.assertEqual(reapply.run_install(argv, 17), 0)
+                passwd.assert_called_once_with(0)
+                spawn.assert_called_once_with(argv[0], argv, {"HOME": home, "PATH": model.ENGINEER_PATH},
+                                              file_actions=[(os.POSIX_SPAWN_DUP2, 17, reapply.LOCK_FD)])
+
+    def test_reapply_git_can_read_a_remote_with_credentials_from_root_home(self):
+        home = self.path / "root-home"
+        home.mkdir(mode=0o700)
+        credentials = "fixture-user:fixture-password"
+        auth = "Basic " + base64.b64encode(credentials.encode()).decode()
+        advertised = f"{'1' * 40}\trefs/heads/main\n"
+
+        class Remote(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.headers.get("Authorization") != auth:
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="fixture"')
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(advertised.encode())
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Remote) as remote, open(self.path / "lock", "w") as lock:
+            authority = f"127.0.0.1:{remote.server_port}"
+            (home / ".gitconfig").write_text("[credential]\n\thelper = store\n")
+            (home / ".git-credentials").write_text(f"http://{credentials}@{authority}\n")
+            output = self.path / "git-output"
+            argv = [reapply.BASH, "-c", 'GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_SMART_HTTP=0 '
+                    'git ls-remote "$1" refs/heads/main >"$2" 2>/dev/null',
+                    "fixture", f"http://{authority}/example.git", str(output)]
+            service = Thread(target=remote.serve_forever)
+            service.start()
+            try:
+                bare = subprocess.run(argv, env={"PATH": model.ENGINEER_PATH}, timeout=5)
+                self.assertNotEqual(bare.returncode, 0, "without a home Git cannot read the credential helper")
+                with patch.dict(os.environ, clear=True), patch.object(reapply.pwd, "getpwuid",
+                                                                      return_value=SimpleNamespace(pw_dir=str(home))):
+                    self.assertEqual(reapply.run_install(argv, lock.fileno()), 0)
+            finally:
+                remote.shutdown()
+                service.join()
+        self.assertEqual(output.read_text(), advertised)
 
     def test_only_explicit_pruning_removes_other_receipts(self):
         reapply.write_receipt(self.receipt, {"started": True})
