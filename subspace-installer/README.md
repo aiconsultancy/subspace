@@ -4405,6 +4405,20 @@ another pinned crew-hosting captain by ID with `via: "ship"` or `via: "command"`
 Omit `via` for local crew mail. Agent dispatch has its own switch. Setup saves the choice
 for upgrades. Use `--no-captain-peer-messages` to turn it off.
 
+To exchange independent reviews across fleets on the same remote IRC server, register
+a shared channel and grant the participating captains access. With standalone IRC
+permissions and peer messages enabled, add this to each fleet's `fleet.json`, listing
+the **other** fleet's authenticated captain accounts.
+
+```json
+"captainReviewPeers": {"channel": "#reviews", "accounts": ["example-wren", "example-jay"]}
+```
+
+Use the listed account as the target ID and `via: "ship"` for requests and replies.
+The gateway tags the recipient in the shared channel. Everyone in the room can read
+the request. Only invite trusted peers, as they can address captains in other joined
+rooms too. Each fleet retains its own dispatch, repository permissions and review rules.
+
 ### Channel status
 
 For a fleet with every officer on the shared OpenCode gateway, set

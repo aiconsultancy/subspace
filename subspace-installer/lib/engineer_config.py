@@ -86,6 +86,9 @@ def inventory_component(name, spec):
         checked_ref(spec.get("ref"), label)
         for key in ("repo", "oss"):
             remote(spec.get(key), f"{label}.{key}")
+        if "derivedFrom" in spec:
+            require(name == "irc" and spec["derivedFrom"] == "subspace" and spec.get("repo") is None and spec.get("ref") is not None,
+                    f"{label}.derivedFrom requires an IRC pin derived from subspace without a remote")
         containers = optional(spec.get("containers"), strings, f"{label}.containers") or ()
         require(all(CONTAINER_NAME.fullmatch(item) for item in containers),
                 f"{label}.containers names a container whose name is not valid")

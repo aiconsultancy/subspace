@@ -248,6 +248,16 @@ running containers' image revision labels are the evidence. When evidence
 is missing, find out why rather than treating a checkout revision as what
 is deployed.
 
+Guided setup declares its local IRC pin as derived from the Subspace
+payload, not as a commit a remote serves. The inventory checks the declared
+pin and image label against the deterministic commit of the deployed
+Subspace pin's `subspace-irc` tree. It never fetches that IRC commit and
+reports Subspace's incorporated upstream revision only after the check passes.
+Setup and the inventory share one projection contract: a regular
+`compose.yaml`, only regular files and directories, no Git metadata or
+attribute files, and every file staged whatever ignore files say. A payload
+outside it gets an ordinary local pin, with no payload derivation declared.
+
 If two components in `engineer.json` name the same container, the
 inventory refuses both, never inspects that container, and still reports
 the other components.

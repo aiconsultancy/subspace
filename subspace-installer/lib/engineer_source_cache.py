@@ -85,7 +85,7 @@ class SourceCache:
         if not compacted.ok:
             raise FetchError(f"could not compact the cache: Git exit {compacted.returncode}")
 
-    def merge_base(self, repo, commit, oss):
+    def merge_base(self, repo, commit, oss, *, inspect_pin=None):
         """The unique merge base with oss's default branch, or None if they share no history, once
         repo itself has proved it serves commit. Under the cache's lock for oss, taken first so that a busy cache
         fetches nothing, it proves the pin and requests the history of the commit and the OSS default branch with a
@@ -101,6 +101,14 @@ class SourceCache:
             flags = ("--filter=blob:none", "--refmap=")
             pin = self._fetch_commit(dest, repo, commit, PIN_REF,
                                      f"history for {commit[:12]} from {display_url(repo)}", *flags)
+            if inspect_pin is not None:
+                # The pin has been verified at its own remote. This local probe uses the trees already fetched.
+                no_transport = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
+                def objects(*args, binary=False):
+                    return self.git(dest, *args, config=no_transport, binary=binary,
+                                    env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
+
+                inspect_pin(objects, pin)
             upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok:

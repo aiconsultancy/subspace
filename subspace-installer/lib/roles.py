@@ -554,6 +554,13 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
             f"Check repository approvals and CI first, then use the `merge` operation in {github_tool}. "
             f"Pass the full SHA you reviewed in {expected_head}. Handle the merge yourself.\n"
         )
+    if role == "captain" and person.get("crew") and (review := cfg.get("captainReviewPeers")):
+        instructions += (
+            f"\nAsk captains on other fleets for independent PR reviews, including when local capacity is low. "
+            f"Use stargate_dm with op=send, via=ship and to set to one of: {', '.join(review['accounts'])}. "
+            f"Use the same route to reply. Messages are shared in {review['channel']}. Include the PR URL, "
+            "target, base and head SHAs, required model and effort. Record the verdict on the PR.\n"
+        )
     if person.get("slack"):
         # Stargate's pinned Slack turns carry a source line that the officer's definition explains once.
         instructions += SLACK_GUIDANCE

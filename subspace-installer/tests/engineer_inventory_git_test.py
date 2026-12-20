@@ -29,6 +29,47 @@ GATEWAY_UNIT_NAME = "subspace-fleet-gateway.service"
 
 
 class InventoryGitTests(InventoryTestCase):
+    def test_payload_tree_requires_matching_commit_and_tree_objects(self):
+        remote, commit = self.fx.subspace_oss, self.fx.u2
+        root = git("rev-parse", f"{commit}^{{tree}}", cwd=remote)
+        subtree = git("rev-parse", f"{commit}:subspace-irc", cwd=remote)
+        for damaged in (commit, root, subtree, None):
+            with self.subTest(damaged=damaged):
+                def objects(*args, binary=False):
+                    result = git_reader.git(Runner(), remote, *args, binary=binary)
+                    if binary and args[-1] == damaged:
+                        # Same size and a valid-looking header are not evidence of the requested object.
+                        return result._replace(stdout=result.stdout[:-1] + bytes([result.stdout[-1] ^ 1]))
+                    return result
+
+                actual = git_reader.subtree_id(objects, commit, "subspace-irc", check=fleet_sections.canonical_irc_tree)
+                self.assertEqual(actual, subtree if damaged is None else None)
+
+    def test_payload_tree_rejects_symlinks_and_gitlinks(self):
+        remote = self.fx.subspace_oss
+        blob = git("hash-object", "-w", "--stdin", input="compose.yaml", cwd=remote)
+        for entry in (f"120000 blob {blob}\tlink\n", f"160000 commit {self.fx.u1}\tmodule\n"):
+            with self.subTest(entry=entry):
+                subtree = git("mktree", cwd=remote, input=entry)
+                root = git("mktree", cwd=remote, input=f"040000 tree {subtree}\tsubspace-irc\n")
+                commit = git("commit-tree", root, "-m", "Fixture", cwd=remote)
+                self.assertIsNone(git_reader.read_subtree(remote, self.fx.owners, Runner(), commit, "subspace-irc",
+                                                          check=fleet_sections.canonical_irc_tree))
+
+    def test_payload_tree_requires_compose_and_canonical_order(self):
+        remote = self.fx.subspace_oss
+        blob = git("hash-object", "-w", "--stdin", input="services: {}\n", cwd=remote)
+        raw = {name: f"100644 {name}\0".encode() + bytes.fromhex(blob) for name in ("compose.yaml", "z-last")}
+        unsorted = subprocess.run(["git", "hash-object", "-t", "tree", "--literally", "-w", "--stdin"], cwd=remote,
+                                  input=raw["z-last"] + raw["compose.yaml"], capture_output=True, check=True)
+        for name, subtree in (("no compose.yaml", git("mktree", cwd=remote, input=f"100644 blob {blob}\tother\n")),
+                              ("unsorted", unsorted.stdout.decode().strip())):
+            with self.subTest(name):
+                root = git("mktree", cwd=remote, input=f"040000 tree {subtree}\tsubspace-irc\n")
+                commit = git("commit-tree", root, "-m", "Fixture", cwd=remote)
+                self.assertIsNone(git_reader.read_subtree(remote, self.fx.owners, Runner(), commit, "subspace-irc",
+                                                          check=fleet_sections.canonical_irc_tree))
+
     def test_head_is_read_without_git_from_loose_and_packed_refs(self):
         fx = self.fx
         work = fx.root / "work"

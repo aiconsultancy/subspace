@@ -122,7 +122,35 @@ def current_payload(tree, run):
     return record
 
 
-def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False):
+def derived_irc_matches(inventory, pin, payload):
+    # This is the survey's attestation, not just its declared pin. Bind it to the payload and pin read here.
+    try:
+        reports = inventory["components"]
+        irc = reports["irc"]
+        subspace = reports["subspace"]["deployedSource"]
+        return (pin is not None and irc["status"] == "match" and irc["sourceModel"] == "payload-derived"
+                and irc["desiredPin"]["commit"] == irc["runningRevision"]["commit"] == pin
+                and subspace["commit"] == payload["commit"] and subspace["localChanges"] is False
+                and same_repository(subspace["repo"], payload["repo"]))
+    except (KeyError, TypeError):
+        return False
+
+
+def survey_inventory(run, settings, wall=time.time):
+    """The credentialed survey's own inventory for this run, or None: start the systemd survey, which alone holds the
+    source credential (a private Subspace behind an archive bootstrap is proved only with it), wait for it to stop,
+    and use its stored result only if it was written after this start, so on this boot, by this run."""
+    started = int(wall())
+    try:
+        if run(engineer.SYSTEMCTL, "start", "--wait", "--", model.SURVEY, timeout=900).returncode:
+            return None
+        result = json.loads((Path(settings["stateDir"]) / "inventory.json").read_text())
+        return result if type(result.get("at")) is int and result["at"] >= started else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+def source_evidence(settings, deployment=None, *, payload=None, private_fixture=False, inventory=None):
     """Classify installed source choices without exporting paths, repository names or credentials."""
     components = settings["components"]
     origins = {}
@@ -144,6 +172,11 @@ def source_evidence(settings, deployment=None, *, payload=None, private_fixture=
     clean = (isinstance(payload, dict) and payload.get("localChanges") is False
              and origins["subspace"][1] is not None and payload.get("commit") == origins["subspace"][1]
              and same_repository(payload.get("repo"), components.get("subspace", {}).get("repo")))
+    irc = components.get("irc", {})
+    if irc.get("derivedFrom") == "subspace":
+        pin = origins["irc"][1]
+        verified_irc = irc.get("repo") is None and clean and derived_irc_matches(inventory, pin, payload)
+        origins["irc"] = (origins["subspace"][0] if verified_irc else Origin.UNKNOWN), pin
     classification = classify_source(origins, configured=configured, verified=verified, clean=clean,
                                      private_fixture=private_fixture)
     return {"components": {name: {"origin": origin, "pinStatus": "known" if pin else "unknown", "pin": pin}
@@ -805,8 +838,11 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
                     payload = current_payload(tree, evidence.run)
                 except (OSError, ValueError):
                     payload = None
+                derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
-                                         private_fixture=args.fixture_cell == "private-pin")
+                                         private_fixture=args.fixture_cell == "private-pin",
+                                         inventory=survey_inventory(evidence.run, settings) if derived and payload
+                                         else None)
                 evidence.write("source.json", source)
                 SCENARIOS[args.scenario].run(harness)
             finally:
