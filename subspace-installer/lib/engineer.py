@@ -810,7 +810,7 @@ class Engineer:
         installer locks' once a pass got through; any other when its target was restored or positively ended."""
         if target == FLEET:
             return scan.fleet_restored()
-        if target in (INSTALLER, PASS_CHECK):
+        if target in (INSTALLER, INSTALLER_CHECK, PASS_CHECK):
             return True
         return scan.terminal_reason(target) is not None or scan.restored(target)
 

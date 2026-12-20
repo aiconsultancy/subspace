@@ -3573,8 +3573,9 @@ def new_irc_bundle(account):
         return certificate.read_text() + key.read_text()
 
 
-def own_file(path, content, user):
-    """Atomically install a regular, user-owned file with mode 0600."""
+def own_file(path, content, user, *, durable=False):
+    """Atomically install a regular, user-owned file with mode 0600; with durable, its contents are synced before it
+    is published (the caller syncs the directory)."""
     account = pwd.getpwnam(user)
     try:
         info = path.lstat()
@@ -3594,6 +3595,9 @@ def own_file(path, content, user):
             os.fchmod(stream.fileno(), 0o600)
             os.fchown(stream.fileno(), account.pw_uid, account.pw_gid)
             stream.write(content)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
             stream.close()
             os.replace(temp, path)
         finally:
@@ -3783,10 +3787,12 @@ def activate_proxy():
     # Quiesce collection before changing the key. The installer restarts the proxy and timer together.
     service, timer = USAGE_COLLECTOR_UNITS
     require(stop_units([timer]) and stop_units([service]), "Could not stop the usage collector.")
+    # Both collector files are durable before the live proxy config, and the marker goes only once the complete live
+    # set, removals included, is durable (the directory sync after the proxy config).
     for name in USAGE_COLLECTOR_FILES:
         source = stage / name
         if source.exists():
-            own_file(ETC / name, source.read_text(), PROXY)
+            own_file(ETC / name, source.read_text(), PROXY, durable=True)
         else:
             (ETC / name).unlink(missing_ok=True)
     write(ETC / proxy.name, proxy.read_text(), 0o640, PROXY, durable=True)
@@ -3796,6 +3802,17 @@ def activate_proxy():
         (stage / name).unlink(missing_ok=True)
     cutover.unlink()
     stage.rmdir()
+
+
+def legacy_cutover():
+    """Whether the live proxy config still holds an installer-generated snapshot key (ss., render) though the
+    collector's config is gone: a cutover main's earlier activate_proxy, which left no marker, stopped after removing
+    the collector's files and before replacing the proxy config."""
+    try:
+        key = json.loads((ETC / "proxy.json").read_text())["management"]["secret-key"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return isinstance(key, str) and key.startswith("ss.") and not (ETC / USAGE_COLLECTOR_CONFIG).exists()
 
 
 def loopback_api(api):
@@ -5335,8 +5352,9 @@ def render_fleet(cfg, extra, prune, *, install):
         snapshot_key = f"ss.{secrets.token_hex(32)}" if collects_usage(cfg) else None
         stage = ETC / "staged-proxy"
         # Only activation starts a cutover. It may have removed the collector files even if a failed restage
-        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker.
-        outstanding = (stage / PROXY_CUTOVER).exists()
+        # removed the old staged proxy.json; neither a restage nor an offline render clears the cutover marker. One
+        # main's earlier activation left without a marker is recognised too (legacy_cutover).
+        outstanding = (stage / PROXY_CUTOVER).exists() or legacy_cutover()
         for name in ("proxy.json", *USAGE_COLLECTOR_FILES):
             (stage / name).unlink(missing_ok=True)
         staged = snapshot_key is not None or outstanding or (ETC / USAGE_COLLECTOR_CONFIG).exists()

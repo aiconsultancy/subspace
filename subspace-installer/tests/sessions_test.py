@@ -1657,6 +1657,49 @@ class InstalledFleet(unittest.TestCase):
         self.assertFalse(key_file.exists())
         self.assertFalse(collector.exists())
 
+    def test_a_legacy_partial_cutover_stays_staged_for_activation(self):
+        # main's earlier activate_proxy left no marker: it removed the collector's files, then stopped before it
+        # replaced proxy.json, which still holds the snapshot key. Moving to direct polling keeps the replacement
+        # staged through an activation that fails before activate-proxy (enable or daemon-reload) and its retry.
+        config, private = crew_fleet("ouzel")
+        self.use_snapshot_checkout(config)
+        extra = {"cloud": {}, "tokens": MANAGEMENT_KEY.copy()}
+        cfg = runtime.validate(config, private)
+        stage, proxy = self.etc / "staged-proxy", self.etc / "proxy.json"
+        legacy = '{"management": {"secret-key": "ss.' + "a" * 64 + '"}}\n'
+        runtime.write(proxy, legacy)
+        self.start(patch.object(runtime, "stop_units", return_value=True))
+        with patch.object(runtime, "collects_usage", return_value=False):
+            for _ in range(2):  # The first activation failed before activate-proxy; the retry renders again.
+                runtime.render(cfg, extra)
+                self.assertEqual(proxy.read_text(), legacy, "never written ahead of the activation checks")
+                self.assertTrue((stage / "proxy.json").exists())
+        runtime.main(["activate-proxy"])
+        self.assertFalse(stage.exists())
+        self.assertEqual(runtime.read_json(proxy)["management"]["secret-key"], MANAGEMENT_KEY["proxy-management-key"])
+
+    def test_the_cutover_publishes_the_collector_files_durably_before_the_proxy_config(self):
+        stage = self.etc / "staged-proxy"
+        stage.mkdir()
+        for name in ("proxy.json", *runtime.USAGE_COLLECTOR_FILES):
+            (stage / name).write_text("{}\n")
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        self.start(patch.object(runtime, "stop_units", return_value=True))
+        events, own_file, write = [], runtime.own_file, runtime.write
+        with patch.object(runtime, "own_file", side_effect=lambda path, *a, **k: (
+                    own_file(path, *a, **k), events.append((path.name, k.get("durable"))))), \
+                patch.object(runtime, "write", side_effect=lambda path, *a, **k: (
+                    events.append(path.name), write(path, *a, **k))):
+            runtime.main(["activate-proxy"])
+        files = [event for event in events if isinstance(event, tuple)]
+        self.assertEqual(files, [(name, True) for name in runtime.USAGE_COLLECTOR_FILES])
+        self.assertLess(max(events.index(event) for event in files), events.index("proxy.json"))
+        self.assertFalse(stage.exists())
+        for durable in (False, True):  # A durable file's contents are synced before it is published.
+            with patch.object(runtime.os, "fsync") as fsync:
+                own_file(self.etc / "fixture", f"{durable}\n", "root", durable=durable)
+            self.assertEqual(fsync.call_count, int(durable))
+
     def test_disabling_collection_after_an_offline_stage_writes_the_live_proxy(self):
         config, private = crew_fleet("ouzel")
         self.use_snapshot_checkout(config)

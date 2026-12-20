@@ -741,8 +741,15 @@ echo activated
         retire = lines.index("systemctl disable --no-reload -- subspace-fleet-usage-collect.service "
                              "subspace-fleet-usage-collect.timer")
         self.assertLess(cutover, retire)
+        self.assertLess(retire, lines.index("systemctl restart -- subspace-fleet-firewall.service "
+                                            "subspace-fleet-web.service subspace-fleet-proxy.service"))
         self.assertEqual(result.collector_files, [False, False])
         self.assertFalse(result.retired_list)
+        # An unrelated unit's restart fails: the collector is already retired, and the list stays for the next run.
+        result = self.activate(pending=True, direct=True, share=0, failing="restart")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.collector_files, [False, False])
+        self.assertTrue(result.retired_list)
 
     def test_reload_or_enable_failure_leaves_the_live_proxy_and_collector_alone(self):
         for failing in ("daemon-reload", "enable"):
