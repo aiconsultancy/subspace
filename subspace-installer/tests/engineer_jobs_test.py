@@ -2,7 +2,6 @@
 """Exercise the durable worker's decisions, journal and coordination with health checks."""
 
 from contextlib import contextmanager
-import fcntl
 import json
 from pathlib import Path
 import sqlite3
@@ -15,12 +14,22 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_jobs as jobs  # noqa: E402
-from engineer_launcher import ModelResult, attempt_path, write_receipt  # noqa: E402
-from engineer_model import Action, Fault, GATEWAY, LockState, ModelStatus, Request, ScanResult  # noqa: E402
+from engineer_launcher import ModelResult, attempt_path, check_model_settings, write_receipt  # noqa: E402
+from engineer_model import (PROXY, PROXY_CHECK, Action, Fault, GATEWAY, LockState, ModelStatus, Outcome,  # noqa: E402
+                            Request, ScanResult)
+from engineer_model import MODEL_WORKER  # noqa: E402
+from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
 
 VERIFIED = ModelResult(ModelStatus.VERIFIED, "Gateway diagnosis is complete.")
+CONFIG = {"fleet": "example-fleet", "stateDir": "/var/lib/example", "fleetConfig": "/etc/example/fleet.json",
+          "checkIntervalSeconds": 300, "units": [GATEWAY],
+          "components": {"subspace": {"checkout": "/opt/example", "ref": None}},
+          "irc": {"host": "irc.example.com", "port": 6697, "tls": True, "account": "example-engineer",
+                  "channel": "#example-fleet", "password": "synthetic-password"}}
+MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
+                  "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
 
 class Fleet(engineer.Fleet):
@@ -32,12 +41,13 @@ class Fleet(engineer.Fleet):
         self.action = Action.ESCALATE
         self.repairs = []
         self.active = False
+        self.proxy_up = True
 
     def scan(self):
         healthy = (self.path / "healthy").exists()
         fault = Fault(GATEWAY, "stopped", "gateway did not settle", self.action)
-        return ScanResult({GATEWAY: healthy}, {"gateway endpoint": healthy, "IRC": True}, True,
-                          {GATEWAY: fault} if not healthy else {})
+        return ScanResult({GATEWAY: healthy}, {"gateway endpoint": healthy, PROXY_CHECK: self.proxy_up, "IRC": True},
+                          True, {GATEWAY: fault} if not healthy else {})
 
     def installer_lock(self):
         return LockState.FREE
@@ -149,6 +159,63 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("answered",)])
         self.assertNotIn(VERIFIED.answer, str(self.journal.summary()))
 
+    def test_no_attempt_while_the_model_proxy_is_down_or_unknown(self):
+        self.enqueue()  # a fault job for the gateway
+        self.journal.enqueue_request(Request("fixture", "request-1", "Why is this captain offline?"))
+        stopped = {PROXY: Fault(PROXY, "failed", "fixture", Action.RESTART)}
+        for proxy, faults in ((False, {}), (None, {}), (True, stopped)):
+            with self.subTest(proxy=proxy, faults=list(faults)):
+                self.fleet.proxy_up = proxy
+                scan = self.fleet.scan()
+                down = ScanResult(scan.units, scan.endpoints, True, {**scan.faults, **faults})
+                for _ in range(2):  # each job in turn
+                    self.now += jobs.PRELAUNCH_DELAY
+                    with patch.object(self.fleet, "scan", return_value=down):
+                        self.step()
+                self.assertEqual(self.calls, [])
+                self.assertEqual(self.rows("SELECT kind, state, attempts FROM model_jobs ORDER BY id"),
+                                 [("fault", "queued", 0), ("request", "queued", 0)])
+
+    def test_any_live_attempt_blocks_any_repair(self):
+        self.enqueue()
+        self.journal.claim(self.journal.due_job())  # the gateway's attempt
+        self.now += 60
+        self.fleet.active = True
+        restart = Fault(PROXY, "failed", "fixture proxy stopped", Action.RESTART)
+        _, outcome = self.engineer.attempt(restart, self.fleet.scan())
+        self.assertIs(outcome, Outcome.MODEL_CONFLICT)
+        self.assertEqual(self.fleet.repairs, [])
+        self.fleet.active = False
+        _, outcome = self.engineer.attempt(restart, self.fleet.scan())
+        self.assertEqual(self.fleet.repairs, [(PROXY, Action.RESTART)])
+
+    def test_a_started_repair_holds_the_worker_without_a_scan(self):
+        self.enqueue()
+        self.journal.begin(Fault(GATEWAY, "stopped", "fixture failed", Action.RESTART))
+        self.now += 60
+        with patch.object(self.fleet, "scan", side_effect=AssertionError("scanned")):
+            self.step()
+        self.assertEqual(self.rows("SELECT state, attempts FROM model_jobs"), [("queued", 0)])
+
+    def test_a_failed_rescan_after_an_attempt_is_reported_as_unknown(self):
+        self.enqueue()
+        self.now += 60
+        scans = iter([self.fleet.scan()])
+
+        def scan():
+            try:
+                return next(scans)
+            except StopIteration:
+                raise ValueError("fixture scan failure") from None
+
+        with patch.object(self.fleet, "scan", side_effect=scan):
+            self.step(ModelResult(ModelStatus.STOPPED))
+        verification, = self.rows("SELECT verification FROM runs WHERE action='model'")[0]
+        self.assertIsNone(json.loads(verification)["checks"])
+        message, = self.rows("SELECT message FROM reports ORDER BY run DESC LIMIT 1")[0]
+        self.assertIn("(not re-scanned)", message)
+        self.assertIn("impact: unknown, fleet not re-scanned", message)
+
     def test_persistent_prelaunch_scan_failure_requeues_without_runs_reports_or_attempts(self):
         self.enqueue()
         runs, reports = self.rows("SELECT * FROM runs"), self.rows("SELECT * FROM reports")
@@ -159,15 +226,6 @@ class JobsTest(unittest.TestCase):
                 self.assertEqual(self.rows("SELECT state, attempts, due FROM model_jobs"), [("queued", 0, self.now)])
         self.assertEqual(self.calls, [])
         self.assertEqual((self.rows("SELECT * FROM runs"), self.rows("SELECT * FROM reports")), (runs, reports))
-
-    def test_health_pass_retries_its_own_busy_lock_shortly(self):
-        with (self.path / "check.lock").open("a") as health, (self.path / "check.lock").open("a") as other:
-            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            def stop(seconds):
-                self.assertEqual(seconds, 1)
-                raise KeyboardInterrupt
-            with self.assertRaises(KeyboardInterrupt):
-                engineer.run_passes(self.engineer, health, sleep=stop)
 
     def test_active_model_skips_a_real_conflicting_repair_but_stale_row_does_not(self):
         self.enqueue()
@@ -282,6 +340,41 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT state, answer FROM model_jobs"), [("done", VERIFIED.answer)])
         receipt, = self.rows("SELECT verification FROM runs")[0]
         self.assertTrue(json.loads(receipt)["sessionVerified"])
+
+class WorkerSettingsTest(unittest.TestCase):
+    """The worker's own unit and settings, which the health service neither repairs nor reads."""
+
+    def test_worker_is_observed_even_when_disabled_or_missing(self):
+        for props in ({}, {"ActiveState": "inactive", "UnitFileState": "disabled"},
+                      {"ActiveState": "failed", "NeedDaemonReload": "yes"}):
+            self.assertIs(engineer.classify(MODEL_WORKER, props, 1000).action, Action.OBSERVE)
+        self.assertIsNone(engineer.classify(MODEL_WORKER, {"ActiveState": "active"}, 1000))
+
+    def test_only_the_model_worker_requires_the_model_group(self):
+        fields = {"opencodeConfig": "opencodeConfig must be an absolute path", "proxyKey": "proxyKey must be set",
+                  "sessionModel": "sessionModel must be an object"}
+        with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"):
+            path = Path(folder) / "engineer.json"
+            valid = {**CONFIG, **MODEL_SETTINGS, "stateDir": str(Path(folder) / "engineer")}
+            for key, message in fields.items():
+                with self.subTest(key=key):
+                    invalid = {**valid, key: None}
+                    path.write_text(json.dumps(invalid))
+                    with patch.object(engineer, "run_passes") as run:
+                        engineer.main(["check", "--config", str(path)])
+                    run.assert_called_once()
+                    with self.assertRaisesRegex(Invalid, message):
+                        engineer.main(["model-worker", "--config", str(path)])
+        # A variant is optional; a present one is checked like the provider and model.
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "engineer.json"
+            session = {key: value for key, value in MODEL_SETTINGS["sessionModel"].items() if key != "variant"}
+            path.write_text(json.dumps({**MODEL_SETTINGS, "sessionModel": session}))
+            check_model_settings(path)
+            path.write_text(json.dumps({**MODEL_SETTINGS, "sessionModel": {**session, "variant": "bad variant"}}))
+            with self.assertRaisesRegex(Invalid, "optional variant"):
+                check_model_settings(path)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,7 @@ import sessions
 import standard_channels
 import toolchains
 from fleet_validate import (COMMIT_SHA, GIT_URL, PROXY_PORT, Invalid, absolute, channel, checked_name, fleet_member_id,
-                            fleet_slug, host, irc_account_name, model_reference, port, require, secret_text)
+                            fleet_slug, host, irc_account_name, port, require, secret_text)
 import web
 from workspaces import crew_worktree, prepare_workspaces, prune_worktrees
 
@@ -2658,7 +2658,7 @@ def github_officer_mcp_command(cfg):
 
 def model_ref(family, model, effort=None):
     """OpenCode's provider/model reference, with #effort for a reasoning-effort variant."""
-    return model_reference(PROVIDERS[family], model, effort)
+    return f"{PROVIDERS[family]}/{model}" + (f"#{effort}" if effort else "")
 
 
 def parse_model_ref(text, label):

@@ -246,12 +246,10 @@ class Engineer:
     def verdict(fault, scan, repair=None):
         """(outcome, what was seen after, verification) for a run on fault, from the pass after it alone."""
         target = fault.key
-        remaining = scan.faults.get(target)
-        not_checked = not scan.covers(target)
         deferred = repair is not None and repair.status is RepairStatus.BUSY
         outcome = (Outcome.DEFERRED if deferred else Outcome.OBSERVED if fault.action in OBSERVED else
                    Outcome.RESTORED if scan.restored(target) else Outcome.UNRESOLVED)
-        after = remaining.observed if remaining else "not checked" if not_checked else "responding"
+        after = scan.after(target)
         applied = None if repair is None or deferred else repair.status is RepairStatus.APPLIED
         verification = {"checks": scan.checks(), "after": after, "actionSucceeded": applied}
         if repair and repair.reason:
@@ -287,7 +285,7 @@ class Engineer:
             return scan, None
         run = (self.journal.begin_escalation if action is Action.ESCALATE else self.journal.begin)(fault)
         # A claim committed before begin wins; later claims see the started repair and wait.
-        if not observe and jobs.conflicts(self.journal, self.fleet, fault):
+        if not observe and jobs.conflicts(self.journal, self.fleet):
             outcome = Outcome.MODEL_CONFLICT
             _, _, verification = verdict(fault, scan)
             self.journal.settle(run, fault, outcome, verification, retry_after=None)
@@ -421,8 +419,6 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
             if once:
                 print("Engineer pass already running.")
                 return
-            sleep(1)
-            continue
         else:
             try:
                 engineer.check()
@@ -451,14 +447,13 @@ def main(argv=None):
     if args.verb == "status":
         print(json.dumps({"skippedUnits": list(config.skipped_units), **Journal.summary_at(database)}))
         return
-    worker = args.verb == "model-worker"
-    if worker:
+    if args.verb == "model-worker":
         check_model_settings(settings)
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if worker:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(database)) as db:
             jobs.ModelWorker(Journal(db), Fleet(config), config, settings).loop()
         return
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / "check.lock").open("a") as lock, closing(sqlite3.connect(database)) as db:
         run_passes(Engineer(db, Fleet(config), config), lock, once=args.verb == "check")
 

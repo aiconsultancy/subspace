@@ -233,5 +233,10 @@ class ScanResult:
         return (key not in self.faults and self.checks().get(key) is True
                 and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))
 
+    def after(self, key):
+        """What this pass saw of key, as a report says it: its fault, not checked, or responding."""
+        remaining = self.faults.get(key)
+        return remaining.observed if remaining else "responding" if self.covers(key) else "not checked"
+
     def unverified(self, key):
         return [check for check in DEPENDENT_CHECKS.get(key, ()) if self.endpoints.get(check, True) is None]

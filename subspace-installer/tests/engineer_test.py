@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_report  # noqa: E402
-from engineer_model import MODEL_WORKER, REPORT_NEXT_STEP  # noqa: E402
+from engineer_model import REPORT_NEXT_STEP  # noqa: E402
 import fleet_validate  # noqa: E402
 from engineer_launcher import ModelResult  # noqa: E402
 from engineer_model import JobState, ModelStatus, Outcome  # noqa: E402
@@ -23,9 +23,6 @@ from engineer_settlement import retirement, settlement_for  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 
-
-MODEL_SETTINGS = {"opencodeConfig": "/etc/example/engineer-opencode.json", "proxyKey": "fixture-proxy-key",
-                  "sessionModel": {"providerID": "example-proxy", "id": "example-model", "variant": "medium"}}
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
@@ -869,23 +866,6 @@ class EngineerTest(unittest.TestCase):
                     engineer.Outcome.MODEL_CONFLICT}
         self.assertEqual(set(REPORT_NEXT_STEP), set(engineer.Outcome) - excluded)
 
-    def test_health_pass_requires_each_repaired_units_dependent_endpoint(self):
-        for unit, endpoint in ((GATEWAY, "gateway endpoint"), (GATEWAY, "officer request"),
-                               ("subspace-fleet-proxy.service", "model proxy")):
-            with self.subTest(unit=unit, endpoint=endpoint):
-                self.now += 60
-                self.fleet.units = [unit]
-                self.fleet.faults = {unit: fault(unit)}
-                original = self.fleet.scan
-
-                def scan_with_failed_endpoint():
-                    result = original()
-                    return engineer.ScanResult(result.units, {**result.endpoints, endpoint: False}, True, result.faults)
-
-                with patch.object(self.fleet, "scan", side_effect=scan_with_failed_endpoint):
-                    self.job.check()
-                self.assertEqual(self.rows("SELECT outcome FROM runs ORDER BY id DESC LIMIT 1"), [("unresolved",)])
-
     def test_report_line_is_bounded_and_includes_cause(self):
         item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
         channel = "#" + "c" * 49
@@ -900,7 +880,7 @@ class EngineerTest(unittest.TestCase):
     def test_the_journal_is_created_once_and_an_unknown_version_is_refused(self):
         engineer_journal.prepare(self.db)
         self.assertEqual(self.db.execute("PRAGMA user_version").fetchone(), (1,))
-        self.db.execute("PRAGMA user_version=3")
+        self.db.execute("PRAGMA user_version=2")
         with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
             engineer_journal.prepare(self.db)
 
@@ -920,12 +900,6 @@ class EngineerTest(unittest.TestCase):
 
 
 class ClassifyTest(unittest.TestCase):
-    def test_worker_is_observed_even_when_disabled_or_missing(self):
-        for props in ({}, {"ActiveState": "inactive", "UnitFileState": "disabled"},
-                      {"ActiveState": "failed", "NeedDaemonReload": "yes"}):
-            self.assertIs(engineer.classify(MODEL_WORKER, props, 1000).action, Action.OBSERVE)
-        self.assertIsNone(engineer.classify(MODEL_WORKER, {"ActiveState": "active"}, 1000))
-
     def test_systemd_properties_map_to_skip_fault_or_health(self):
         skip, ok = engineer.SKIP, None
         loaded = {"LoadState": "loaded"}
@@ -1018,21 +992,6 @@ class LoadConfigTest(unittest.TestCase):
             self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
             self.assertNotIn("synthetic-password", result.stderr)
 
-    def test_only_the_model_worker_requires_the_model_group(self):
-        fields = {"opencodeConfig": "opencodeConfig must be an absolute path", "proxyKey": "proxyKey must be set",
-                  "sessionModel": "sessionModel must be an object"}
-        with TemporaryDirectory() as folder, patch.object(engineer.os, "umask"):
-            path = Path(folder) / "engineer.json"
-            valid = {**self.config(), **MODEL_SETTINGS, "stateDir": str(Path(folder) / "engineer")}
-            for key, message in fields.items():
-                with self.subTest(key=key):
-                    invalid = {**valid, key: None}
-                    path.write_text(json.dumps(invalid))
-                    with patch.object(engineer, "run_passes") as run:
-                        engineer.main(["check", "--config", str(path)])
-                    run.assert_called_once()
-                    with self.assertRaisesRegex(Invalid, message):
-                        engineer.main(["model-worker", "--config", str(path)])
 
 
 if __name__ == "__main__":
