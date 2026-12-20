@@ -5194,9 +5194,15 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
                     runtime.require(other is None, f"Crew member {worker['name']} of captain {person['id']} has the "
                                     f"same name as {other}, ignoring case.")
                     seen[worker["id"]] = f"captain {person['id']}'s {worker['name']}"
-        # That release had no check of the switch before the rename changed anything.
+        # That release checked the switch with the right rule, then installed with the one that compared IDs.
+        check_switch, check_crew_names = fleet_setup.check_switch, runtime.check_crew_names
+
+        def correct_check(*args, **kwargs):
+            with patch.object(runtime, "check_crew_names", check_crew_names):
+                return check_switch(*args, **kwargs)
+
         with patch.object(runtime, "check_crew_names", side_effect=check_crew_names_by_id), \
-                patch.object(fleet_setup, "check_switch", return_value=(None, [])), \
+                patch.object(fleet_setup, "check_switch", side_effect=correct_check), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "Crew member Osprey of captain cygnus has the same "
                                        "name as captain draco's Kestrel, ignoring case"):
             fleet_setup.rename_officers([*self.rename, "--crew-names", self.CREW_NAMES])

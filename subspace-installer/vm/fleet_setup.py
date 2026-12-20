@@ -4979,9 +4979,8 @@ def rename(args, checkout):
                 destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 write_private(destination, prepared_bundle.read_text())
             staged[officer] = destination
-    if checked is not None:
-        checked.store.flush()
-        write_json(checked.store.path, checked.store.values)
+    checked.store.flush()
+    write_json(checked.store.path, checked.store.values)
     if crew:
         for key in ("crewNames", "crewIds"):
             answers.setdefault(key, {}).update(crew[key])
@@ -4993,7 +4992,7 @@ def rename(args, checkout):
         if certificate:
             rename_irc_certificates(answers, plan, staged, operator)
         elif answers.get("irc") == "remote":
-            rename_irc_passwords(answers, members, checked.store if checked else None)
+            rename_irc_passwords(answers, members, checked.store)
         require_audit_access(answers, checked, plan, staged)
         # 2. The API's agent records, in place, and the ships' channels.
         renames = [{"old": old, "name": new_api, "nick": new, "channel": channel}
@@ -5107,7 +5106,7 @@ def require_audit_access(answers, checked, plan, staged):
     """Once the new accounts are bound, and before the API records or the gateway change: the rear admiral's new
     identity signs in and can read the remote Fleet Audit channel. A missing grant is reported apart from a failed
     sign-in."""
-    if answers.get("irc") != "remote" or checked is None:
+    if answers.get("irc") != "remote":
         return
     _, prior = runtime.installed_fleet_config(FLEET_ETC / "fleet.json")
     try:
