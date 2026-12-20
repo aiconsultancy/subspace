@@ -863,7 +863,7 @@ def prepared_stage(config_path, secrets_path):
     baseline = WORK / "local-installed-baseline.json"
     runtime.write_private(baseline, json.dumps(runtime.installed_inputs()).encode())
     generation = runtime.applied_stargate()
-    source = stargate_source.read_checkout(generation)
+    source = stargate_source.read_checkout(generation, stargate_source.engineer_trust.INSTALLER_OWNERS)
     checkout, stage = WORK / "local-checkout", WORK / "local-stage"
     for path in (checkout, stage):
         subprocess.run(["rm", "-rf", "--", str(path)], check=True)

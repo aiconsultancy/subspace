@@ -347,6 +347,24 @@ class SourceTest(SourcePreflightCase):
         with patch.object(runtime, "ETC", self.etc):
             self.assertEqual(runtime.applied_stargate(), legacy)
 
+    def test_an_oversized_receipt_is_refused_before_anything_is_copied(self):
+        staged = stage_stargate(REPO, self.commit, self.root / "original")
+        built = self.build(staged)
+        receipt = built.path / source_tools.RECEIPT
+        text = receipt.read_text()
+        os.truncate(receipt, 1 << 30)  # Sparse: refused by its size, never read or copied.
+        imported = self.root / "imported"
+        with self.assertRaisesRegex(runtime.Invalid, "Unreadable Stargate receipt"):
+            source_tools.import_checkout(REPO, self.commit, built.path, imported)
+        self.assertFalse(imported.exists())
+        # Publication of a prepared candidate likewise refuses its oversized build receipt before copying.
+        receipt.write_text(text)
+        os.truncate(built.path / source_tools.BUILD_RECEIPT, 1 << 30)
+        before = sorted((runtime.APP / "src").iterdir())
+        with self.assertRaisesRegex(runtime.Invalid, "Unreadable Stargate receipt"):
+            source_tools.publish(runtime.APP, self.pending, built)
+        self.assertEqual(sorted((runtime.APP / "src").iterdir()), before)
+
     def test_repair_uses_local_objects_and_requires_dependencies_and_release(self):
         staged = stage_stargate(REPO, self.commit, self.root / "first")
         complete = self.build(staged)
