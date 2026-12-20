@@ -232,10 +232,18 @@ sys.exit(admission.main(['narrow', sys.argv[3]]))
     def test_a_failed_guard_restoration_removes_the_grant_before_unlocking(self):
         self.path.write_text(GRANT_TEXT)
         grant.guard_path(self.path).touch()
-        with (patch.object(admission.durable_file, "sync_directory", side_effect=[OSError("sync failed"), None]),
-              patch.object(admission, "raise_publication_guard", side_effect=OSError("guard failed")),
+        original = admission.write_grant
+        def withdraw(requests, path):
+            with patch.object(grant, "EXCLUSIVE_WAIT", 0.05), self.assertRaises(grant.LockBusy), admission.exclusive_lock(path):
+                pass
+            original(requests, path)
+
+        with (patch.object(admission, "write_grant", side_effect=withdraw),
+              patch.object(admission.durable_file, "sync_directory", side_effect=[OSError("sync failed"), None]),
+              patch.object(admission, "raise_publication_guard", side_effect=OSError("guard failed")) as restore,
               self.assertRaisesRegex(OSError, "sync failed")):
             admission.finish(self.path)
+        restore.assert_called_once_with(self.path)
         self.assertFalse(self.path.exists())
 
     def test_the_drain_locks_the_protected_inode_without_the_group_database(self):
@@ -750,6 +758,20 @@ class LifecycleTests(unittest.TestCase):
                     self.assertLessEqual(staged.stat().st_size, MAX_BYTES)
                     if accepted:
                         self.assertEqual(read_staged_json(staged, owner=os.getuid()), {})
+
+    def test_repair_missing_python_guards_existing_requests_before_bootstrapping(self):
+        script = """
+request_grant=$1/requests etc=$1 here=$1 config=$1/fleet.json installed=false
+command() { [[ $* == '-v python3' ]] && "$installed"; }
+bootstrap_python() { [[ -f $request_guard ]] || exit 9; installed=true; }
+python3() { "$installed" && [[ $3 == narrow && $4 == "$config" ]] && echo narrowed; }
+die() { exit 8; }
+""" + shell_lifecycle("request_files_present", "revoke_request_grant", "prepare_request_grant") + "\nprepare_request_grant\n"
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "requests").write_text(GRANT_TEXT)
+            result = subprocess.run(["bash", "-euc", script, "fixture", folder], capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b"narrowed\n")
 
     def test_shell_before_python_distinguishes_denied_lookup_from_absence(self):
         lifecycle = shell_lifecycle("request_files_present", "revoke_request_grant", "prepare_request_grant")

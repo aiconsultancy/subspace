@@ -6305,7 +6305,7 @@ def run_command(verb, tail, *, stage=None):
                                lambda: subprocess.run(["systemctl", "start", unit], check=False))
     elif verb == "memory-summary":
         # The install summary: each engine's limits and why, limits set by hand, and the VM's swap.
-        require(not tail or tail == ["--no-systemd"], "memory-summary takes only --no-systemd.")
+        require(not tail or tail in (["--no-systemd"], ["no-systemd"]), "memory-summary takes only --no-systemd.")
         cfg = checked_config(ETC)
         for line in memory_lines(cfg, installed=True, managed=not tail):
             print(line)

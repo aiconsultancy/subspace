@@ -178,11 +178,17 @@ prepare_request_grant() {
     local code
     local -r invalid_policy=65  # Narrowed successfully, but bad policy stops the installation.
     if ! command -v python3 >/dev/null; then
-        if request_files_present "$request_grant"; then code=127
-        elif [[ $? == 1 ]]; then return 0  # Nothing to revoke on a new install before Python is installed.
-        else code=1
+        if request_files_present "$request_grant"; then
+            revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+            bootstrap_python || return
+        elif [[ $? == 1 ]]; then
+            return 0  # Nothing to revoke on a new install before Python is installed.
+        else
+            revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
+            return 1
         fi
-    elif python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then return 0
+    fi
+    if python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then return 0
     else code=$?
     fi
     if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
