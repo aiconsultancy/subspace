@@ -2168,15 +2168,17 @@ registration to you, as it does on its own PostgreSQL.
 
 ### Upgrade, switching and uninstall
 
-On an installed VM, `subspace-setup` is the payload's launcher,
-`/opt/subspace/bootstrap.setup`. For setup itself and `irc-server`, which read
-the bootstrap payload for minutes, it takes the setup lock before opening the
-payload and holds it until the command exits; a payload upload takes the same
-lock, so no upload replaces the payload under them, and the Chief Engineer
-defers a reapply meanwhile, including during a dry run launched on the VM. The
-other commands, `lockdown`, `status`, `audit`, `providers` and
-`stargate-token`, take no lock, so a lockdown confirmation never waits behind
-an upload or a reapply.
+On an installed VM, `subspace-setup` takes the setup lock before opening the
+bootstrap payload and holds it until the command exits. Every command that
+imports the payload's Python uses this lock so it cannot load a mixture of old
+and new modules. Even quick commands such as `secret` and `token` may wait
+behind setup, a reapply or a payload upload. The Chief Engineer defers a
+reapply while setup holds the lock, including during a dry run.
+
+`subspace-setup lockdown confirm`, `rollback` and `status` go straight to the
+stable `/usr/local/sbin/subspace-lockdown`, without opening bootstrap or
+waiting for its lock. If an upload is killed between renames and leaves only
+the previous tree aside, rerun the upload to restore it before running setup.
 
 - **Upgrades keep the setting.** Setup saves the file's path in
   `answers.json` and reads the file on every run, so later runs of setup or

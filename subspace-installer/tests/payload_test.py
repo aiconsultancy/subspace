@@ -1,10 +1,12 @@
 """Check the host installers' payload archives and remote source record without contacting a VM."""
 
+import ast
 import base64
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -47,6 +49,31 @@ LAUNCHER = (REPO / "subspace-installer/vm/setup-launcher.sh").read_text()
 PACKER = REPO / "subspace-installer/pack-payload.sh"
 LISTS = REPO / "subspace-installer/host-payload"
 EXECUTABLES = LISTS / "executables"
+
+
+def setup_contract():
+    """Derive the dispatched scripts and the Python entry points' local startup imports."""
+    package = REPO / "subspace-installer"
+    dispatch = re.findall(r'"\$here/([\w.-]+\.(?:py|sh))"', (package / "vm/setup.sh").read_text())
+    executed = {"vm/setup.sh", *(f"vm/{name}" for name in dispatch if name.endswith(".sh"))}
+    pending = [f"vm/{name}" for name in dispatch if name.endswith(".py")]
+    startup = {"vm/setup-launcher.sh"}
+    while pending:
+        path = pending.pop()
+        if path in startup:
+            continue
+        startup.add(path)
+        for node in ast.parse((package / path).read_text()).body:
+            if isinstance(node, ast.Import):
+                names = [name.name.split(".")[0] for name in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module.split(".")[0]]
+            else:
+                continue
+            for name in names:
+                pending.extend(f"{directory}/{name}.py" for directory in ("vm", "lib")
+                               if (package / directory / f"{name}.py").is_file())
+    return executed, startup
 
 
 def supports(command, text):
@@ -152,11 +179,18 @@ else:
         # the fake VM's lock without root.
         vm = self.setup.parent
         shutil.copyfile(REPO / "subspace-installer/vm/setup_inputs.py", vm / "setup_inputs.py")
-        for stub in ("fleet_setup.py", "irc_server.py"):
-            (vm / stub).write_text("# fixture\n")
+        executed, startup = setup_contract()
+        for name in (executed | startup) - {"vm/setup.sh", "vm/setup_inputs.py", "vm/setup-launcher.sh"}:
+            path = self.root / "subspace-installer" / name
+            path.write_text("# fixture\n")
+            path.chmod(0o755 if name in executed else 0o644)
         self.public = self.vm / "usr/local/sbin/subspace-setup"
         self.public.parent.mkdir(parents=True)
+        self.lockdown = self.public.with_name("subspace-lockdown")
+        self.lockdown.write_text('#!/bin/sh\n[ ! -e /proc/$$/fd/8 ] && printf "stable lockdown %s\\n" "$1"\n')
+        self.lockdown.chmod(0o755)
         (vm / "setup-launcher.sh").write_text(LAUNCHER.replace("/run/subspace-setup.lock", str(self.lock)).replace(
+            "/usr/local/sbin/subspace-lockdown", str(self.lockdown)).replace(
             "(( EUID == 0 )) || die 'Run with sudo.'", ": # fixture launcher"))
         (vm / "setup-launcher.sh").chmod(0o755)
         self.tracked = self.root / PATHS[0] / "fixture.txt"
@@ -411,7 +445,7 @@ exec {git} "$@"
                     self.assertEqual(bool(item.mode & 0o111), change == "mode")
                     self.assertEqual(payload.extractfile(item).read(), b"payload\n", "the committed line endings")
         self.tracked.chmod(0o640)
-        self.assertIn(f"Installer payload file is not world-readable: {PATHS[0]}/{self.tracked.name}", archive(fails=True))
+        self.assertRegex(archive(fails=True), rf"not world-readable[^\n]*: {PATHS[0]}/{self.tracked.name}")
         self.assertFalse(self.capture.exists())
 
     def test_bash_snapshot_archives_and_compares_the_same_tree(self):
@@ -583,13 +617,12 @@ exit $LASTEXITCODE
         self.init()
         self.git("config", "core.fileMode", "false")
         self.tracked.chmod(0o600)
-        self.assertIn(f"Installer payload file is not world-readable: {PATHS[0]}/{self.tracked.name}",
-                      self.archive(fails=True))
+        self.assertRegex(self.archive(fails=True), rf"not world-readable[^\n]*: {PATHS[0]}/{self.tracked.name}")
 
     def test_a_readable_file_under_a_private_directory_is_never_sent(self):
         # The directory above a listed root, which a release archive does not hold, is checked too.
         (self.root / "scripts").chmod(0o700)
-        self.assertIn("Installer payload directory is not world-readable: scripts", self.archive(fails=True))
+        self.assertRegex(self.archive(fails=True), r"not world-readable[^\n]*: scripts")
         (self.root / "scripts").chmod(0o755)
         directory = self.tracked.parent / "private-dir"
         directory.mkdir(mode=0o700)
@@ -599,6 +632,25 @@ exit $LASTEXITCODE
                 if git:
                     self.init()
                 self.assertIn("not world-readable", self.archive(fails=True))
+                self.assertFalse(self.capture.exists())
+
+    def test_release_refuses_a_symbolic_link_above_a_listed_root(self):
+        scripts = self.root / "scripts"
+        private = scripts.rename(self.work / "private-scripts")
+        private.chmod(0o700)
+        scripts.symlink_to(private, target_is_directory=True)
+        self.assertIn("is not a real directory: scripts", self.archive(fails=True))
+        self.assertFalse(self.capture.exists())
+
+    def test_release_refuses_a_failed_git_lookup_or_root_inspection(self):
+        find = self.tools / "find"
+        real = shlex.quote(shutil.which("find"))
+        for condition, expected in (('[ "$1" = . ]', "Could not check whether the installer tree has .git"),
+                                    ('[ "$1" != . ]', "Could not inspect the release payload roots")):
+            with self.subTest(condition=condition):
+                find.write_text(f'#!/bin/sh\nif {condition}; then exit 1; fi\nexec {real} "$@"\n')
+                find.chmod(0o755)
+                self.assertIn(expected, self.archive(fails=True))
                 self.assertFalse(self.capture.exists())
 
     def test_a_directory_replaced_by_a_symlink_is_a_leaf(self):

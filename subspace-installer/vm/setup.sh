@@ -20,8 +20,7 @@
 #   subspace-setup edit [FILE]         edit a file in /root/fleet (fleet.json) while no setup runs
 #
 # The host installer copies this payload to /opt/subspace/bootstrap and links /usr/local/sbin/subspace-setup to
-# its launcher, /opt/subspace/bootstrap.setup (vm/setup-launcher.sh), which takes the setup lock first for the
-# commands that read the payload over time.
+# its launcher, /opt/subspace/bootstrap.setup (vm/setup-launcher.sh).
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -48,24 +47,23 @@ for arg in "$@"; do [[ $arg == --dry-run ]] && dry_run=true; done
 if (( ${#need[@]} )); then
     # Setup cannot run, not even a dry run, without these; the one thing a dry run may change on the VM.
     "$dry_run" && printf 'subspace-setup: the dry run first installs %s, which setup needs to run.\n' "${need[*]}"
-    # The launcher's setup lock (descriptor 8) stays with setup, never with apt.
     apt-get update -qq 8>&-
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${need[@]}" 8>&-
 fi
 command=${1:-setup}
 case $command in
     irc-server) shift; exec python3 -B "$here/irc_server.py" "$@" ;;
-    lockdown) shift; exec "$here/lockdown.sh" "$@" ;;
-    providers) shift; exec "$here/providers.sh" "$@" ;;
-    audit) exec "$here/audit.sh" ;;
-    stargate-token) exec /usr/local/bin/subspace-fleetctl api-token ;;
+    lockdown) shift; "$here/lockdown.sh" "$@" 8>&- ;;
+    providers) shift; "$here/providers.sh" "$@" 8>&- ;;
+    audit) "$here/audit.sh" 8>&- ;;
+    stargate-token) /usr/local/bin/subspace-fleetctl api-token 8>&- ;;
     status)
         if [[ -f /root/fleet/summary.env ]]; then cat /root/fleet/summary.env; fi
         if [[ -f /root/irc/summary.env ]]; then cat /root/irc/summary.env; fi
-        systemctl --no-pager --plain list-units 'subspace-*' || true
+        systemctl --no-pager --plain list-units 'subspace-*' 8>&- || true
         # Each engine's live memory limits and use, swap, and fleet processes killed for memory since boot.
-        if [[ -x /usr/local/bin/subspace-fleetctl ]]; then /usr/local/bin/subspace-fleetctl memory || true; fi
-        "$here/lockdown.sh" status || true
+        if [[ -x /usr/local/bin/subspace-fleetctl ]]; then /usr/local/bin/subspace-fleetctl memory 8>&- || true; fi
+        "$here/lockdown.sh" status 8>&- || true
         ;;
     -h|--help|help) sed -n '2,21p' "${BASH_SOURCE[0]}"; exec python3 -B "$here/fleet_setup.py" --help ;;
     *) exec python3 -B "$here/fleet_setup.py" "$@" ;;

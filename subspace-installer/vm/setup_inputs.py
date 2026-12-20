@@ -11,11 +11,9 @@ import stat
 
 # Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
 LOCKED = False
-# The lock subspace-setup's launcher (vm/setup-launcher.sh) took before this process opened the payload, on this
-# descriptor. It is held to the end of the process, and never passed on to a program this process runs.
-INHERITED = os.environ.get("SUBSPACE_SETUP_LOCK_FD")
-if INHERITED is not None and INHERITED.isdecimal():
-    with contextlib.suppress(OSError):
+INHERITED = os.environ.pop("SUBSPACE_SETUP_LOCK_FD", None)
+if INHERITED is not None:
+    with contextlib.suppress(OSError, ValueError, OverflowError):
         os.set_inheritable(int(INHERITED), False)
 
 
@@ -37,25 +35,35 @@ def area(live):
     return live.with_name(f".{live.name}.setup")
 
 
+def adopt_setup_lock(path):
+    """Verify the launcher's descriptor once and retain the lock for this process's life."""
+    global LOCKED
+    try:
+        descriptor = int(INHERITED)
+        opened = os.fstat(descriptor)
+        current = os.stat(path, follow_symlinks=False)
+        if not (stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()):
+            raise ValueError("the inherited descriptor is not this account's setup lock")
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, ValueError, OverflowError) as error:
+        raise Refused(f"Could not use the inherited subspace-setup lock {path} ({error}).") from None
+    LOCKED = True
+
+
 @contextlib.contextmanager
 def lock(path, waiting):
     """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
     global LOCKED
+    if not LOCKED and INHERITED is not None:
+        adopt_setup_lock(path)
     if LOCKED:
         yield
         return
-    inherited = INHERITED  # Already held, since before the payload was opened: leave it held until exit.
+    # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
     try:
-        if inherited is None:
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        else:
-            descriptor = int(inherited)
-            opened = os.fstat(descriptor)
-            current = os.stat(path, follow_symlinks=False)
-            if not stat.S_ISREG(current.st_mode) or not os.path.samestat(opened, current):
-                raise ValueError("the inherited descriptor is not the setup lock")
-    except (OSError, ValueError) as error:
-        raise Refused(f"Could not take subspace-setup's lock {path} ({error}): run it as root (sudo).") \
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
             from None
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
@@ -72,8 +80,7 @@ def lock(path, waiting):
         finally:
             LOCKED = False
     finally:
-        if inherited is None:
-            os.close(descriptor)
+        os.close(descriptor)
 
 
 def tree(root):

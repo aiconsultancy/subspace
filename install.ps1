@@ -475,6 +475,19 @@ function New-ReleasePayload([string]$Scratch) {
     $excludes = @(Read-PayloadList 'excludes' | ForEach-Object { '--exclude'; $_ })
     $roots = @(Read-PayloadList 'roots')
     if (-not $roots.Count) { Die 'The payload roots list names no directory.' }
+    foreach ($entry in $roots) {
+        $parent = $Root
+        foreach ($part in $entry.Split('/')) {
+            if ($part -in @('', '.', '..') -or $part.Contains('\') -or $part.StartsWith('-')) {
+                Die "Invalid payload root: $entry"
+            }
+            $parent = Join-Path $parent $part
+            $directory = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Die "Installer payload root must use real directories: $parent"
+            }
+        }
+    }
     & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @roots "@$manifest"
     if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
     [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
@@ -492,8 +505,7 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir, [string]$Publish
         Push-Location $Root
         try {
             # Only a confirmed absent .git is a release; a dangling .git link is a broken checkout.
-            $checkout = try { Get-Item -LiteralPath (Join-Path $Root '.git') -Force -ErrorAction Stop }
-                catch [Management.Automation.ItemNotFoundException] { $null }
+            $checkout = try { Get-ChildItem -LiteralPath $Root -Force -ErrorAction Stop | Where-Object Name -eq '.git' }
                 catch { Die "Could not tell whether $Root is a Git checkout: $($_.Exception.Message)" }
             if (-not $checkout) {
                 New-ReleasePayload $scratch

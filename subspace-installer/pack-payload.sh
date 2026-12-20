@@ -74,6 +74,28 @@ start_snapshot() {
         > "$work/git/info/attributes"
 }
 
+# Both modes check each entry (and every parent) without following directory symlinks.
+cat > "$work/check-modes" <<'SH'
+kind=$1
+shift
+[ "$#" -gt 0 ] || exit 0
+for path do
+    while [ "${path%/*}" != "$path" ]; do
+        path=${path%/*}
+        set -- "$@" "$path"
+    done
+done
+case $kind in
+    checkout) find "$@" -prune \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print ;;
+    release) find "$@" -prune \( ! -type d -o ! -perm -005 \) -print ;;
+    windows-release) find "$@" -prune ! -type d -print ;;
+esac
+SH
+
+require_public() {
+    [ ! -s "$work/private" ] || die "Installer payload entry is not world-readable or is not a real directory: $(head -n 1 "$work/private")"
+}
+
 # The snapshot's tree, staged in the checkout as `git add -A` would, from every entry of its own index.
 stage_snapshot() {
     read_git "Git cannot read this checkout's index" git ls-files -s -z -- "$@" > "$work/staged"
@@ -81,19 +103,10 @@ stage_snapshot() {
     checked_git 'Git could not snapshot the installer payload' scratch add -A -- "$@"
     if ! "$windows"; then
         checked_git 'Could not list the installer payload' scratch ls-files -z -- "$@" > "$work/files"
-        # Git archive widens modes to 0644/0755: check staged files and all their parent directories first.
-        # shellcheck disable=SC2016
-        xargs -0 -n 128 sh -c '
-            [ "$#" -gt 0 ] || exit 0
-            for file do
-                while [ "${file%/*}" != "$file" ]; do
-                    file=${file%/*}
-                    set -- "$@" "$file"
-                done
-            done
-            find "$@" -prune \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print
-        ' sh < "$work/files" > "$work/private" || die 'Could not check the installer payload modes.'
-        [ ! -s "$work/private" ] || die "Installer payload file is not world-readable: $(head -n 1 "$work/private")"
+        # Git archive widens modes to 0644/0755.
+        xargs -0 -n 128 sh "$work/check-modes" checkout < "$work/files" > "$work/private" ||
+            die 'Could not check the installer payload modes.'
+        require_public
     fi
     checked_git 'Could not snapshot the installer payload' scratch write-tree
 }
@@ -119,6 +132,10 @@ pack_checkout() {
 }
 
 pack_release() {
+    mode=release
+    if "$windows"; then mode='windows-release'; fi
+    sh "$work/check-modes" "$mode" "$@" > "$work/private" || die 'Could not inspect the release payload roots.'
+    require_public
     while IFS= read -r pattern || [ -n "$pattern" ]; do set -- --exclude "$pattern" "$@"; done < "$work/excludes"
     tar --help > "$work/tar-help" 2>&1 || die 'Could not read tar options.'
     if grep -q -- '--no-xattrs' "$work/tar-help"; then set -- --no-xattrs "$@"; fi
@@ -126,26 +143,22 @@ pack_release() {
     COPYFILE_DISABLE=1 tar -czf "$work/payload.tgz" "$@" || die 'Could not package the installer.'
     if ! "$windows"; then
         tar -tvzf "$work/payload.tgz" > "$work/modes" || die 'Could not check the release payload modes.'
-        private=$(awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {
-            print; exit }' "$work/modes")
-        [ -z "$private" ] || die "Installer payload entry is not world-readable: $private"
-        # The directories above each root, which the archive does not hold, must be readable too.
-        while IFS= read -r root; do
-            while [ "${root%/*}" != "$root" ]; do
-                root=${root%/*}
-                [ -z "$(find "$root" -prune -type d ! -perm -005)" ] ||
-                    die "Installer payload directory is not world-readable: $root"
-            done
-        done < "$work/roots"
+        awk '/^[-d]/ && (substr($1, 8, 1) != "r" || ($1 ~ /^d/ && substr($1, 10, 1) !~ /^[xt]$/)) {
+            print; exit }' "$work/modes" > "$work/private" || die 'Could not check the release payload modes.'
+        require_public
     fi
 }
 
 listed roots
 set --
-while IFS= read -r root || [ -n "$root" ]; do set -- "$@" "$root"; done < "$work/roots"
+while IFS= read -r root || [ -n "$root" ]; do
+    case /$root/ in *//*|*/./*|*/../*|/-*) die "Invalid payload root: $root" ;; esac
+    set -- "$@" "$root"
+done < "$work/roots"
 [ "$#" -gt 0 ] || die 'The payload roots list names no directory.'
 listed excludes
 repo=null commit=null dirty=null
-if [ -e .git ] || [ -L .git ]; then pack_checkout "$@"; else pack_release "$@"; fi
+git_entry=$(find . ! -name . -prune -name .git -print) || die 'Could not check whether the installer tree has .git.'
+if [ -n "$git_entry" ]; then pack_checkout "$@"; else pack_release "$@"; fi
 mv -- "$work/payload.tgz" "$out/payload.tgz"
 printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty" > "$out/source.json"
