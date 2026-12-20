@@ -1055,12 +1055,14 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, headers, _ = runtime.render_engine(
-                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, None)
+                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, None,
+                ownership=ENGINE_OWNERSHIP)
             engine = saved["opencode-ouzel"]
             self.assertNotIn("plugins", engine)
             self.assertNotIn("sessionID", backend)
             _, backend, _, _ = runtime.render_engine(
-                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture")
+                cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
+                ownership=ENGINE_OWNERSHIP)
         engine = saved["opencode-ouzel"]
         self.assertEqual(engine["default_agent"], "build")
         self.assertEqual(set(engine["providers"]), {"claude-proxy", "openai-proxy"})
@@ -1107,7 +1109,7 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings") as save, \
                 patch.object(runtime, "serve_unit"):
             runtime.render_engine(cfg, captain, home, workspace, 4097, b"seed", documents, "ses_fixture",
-                                  fleet_tools=True)
+                                  fleet_tools=True, ownership=ENGINE_OWNERSHIP)
         saved = {call.args[0]: call.args[1] for call in save.call_args_list}
         source = runtime.stargate_checkout(cfg["stargate"]["ref"])
         self.assertEqual(saved["opencode-ouzel"]["plugins"], [
@@ -1152,7 +1154,8 @@ class FleetPolicyTests(unittest.TestCase):
             with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                     patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
                 _, backend, _, _ = runtime.render_engine(
-                    cfg, person, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture")
+                    cfg, person, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture",
+                    ownership=ENGINE_OWNERSHIP)
             engine = saved[f"opencode-{person['id']}"]
             # The officer, and crew sessions on its server, act as the officer's agent record, with no token.
             self.assertEqual(engine["mcp"]["servers"]["subspace"], {
@@ -1409,7 +1412,7 @@ class FleetPolicyTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
             _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace", 4097, b"seed",
-                                                     documents, "ses_fixture")
+                                                     documents, "ses_fixture", ownership=ENGINE_OWNERSHIP)
         engine = saved["opencode-ouzel"]
         self.assertEqual(engine["mcp"]["servers"], {"flint": {
             "type": "local", "command": [str(runtime.screenshots.FLINT_MCP)],
@@ -1676,6 +1679,8 @@ def captain_fleet(tools=None, **changes):
 # or group's commands are listed; a command substitution's commands follow the command that holds them; `cd` to a
 # literal directory is no resource (only an external_directory check); and each resource is the command's text
 # from its first word, variable assignments included, to its last, quoted as typed.
+# render() passes the provisioned officer and the agentsview group; these tests patch directory().
+ENGINE_OWNERSHIP = ("root", 0)
 DELEGATE_ALLOWED = (
     ("pwd", ["pwd"]),
     ("head -n 40 README.md", ["head -n 40 README.md"]),
@@ -2739,7 +2744,8 @@ class AgentDispatchTests(unittest.TestCase):
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace/project", 4097, b"seed",
-                                                     documents, "ses_captain", fleet_tools=True)
+                                                     documents, "ses_captain", fleet_tools=True,
+                                                     ownership=ENGINE_OWNERSHIP)
             crew_plugin, fleet_plugin = saved["opencode-ouzel"]["plugins"]
             self.assertEqual(fleet_plugin, {
                 "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
@@ -2750,7 +2756,7 @@ class AgentDispatchTests(unittest.TestCase):
             _, backend, _, _ = runtime.render_engine(cfg, rear, Path("/var/lib/subspace-fleet/agents/atlas"),
                                                      Path("/references/atlas/project"), 4096, b"seed",
                                                      roles.role_documents(cfg, rear, Path("/references/atlas"), home),
-                                                     "ses_rear")
+                                                     "ses_rear", ownership=ENGINE_OWNERSHIP)
             self.assertEqual(backend["sessionID"], "ses_rear")
             self.assertNotIn("plugins", saved["opencode-atlas"])
             self.assertNotIn("repo_refresh", saved["opencode-ouzel"].get("mcp", {}).get("servers", {}))

@@ -3386,11 +3386,11 @@ def engine_password(seed, agent_id):
 
 
 def render_engine(cfg, person, home, workspace, engine_port, seed, documents, session_id, fleet_tools=False,
-                  limits=None, *, ownership=None):
+                  limits=None, *, ownership):
     agent_id = person["id"]
     user = f"ss-{agent_id}"
     database_dir = STATE / "sessions" / agent_id
-    directory(database_dir, 0o2750, *(ownership or (user, VIEW)))
+    directory(database_dir, 0o2750, *ownership)
     harness = person["harness"]
     # One provider per model family on this server: the captain's and its crew's.
     catalogue = {harness["family"]: [harness["model"]]}

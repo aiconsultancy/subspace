@@ -146,15 +146,14 @@ def inputs(cfg, services=None):
 
 
 def resolve(host_inputs, *, state, strict, accounts):
-    """Resolve service identities, independently of dashboard access."""
+    """Resolve service identities, independently of dashboard access. Every binding is read once through accounts'
+    cache, so a drift check here could never fail: publication rechecks the bindings render staged."""
     try:
         proxies = proxy_bindings(host_inputs.proxies, accounts)
         overlays = overlay_uids(host_inputs.overlays, accounts)
         gateway = gateway_account(host_inputs.gateway, accounts) if host_inputs.gateway else None
         identities = ServiceIdentities(registrations(state, strict=strict), host_inputs.services, proxies, overlays,
                                        {host_inputs.gateway: gateway.pw_uid} if gateway is not None else {})
-        require(all(accounts.binds(name, uid) for name, uid in identities.passwd_bound()),
-                "A service's passwd binding changed during provisioning.")
     except Invalid as error:
         raise IdentityError(str(error)) from error
     except OSError as error:
