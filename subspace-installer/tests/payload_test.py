@@ -44,7 +44,9 @@ ORIGINS = (
     ("https://git.example.com/team/subspace.git?fixture=\u0085", SANITISED),
     ("https://git.example.com/team/subspace.git?fixture=\x7f", None),
 )
-RECEIVER = (REPO / "subspace-installer/lib/receive-payload.sh").read_text()
+RECEIVER = (REPO / "subspace-installer/vm/receive-payload.sh").read_text()
+PACKER = REPO / "subspace-installer/pack-payload.sh"
+EXECUTABLES = REPO / "subspace-installer/vm/executables"
 
 
 def supports(command, text):
@@ -57,6 +59,7 @@ receiver_tools = unittest.skipUnless(
     GNU_TAR and supports([shutil.which("mv"), "--help"], "-T") and shutil.which("flock"),
     "receiver integration needs GNU tar, mv -T and flock",
 )
+REAL_PYTHON = shutil.which("python3")
 
 
 class PayloadTests(unittest.TestCase):
@@ -80,9 +83,7 @@ class PayloadTests(unittest.TestCase):
         self.record = self.installed / "source.json"
         self.sent_record = self.work / "sent-source.json"
         self.lock = self.vm / "run/subspace-setup.lock"
-        self.link = self.vm / "usr/local/sbin/subspace-setup"
         self.lock.parent.mkdir(parents=True)
-        self.link.parent.mkdir(parents=True)
         vm_tools = self.work / "vm-bin"
         vm_tools.mkdir()
         if GNU_TAR:
@@ -118,8 +119,7 @@ if remote[:4] == ['sudo', '-n', 'bash', '-c']:
         sys.exit(0)  # Host tests verify the wire payload without needing receiving-VM utilities.
     # Redirect the receiver's fixed system paths into the fake VM, then run its real loader.
     vm = os.environ['FIXTURE_VM']
-    for path in ('/run/subspace-setup.lock', '/usr/local/sbin/subspace-setup'):
-        code = code.replace(path.encode(), (vm + path).encode())
+    code = code.replace(b'/run/subspace-setup.lock', (vm + '/run/subspace-setup.lock').encode())
     result = subprocess.run([shell, dash_c, script, name, base64.b64encode(code).decode(), vm + destination, encoded], input=archive,
                             env={**os.environ, 'PATH': os.environ['FIXTURE_VM_PATH']})
     sys.exit(result.returncode)
@@ -150,7 +150,9 @@ else:
         self.outside = self.root / "operator-notes.txt"
         self.outside.write_text("outside the payload\n")
         shutil.copyfile(REPO / "install.sh", self.root / "install.sh")
-        (self.root / "subspace-installer/lib/receive-payload.sh").write_text(RECEIVER)
+        (self.root / "subspace-installer/vm/receive-payload.sh").write_text(RECEIVER)
+        shutil.copyfile(PACKER, self.root / "subspace-installer/pack-payload.sh")
+        shutil.copyfile(EXECUTABLES, self.root / "subspace-installer/vm/executables")
 
     def git(self, *args, root=None):
         result = subprocess.run(["git", "-C", root or self.root, "-c", "user.name=Fixture",
@@ -164,7 +166,7 @@ else:
         self.git("commit", "--quiet", "-m", "Payload fixture")
         return self.git("rev-parse", "HEAD")
 
-    def archive(self, *, powershell=False, locale=None, fails=False, publish=False, windows_modes=False):
+    def archive(self, *, powershell=False, locale=None, fails=False, publish=False):
         self.capture.unlink(missing_ok=True)
         command = (["pwsh", "-NoProfile", "-File", str(self.work / "posix-pwsh.ps1"), str(self.root / "install.ps1")]
                    if powershell
@@ -175,8 +177,6 @@ else:
                "FIXTURE_VM": str(self.vm), "FIXTURE_VM_PATH": self.vm_path, "FIXTURE_PUBLISH": "yes" if publish else "no"}
         if locale is not None:
             env["LC_ALL"] = locale
-        if windows_modes:
-            env["OS"] = "Windows_NT"
         result = subprocess.run([*command, "irc-server", "--target", "example"], cwd=self.work,
                                 env=env, capture_output=True, text=True, timeout=30)
         if fails:
@@ -188,7 +188,7 @@ else:
         return self.capture.read_bytes()
 
     def assert_no_staging(self):
-        self.assertEqual({path.name for path in self.installed.parent.iterdir()}, {"bootstrap", "bootstrap.lock"})
+        self.assertEqual({path.name for path in self.installed.parent.iterdir()}, {"bootstrap"})
 
     def metadata(self, archive):
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as payload:
@@ -270,26 +270,13 @@ else:
     def test_local_changes_hash_the_packed_files(self):
         self.assert_hidden_changes(self.init(), self.archive)
 
-    def assert_snapshot_cases(self, archive):
-        link = self.tracked.parent / "tracked-link"
-        link.symlink_to(self.tracked.name)
-        spaced = self.tracked.parent / "tracked space.txt"
-        spaced.write_text("spaces\n")
-        forced = self.tracked.parent / "force-added.fixture"
-        forced.write_text("force-added\n")
-        excluded = self.tracked.parent / "excluded.fixture"
-        excluded.write_text("do not ship\n")
-        excludes = self.work / "repo excludes"
-        excludes.write_text("*.fixture\n")
-        self.git("config", "core.excludesFile", str(excludes))
-        # Git normally normalises or excludes this file. The payload must use disk bytes, not attributes.
-        (self.tracked.parent / ".gitattributes").write_text("fixture.txt text eol=lf export-ignore\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "Snapshot fixtures")
+    def assert_archive_is_the_snapshot(self, archive):
+        """Changes after Git has archived the snapshot reach neither the archive nor the receiver sent. Only the
+        bash run sees this shim: a Git alias, as install.ps1 uses, puts Git's own directory first on PATH."""
         shim = self.tools / "git"
         git = shlex.quote(shutil.which("git"))
         tracked = shlex.quote(str(self.tracked))
-        receiver = self.root / "subspace-installer/lib/receive-payload.sh"
+        receiver = self.root / "subspace-installer/vm/receive-payload.sh"
         shim.write_text(f'''#!/bin/sh
 for arg do
     if [ "$arg" = archive ]; then
@@ -313,6 +300,25 @@ exec {git} "$@"
         self.tracked.write_text("payload\n")
         receiver.write_text(RECEIVER)
         shim.unlink()
+
+    def assert_snapshot_cases(self, archive, shim_git=True):
+        link = self.tracked.parent / "tracked-link"
+        link.symlink_to(self.tracked.name)
+        spaced = self.tracked.parent / "tracked space.txt"
+        spaced.write_text("spaces\n")
+        forced = self.tracked.parent / "force-added.fixture"
+        forced.write_text("force-added\n")
+        excluded = self.tracked.parent / "excluded.fixture"
+        excluded.write_text("do not ship\n")
+        excludes = self.work / "repo excludes"
+        excludes.write_text("*.fixture\n")
+        self.git("config", "core.excludesFile", str(excludes))
+        # Git normally normalises or excludes this file. The payload must use disk bytes, not attributes.
+        (self.tracked.parent / ".gitattributes").write_text("fixture.txt text eol=lf export-ignore\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "Snapshot fixtures")
+        if shim_git:
+            self.assert_archive_is_the_snapshot(archive)
         for change, expected in (("clean", False), ("forced", True), ("CRLF", True), ("mode", True), ("delete", True)):
             with self.subTest(change=change):
                 if change == "forced":
@@ -388,31 +394,67 @@ exec {git} "$@"
 
     def receiver_argv(self, encoded):
         code = RECEIVER.replace("/run/subspace-setup.lock", str(self.lock))
-        code = code.replace("/usr/local/sbin/subspace-setup", str(self.link))
         return ["bash", "-c", code, "bash", str(self.installed), encoded]
 
-    def vm_mv(self, body):
-        wrapper = self.work / "vm-bin/mv"
-        wrapper.write_text(f'''#!/bin/bash
-if [[ $3 == *.new.* && $4 == "$FIXTURE_DEST" ]]; then
-{body}
-fi
-exec /usr/bin/mv "$@"
-''')
+    def vm_swap(self, body):
+        """Run body in the receiver's python3, which exchanges a live payload, before the exchange itself."""
+        wrapper = self.work / "vm-bin/python3"
+        wrapper.write_text(f"#!/bin/bash\n{body}\nexec {shlex.quote(REAL_PYTHON)} \"$@\"\n")
         wrapper.chmod(0o755)
 
     @receiver_tools
-    def test_receiver_rolls_back_after_final_rename_failure(self):
+    def test_a_failed_exchange_leaves_the_live_payload(self):
         good = self.archive(publish=True)
         before = self.installed_files()
         self.installed.with_name("bootstrap.new.stale").mkdir()
-        self.installed.with_name("bootstrap.new").mkdir()
-        self.vm_mv("exit 72")
+        self.vm_swap("exit 72")
         result = subprocess.run(self.receiver_command("replacement"), input=good, capture_output=True, timeout=5,
-                                env={**os.environ, "PATH": self.vm_path, "FIXTURE_DEST": str(self.installed)})
-        self.assertEqual(result.returncode, 72, result.stderr)
+                                env={**os.environ, "PATH": self.vm_path})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"could not exchange", result.stderr)
         self.assertEqual(self.installed_files(), before)
         self.assert_no_staging()
+
+    @receiver_tools
+    def test_the_live_path_always_holds_a_complete_payload(self):
+        """While the exchange runs, and after any kill, the live path holds a whole tree: the old or the new."""
+        old = self.archive(publish=True)
+        self.tracked.write_text("new payload\n")
+        new = self.archive()
+        seen = self.work / "seen"
+        self.vm_swap(f'ls {shlex.quote(str(self.installed))}/subspace-installer/vm/setup.sh > {shlex.quote(str(seen))}')
+        result = subprocess.run(self.receiver_command("new"), input=new, capture_output=True, timeout=5,
+                                env={**os.environ, "PATH": self.vm_path})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(seen.read_text().strip(), "the old tree was live until the exchange")
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
+        self.assert_no_staging()
+        # Killed after unpacking, before the exchange: the old tree stays live and the next run tidies up.
+        self.vm_swap("kill -9 $PPID; exit 1")
+        subprocess.run(self.receiver_command("killed"), input=old, capture_output=True, timeout=5,
+                       env={**os.environ, "PATH": self.vm_path})
+        self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
+        self.assertTrue((self.installed / "source.json").is_file())
+
+    @receiver_tools
+    def test_the_setup_lock_is_opened_safely(self):
+        good = self.archive(publish=True)
+        self.lock.unlink(missing_ok=True)
+        self.lock.write_text("")
+        self.lock.chmod(0o666)
+        inode = self.lock.stat().st_ino
+        result = subprocess.run(self.receiver_command("again"), input=good, capture_output=True, timeout=5,
+                                env={**os.environ, "PATH": self.vm_path})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((stat.S_IMODE(self.lock.stat().st_mode), self.lock.stat().st_ino), (0o600, inode))
+        self.lock.unlink()
+        self.lock.symlink_to(self.work / "elsewhere.lock")
+        result = subprocess.run(self.receiver_command("linked"), input=good, capture_output=True, timeout=5,
+                                env={**os.environ, "PATH": self.vm_path})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"is a symbolic link", result.stderr)
+        self.assertFalse((self.work / "elsewhere.lock").exists())
+        self.assertIn("/again.git", json.loads(self.record.read_text())["repo"])
 
     @receiver_tools
     def test_receiver_serialises_overlapping_promotions(self):
@@ -421,13 +463,13 @@ exec /usr/bin/mv "$@"
         second_payload = self.archive()
         first_archive = self.work / "first.tgz"
         first_archive.write_bytes(first_payload)
-        self.vm_mv('''if [[ ${HOLD:-} == yes ]]; then
+        self.vm_swap('''if [[ ${HOLD:-} == yes ]]; then
     touch "$ARRIVED"
     for ((i=0; i<200; i++)); do [[ ! -e $RELEASE ]] || break; sleep .025; done
     [[ -e $RELEASE ]] || exit 73
 fi''')
         arrived, release = self.work / "arrived", self.work / "release"
-        env = {**os.environ, "PATH": self.vm_path, "FIXTURE_DEST": str(self.installed)}
+        env = {**os.environ, "PATH": self.vm_path}
         with first_archive.open("rb") as archive, subprocess.Popen(
             self.receiver_command("first"), stdin=archive,
             env={**env, "HOLD": "yes", "ARRIVED": str(arrived), "RELEASE": str(release)},
@@ -436,7 +478,7 @@ fi''')
                 deadline = time.monotonic() + 4
                 while not arrived.exists() and first.poll() is None and time.monotonic() < deadline:
                     time.sleep(.025)
-                self.assertTrue(arrived.exists(), "first promotion reached its final rename")
+                self.assertTrue(arrived.exists(), "first promotion reached its exchange")
                 # The destination stays unchanged by the second job until the first releases its lock.
                 with subprocess.Popen(self.receiver_command("second"), stdin=subprocess.PIPE, env=env) as second:
                     try:
@@ -461,7 +503,7 @@ fi''')
         self.archive()
         with self.lock.open("rb") as lock, self.capture.open("rb") as archive:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            with subprocess.Popen(self.receiver_command("replacement"), stdin=archive,
+            with subprocess.Popen(self.receiver_command("replacement"), stdin=archive, stderr=subprocess.PIPE,
                                   env={**os.environ, "PATH": self.vm_path}) as receiver:
                 try:
                     with self.assertRaises(subprocess.TimeoutExpired):
@@ -471,38 +513,22 @@ fi''')
                 finally:
                     fcntl.flock(lock, fcntl.LOCK_UN)
                 self.assertEqual(receiver.wait(timeout=6), 0)
+                self.assertIn(b"waiting for another subspace-setup run on this VM to finish", receiver.stderr.read())
         self.assertEqual((self.installed / PATHS[0] / self.tracked.name).read_text(), "new payload\n")
         self.assertIn("/replacement.git", json.loads(self.record.read_text())["repo"])
 
     @receiver_tools
-    def test_receiver_restores_an_interrupted_promotion_before_reading_input(self):
+    def test_receiver_refuses_a_payload_without_an_executable_entry_point(self):
         self.archive(publish=True)
         before = self.installed_files()
-        self.installed.rename(self.installed.with_name("bootstrap.old"))
-        self.installed.with_name("bootstrap.new.stale").mkdir()
-        result = subprocess.run(self.receiver_command("replacement"), input=b"invalid archive", capture_output=True,
-                                timeout=5, env={**os.environ, "PATH": self.vm_path})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.installed_files(), before)
-        self.assert_no_staging()
-
-    @receiver_tools
-    def test_receiver_refuses_a_bad_launcher_or_entry_point_without_replacing_the_payload(self):
-        self.link.symlink_to("/opt/subspace/bootstrap/subspace-installer/vm/setup.sh")
-        self.archive(publish=True)
-        before = self.installed_files()
-        self.link.unlink()
-        self.link.symlink_to("/opt/other/setup.sh")
-        self.assertIn("Unexpected setup launcher target", self.archive(publish=True, fails=True))
-        self.assertEqual(self.installed_files(), before)
-        self.link.unlink()
         for missing in (False, True):
             with self.subTest(missing=missing):
                 if missing:
                     self.setup.unlink()
                 else:
                     self.setup.chmod(0o644)
-                self.assertIn("Payload has no executable setup entry point", self.archive(publish=True, fails=True))
+                self.assertIn("the payload has no executable subspace-installer/vm/setup.sh",
+                              self.archive(publish=True, fails=True))
                 self.assertEqual(self.installed_files(), before)
                 self.assert_no_staging()
 
@@ -517,7 +543,7 @@ fi''')
     @receiver_tools
     def test_receiver_runs_the_archived_script_after_the_worktree_changes(self):
         self.init()
-        script = self.root / "subspace-installer/lib/receive-payload.sh"
+        script = self.root / "subspace-installer/vm/receive-payload.sh"
         git = shlex.quote(shutil.which("git"))
         shim = self.tools / "git"
         shim.write_text(f'''#!/bin/sh
@@ -619,12 +645,63 @@ exit $LASTEXITCODE
         self.tracked.write_text("payload\n")
         self.git("remote", "remove", "origin")
         self.assert_hidden_changes(commit, packaged)
-        self.assert_snapshot_cases(packaged)
-        # Windows does not expose the executable bit through the working filesystem.
+        self.assert_snapshot_cases(packaged, shim_git=False)
         self.tracked.chmod(0o644)
+        self.assert_windows_checkout_modes(packaged)
+        # A release on Windows: tar.exe loses executable bits, and the files the VM runs keep theirs.
+        shutil.rmtree(self.root / ".git")
         self.setup.chmod(0o644)
-        with tarfile.open(fileobj=io.BytesIO(packaged(windows_modes=True)), mode="r:gz") as payload:
-            self.assertTrue(payload.getmember("subspace-installer/vm/setup.sh").mode & 0o111)
+        packaged(publish=True)
+        self.assertTrue((self.installed / "subspace-installer/vm/setup.sh").stat().st_mode & 0o111)
+        self.assertFalse((self.installed / PATHS[0] / self.tracked.name).stat().st_mode & 0o111)
+        self.assertEqual(json.loads(self.record.read_text()), {"repo": None, "commit": None, "localChanges": None})
+
+
+    def assert_windows_checkout_modes(self, archive):
+        """Without executable bits on disk (core.fileMode false), a tracked file keeps its index mode and a new one
+        takes its mode from the list of files the VM runs directly."""
+        self.git("config", "core.fileMode", "false")
+        self.setup.chmod(0o644)
+        lockdown = self.setup.with_name("lockdown.sh")
+        lockdown.write_text("#!/bin/sh\n")
+        other = self.setup.with_name("helper.sh")
+        other.write_text("#!/bin/sh\n")
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive()), mode="r:gz") as payload:
+                modes = {name: bool(payload.getmember(f"subspace-installer/vm/{name}").mode & 0o111)
+                         for name in ("setup.sh", "lockdown.sh", "helper.sh")}
+            self.assertEqual(modes, {"setup.sh": True, "lockdown.sh": True, "helper.sh": False})
+        finally:
+            lockdown.unlink()
+            other.unlink()
+            self.setup.chmod(0o755)
+            self.git("config", "core.fileMode", "true")
+
+    def test_windows_checkout_modes_come_from_the_index_and_the_executables_list(self):
+        self.init()
+        self.assert_windows_checkout_modes(self.archive)
+
+    def test_a_tracked_file_replaced_by_a_directory_is_a_deletion_plus_additions(self):
+        commit = self.init()
+        self.tracked.unlink()
+        self.tracked.mkdir()
+        (self.tracked / "inside.txt").write_text("in the new directory\n")
+        data = self.archive()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
+            self.assertTrue(payload.getmember(f"{PATHS[0]}/fixture.txt").isdir())
+            self.assertEqual(payload.extractfile(f"{PATHS[0]}/fixture.txt/inside.txt").read(), b"in the new directory\n")
+        self.assertEqual(self.metadata_without_fixture(), {"repo": None, "commit": commit, "localChanges": True})
+
+    def metadata_without_fixture(self):
+        return json.loads(self.sent_record.read_bytes())
+
+    def test_the_executables_list_names_files_git_keeps_executable(self):
+        listed = [line for line in EXECUTABLES.read_text().splitlines() if line and not line.startswith("#")]
+        modes = subprocess.run(["git", "-C", REPO, "ls-files", "-s", "--", *listed], capture_output=True, text=True,
+                               check=True).stdout.splitlines()
+        self.assertEqual(sorted(line.split("\t")[1] for line in modes if line.startswith("100755 ")), sorted(listed))
+        self.assertIn("subspace-installer/vm/setup.sh", listed)
+        self.assertIn("*.sh text eol=lf", (REPO / "subspace-installer/.gitattributes").read_text())
 
 
 if __name__ == "__main__":

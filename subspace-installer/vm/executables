@@ -1,0 +1,10 @@
+# Payload files the VM runs directly by path. Hosts that lose executable bits (Windows) restore them from here.
+subspace-installer/install.sh
+subspace-installer/vm/setup.sh
+subspace-installer/vm/lockdown.sh
+subspace-installer/vm/providers.sh
+subspace-installer/vm/audit.sh
+subspace-installer/vm/docker.sh
+subspace-installer/vm/headscale.sh
+subspace-installer/vm/headscale-router.sh
+subspace-installer/vm/local-demo-network.sh

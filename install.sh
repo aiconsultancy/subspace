@@ -528,88 +528,22 @@ remote_connect() {
 
 # Payload --------------------------------------------------------------------
 
-payload_origin() {
-    local LC_ALL=C
-    local url clean visible='^[!-~]+$' https='^https://([^/]*@)?((\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]+)?/[!-~]*)$'
-    IFS= read -r -d '' url < <(git config --null --get-all remote.origin.url 2>/dev/null) || return 1
-    clean=${url%%[?#]*}
-    [[ $url != *[[:cntrl:]]* && $clean =~ $visible && $clean =~ $https ]] || return 1
-    printf 'https://%s\n' "${BASH_REMATCH[2]}"
-}
-
-snapshot_git() {
-    local directory=$1
-    shift
-    git --literal-pathspecs --git-dir="$directory" --work-tree=. "$@"
-}
-
-snapshot_paths() {
-    local path private
-    local list=$1
-    shift
-    git ls-files -z --cached --others --exclude-standard -- "$@" > "$list" || die 'Could not list the installer payload.'
-    while IFS= read -r -d '' path; do
-        if [[ ! -L $path ]]; then
-            [[ -e $path ]] || continue  # Tracked deletions are absent from the new tree.
-            [[ -f $path ]] || die "Unsupported installer payload entry: $path"
-            private=$(find "$path" -prune ! -perm -004 -print) || die "Could not check installer payload mode: $path"
-            [[ -z $private ]] || die "Installer payload file is not world-readable: $path"
-        fi
-        printf '%s\0' "$path"
-    done < "$list"
-}
-
 send_payload() {
     # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
     local destination=${1:-$payload_dir}
     local -a paths=(subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills)
     say "Copying the installer to $destination on the VM."
     (
-        local commit='' origin repo=null commit_json=null dirty=null source_b64 scratch tree objects format receiver previous current
-        local -a format_arg=() tar_opts=()
+        local scratch receiver source_b64
         scratch=$(mktemp -d)
         # shellcheck disable=SC2064
         trap "rm -rf -- '$scratch'" EXIT
-        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
         cd "$root"
-        # A release archive can sit inside somebody else's checkout.
-        if [ -e .git ]; then
-            [ "$(git rev-parse --is-inside-work-tree)" = true ] || die 'Could not read the installer Git checkout.'
-            commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || commit=
-            objects=$(git rev-parse --git-path objects) || die 'Could not locate the checkout objects.'
-            [[ $objects = /* ]] || objects=$root/$objects
-            format=$(git rev-parse --show-object-format) || die 'Could not determine the checkout object format.'
-            case $format in sha1|--show-object-format) ;; *) format_arg=("--object-format=$format");; esac
-            git init -q --bare --template= ${format_arg[@]+"${format_arg[@]}"} "$scratch/git" || die 'Could not initialise the payload snapshot.'
-            mkdir -p "$scratch/git/info"
-            printf '%s\n' "$objects" > "$scratch/git/objects/info/alternates"
-            # The scratch index and archive use working bytes, even when project attributes request conversions.
-            printf '%s\n' '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' > "$scratch/git/info/attributes"
-            if [ -n "$commit" ]; then
-                commit_json=$(json_string "$commit")
-                if origin=$(payload_origin); then repo=$(json_string "$origin"); fi
-            fi
-            snapshot_paths "$scratch/selected" "${paths[@]}" > "$scratch/paths"
-            snapshot_git "$scratch/git" add -f --pathspec-from-file="$scratch/paths" --pathspec-file-nul || die 'Could not stage the installer payload.'
-            tree=$(snapshot_git "$scratch/git" write-tree) || die 'Could not snapshot the installer payload.'
-            receiver=$(snapshot_git "$scratch/git" cat-file blob "$tree:subspace-installer/lib/receive-payload.sh" |
-                tr -d '\r' | base64 | tr -d '\r\n') || die 'The installer snapshot has no payload receiver.'
-            snapshot_git "$scratch/git" archive --format=tar.gz -o "$scratch/payload.tgz" "$tree" || die 'Could not package the installer.'
-            if [ -n "$commit" ]; then
-                previous=$(git ls-tree "$commit" -- "${paths[@]}") || die 'Could not read the committed payload tree.'
-                current=$(snapshot_git "$scratch/git" ls-tree "$tree" -- "${paths[@]}") || die 'Could not read the snapshot tree.'
-                if [[ $previous == "$current" ]]; then dirty=false; else dirty=true; fi
-            fi
-        else
-            if tar --help 2>&1 | grep -q -- '--no-xattrs'; then tar_opts+=(--no-xattrs); fi
-            if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then tar_opts+=(--no-mac-metadata); fi
-            COPYFILE_DISABLE=1 tar ${tar_opts[@]+"${tar_opts[@]}"} --exclude node_modules --exclude .data --exclude .env \
-                --exclude subspace-web/dist -czf "$scratch/payload.tgz" "${paths[@]}" || die 'Could not package the installer.'
-            receiver=$(tar -xOzf "$scratch/payload.tgz" subspace-installer/lib/receive-payload.sh |
-                tr -d '\r' | base64 | tr -d '\r\n') || die 'The installer archive has no payload receiver.'
-        fi
-        # Base64 keeps the source record a single shell-safe SSH argument.
-        source_b64=$(printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit_json" "$dirty" | base64 | tr -d '\n')
+        # The archive and source record are built in full before anything reaches the VM (pack-payload.sh).
+        sh subspace-installer/pack-payload.sh "$scratch" "${paths[@]}" || exit 1
+        receiver=$(tar -xOzf "$scratch/payload.tgz" subspace-installer/vm/receive-payload.sh | base64 | tr -d '\n') ||
+            die 'The installer archive has no payload receiver.'
+        source_b64=$(base64 < "$scratch/source.json" | tr -d '\n')
         # Send only a shell-safe loader and Base64 operands; stdin stays the binary archive.
         # shellcheck disable=SC2016
         vm sudo -n bash -c "'IFS=; set -f; s=\$(base64 -d <<<\$1) && exec bash -c \$s bash \$2 \$3'" bash "$receiver" "$destination" "$source_b64" < "$scratch/payload.tgz" ||
