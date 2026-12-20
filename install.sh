@@ -631,13 +631,14 @@ complete_upload_outcome() {
 }
 
 finish_setup_run() {
-    local finish=$1 failure=$2 before=$3 status=0 code=0 receipt file setup_action setup_message setup_id setup_keep
+    local finish=$1 failure=$2 before=$3 status=0 code=0 receipt file setup_action setup_message setup_id setup_keep demo_started=false
     shift 3
     run_setup_upload install "$before" "$@" || status=$?
     receipt=$(read_setup_receipt 2>/dev/null) || code=$?
+    case $receipt in demo-network-started$'\n'*) demo_started=true; receipt=${receipt#demo-network-started$'\n'} ;; esac
     setup_outcome install "$failure" "$status" "$receipt" "$code"
     if [ -n "$demo_port_reservation" ] && [ "$code" = 0 ] && [ "$status" -lt 128 ] &&
-        [ "$receipt" = none ] && vm_fresh_bounded sudo -n test ! -e "$upload/demo-network-started"; then
+        [ "$receipt" = none ] && ! "$demo_started"; then
         demo_port_may_be_used=false
     fi
     complete_upload_outcome
@@ -736,7 +737,8 @@ read_setup_receipt() {
     # watchdog writes its marker only once the receipt's writer has exited, so the receipt is read after the marker:
     # an ID written just before the kill is confirmed, never discarded.
     vm_fresh_bounded sudo -n timeout -k 2 5 sh -c \
-        "'if test -f $upload/setup-stopped; then echo watchdog-stopped; fi && cat $upload/lockdown-confirmation'"
+        "'if test -e $upload/demo-network-started; then echo demo-network-started; fi &&
+          if test -f $upload/setup-stopped; then echo watchdog-stopped; fi && cat $upload/lockdown-confirmation'"
 }
 
 quote_args() {
@@ -1685,8 +1687,8 @@ prepare_local_demo() {
     dir=$(desktop_dir)
     install -d -m 0700 "$dir"
     if [ ! -f "$state/local-demo-port" ]; then
-        demo_port_reservation=$state/local-demo-port
-        python3 - "$demo_port_reservation" <<'PY' || die 'Could not choose a port for the local demo.'
+        python3 - "$state/local-demo-port" <<'PY' || die 'Could not choose a port for the local demo.'
+import os
 import socket
 import sys
 
@@ -1695,10 +1697,16 @@ while True:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         if 20000 <= port <= 59999:
-            with open(sys.argv[1], "x") as saved:
-                saved.write(f"{port}\n")
+            saved = open(sys.argv[1], "x")
+            try:
+                with saved:
+                    saved.write(f"{port}\n")
+            except OSError:
+                os.unlink(sys.argv[1])
+                raise
             break
 PY
+        demo_port_reservation=$state/local-demo-port
     fi
     passthrough+=(--demo-network-port "$(cat "$state/local-demo-port")")
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then

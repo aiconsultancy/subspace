@@ -282,6 +282,32 @@ function Format-Arguments([string[]]$Values) {
     }
 }
 
+function Stop-FreshSsh($Process) {
+    if (-not $Process.HasExited) { try { $Process.Kill() } catch { Write-Verbose $_.Exception.Message } }
+    $exited = $Process.WaitForExit(2000)
+    $treeStopped = $true
+    if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) {
+        # Windows records the old parent PID even after the SSH leader exits.
+        $roots = @($Process.Id)
+        if ($exited) {
+            # An orphan from a previous use of this PID can still name it as its parent.
+            $started = $Process.StartTime
+            $roots = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Process.Id)" -OperationTimeoutSec 2 |
+                        Where-Object { $_.CreationDate -ge $started } |
+                        Select-Object -ExpandProperty ProcessId)
+        }
+        if ($roots) {
+            $killArgs = @('/T', '/F') + @($roots | ForEach-Object { '/PID', "$_" })
+            $killer = Start-Process taskkill.exe -ArgumentList $killArgs -NoNewWindow -PassThru
+            try {
+                if ($killer.WaitForExit(2000)) { $treeStopped = $killer.ExitCode -eq 0 }
+                else { $treeStopped = $false; $killer.Kill() }
+            } finally { $killer.Dispose() }
+        }
+    }
+    return $Process.HasExited -and $treeStopped
+}
+
 function Read-Vm([string[]]$Rest, [switch]$Fresh) {
     # Run a command on the VM and capture its standard output and exit code; stderr stays on the console.
     $sshArgs = @('-F', (Join-Path $State 'ssh_config'), '-o', 'BatchMode=yes')
@@ -301,25 +327,7 @@ function Read-Vm([string[]]$Rest, [switch]$Fresh) {
         # Two 35 s calls fit the VM's 80 s budget (remote receipt 5 s and confirmation 15 s).
         # Leave up to six seconds of each call for terminating the process tree and reaping the leader.
         if (-not $process.WaitForExit(29000)) {
-            try { $process.Kill() } catch { Write-Verbose $_.Exception.Message }
-            $treeStopped = $true
-            if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) {
-                # The leader may already be gone. Windows still records its PID on surviving direct children.
-                $roots = @($process.Id)
-                if ($process.HasExited) {
-                    $roots = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id)" -OperationTimeoutSec 2 |
-                                Select-Object -ExpandProperty ProcessId)
-                }
-                if ($roots) {
-                    $killArgs = @('/T', '/F') + @($roots | ForEach-Object { '/PID', "$_" })
-                    $killer = Start-Process taskkill.exe -ArgumentList $killArgs -NoNewWindow -PassThru
-                    try {
-                        if ($killer.WaitForExit(2000)) { $treeStopped = $killer.ExitCode -eq 0 }
-                        else { $treeStopped = $false; $killer.Kill() }
-                    } finally { $killer.Dispose() }
-                }
-            }
-            if ($process.WaitForExit(2000)) { $process.WaitForExit(); $cleanOutput = $treeStopped }
+            $cleanOutput = Stop-FreshSsh $process
             return [pscustomobject]@{ Code = 124; Text = '' }
         }
         $process.WaitForExit()
@@ -747,11 +755,13 @@ function Receive-SetupResults([string]$Upload) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)
     $response = [IO.MemoryStream]::new()
+    $complete = $false
     try {
+        $null = $process.Handle
         $stream = $process.StandardOutput.BaseStream
         $buffer = [byte[]]::new(65536)
         while ($true) {
-            $remaining = 35000 - $clock.ElapsedMilliseconds
+            $remaining = 29000 - $clock.ElapsedMilliseconds  # Leave six seconds for shared fresh SSH teardown.
             if ($remaining -le 0) { Die 'Setup results did not arrive within 35 seconds.' }
             $read = $stream.ReadAsync($buffer, 0, [int][Math]::Min($buffer.Length, $limit + 1 - $response.Length))
             if (-not $read.Wait([int]$remaining)) { Die 'Setup results did not arrive within 35 seconds.' }
@@ -760,18 +770,17 @@ function Receive-SetupResults([string]$Upload) {
             if ($response.Length + $count -gt $limit) { Die 'Setup results exceed the 32 MiB archive limit.' }
             $response.Write($buffer, 0, $count)
         }
-        $remaining = [int][Math]::Max(0, 35000 - $clock.ElapsedMilliseconds)
+        $remaining = [int][Math]::Max(0, 29000 - $clock.ElapsedMilliseconds)
         if (-not $process.WaitForExit($remaining)) { Die 'Setup results did not arrive within 35 seconds.' }
         if ($process.ExitCode -ne 0) { Die 'Could not read the setup results.' }
         # A full final quartet without padding would decode to one byte more than 32 MiB.
         if ($response.Length -eq $limit -and $response.GetBuffer()[$limit - 1] -ne 61) {
             Die 'Setup results exceed the 32 MiB archive limit.'
         }
+        $complete = $true
         return [Text.Encoding]::ASCII.GetString($response.GetBuffer(), 0, [int]$response.Length)
     } finally {
-        if (-not $process.HasExited) {
-            try { $process.Kill(); $null = $process.WaitForExit(2000) } catch { Write-Verbose $_.Exception.Message }
-        }
+        if (-not $complete) { try { $null = Stop-FreshSsh $process } catch { Write-Verbose $_.Exception.Message } }
         $process.Dispose()
         $response.Dispose()
     }
