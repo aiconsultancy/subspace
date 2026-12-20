@@ -522,6 +522,15 @@ class SetupCutoverTest(SourcePreflightCase):
             with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
                 runtime.stop_gateways(invocations, every=True)
 
+    def test_guided_failure_keeps_revocations_while_a_restart_could_load_candidate_settings(self):
+        finish, _ = self.finish_install()
+        for recorded, expected in (("", 1), (self.root / "invocations.json", runtime.CLEANUP_INCOMPLETE_EXIT)):
+            with self.subTest(recorded=recorded):
+                program = self.finish_program(finish, "false", invocations=recorded)
+                result = subprocess.run(["bash", "-euc", "action=apply-prepared\n" + program],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
     def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
         # install.sh: with no invocations recorded (a failure before render), nothing is stopped. After, the
         # installer asks runtime.py to stop the gateways by evidence (--all once the start was submitted), and exits

@@ -38,10 +38,13 @@ finish_install() {
     if (( code != 0 )) && [[ -n $invocations ]] && ! "$activated"; then
         if "$services_submitted"; then every=(--all); fi
         python3 "$app/lib/runtime.py" stop-gateways "$invocations" "${every[@]}" || cleanup_incomplete=true
+        # A later restart can still load settings left on disk, even after a confirmed stop.
+        # Guided setup must keep metadata revocations until a successful retry.
+        if [[ ${action:-} == apply-prepared ]]; then cleanup_incomplete=true; fi
     fi
     [[ -z $scratch ]] || rm -rf -- "$scratch" || code=1
     [[ -z $impeccable_stage ]] || rm -rf -- "$impeccable_stage" || code=1
-    # 77, for candidates not confirmed stopped (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its metadata
+    # 77, for candidates that could still run (runtime.CLEANUP_INCOMPLETE_EXIT): guided setup keeps its metadata
     # revocations; and 76, for a failure after the commit point (runtime.POST_ACTIVATION_EXIT): retried, never undone.
     if "$cleanup_incomplete"; then code=77; fi
     if (( code != 0 )) && "$activated"; then
@@ -104,7 +107,7 @@ default. Uninstall stops the fleet and retains its accounts and persistent data.
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock. Exit 76: the new
 Stargate gateway is active but a later step failed; run the installer again to finish. Exit 77:
-a step failed before then and the new gateway units could not all be confirmed stopped.
+a step failed before activation and candidate gateways may run on the next restart or still be running.
 --stargate-checkout reuses a verified checkout staged by guided setup for the selected repository and commit.
 Internal guided setup actions: prepare-stargate CHECKOUT OUTPUT --config FILE --secrets FILE
 [--secrets-dir DIR] [--audit-identity installed] [--irc-checkout DIR] [--defer-demo-overlay-user]

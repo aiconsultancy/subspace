@@ -2398,9 +2398,9 @@ def apply_outcome(code):
                                                 "was rolled back."))
     if code == runtime.CLEANUP_INCOMPLETE_EXIT:
         return ApplyOutcome(CleanupIncompleteError(
-            "install.sh apply-prepared failed and its cleanup could not be completed: the candidate gateways are not "
-            "all confirmed stopped, so the metadata revocations stay in place. Stop them with systemctl, then run "
-            "setup again."))
+            "install.sh apply-prepared failed. Candidate gateway settings may still be on disk or running, "
+            "so metadata revocations stay in place. Check for running candidates. Stop them with systemctl "
+            "if needed, then run setup again."))
     if isinstance(code, int) and code < 0:
         return ApplyOutcome(CleanupIncompleteError(
             f"install.sh apply-prepared was killed (status {code}), so its outcome is unknown and the metadata "
