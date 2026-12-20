@@ -152,6 +152,16 @@ class Job:
 
 
 @dataclass(frozen=True)
+class Receipt:
+    id: int
+    state: JobState
+    attempts: int
+    due: int | None
+    answer: str | None
+    cause: str | None
+
+
+@dataclass(frozen=True)
 class Settlement:
     """A model run's outcome and retry delay, observation, cause and optional answer."""
     delay: int
