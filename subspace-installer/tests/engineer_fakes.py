@@ -320,7 +320,7 @@ class FakeFleet:
         self.starting, self.stopping, self.unread, self.missing_samples = (set() for _ in range(4))
         self.after_reapply = None
 
-    def scan(self):
+    def scan(self, stamp=None):
         if not self.inventory:  # No unit is observed, and the scan says so.
             faults = {key: item for key, item in self.faults.items()
                       if engineer_model.unit_of(key) not in self.units}
@@ -333,10 +333,16 @@ class FakeFleet:
         properties = {unit: self.properties(unit) for unit in self.units if unit not in self.unread}
         return engineer.ScanResult(units, {"IRC": self.inbox.up}, engineer.CONFIG not in self.faults, faults,
                                    jobs=jobs, listed=frozenset(self.units), runs_read=frozenset(map(engineer_model.runs, jobs)),
-                                   transitioning={**dict.fromkeys(self.starting & set(self.units), "starting"),
-                                                  **dict.fromkeys(self.stopping & set(self.units), "stopping")},
-                                   unread=frozenset(self.unread), properties=properties,
-                                   stopped=frozenset(self.skipped & set(self.units)))
+                                   assessments=self.assessments(), properties=properties, sampled_at=stamp and stamp())
+
+    def assessments(self):
+        """Each listed unit's assessment, as classify would give it here."""
+        transition = engineer_model.Transition
+        return {unit: engineer_model.UnitAssessment(
+                    skipped=unit in self.skipped, unread=unit in self.unread,
+                    transition=transition.STOPPING if unit in self.stopping else
+                    transition.STARTING if unit in self.starting else None)
+                for unit in self.units}
 
     def apply(self, action, targets):
         self.repairs.append((action, None if action in engineer.FLEET_WIDE else targets[0]))

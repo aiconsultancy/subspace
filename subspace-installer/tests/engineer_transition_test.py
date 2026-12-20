@@ -1,5 +1,6 @@
 """Transitions, the verification deadline, fleet-wide gating and escalation evidence."""
 
+from dataclasses import replace
 import json
 import unittest
 from unittest.mock import patch
@@ -23,23 +24,36 @@ class TransitionTests(Fixture):
     def test_a_transitioning_gateway_is_never_a_confirmed_endpoint_failure(self):
         vm = FleetVM(self.path)
         vm.gateway_up, vm.gateway_setting_broken, vm.dashboard = False, False, False  # Its dashboard would fail.
-        for state in ("activating", "deactivating"):
-            with self.subTest(state=state):
-                vm.gateway_properties = (f"LoadState=loaded\nActiveState={state}\nUnitFileState=enabled\nNRestarts=0\n"
-                                         "StateChangeTimestampMonotonic=1000000\nTimeoutStartUSec=20min\n")
+        base = "LoadState=loaded\nUnitFileState=enabled\nStateChangeTimestampMonotonic=1000000\n"
+        for case, props, transition, diagnosis in (
+                ("starting", "ActiveState=activating\nNRestarts=0\nTimeoutStartUSec=20min\n",
+                 model.Transition.STARTING, None),
+                ("stopping", "ActiveState=deactivating\nNRestarts=0\n", model.Transition.STOPPING, None),
+                # A systemd fault seen mid-start keeps its transition: the diagnosis stands, the endpoint is not asked.
+                ("an activation loop", "ActiveState=activating\nSubState=auto-restart\nNRestarts=4\n",
+                 model.Transition.STARTING, "activation loop"),
+                ("an overdue start", "ActiveState=activating\nNRestarts=0\nTimeoutStartUSec=1s\n",
+                 model.Transition.STARTING, "activation loop")):
+            with self.subTest(case):
+                vm.gateway_properties = base + props
                 vm.commands.clear()
                 scan = self.real_fleet(vm).scan()
-                direction = "starting" if state == "activating" else "stopping"
-                self.assertEqual(scan.transitioning, {GATEWAY: direction})
+                self.assertEqual(scan.transitioning, {GATEWAY: transition})
                 self.assertFalse(any("http://stargate/api/fleet" in args for args in vm.commands), "never probed")
                 self.assertNotIn(model.GATEWAY_CHECK, scan.endpoints)
-                self.assertEqual(scan.unavailable[model.GATEWAY_CHECK], f"{GATEWAY} {direction}")
-                self.assertEqual(scan.faults, {}, "no endpoint diagnosis to filter out")
+                self.assertEqual(scan.unavailable[model.GATEWAY_CHECK], f"{GATEWAY} {transition.value}")
+                self.assertEqual(scan.endpoint_faults, {}, "no endpoint diagnosis")
                 status = model.PassResult(model.LockState.FREE, model.LockState.FREE, scan).to_status()
-                self.assertEqual(status["faults"], [])
-                self.assertIsNone(status["checks"][GATEWAY])
                 line = engineer_report.line(1, "fixture", scan, "#example-fleet", "monitor")
-                self.assertIn("impact: none observed", line)
+                if diagnosis is None:
+                    self.assertEqual((scan.faults, status["faults"]), ({}, []))
+                    self.assertIsNone(status["checks"][GATEWAY])
+                    self.assertIn("impact: none observed", line)
+                else:
+                    self.assertEqual(scan.faults[GATEWAY].observed, diagnosis)
+                    self.assertEqual(status["faults"], [GATEWAY], "the systemd diagnosis stands")
+                    self.assertIn(f"impact: {GATEWAY};", line)
+                    self.assertEqual(scan.overdue, {GATEWAY} if case == "an overdue start" else set())
 
     def pending_restart(self, unit=GATEWAY):
         """A restart of unit settled pending, as unit could not be read after it."""
@@ -131,6 +145,67 @@ class TransitionTests(Fixture):
         self.passes(1200)
         self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (run.id,)), [("restored",)])
         self.assertIn((Action.REAPPLY, None), self.fleet.repairs, "once it settles, the reapply goes ahead")
+
+    def test_an_agent_listener_is_its_own_check_never_the_gateways(self):
+        vm = FleetVM(self.path)
+        vm.gateway_up, vm.gateway_setting_broken, vm.dashboard = False, False, True
+        vm.settings["api"] = {"url": "https://api.example.com/api", "agentUrl": "http://127.0.0.1:3001"}
+        vm.api_up = False  # The listener's request goes through the API, so it is not made.
+        self.real_fleet(vm)
+        self.passes(1000)
+        self.assertEqual(self.rows("SELECT action, outcome FROM runs WHERE target=?", (GATEWAY,)),
+                         [("restart", "restored")])
+        self.assertEqual(self.job.journal.awaiting(), [])
+        scan = self.job.fleet.scan()
+        self.assertNotIn(model.OFFICER_CHECK, scan.required)
+        vm.api_up, vm.officer_up = True, False
+        scan = self.job.fleet.scan()
+        self.assertIs(scan.endpoints[model.OFFICER_CHECK], False)
+        self.assertIn(model.OFFICER_CHECK, scan.faults, "reported apart from the gateway")
+        self.assertTrue(scan.restored(GATEWAY))
+        vm.settings["api"] = {"url": "https://api.example.com/api", "enrolment": True}
+        self.assertIn(model.OFFICER_CHECK, self.job.fleet.scan().required, "an enrolled fleet's goes through it")
+
+    def test_the_journal_alone_authorises_the_planner(self):
+        self.pending_restart()
+        self.fleet.faults.update({GATEWAY: fault(observed="unit unavailable"), OTHER: fault(OTHER),
+                                  TIMER: fault(TIMER, Action.REAPPLY, "not-found")})
+        self.fleet.unread.add(GATEWAY)
+        # The pass's own scan lost track of the pending gateway, and names a pending unit the journal does not have.
+        scan = replace(self.fleet.scan(), verification_pending={OTHER: "fixture"})
+        self.job.plan_repairs(scan, checked=model.LockState.FREE, lock=model.LockState.FREE, freed=False)
+        self.assertEqual(self.fleet.repairs[1:], [(Action.RESTART, OTHER)],
+                         "the gateway and fleet-wide work wait for the journal's participant; OTHER is not pending")
+
+    def test_the_deadline_is_judged_at_the_systemd_sample_even_if_a_probe_crosses_it(self):
+        vm = FleetVM(self.path)
+        vm.settings["api"] = {"url": "https://api.example.com/api"}
+        vm.gateway_properties = ("LoadState=loaded\nActiveState=deactivating\nUnitFileState=enabled\nNRestarts=0\n"
+                                 "StateChangeTimestampMonotonic=1000000\n")
+        run = vm.run
+
+        def slow_probe(*args, **kwargs):
+            if any("https://api.example.com/health" in str(arg) for arg in args):
+                self.now += 60  # The API probe crosses the deadline, after the systemd sample.
+            return run(*args, **kwargs)
+
+        vm.run = slow_probe
+        fleet = self.real_fleet(vm)
+        since = self.now - model.VERIFICATION_LIMIT + 10
+        scan = fleet.scan(stamp=lambda: self.now)
+        self.assertEqual(scan.sampled_at, since + model.VERIFICATION_LIMIT - 10)
+        self.assertGreater(self.now - since, model.VERIFICATION_LIMIT)
+        judged, expired = model.verification_scan(scan, since, [GATEWAY])
+        self.assertFalse(expired)
+        self.assertEqual(judged.stability_failures, {}, "still stopping in time, as sampled")
+
+    def test_the_deadline_applies_only_to_the_runs_own_participants(self):
+        self.fleet.stopping.add(OTHER)
+        self.fleet.starting.add(GATEWAY)
+        scan = replace(self.fleet.scan(), sampled_at=self.now)
+        judged, expired = model.verification_scan(scan, self.now - model.VERIFICATION_LIMIT, [GATEWAY])
+        self.assertTrue(expired)
+        self.assertEqual(set(judged.stability_failures), {GATEWAY}, "OTHER's transition is not this run's")
 
     def test_an_escalation_carries_the_evidence_that_resolved_its_participant(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)

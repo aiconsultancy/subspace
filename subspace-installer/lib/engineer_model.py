@@ -209,6 +209,25 @@ class Repair:
 STOPPED_ON_PURPOSE = "stopped on purpose"
 
 
+class Transition(str, Enum):
+    """A unit's transition in progress, as systemd shows it: the one vocabulary of starting and stopping. Only
+    messages tell the two apart."""
+    STARTING = "starting"
+    STOPPING = "stopping"
+
+
+@dataclass(frozen=True)
+class UnitAssessment:
+    """What one systemd sample of a unit says (engineer_probes.classify): its fault, if any, whether it was stopped on
+    purpose (skipped), its transition in progress, kept beside a fault seen mid-transition, whether a start was past
+    systemd's own deadline when sampled (overdue), and whether systemd gave nothing usable (unread)."""
+    fault: Fault | None = None
+    skipped: bool = False
+    transition: Transition | None = None
+    overdue: bool = False
+    unread: bool = False
+
+
 @dataclass(frozen=True)
 class ScanResult:
     """One pass's observations: each monitored unit's health, each endpoint check, the installed inputs, faults, the
@@ -228,28 +247,57 @@ class ScanResult:
     stability_failures: dict = field(default_factory=dict)
     verified_units: frozenset = frozenset()  # Successful stability samples, or a valid timer-job definition.
     repair_units: frozenset = frozenset()
-    # Units systemd showed starting or stopping ({unit: direction}): no health, and no endpoint probe (Fleet.scan).
-    transitioning: dict[str, str] = field(default_factory=dict)
-    start_overdue: frozenset = frozenset()  # Starts past systemd's own deadline when sampled (classify).
-    unread: frozenset = frozenset()  # Units without usable systemd observations in this scan.
-    verification_pending: dict[str, str] = field(default_factory=dict)
+    # Each unit's own systemd assessment, the one per-unit record: transitioning, unread, stopped and overdue derive
+    # from it.
+    assessments: dict = field(default_factory=dict)
+    verification_pending: dict[str, str] = field(default_factory=dict)  # For status and reports, never planning.
     endpoint_faults: dict = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)  # Checks that could not be made here, and why.
-    stopped: frozenset = frozenset()  # Units systemd positively showed as intentionally inactive.
-    sampled_at: int | None = None  # Journal time of a verification sample (Engineer.verified): the cap's one clock.
+    # Journal time when the systemd sample was taken (Fleet.scan, on the journal's clock), against which the
+    # verification deadline is judged.
+    sampled_at: int | None = None
     verifying_since: int | None = None  # Journal time, persisted with pending verification.
+
+    def _where(self, test):
+        return frozenset(unit for unit, assessment in self.assessments.items() if test(assessment))
+
+    @property
+    def transitioning(self):
+        """{unit: Transition} for each unit systemd showed starting or stopping: never probed (Fleet.scan)."""
+        return {unit: assessment.transition for unit, assessment in self.assessments.items() if assessment.transition}
+
+    @property
+    def unread(self):
+        """Units without usable systemd observations in this scan."""
+        return self._where(lambda assessment: assessment.unread)
+
+    @property
+    def stopped(self):
+        """Units systemd positively showed as intentionally inactive."""
+        return self._where(lambda assessment: assessment.skipped)
+
+    @property
+    def overdue(self):
+        """Starts past systemd's own deadline when sampled."""
+        return self._where(lambda assessment: assessment.overdue)
 
     @property
     def faults(self):
-        """Repair diagnoses, systemd's first; a transitioning unit was never probed, so has no endpoint diagnosis."""
-        return {**self.endpoint_faults, **self.system_faults}
+        """Repair diagnoses: systemd's, then each endpoint's for a key systemd has none for. A transitioning unit was
+        never probed, so has no endpoint diagnosis."""
+        return {**self.system_faults, **{key: fault for key, fault in self.endpoint_faults.items()
+                                        if key not in self.system_faults}}
+
+    def unobserved(self, unit):
+        """Whether this sample gives unit no health of its own yet: transitioning or unread."""
+        assessment = self.assessments.get(unit)
+        return assessment is not None and bool(assessment.transition or assessment.unread)
 
     def health(self, unit):
         """True for a pass, False only for a confirmed failure, None for missing or pending evidence."""
         if self.fault_of(unit, include_unread=False) is not None:
             return False
-        if (unit in self.transitioning or unit in self.unread or unit in self.verification_pending
-                or self.failing_dependents(unit)):
+        if self.unobserved(unit) or unit in self.verification_pending or self.failing_dependents(unit):
             return None
         if unit == CONFIG:
             return self.config_ok
@@ -289,12 +337,13 @@ class ScanResult:
         """Record evidence for this repair's participants. None means it did not run, so no stability was tested."""
         pending = {}
         for unit in units:
-            if self.terminal_reason(unit) is not None or unit in failures:
+            if (self.terminal_reason(unit) is not None or unit in failures
+                    or self.fault_of(unit, include_unread=False) is not None):
                 continue
             if unit in self.transitioning:
-                transition = f"still {self.transitioning[unit]}"
+                transition = f"still {self.transitioning[unit].value}"
                 pending[unit] = transition if verified is None else f"{transition} after the repair"
-            elif self.fault_of(unit, include_unread=False) is None:
+            else:
                 if verified is None:
                     pending[unit] = "stability not checked; repair did not run"
                 elif unit not in verified:
@@ -323,9 +372,11 @@ class ScanResult:
         if self.terminal_reason(key) is not None:
             return None
         stability = self.stability_failures.get(key)
-        if key in self.transitioning or key in self.verification_pending:
+        if key in self.verification_pending:
             return stability
         system = self.system_faults.get(key) if key not in self.unread else None
+        if key in self.transitioning:  # A fault seen mid-transition (an activation loop) stands; nothing else yet.
+            return system or stability
         if fault := system or self.endpoint_faults.get(key) or stability:
             return fault
         failed = [check for check in self.failing_dependents(key) if self.endpoints.get(check) is False]
@@ -369,7 +420,7 @@ class ScanResult:
 VERIFICATION_LIMIT = 5 * 60
 STARTUP_OVERDUE = "still starting past the verification deadline"
 STOP_OVERDUE = "still stopping past the verification deadline"
-OVERDUE = {"starting": STARTUP_OVERDUE, "stopping": STOP_OVERDUE}
+OVERDUE = {Transition.STARTING: STARTUP_OVERDUE, Transition.STOPPING: STOP_OVERDUE}
 NOT_VERIFIED = "not verified before the deadline"
 
 
@@ -511,18 +562,42 @@ def participant_reason(scan, unit, result):
     return "responding"
 
 
-def verification_scan(scan, since):
-    """(scan with each overdue transition as a confirmed failure, whether verification has expired): the one deadline
-    rule, against the sample's own time, for a run's verification and never an incidental recheck. A start the
-    sample saw past systemd's own deadline (start_overdue) is overdue at once; any transition still in progress when
-    the sample was taken VERIFICATION_LIMIT after verification began (sampled_at - since) is overdue too. Once
-    expired, a participant still without enough evidence is UNVERIFIED (participant), not a failure."""
+def verification_scan(scan, since, participants):
+    """(scan with each overdue transition of participants as a confirmed failure, whether verification has expired):
+    the one deadline rule, against the time the systemd sample was taken (sampled_at), for a run's own participants
+    (its units at settlement, those still pending at a recheck) and never an incidental observation. A start the
+    sample saw past systemd's own deadline (overdue) is overdue at once; any transition still in progress in a sample
+    taken VERIFICATION_LIMIT after verification began is overdue too. Once expired, a participant still without
+    enough evidence is UNVERIFIED (participant), not a failure."""
     expired = scan.sampled_at is not None and scan.sampled_at - since >= VERIFICATION_LIMIT
     failures = dict(scan.stability_failures)
-    for unit, direction in scan.transitioning.items():
-        if scan.fault_of(unit, include_unread=False) is None and (unit in scan.start_overdue or expired):
-            failures[unit] = Fault(unit, OVERDUE[direction], "verification deadline elapsed")
+    for unit in participants:
+        direction = scan.transitioning.get(unit)
+        if (direction is not None and scan.fault_of(unit, include_unread=False) is None
+                and (unit in scan.overdue or expired)):
+            failures[unit] = Fault(unit, OVERDUE[Transition(direction)], "verification deadline elapsed")
     return scan.with_stability_failures(failures), expired
+
+
+def verification_record(run, scan, pending, results=None, reasons=None, *, terminal_only=False, expired=False,
+                        restores=True, deferred=False):
+    """(outcome, results, reasons, after, pending) of run once scan has decided what it can of pending ({unit: why}),
+    from earlier results and reasons ({unit: Outcome}, {unit: why}): the one verification-record builder. A verdict
+    is a recheck that starts with every participant pending. terminal_only takes only terminal evidence, restores
+    False takes no restoration, and deferred makes each undecided participant DEFERRED (an installer held its lock)."""
+    results, reasons, pending = dict(results or {}), dict(reasons or {}), dict(pending)
+    for unit in list(pending):
+        result = participant(scan, unit, terminal_only=terminal_only, expired=expired)
+        if result is None and deferred:
+            result = Outcome.DEFERRED
+        if result is None or result is Outcome.RESTORED and not restores:
+            results[unit] = Outcome.PENDING
+            continue
+        results[unit], reasons[unit] = result, participant_reason(scan, unit, result)
+        del pending[unit]
+    outcome, counted = aggregate(results, pending, run.fleet_wide, deferred=deferred,
+                                 observed=run.fault.action in OBSERVED)
+    return outcome, results, reasons, seen_after(run, outcome, counted, pending, reasons), pending
 
 
 

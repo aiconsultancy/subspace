@@ -121,6 +121,7 @@ class ReapplyUnitTest(unittest.TestCase):
                   f"Id={absent}\nLoadState=not-found\nActiveState=inactive\nJob=0\n\n"
                   f"Id={queued}\nLoadState=not-found\nActiveState=inactive\nJob=42\n\n"
                   f"Id={incomplete}\nLoadState=not-found\nActiveState=inactive\n\n"
+                  f"Id={unreadable}\nLoadState=\n\n"
                   f"Id={linked}\nLoadState=not-found\nActiveState=inactive\nJob=0\n")
         with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, output)) as command:
             for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
@@ -136,6 +137,17 @@ class ReapplyUnitTest(unittest.TestCase):
         self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, {*names[1:], "unrelated.service"})
         self.assertTrue((reapply.STAGING / unreadable).is_dir())
         self.assertTrue((reapply.STAGING / linked).is_symlink())
+
+    def test_a_reply_that_omits_a_requested_unit_removes_nothing(self):
+        reapply.STAGING.mkdir()
+        absent, omitted = (f"{model.REAPPLY}-{index}-1000.service" for index in (1, 2))
+        for name in (absent, omitted):
+            (reapply.STAGING / name).mkdir()
+        # systemctl's not-found status, with a block for one unit only: the other is not proven absent.
+        output = f"Id={absent}\nLoadState=not-found\nActiveState=inactive\nJob=0\n"
+        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 4, output)):
+            self.assertEqual(reapply.main(["--sweep"]), model.INCOMPLETE)
+        self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, {absent, omitted}, "nothing removed")
 
     def test_a_timed_out_batch_keeps_every_staging_directory(self):
         name = self.receipt.stem

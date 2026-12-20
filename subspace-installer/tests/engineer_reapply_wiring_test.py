@@ -170,8 +170,16 @@ class PassWiringTest(Fixture):
         self.assertEqual(sweeps(), 4, "no sweep once one has completed")
         self.assertIsNone(self.job.journal.status(engineer.SWEEP_ERROR))
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
-        self.passes(1020, 1030, 1040)
-        self.assertEqual(sweeps(), 5, "and one after the reapply settles")
+        self.fleet.sweep_rc = model.UNSTAGED  # The sweep after this settlement fails, though an earlier one succeeded.
+        self.passes(1020, 1030)
+        self.assertEqual(sweeps(), 5, "one sweep for the settling pass, never two")
+        self.assertEqual(self.job.journal.status(engineer.SWEEP_ERROR), engineer.SWEEP_UNFINISHED)
+        self.passes(1040)
+        self.assertEqual(sweeps(), 6, "still due: the earlier success does not clear it")
+        self.fleet.sweep_rc = 0
+        self.passes(1050, 1060)
+        self.assertEqual(sweeps(), 7)
+        self.assertIsNone(self.job.journal.status(engineer.SWEEP_ERROR))
 
     def test_a_timer_jobs_missing_or_invalid_definition_is_repaired_and_its_failed_run_watched(self):
         job = "example-medical.service"

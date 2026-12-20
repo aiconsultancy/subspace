@@ -879,7 +879,7 @@ class ClassifyTest(unittest.TestCase):
             # A oneshot has no activation loop: past its own deadline when sampled, its start is overdue.
             ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30s",
                            "StateChangeTimestampMonotonic": "1000000"},
-             engineer_probes.UnitAssessment(transition=engineer_probes.STARTING_TRANSITION, overdue=True)),
+             engineer_probes.UnitAssessment(transition=engineer_model.Transition.STARTING, overdue=True)),
             ("a.service", {**loaded, "ActiveState": "activating", "Type": "oneshot", "TimeoutStartUSec": "30min",
                            "StateChangeTimestampMonotonic": "1000000"}, engineer_probes.STARTING),
             ("a.service", {**loaded, "ActiveState": "deactivating"}, engineer_probes.STOPPING),

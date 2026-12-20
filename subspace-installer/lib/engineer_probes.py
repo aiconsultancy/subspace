@@ -9,7 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
-                            Fault, number, runs)
+                            Fault, Transition, UnitAssessment, number, runs)
 from fleet_validate import PROXY_PORT, UNIT, Invalid, argument, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit
@@ -22,23 +22,9 @@ STARTING_STATES = {"activating", "reloading"}
 STOPPING_STATES = {"deactivating"}
 
 
-# A unit's transition, as systemd shows it in progress: the one model of starting and stopping (UnitAssessment and
-# ScanResult.transitioning). Only messages tell the two apart.
-STARTING_TRANSITION, STOPPING_TRANSITION = "starting", "stopping"
-
-
-@dataclass(frozen=True)
-class UnitAssessment:
-    fault: Fault | None = None
-    skipped: bool = False  # Stopped on purpose; do not probe.
-    transition: str | None = None  # STARTING_TRANSITION or STOPPING_TRANSITION: no health or endpoint verdict yet.
-    overdue: bool = False  # A start past systemd's own deadline when the sample was taken.
-    unread: bool = False
-
-
 SKIP = UnitAssessment(skipped=True)
-STARTING = UnitAssessment(transition=STARTING_TRANSITION)
-STOPPING = UnitAssessment(transition=STOPPING_TRANSITION)
+STARTING = UnitAssessment(transition=Transition.STARTING)
+STOPPING = UnitAssessment(transition=Transition.STOPPING)
 INVENTORY_UNIT = re.compile(r"(?:[A-Za-z0-9:_.@-]|\\x[0-9A-Fa-f]{2})+\."
                             r"(?:service|timer|socket|target|path|mount|automount|device|scope|slice|swap)")
 
@@ -98,7 +84,16 @@ def stopped_on_purpose(props, job):
 def classify(name, props, now, job) -> UnitAssessment:
     """What a unit's systemd properties mean. now is the monotonic clock in
     seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
-    job says it is a timer's job (is_timer_job)."""
+    job says it is a timer's job (is_timer_job). A fault seen while the unit is still starting keeps that
+    transition beside it, so its endpoint is not probed while the systemd diagnosis stands."""
+    assessment = diagnose(name, props, now, job)
+    if props.get("LoadState") == "loaded" and props.get("ActiveState") in STARTING_STATES and assessment.fault:
+        return replace(assessment, transition=Transition.STARTING, overdue=start_expired(props, now))
+    return assessment
+
+
+def diagnose(name, props, now, job) -> UnitAssessment:
+    """classify's assessment, before a fault seen mid-start is given its transition."""
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"
@@ -157,8 +152,9 @@ NOT_STARTED, WRAPPER_FAILED = "the probe could not be started", "the probe's wra
 
 
 def officer_applies(installed):
-    """Whether officers request through this fleet's gateway, so the officer request check applies: an enrolled
-    fleet, or one with an agent listener."""
+    """Whether this fleet has an officer request check: an enrolled fleet's officers request through its gateway, so
+    the gateway is restored only once that check passes; an agent listener's check is its own, reported apart from
+    the gateway (Fleet.scan)."""
     return bool(installed.api and (installed.enrolment or installed.agent_url))
 
 

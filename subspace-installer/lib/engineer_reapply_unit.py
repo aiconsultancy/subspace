@@ -289,7 +289,8 @@ def remove_staging(name):
 
 def absent_units(names):
     """The requested names with an explicit not-found state and no queued job in one systemd reply, or None when
-    systemd gave no usable reply (it timed out or failed), so nothing is proven absent."""
+    systemd gave no usable reply: it timed out or failed, or its reply does not account for every requested unit,
+    as a not-found exit status alone proves nothing about a unit it left out."""
     if not names:
         return set()
     try:
@@ -297,9 +298,10 @@ def absent_units(names):
                                capture_output=True, text=True, timeout=SWEEP_SHOW_TIMEOUT, check=False)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return None
-    if shown.returncode not in {0, 1, 4}:
+    blocks = show_blocks(shown.stdout)
+    if shown.returncode not in {0, 1, 4} or not names <= blocks.keys():
         return None
-    return {name for name, props in show_blocks(shown.stdout).items() if name in names
+    return {name for name, props in blocks.items() if name in names
             and props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
             and props.get("Job") in {"", "0"}}
 

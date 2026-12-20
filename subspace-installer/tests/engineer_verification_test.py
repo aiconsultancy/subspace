@@ -86,7 +86,7 @@ class VerificationTests(Fixture):
                 self.assertNotIn(check, scan.endpoints)
                 self.assertNotIn(unit, scan.endpoint_faults)
                 self.assertIn(name, scan.faults[model.CONFIG].cause)
-                self.assertIsNone(engineer.participant(scan, unit))
+                self.assertIsNone(model.participant(scan, unit))
                 self.assertFalse(any("/usr/bin/curl" in args and any("/api/fleet" in arg or "/v1/models" in arg
                                                                      for arg in args) for args in vm.commands))
                 del vm.files[path]
@@ -98,7 +98,7 @@ class VerificationTests(Fixture):
                 scan = fleet.verify([unit], sample=True)
                 self.assertIs(scan.endpoints[check], False, "a curl request failed, unlike the unreadable input")
                 self.assertIn(unit, scan.endpoint_faults)
-                self.assertEqual(engineer.participant(scan, unit), model.Outcome.UNRESOLVED)
+                self.assertEqual(model.participant(scan, unit), model.Outcome.UNRESOLVED)
                 vm.gateway_up = vm.proxy_up = True
                 vm.gateway_setting_broken = False
 
@@ -267,7 +267,7 @@ class VerificationTests(Fixture):
                 ({GATEWAY: model.Outcome.DEFERRED, OTHER: removed}, {}, True, (model.Outcome.DEFERRED, "0/1 restored")),
                 ({GATEWAY: model.Outcome.OBSERVED}, {}, False, (model.Outcome.OBSERVED, None))):
             with self.subTest(results=results):
-                self.assertEqual(engineer.aggregate(results, waiting, fleet_wide), expected)
+                self.assertEqual(model.aggregate(results, waiting, fleet_wide), expected)
 
     def test_removed_run_summary_uses_the_two_recorded_terminal_reasons(self):
         report = model.Fault(model.FLEET, "2 units", "fixture", Action.REAPPLY)
@@ -327,7 +327,8 @@ class VerificationTests(Fixture):
     def test_status_and_impact_list_confirmed_failures_only(self):
         unread = fault(GATEWAY, Action.OBSERVE, "unit unavailable")
         scan = model.ScanResult({GATEWAY: False, OTHER: False}, {model.IRC_CHECK: True}, True,
-                                {GATEWAY: unread, OTHER: fault(OTHER)}, unread=frozenset({GATEWAY}),
+                                {GATEWAY: unread, OTHER: fault(OTHER)},
+                                assessments={GATEWAY: model.UnitAssessment(fault=unread, unread=True)},
                                 unavailable={model.API_CHECK: engineer_probes.WRAPPER_FAILED})
         status = model.PassResult(model.LockState.FREE, model.LockState.FREE, scan).to_status()
         self.assertEqual(status["faults"], [OTHER])
@@ -563,7 +564,7 @@ class VerificationTests(Fixture):
         vm.unit_properties[GATEWAY] = props + "ActiveState=activating\nNRestarts=0\n"
         vm.restarts_after[GATEWAY] = (1, props + "ActiveState=active\nNRestarts=1\n")
         scan = self.job.fleet.verify([GATEWAY], sample=True)
-        self.assertEqual(engineer.participant(scan, GATEWAY), model.Outcome.UNRESOLVED)
+        self.assertEqual(model.participant(scan, GATEWAY), model.Outcome.UNRESOLVED)
         self.assertEqual(scan.stability_failures[GATEWAY].observed, "restarted again")
         self.assertIs(scan.health(GATEWAY), False)
 
@@ -637,7 +638,7 @@ class VerificationTests(Fixture):
         older = self.fleet.scan().with_stability_failures({GATEWAY: fault(observed="restarted again")})
         self.fleet.starting.add(GATEWAY)
         newer = self.fleet.verify([GATEWAY], sample=True)
-        self.assertIsNone(engineer.participant(newer, GATEWAY))
+        self.assertIsNone(model.participant(newer, GATEWAY))
         combined = newer.carrying(older)
         self.assertIs(combined.checks()[GATEWAY], False)
         self.assertIn(GATEWAY, combined.confirmed_faults())
@@ -865,8 +866,8 @@ with socket.socket(fileno=0) as channel:
         self.fleet.crashes.add(GATEWAY)
         verify = self.fleet.verify
 
-        def verify_then_restart(units, *, sample):
-            scan = verify(units, sample=sample)
+        def verify_then_restart(units, *, sample, stamp=None):
+            scan = verify(units, sample=sample, stamp=stamp)
             if self.fleet.repairs[-1][0] is Action.RELOAD:  # The crash shows the unit failed again, then it stabilises.
                 self.fleet.crashes.discard(GATEWAY)
                 self.fleet.faults[GATEWAY] = fault()
@@ -887,7 +888,7 @@ with socket.socket(fileno=0) as channel:
         self.assertCountEqual([run.id for run in self.job.journal.started_runs()], [crashed.id, another.id])
         with patch.object(self.fleet, "verify", wraps=self.fleet.verify) as verify:
             self.job.settle_outstanding(None, [crashed, another], [])
-        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True)
+        verify.assert_called_once_with(sorted([TIMER, OTHER]), sample=True, stamp=self.job.journal.now)
         self.assertEqual(self.rows("SELECT id FROM runs WHERE outcome='started'"), [(reapply.id,)])
 
 
