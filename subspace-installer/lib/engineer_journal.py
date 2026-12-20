@@ -7,6 +7,7 @@ model queue), so policy lives in engineer.py and engineer_settlement.py alone.
     journal.blocked(target, shared=None)          target is backing off, or any target's shared action is
     journal.begin(fault)                          record a started run; returns the run ID
     journal.begin_escalation(fault)               start a run and queue its model job atomically
+    journal.withdraw(run)                         delete a started run that never acted, as a repair a model skips
     journal.recent(target)                        newest runs as (started, action, outcome); None selects untargeted runs
     journal.settle(run, fault, outcome, verification, report=None, *, retry_after)
                                                   finish a run, set its ladder row's next try retry_after seconds
@@ -183,6 +184,10 @@ class Journal:
             self.db.execute("INSERT OR IGNORE INTO model_jobs (kind, key, target) VALUES (?, ?, ?)",
                             (JobKind.FAULT.value, fault.key, fault.key))
         return run
+
+    def withdraw(self, run):
+        with self.db:
+            self.db.execute("DELETE FROM runs WHERE id=? AND outcome=?", (run, Outcome.STARTED.value))
 
     def _begin(self, fault):
         return self._insert_run(fault.key, fault.observed, fault.cause, fault.action, self.now(), Outcome.STARTED)

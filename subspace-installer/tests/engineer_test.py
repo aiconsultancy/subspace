@@ -16,11 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_report  # noqa: E402
-from engineer_model import REPORT_NEXT_STEP  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
-
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 GATEWAY, TIMER = engineer.GATEWAY, "example-medical.timer"
@@ -840,16 +838,14 @@ class EngineerTest(unittest.TestCase):
             with self.subTest(action=item.action, outcome=outcome, attempts=attempts, recovered=recovered):
                 self.assertEqual(engineer.backoff(item, outcome, attempts, recovered), delay)
 
-    def test_reportable_outcomes_have_next_steps(self):
-        excluded = {engineer.Outcome.STARTED, engineer.Outcome.ANSWERED, engineer.Outcome.DEFERRED,
-                    engineer.Outcome.MODEL_CONFLICT}
-        self.assertEqual(set(REPORT_NEXT_STEP), set(engineer.Outcome) - excluded)
+    def test_every_outcome_has_a_next_step(self):
+        self.assertEqual(set(engineer_report.REPORT_NEXT_STEP), set(engineer.Outcome))
 
     def test_report_line_is_bounded_and_includes_cause(self):
         item = engineer.Fault("x" * 155 + ".service", "failed", "restart did not restore the unit", Action.REAPPLY)
         channel = "#" + "c" * 49
         scan = engineer.ScanResult({item.key: False}, {"IRC": True}, True, {})
-        message = engineer_report.report_line(4, item, engineer.Outcome.RESTORED, "responding", scan, channel, "monitor")
+        message = engineer_report.report(4, item, engineer.Outcome.RESTORED, scan, channel)
         self.assertIn("restart did not restore the unit", message)
         self.assertIn("installer reapply: restored", message)
         self.assertIn("passed: IRC;", message)
@@ -974,7 +970,6 @@ class LoadConfigTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.stderr.strip(), "Engineer configuration: irc.host must be a host name.")
             self.assertNotIn("synthetic-password", result.stderr)
-
 
 
 if __name__ == "__main__":

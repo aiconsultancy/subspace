@@ -108,20 +108,24 @@ def grant_sudo(write):
 
 
 def unit_files(home, etc, app):
-    """Independent services for health and model work, with an additional daily health check."""
-    command = f"/usr/bin/python3 {app}/lib/engineer.py {{}} --config {etc / f'{SETTINGS}.json'}"
+    """{unit: text} for the Engineer's service, model worker and daily check. Neither service depends on another fleet
+    unit or has a sandbox that would stop sudo, so they run whatever else has failed."""
+    config = etc / f"{SETTINGS}.json"
+    def exec_start(verb):
+        return f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py {verb} --config {config}"
+
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
     def service(description, verb, *extra):
         return "\n".join(["[Unit]", f"Description=Subspace Chief Engineer{description}", "StartLimitIntervalSec=0", "",
                           "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
-                          f"ExecStart={command.format(verb)}", "", "[Install]", "WantedBy=multi-user.target", ""])
+                          exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
     return {
         ENGINEER_SERVICE: service("", "run", f"RuntimeDirectory={RUNTIME_DIRECTORY}", "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
         DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "", "[Service]",
-                                "Type=oneshot", *common, f"ExecStart={command.format('check')}", ""]),
+                                "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
                                 "[Install]", "WantedBy=timers.target", ""]),

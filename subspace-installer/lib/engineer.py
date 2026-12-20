@@ -20,10 +20,10 @@ import engineer_jobs as jobs
 import engineer_requests as requests
 from engineer_journal import LOCAL_INTAKE, Journal, connect
 from engineer_launcher import check_model_settings
-from engineer_model import (API_CHECK, APP, BAD_INPUT, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY,
-                            INSTALLER, INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY,
-                            REAPPLY, REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState, Outcome,
-                            Repair, RepairStatus, ScanResult)
+from engineer_model import (API_CHECK, APP, BOOTSTRAP_CHECKOUT, CONFIG, DEPENDENT_CHECKS, ETC, GATEWAY, INSTALLER,
+                            INSTALLER_CHECK, IRC_ACCOUNT, IRC_CHECK, LADDER, OBSERVED, OFFICER_CHECK, PROXY, REAPPLY,
+                            REPORTED_CHECKS, SELF, SUDO, SYSTEMCTL_VERBS, Action, Fault, LockState,
+                            Outcome, Repair, RepairStatus, ScanResult)
 from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
 from engineer_report import report
 from engineer_systemd import ACTIVE_UNIT_STATES, SYSTEMCTL, command, flags, show, transient, unit_state
@@ -67,6 +67,11 @@ class EngineerConfig:
     request_operator_uids: frozenset
 
 
+SKIPPED = object()  # Engineer.attempt's outcome for a repair skipped because a model attempt may be live.
+
+
+
+
 class Fleet:
     """The Engineer's view of the VM: systemd, installed inputs and endpoints in, repairs out."""
 
@@ -86,20 +91,13 @@ class Fleet:
         return props if result.returncode == 0 or props.get("LoadState") in INVALID_LOAD else {}
 
     def recent_error_ids(self, unit):
+        """Message IDs of unit's recent errors: identifiers only. The output has no free text, only these and
+        journalctl's fixed cursor, timestamp and boot ID fields."""
         if not unit or not UNIT.fullmatch(unit):
             return []
         result = self.root("/usr/bin/journalctl", "--namespace=subspace-fleet", "-u", unit, "-n", "8",
                            "--since=-15min", "-p", "err", "--output=json", "--output-fields=MESSAGE_ID", capture=True)
-        ids = []
-        if result.returncode == 0:
-            for line in (result.stdout or "").splitlines():
-                try:
-                    value = json.loads(line).get("MESSAGE_ID", "")
-                    if re.fullmatch(r"[a-f0-9]{32}", value):
-                        ids.append(value)
-                except (AttributeError, TypeError, ValueError):
-                    pass
-        return ids
+        return re.findall(r'"MESSAGE_ID": ?"([a-f0-9]{32})"', result.stdout or "") if result.returncode == 0 else []
 
     def scan(self):
         probes = Probes(self.run, self.root)
@@ -265,10 +263,10 @@ class Engineer:
     def reconcile(self, scan):
         # No action is replayed on startup. Observe system state and finish the interrupted run.
         for run, fault in self.journal.recover():
-            outcome, after, verification = self.verdict(fault, scan)
+            outcome, _, verification = self.verdict(fault, scan)
             attempts = self.journal.attempts(fault.key, fault.action.value)
             self.journal.settle(run, fault, outcome, verification,
-                                report=report(run, fault, outcome, after, scan, self.config.irc.channel),
+                                report=report(run, fault, outcome, scan, self.config.irc.channel),
                                 retry_after=backoff(fault, outcome, attempts, recovered=True))
 
     def next_fault(self, fault):
@@ -290,27 +288,26 @@ class Engineer:
         if self.journal.blocked(target, shared) or observe and attempts:
             return scan, None
         run = (self.journal.begin_escalation if action is Action.ESCALATE else self.journal.begin)(fault)
-        # A claim committed before begin wins; later claims see the started repair and wait.
+        # A claim committed before begin wins, and the skipped repair leaves no run; later claims see the started
+        # repair and wait.
         if not observe and jobs.conflicts(self.journal, self.fleet):
-            outcome = Outcome.MODEL_CONFLICT
-            _, _, verification = self.verdict(fault, scan)
-            self.journal.settle(run, fault, outcome, verification, retry_after=None)
-            return scan, outcome
+            self.journal.withdraw(run)
+            return scan, SKIPPED
         repair = None
         if not observe:
             repair = self.fleet.repair(fault)
             if repair.status is not RepairStatus.BUSY:
                 scan = self.fleet.verify(fault, repair)
-        outcome, after, verification = self.verdict(fault, scan, repair)
+        outcome, _, verification = self.verdict(fault, scan, repair)
         deferred = outcome is Outcome.DEFERRED
         self.journal.settle(run, fault, outcome, verification,
                             report=None if deferred else report(
-                                run, fault, outcome, after, scan, self.config.irc.channel,
-                                repair.reason if repair else None),
+                                run, fault, outcome, scan, self.config.irc.channel, repair.reason if repair else None),
                             retry_after=None if deferred else backoff(fault, outcome, attempts, recovered=False))
         return scan, outcome
 
-    def record_pass(self, scan, **extra):
+    def record_pass(self, scan, skipped=(), **extra):
+        extra |= {"skippedRepairs": list(skipped)} if skipped else {}
         self.journal.set_status("lastPass", {"at": int(self.clock()), "checks": scan.checks(),
                                              "faults": list(scan.faults), **extra})
 
@@ -336,13 +333,14 @@ class Engineer:
         except (OSError, IrcError):
             self.journal.mark_report(None, "uncertain")
 
-    def defer(self, **extra):
+    def defer(self, skipped=()):
         """A pass an installer, maintenance or a reapply holds off. Held across passes past HELD_LIMIT, it is
         reported once; the time it was first seen held stays in status until it is free."""
         now = int(self.clock())
         since = self.journal.status("installerHeldSince") or now
         self.journal.set_status("installerHeldSince", since)
-        held = {"deferred": "installer lock held", "heldSince": since, **extra}
+        held = {"deferred": "installer lock held", "heldSince": since}
+        held |= {"skippedRepairs": list(skipped)} if skipped else {}
         if now - since >= HELD_LIMIT:
             minutes = (now - since) // 60
             fault = Fault(INSTALLER, f"held for {minutes} min", "an installer or maintenance has held its lock "
@@ -362,29 +360,30 @@ class Engineer:
             return
         scan = self.fleet.scan()
         self.reconcile(scan)
-        extra, skipped = {}, []
+        skipped = []
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
         # Re-scan after each action so one repair cannot cause redundant restarts of other affected units, and
         # attempt each later fault as the latest scan sees it.
         for key in sorted(scan.faults, key=lambda key: self.next_fault(scan.faults[key]).action is not Action.REAPPLY):
             if (current := scan.faults.get(key)) is not None:
                 scan, outcome = self.attempt(self.next_fault(current), scan)
-                if outcome is Outcome.MODEL_CONFLICT:
+                if outcome is SKIPPED:
                     skipped.append(key)
-                    extra["skippedRepairs"] = skipped
                 elif outcome is Outcome.DEFERRED:
-                    self.defer(**extra)
+                    self.defer(skipped)
                     return
         self.journal.set_status("installerHeldSince", None)
         self.journal.expire(scan.faults)
         jobs.retire(self.journal, scan)
-        self.record_pass(scan, **extra)
+        self.record_pass(scan, skipped)
         if scan.endpoints.get(IRC_CHECK):
             self.flush()
 
 
 def load_config(path):
-    """The Engineer's health settings. Model settings are checked only by the worker."""
+    """The Engineer's settings. engineer.json's other keys, such as sessionModel and deployment repository, are not
+    the repair service's and are left to whatever reads them. Every component's ref is checked: engineer.json gives
+    each as a full commit SHA or null."""
     data = mapping(json.loads(path.read_text()), "Engineer configuration")
     interval = data.get("checkIntervalSeconds")
     require(type(interval) is int and interval >= 1, "checkIntervalSeconds must be a positive whole number")
@@ -399,11 +398,11 @@ def load_config(path):
                 f"components.{name}.ref must be a full lowercase commit SHA or null")
         pins[name] = ref
         if component.get("checkout") is not None:
-            component_checkout = Path(absolute(component["checkout"], f"components.{name}.checkout"))
+            path = Path(absolute(component["checkout"], f"components.{name}.checkout"))
             if name == "subspace":
-                require(component_checkout != component_checkout.parent and ".." not in component_checkout.parts,
+                require(path != path.parent and ".." not in path.parts,
                         "components.subspace.checkout must name a non-root directory without '..'")
-                checkout = component_checkout
+                checkout = path
     irc_settings = IrcSettings.from_mapping(data.get("irc"))
     checked_name(irc_settings.account, IRC_ACCOUNT, "irc.account")
     units = data.get("units")
@@ -428,7 +427,7 @@ def run_passes(engineer, lock, once=False, sleep=time.sleep):
         else:
             try:
                 engineer.check()
-            except BAD_INPUT:
+            except (KeyError, TypeError, ValueError):
                 # Never expose malformed input or let it end supervision. As any other fault, it is reported once
                 # and then backs off until a pass succeeds.
                 engineer.observe_only(Fault(CONFIG, "invalid or unreadable", "installed health input was invalid"),
@@ -456,7 +455,7 @@ def opened(args, lock=True):
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it."""
     config = load_config(args.config.resolve())
-    summary = Journal.summary_at(config.state_dir / "engineer.sqlite3")
+    summary = jobs.summary_at(config.state_dir / "engineer.sqlite3")
     summary[LOCAL_INTAKE] = requests.intake_state(summary[LOCAL_INTAKE], requests.SOCKET)
     print(json.dumps({"skippedUnits": list(config.skipped_units), **summary}))
 

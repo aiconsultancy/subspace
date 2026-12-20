@@ -88,16 +88,16 @@ class Outcome(str, Enum):
     ANSWERED = "answered"
     CLEARED = "cleared"
     BACKOFF = "backoff"
-    MODEL_CONFLICT = "model_conflict"
     HELD = "held"
     FAILED = "failed"
 
 
-# Unsettled runs, skipped repairs and private request answers are not reported to IRC.
-REPORT_NEXT_STEP = {Outcome.RESTORED: "monitor", Outcome.UNRESOLVED: "inspect after backoff",
-                    Outcome.OBSERVED: "check dependency", Outcome.CLEARED: "monitor",
-                    Outcome.BACKOFF: "retry after model backoff", Outcome.HELD: "inspect now",
-                    Outcome.FAILED: "inspect now"}
+# What a report says comes next after each outcome.
+REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
+                    Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
+                    Outcome.DEFERRED: "retry after installer exits", Outcome.CLEARED: "monitor",
+                    Outcome.ANSWERED: "read the request result", Outcome.BACKOFF: "retry after model backoff",
+                    Outcome.HELD: "inspect now", Outcome.FAILED: "inspect now"}
 
 
 class JobKind(str, Enum):
@@ -245,12 +245,14 @@ class ScanResult:
                 and all(self.endpoints.get(check, True) is True for check in DEPENDENT_CHECKS.get(key, ())))
 
     def after(self, key):
-        """What this pass saw of key, as a report says it: its fault, not checked, responding, or a dependent check
-        that did not pass."""
-        remaining = self.faults.get(key)
-        if remaining or not self.covers(key):
-            return remaining.observed if remaining else "not checked"
-        return "responding" if self.restored(key) else "dependent checks not passing"
+        """What this pass saw of key, in a report's words."""
+        if key in self.faults:
+            return self.faults[key].observed
+        if not self.covers(key):
+            return "not checked"
+        if self.restored(key):
+            return "responding"
+        return "dependent checks not passing"
 
     def unverified(self, key):
         return [check for check in DEPENDENT_CHECKS.get(key, ()) if self.endpoints.get(check, True) is None]
