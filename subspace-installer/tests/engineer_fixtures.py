@@ -14,8 +14,9 @@ GATEWAY = engineer.GATEWAY
 
 
 class FleetVM:
-    def __init__(self, path):
+    def __init__(self, path, fleet_path=None):
         self.path = path
+        self.fleet_path = fleet_path
         self.config = {
             "stateDir": str(path), "checkIntervalSeconds": 15, "fleetConfig": str(path / "fleet.json"),
             "components": {"subspace": {"checkout": None, "ref": "a" * 40}},
@@ -50,7 +51,7 @@ class FleetVM:
     @property
     def settings(self):
         """The installed fleet.json, as the Engineer reads it."""
-        return self.fleet_settings
+        return json.loads(self.fleet_path.read_text()) if self.fleet_path is not None else self.fleet_settings
 
     def settings_broken(self):
         return self.gateway_setting_broken

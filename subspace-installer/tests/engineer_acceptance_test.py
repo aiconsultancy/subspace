@@ -32,7 +32,7 @@ class FakeVM(FleetVM):
     """Run the Engineer against FleetVM, with passes scheduled by the test clock."""
 
     def __init__(self, test):
-        super().__init__(test.db.parent)
+        super().__init__(test.db.parent, test.fleet)
         self.test, self.gateway_up, self.blocked = test, True, False
         self.nft_batches = []
         self.start_rc = self.list_units_rc = self.nft_delete_rc = self.nft_install_rc = 0
@@ -42,11 +42,9 @@ class FakeVM(FleetVM):
         self.unit_properties[acceptance.ENGINEER_UNIT] = "ActiveState=active\nUnitFileState=enabled\nSubState=running\n"
         self.inbox = Inbox()
         self.journal = {}
-
-    @property
-    def settings(self):
-        """The test's fleet.json, which the harness and the Engineer read."""
-        return json.loads(self.test.fleet.read_text())
+        self.journal_rc = self.loginctl_rc = 0
+        self.sessions = ""
+        self.gateway_enablement = "enabled"
 
     def settings_broken(self):
         return not (self.test.settings.stat().st_mode & 0o040)
@@ -109,11 +107,13 @@ class FakeVM(FleetVM):
                 return done(0 if self.gateway_up else 3)
             elif args[1] == "list-unit-files":
                 return done(self.list_units_rc,
-                            f"{GATEWAY} enabled enabled\nsubspace-fleet-engineer.service enabled enabled\n")
+                            f"{GATEWAY} {self.gateway_enablement} enabled\nsubspace-fleet-engineer.service enabled enabled\n")
+        if name == "loginctl":
+            return done(self.loginctl_rc, self.sessions)
         if name == "journalctl":
             match = next((key for key in self.journal if key in args), None)
             entries = self.journal.get(match, [])
-            return done(0, "\n".join(json.dumps({"__MONOTONIC_TIMESTAMP": str(at)}) for at in entries))
+            return done(self.journal_rc, "\n".join(json.dumps({"__MONOTONIC_TIMESTAMP": str(at)}) for at in entries))
         if name == "nft":
             if args[1] == "delete":
                 code = self.nft_delete_rc
@@ -146,6 +146,7 @@ class AcceptanceDryRun(unittest.TestCase):
         for path in (app / "lib", etc, state):
             path.mkdir(parents=True)
         self.db = state / "engineer.sqlite3"
+        (state / "check.lock").touch()
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             engineer_journal.prepare(db)
         self.settings = etc / "stargate.json"
@@ -387,10 +388,11 @@ class AcceptanceDryRun(unittest.TestCase):
     def test_a_healthy_pass_after_harness_start_but_before_stop_is_not_fresh(self):
         vm = self.fake
         tick = self.sleep
-        before_stop = {"at": int(self.clock()), "checks": {GATEWAY: True}}
+        before_stop = {"at": int(self.clock()), "checks": {GATEWAY: True}, "lastRunID": 0}
 
         def commands(*args, **kwargs):
-            if args[1:2] == ("stop",):
+            if Path(args[0]).name == "loginctl" and not getattr(vm, "pre_break_seeded", False):
+                vm.pre_break_seeded = True
                 with contextlib.closing(sqlite3.connect(self.db)) as db:
                     engineer_journal.Journal(db).set_status("lastPass", before_stop)
                 self.now += 1
@@ -408,15 +410,19 @@ class AcceptanceDryRun(unittest.TestCase):
 
     def run_with_pre_break_gateway_repair(self, scenario):
         vm, tick = self.fake, self.sleep
+        seeded = False
 
         def commands(*args, **kwargs):
-            if args[1:2] == ("stop",):
+            nonlocal seeded
+            if Path(args[0]).name == "loginctl" and not seeded:
+                seeded = True
                 with contextlib.closing(sqlite3.connect(self.db)) as db:
                     journal = engineer_journal.Journal(db, clock=self.clock)
                     fault = acceptance.model.Fault(GATEWAY, "failed", "fixture fault", acceptance.model.Action.RESTART)
                     run = journal.begin(fault)
-                    journal.settle(run, fault, acceptance.model.Outcome.RESTORED, {}, "pre-stop queued", retry_after=0)
-                self.now += 1
+                    journal.settle(run, fault, acceptance.model.Outcome.RESTORED,
+                                   {"checks": {GATEWAY: True, "unlisted journal field": True},
+                                    "unlisted journal detail": "raw fixture text"}, "pre-stop queued", retry_after=0)
             return vm(*args, **kwargs)
 
         def observe_without_repair(seconds):
@@ -431,16 +437,20 @@ class AcceptanceDryRun(unittest.TestCase):
         runs = json.loads((evidence / "engineer-runs.json").read_text())
         run, = [item for item in runs if item["target"] == GATEWAY]
         self.assertEqual(run["outcome"], "restored")
-        self.assertIn("pre-stop queued", (evidence / "engineer-reports.json").read_text())
+        self.assertEqual(run["checks"], {GATEWAY: True})
+        self.assertNotIn("unlisted journal detail", run)
+        reports = json.loads((evidence / "engineer-reports.json").read_text())
+        self.assertTrue(any(report["run"] == run["id"] for report in reports))
+        self.assertNotIn("pre-stop queued", (evidence / "engineer-reports.json").read_text())
         return outcome
 
     def test_pre_break_restored_run_is_only_evidence_not_proof(self):
         outcome = self.run_with_pre_break_gateway_repair("break-gateway")
-        self.assertTrue(outcome.endswith("still unmet: restored run"), outcome)
+        self.assertTrue(outcome.endswith("still unmet: restored run, fresh health pass"), outcome)
 
     def test_pre_break_queued_gateway_report_is_only_evidence_not_proof(self):
         outcome = self.run_with_pre_break_gateway_repair("queued-report")
-        self.assertTrue(outcome.endswith("still unmet: queued gateway report"), outcome)
+        self.assertTrue(outcome.endswith("still unmet: queued report for a restored gateway run"), outcome)
 
     def test_an_unhealthy_or_deferred_last_pass_is_not_a_restoration(self):
         self.fake.gateway_up = False
@@ -450,13 +460,45 @@ class AcceptanceDryRun(unittest.TestCase):
         harness = acceptance.Harness(SimpleNamespace(run=self.runner), config, 2, self.paths, clock=self.clock)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             journal = engineer_journal.Journal(db)
-            self.assertEqual(harness.gateway_restored(journal, lambda: True, since), [])
+            newest = journal.last_run_id()
+            self.assertEqual(harness.gateway_restored(journal, lambda: True, 0), [])
             for updates in ({"checks": {GATEWAY: False}}, {"deferred": "installer lock held"}):
-                journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True}, **updates})
-                self.assertEqual(harness.gateway_restored(journal, lambda: True, since), ["fresh health pass"])
+                journal.set_status("lastPass", {"at": since, "checks": {GATEWAY: True}, "lastRunID": newest, **updates})
+                self.assertEqual(harness.gateway_restored(journal, lambda: True, 0), ["fresh health pass"])
             journal.set_status("lastPass", {"at": "not a timestamp"})
             with self.assertRaisesRegex(acceptance.Failure, "the Engineer's lastPass is malformed"):
-                harness.gateway_restored(journal, lambda: True, since)
+                harness.gateway_restored(journal, lambda: True, 0)
+
+    def test_same_second_repair_is_attributed_to_its_run(self):
+        broken_at = int(self.clock())
+        steps = iter(range(3))
+
+        def tick(_):
+            next(steps)
+            self.fake.engineer()
+
+        self.sleep = tick
+        status, outcome, text = self.run_scenario("queued-report", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
+        with engineer_journal.Journal.read_only(self.db) as journal:
+            run, = journal.runs_after(0, target=GATEWAY, outcome=acceptance.model.Outcome.RESTORED)
+            self.assertEqual(run["started"], broken_at)
+            self.assertIs(journal.report_state(run["id"]), acceptance.ReportState.SENT)
+
+    def test_repair_while_stop_returns_is_not_lost(self):
+        vm = self.fake
+
+        def commands(*args, **kwargs):
+            result = vm(*args, **kwargs)
+            if args[1:2] == ("stop",):
+                vm.gateway_properties = "LoadState=bad-setting\nActiveState=inactive\n"
+                vm.engineer()
+            return result
+
+        self.runner = commands
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
+        self.assertIn("passed after 0s: the Engineer restores", text)
 
     def test_after_reboot_needs_the_engineer_before_the_first_login(self):
         self.fake.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000],
@@ -476,6 +518,54 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("did not start before the first login", outcome)
 
+    def test_gateway_injection_waits_until_the_operator_logs_out(self):
+        vm, tick = self.fake, self.sleep
+        vm.sessions = "12 fixture operator\n"
+
+        def commands(*args, **kwargs):
+            if args[1:2] == ("stop",):
+                self.assertEqual(vm.sessions, "")
+            return vm(*args, **kwargs)
+
+        def logout(seconds):
+            vm.sessions = ""
+            tick(seconds)
+
+        self.runner, self.sleep = commands, logout
+        status, outcome, text = self.run_scenario("break-gateway", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
+        self.assertIn("passed after 15s: the operator logs out", text)
+        self.assertIn("verified: no login sessions during gateway recovery", text)
+        self.assertNotIn("12 fixture operator", text)
+
+    def test_a_login_that_ended_between_polls_still_fails_recovery(self):
+        tick = self.sleep
+
+        def login(seconds):
+            tick(seconds)
+            self.fake.journal[f"MESSAGE_ID={acceptance.SESSION_STARTED}"] = [acceptance.time.monotonic_ns() // 1000]
+
+        self.sleep = login
+        status, outcome, _ = self.run_scenario("queued-report", "--yes")
+        self.assertEqual((status, outcome), (1, "failed: a login session appeared during gateway recovery"))
+        self.assertFalse(self.fake.blocked)
+
+    def test_after_reboot_fails_closed_when_the_login_journal_query_fails(self):
+        vm = self.fake
+        vm.journal = {f"MESSAGE_ID={acceptance.UNIT_STARTED}": [5_000_000]}
+
+        def commands(*args, **kwargs):
+            if Path(args[0]).name == "journalctl":
+                self.assertEqual(kwargs["timeout"], 30)
+                if f"MESSAGE_ID={acceptance.SESSION_STARTED}" in args:
+                    return done(125)
+            return vm(*args, **kwargs)
+
+        self.runner = commands
+        status, outcome, _ = self.run_scenario("after-reboot", "--yes")
+        self.assertEqual((status, outcome), (1, "failed: journal query failed (exit 125)"))
+        self.assertNotIn(f"/usr/bin/systemctl stop -- {GATEWAY}", vm.command_lines)
+
     def test_reinstall_runs_the_engineers_installer_and_compares(self):
         accounts = [SimpleNamespace(pw_name=name, pw_uid=1000 + index)
                     for index, name in enumerate((acceptance.ENGINEER_ACCOUNT, "ss-atlas"))]
@@ -491,6 +581,22 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertEqual(before["sudo"], after["sudo"])
         self.assertIn("systemd-run", text)
         self.assertIn("getent group", text)
+
+    def test_reinstall_detects_enablement_changes_with_identical_unit_names(self):
+        vm = self.fake
+
+        def reapply(*args, **kwargs):
+            result = vm(*args, **kwargs)
+            if "/usr/bin/systemd-run" in args:
+                vm.gateway_enablement = "disabled"
+            return result
+
+        self.runner = reapply
+        status, outcome, _ = self.run_scenario("reinstall", "--yes")
+        self.assertEqual((status, outcome), (1, "failed: units changed"))
+        pair = json.loads((next(self.paths.out.iterdir()) / "reinstall.json").read_text())
+        self.assertEqual(set(pair["before"]["units"]), set(pair["after"]["units"]))
+        self.assertEqual((pair["before"]["units"][GATEWAY], pair["after"]["units"][GATEWAY]), ("enabled", "disabled"))
 
     def test_reinstall_never_runs_an_installer_that_differs_from_the_installed_payload(self):
         self.fake.manifest_ok = False
@@ -580,16 +686,26 @@ class AcceptanceDryRun(unittest.TestCase):
         self.assertIn("add rule inet engineer_acceptance out meta skuid ss-fleet-engineer tcp dport 6697 reject", batch)
         self.assertIn("queued, then sent, with no new uncertain reports", text)
 
-    def test_queued_report_does_not_start_the_gateway_until_after_the_second_wait(self):
+    def test_queued_report_does_not_start_the_gateway_until_after_the_queue_wait(self):
         self.fake.repair_works = False
         status, outcome, _ = self.run_scenario("queued-report", "--yes", minutes="1")
         self.assertEqual(status, 1)
-        self.assertIn("is sent and the gateway is restored; still unmet: gateway active", outcome)
-        self.assertNotRegex(outcome.split("still unmet: ", 1)[1], r"report \d+ sent")
+        self.assertIn("still unmet: queued report for a restored gateway run", outcome)
         evidence = next(self.paths.out.iterdir())
         log = (evidence / "log.txt").read_text()
-        self.assertLess(log.index("IRC egress unblocked"), log.index("is sent and the gateway is restored"))
-        self.assertLess(log.index("is sent and the gateway is restored"), log.index("cleaned up: started the gateway"))
+        self.assertNotIn("is sent and the gateway is restored", log)
+        self.assertLess(log.index("IRC egress unblocked"), log.index("cleaned up: started the gateway"))
+
+    def test_queued_report_waits_for_reapply_not_the_unresolved_restart(self):
+        self.settings.chmod(0o600)
+        status, outcome, text = self.run_scenario("queued-report", "--yes")
+        self.assertEqual((status, outcome), (0, "passed"), text)
+        with engineer_journal.Journal.read_only(self.db) as journal:
+            restart, reapply = journal.runs_after(0, target=GATEWAY)
+        self.assertEqual((restart["action"], restart["outcome"]), ("restart", "unresolved"))
+        self.assertEqual((reapply["action"], reapply["outcome"]), ("reapply", "restored"))
+        self.assertIn(f"report {reapply['id']} queued, then sent", text)
+        self.assertNotIn(f"report {restart['id']} queued, then sent", text)
 
     def test_queued_report_waits_for_the_gateways_report_not_an_earlier_irc_one(self):
         vm = self.fake
@@ -686,13 +802,20 @@ class AcceptanceDryRun(unittest.TestCase):
         self.fake.start_rc = self.fake.nft_delete_rc = 1
         status, outcome, _ = self.run_scenario("queued-report", "--yes")
         self.assertEqual(status, 1)
-        self.assertIn("timed out: a gateway repair report is queued", outcome)
+        self.assertIn("timed out: the gateway restoration report is queued", outcome)
         self.assertIn("cleanup: could not start the gateway", outcome)
         self.assertIn("cleanup: could not remove the nftables table", outcome)
 
     def test_inventory_skips_when_the_script_is_absent(self):
-        status, outcome, _ = self.run_scenario("inventory")
+        settings = json.loads(self.config_path.read_text())
+        settings["components"]["subspace"].update(repo="https://github.com/aiconsultancy/subspace.git", ref="a" * 40)
+        settings["components"]["stargate"] = {"repo": "https://git.example.com/private/stargate.git", "ref": "b" * 40}
+        self.config_path.write_text(json.dumps(settings))
+        status, outcome, text = self.run_scenario("inventory")
         self.assertEqual((status, outcome), (0, "skipped: engineer_inventory.py is not installed"))
+        evidence = json.loads((next(self.paths.out.iterdir()) / "source.json").read_text())
+        self.assertEqual(evidence, {"classification": "fork", "pins": {"subspace": "a" * 40, "stargate": "b" * 40}})
+        self.assertNotIn("git.example.com/private", text)
 
     def test_inventory_saves_and_redacts_output(self):
         (self.app / "lib/engineer_inventory.py").write_text("")
@@ -711,7 +834,7 @@ class AcceptanceDryRun(unittest.TestCase):
 
 class ReinstallProblemsTest(unittest.TestCase):
     def setUp(self):
-        self.before = {"users": ["fixture"], "units": [GATEWAY], "groups": [], "sudo": {}, "sudoers": "digest",
+        self.before = {"users": ["fixture"], "units": {GATEWAY: "enabled"}, "groups": [], "sudo": {}, "sudoers": "digest",
                        "state": {"runs": {"count": 2, "lastID": 3}}}
 
     def test_unchanged_install_and_growing_journal_are_accepted(self):
@@ -720,16 +843,30 @@ class ReinstallProblemsTest(unittest.TestCase):
                                                       acceptance.model.Repair(acceptance.model.RepairStatus.APPLIED)), [])
 
     def test_declined_repair_and_snapshot_regressions_are_all_reported(self):
-        after = {**self.before, "users": ["fixture", "fixture"], "units": [GATEWAY, GATEWAY], "sudoers": None,
+        after = {**self.before, "users": ["fixture", "fixture"], "units": {GATEWAY: "disabled"}, "sudoers": None,
                  "state": {"runs": {"count": 2, "lastID": 2}}}
         problems = acceptance.reinstall_problems(self.before, after,
                                                  acceptance.model.Repair(acceptance.model.RepairStatus.BUSY))
         self.assertEqual(problems, [acceptance.INSTALLER_BUSY, "the sudoers drop-in is missing after", "duplicate users",
-                                    "users changed", "units changed", "sudoers changed",
+                                    "users changed", "units changed",
                                     "runs went back: {'count': 2, 'lastID': 3} -> {'count': 2, 'lastID': 2}"])
 
 
 class RedactionTests(unittest.TestCase):
+    def test_a_hostname_sharing_the_installer_prefix_is_not_allowlisted(self):
+        vm = "ss-fleet-private"
+        with tempfile.TemporaryDirectory() as folder:
+            fleet = Path(folder) / "fleet.json"
+            fleet.write_text("{}")
+            config = SimpleNamespace(irc=SimpleNamespace(host="irc.example.com", account="engineer", password="fixture"),
+                                     fleet_config=fleet)
+            with patch.object(acceptance.socket, "gethostname", return_value=vm), \
+                 patch.object(acceptance.socket, "getfqdn", return_value=vm + ".example.com"):
+                names, literals = acceptance.redaction_terms(config, ())
+        result = acceptance.redact_text(f"{vm} {vm}.example.com ss-fleet-engineer", names, literals)
+        self.assertNotIn(vm, result)
+        self.assertIn("ss-fleet-engineer", result)
+
     def test_secret_values_with_spaces_commas_and_escaped_quotes(self):
         raw = r'''{"password": "correct horse", "apiKey": "part\" second"} token=abc,def'''
         masked = r'''{"password": "<redacted>", "apiKey": "<redacted>"} token=<redacted>'''
@@ -742,7 +879,6 @@ class RedactionTests(unittest.TestCase):
             "subspace-fleet-dashboard.service ss-atlas ss-fleet-engineer "
             "vm-private-host 10.20.30.40 fe80::1 999.1.1.1 20:24:29 ircPassword=hunter2 \"apiKey\": \"abc\" "
             "Authorization: Bearer xyz https://user:tok@git.example.com/a", names)
-        self.assertIn("subspace-fleet-gateway-agent-<name-", text)
         self.assertIn("subspace-fleet-gateway.service", text)
         self.assertIn("subspace-fleet-dashboard.service", text)
         self.assertIn("ss-<name-", text)
@@ -751,6 +887,19 @@ class RedactionTests(unittest.TestCase):
             self.assertNotIn(gone, text)
         for kept in ("999.1.1.1", "20:24:29", "ircPassword=<redacted>", "https://git.example.com/a"):
             self.assertIn(kept, text)
+
+
+class SourceEvidenceTest(unittest.TestCase):
+    def test_all_four_configurations_record_only_source_mode_and_pins(self):
+        public = {key: {"repo": f"https://github.com/{repo}.git", "ref": "a" * 40}
+                  for key, repo in acceptance.PUBLIC_SOURCES.items()}
+        fork = {**public, "stargate": {"repo": "https://git.example.com/private/stargate.git", "ref": "b" * 40}}
+        for components, deployment, mode in ((public, None, "OSS"), (public, "private deployment", "private-pin"),
+                                              (fork, None, "fork"), (fork, "private deployment", "mixed")):
+            with self.subTest(mode=mode):
+                evidence = acceptance.source_evidence({"components": components, "deploymentRepositoryUrl": deployment})
+                self.assertEqual(evidence, {"classification": mode,
+                                            "pins": {key: component["ref"] for key, component in components.items()}})
 
 
 class InstalledLibraryTests(unittest.TestCase):

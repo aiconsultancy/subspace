@@ -313,9 +313,9 @@ class Engineer:
         return scan, deferred
 
     def record_pass(self, scan=None, *, held_since=None):
-        deferred = "installer lock held" if held_since is not None else None
-        last_pass = LastPass(int(self.clock()), scan.checks() if scan else None,
-                             tuple(scan.faults) if scan else None, deferred, held_since)
+        now = int(self.clock())
+        last_pass = (LastPass.held(now, held_since, scan) if held_since is not None else
+                     LastPass.completed(now, scan, self.journal.last_run_id()))
         self.journal.set_status("lastPass", last_pass.to_status())
 
     def observe_only(self, fault, config_ok=None, *, held_since=None):

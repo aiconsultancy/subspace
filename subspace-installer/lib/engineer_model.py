@@ -29,6 +29,7 @@ SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY}
 # The names of a pass's checks, as the journal, status and reports show them.
 CONFIG = "fleet config"
 INSTALLER = "installer locks"
+INSTALLER_HELD = "installer lock held"
 # A failed check of those locks, with its own record, so it never silences a later report of a held lock.
 INSTALLER_CHECK = "installer lock check"
 GATEWAY_CHECK = "gateway endpoint"
@@ -129,10 +130,20 @@ class LastPass:
     faults: tuple[str, ...] | None = None
     deferred: str | None = None
     held_since: int | None = None
+    run_id: int | None = None
+
+    @classmethod
+    def completed(cls, at, scan, run_id):
+        return cls(at, scan.checks(), tuple(scan.faults), run_id=run_id)
+
+    @classmethod
+    def held(cls, at, since, scan=None):
+        return cls(at, scan.checks() if scan is not None else None,
+                   tuple(scan.faults) if scan is not None else None, INSTALLER_HELD, since)
 
     def to_status(self):
         fields = {"at": self.at, "checks": self.checks, "faults": list(self.faults) if self.faults is not None else None,
-                  "deferred": self.deferred, "heldSince": self.held_since}
+                  "deferred": self.deferred, "heldSince": self.held_since, "lastRunID": self.run_id}
         return {key: value for key, value in fields.items() if value is not None}
 
     @classmethod
@@ -147,16 +158,18 @@ class LastPass:
             "faults": lambda value: isinstance(value, list) and all(isinstance(v, str) for v in value),
             "deferred": lambda value: isinstance(value, str),
             "heldSince": lambda value: type(value) is int,
+            "lastRunID": lambda value: type(value) is int and value >= 0,
         }
         for key, valid in predicates.items():
             if key in status and not valid(status[key]):
                 raise ValueError(f"Invalid lastPass field: {key}")
         faults = status.get("faults")
         return cls(status["at"], status.get("checks"), tuple(faults) if faults is not None else None,
-                   status.get("deferred"), status.get("heldSince"))
+                   status.get("deferred"), status.get("heldSince"), status.get("lastRunID"))
 
-    def healthy(self, key, since):
-        return self.at >= since and self.deferred is None and (self.checks or {}).get(key) is True
+    def healthy(self, key, run_id):
+        return (self.run_id is not None and self.run_id >= run_id and self.deferred is None
+                and (self.checks or {}).get(key) is True)
 
 
 @dataclass(frozen=True)

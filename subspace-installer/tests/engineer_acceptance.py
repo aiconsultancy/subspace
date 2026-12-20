@@ -17,10 +17,10 @@ Every scenario but inventory changes the VM: it needs --yes and the marker file 
 
 import argparse
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import cached_property
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -33,6 +33,7 @@ import shutil
 import signal
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -48,7 +49,7 @@ try:
     # Installed libraries older than this harness lack these, and the harness asks for a reinstall instead.
     from engineer_model import LastPass, OfficerRoute, ReportState
     import engineer
-    from engineer_install import SUDOERS_D, SUDOERS_FILE, USER as ENGINEER_ACCOUNT
+    from engineer_install import SUDOERS_D, USER as ENGINEER_ACCOUNT
     from engineer_journal import Journal
     import engineer_probes as probes
 except ImportError:
@@ -63,10 +64,14 @@ INSTALLER_BUSY = "the installer is busy; retry after it exits"
 # journald's message IDs for a unit that finished starting and for a new login session.
 UNIT_STARTED = "39f53479d3a045ac8e11786248231fbf"
 SESSION_STARTED = "8d45620c1a4348dbb17410da57c60c66"
-# Fixed runtime.py account and unit prefixes/names (including those in engineer_install) stay in the evidence.
-FIXED = re.compile(r"ss-fleet-[a-z]+(?:-[a-z]+)*|subspace-fleet-(?:gateway-agent|gateway|dashboard|engine|engineer-daily|"
-                   r"engineer-reapply|engineer|proxy|irc|web|firewall|medical|repo-refresh|crew-mapping|view|usage|"
-                   r"maintenance)(?=[.@-]|\b)")
+# Only exact installer identifiers may bypass name redaction, never a name sharing their prefix.
+FIXED_NAMES = {"root", ENGINEER_ACCOUNT, "ss-fleet-repos", "ss-fleet-gateway", "ss-fleet-proxy",
+               model.GATEWAY, model.PROXY, model.REAPPLY, ENGINEER_UNIT, model.DAILY_CHECK, model.DAILY_TIMER,
+               "subspace-fleet-dashboard.service"}
+FIXED = re.compile(r"(?<![\w@.-])(?:" + "|".join(map(re.escape, sorted(FIXED_NAMES))) + r")(?![\w@.-])")
+EVIDENCE_CHECKS = FIXED_NAMES | {model.CONFIG, model.INSTALLER, model.INSTALLER_CHECK, model.GATEWAY_CHECK,
+                                model.PROXY_CHECK, model.API_CHECK, model.OFFICER_CHECK, model.IRC_CHECK}
+PUBLIC_SOURCES = {"subspace": "aiconsultancy/subspace", "stargate": "aiconsultancy/stargate", "irc": "aiconsultancy/subspace"}
 SECRET_WORDS = {"password", "passwd", "token", "secret", "key", "apikey", "credential", "credentials", "bearer"}
 ASSIGNMENT = re.compile(r'''\b(?P<key>[A-Za-z][A-Za-z0-9_-]*)["']?\s*[:=]\s*''')
 VALUE = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'}]+''')
@@ -85,7 +90,7 @@ class Skipped(Exception):
 class Paths:
     out: Path = Path("/root/engineer-acceptance")
     marker: Path = Path("/etc/subspace-disposable")
-    sudoers: Path = SUDOERS_D / SUDOERS_FILE
+    sudoers: Path = SUDOERS_D / ENGINEER_ACCOUNT
 
 
 def mode_owner(path):
@@ -95,7 +100,7 @@ def mode_owner(path):
 
 @contextmanager
 def defer_interrupts():
-    """Let a short mutation and registration of its rollback finish before handling a signal."""
+    """Defer handled signals while arming cleanup; SIGKILL cannot be deferred."""
     old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
     try:
         yield
@@ -238,18 +243,54 @@ def redaction_terms(config, keep):
     names |= {(fleet.get("irc") or {}).get("host"), urlsplit((fleet.get("api") or {}).get("url") or "").hostname}
     names |= {entry.pw_name for entry in pwd.getpwall() if (entry.pw_uid >= 1000 and entry.pw_name != "nobody")
               or entry.pw_name.startswith("ss-")}
-    names = {name for name in names if isinstance(name, str) and name and not name.startswith("ss-fleet-")
-             and name not in set(keep) | {"root", ENGINEER_ACCOUNT}}
+    names = {name for name in names if isinstance(name, str) and name and name not in set(keep) | FIXED_NAMES}
     return names, (config.irc.password,)
 
 
-def record_engineer(evidence, config, since):
-    """The final capture: the Engineer's runs, reports and last pass since the harness started, and the units."""
+def source_evidence(settings):
+    """Classify installed source choices without exporting paths, repository names or credentials."""
+    components = settings["components"]
+    pins, custom = {}, set()
+    unknown = False
+    for name, public in PUBLIC_SOURCES.items():
+        if name == "irc" and name not in components:
+            continue  # Remote IRC has no installed compose pin.
+        component = components.get(name, {})
+        ref = component.get("ref")
+        pins[name] = ref if isinstance(ref, str) and re.fullmatch(r"[0-9a-f]{40}", ref) else None
+        repo = component.get("repo")
+        if not repo:
+            unknown = True
+        elif repo.rstrip("/").removesuffix(".git").lower() != f"https://github.com/{public}":
+            custom.add(name)
+    private_pin = bool(settings.get("deploymentRepositoryUrl"))
+    kind = ("mixed" if custom and (private_pin or custom != {"stargate"}) else "fork" if custom else
+            "private-pin" if private_pin else "unknown" if unknown else "OSS")
+    return {"classification": kind, "pins": pins}
+
+
+def observed_checks(checks):
+    return {key: value for key, value in (checks or {}).items() if key in EVIDENCE_CHECKS and type(value) is bool}
+
+
+def record_engineer(evidence, config, checkpoint):
+    """Capture only recognised check names, enumerated outcomes and journal IDs, not journal messages."""
     for filename, unit in (("engineer-unit.out", ENGINEER_UNIT), ("gateway-after.out", model.GATEWAY)):
         evidence.guarded(lambda: evidence.record(filename, unit_state(evidence.run, unit)), "evidence: ")
     with Journal.read_only(config.database) as journal:
-        for name, value in (("runs", journal.runs_since(since)), ("reports", journal.reports_since(since)),
-                            ("last-pass", journal.status("lastPass") or {})):
+        runs, reports = [], []
+        for row in journal.runs_after(checkpoint):
+            verification = row["verification"]
+            runs.append({"id": row["id"], "started": row["started"] if type(row["started"]) is int else None,
+                         "action": model.Action(row["action"]).value, "outcome": model.Outcome(row["outcome"]).value,
+                         "target": row["target"] if row["target"] in EVIDENCE_CHECKS else "<other target>",
+                         "checks": observed_checks(verification.get("checks") if isinstance(verification, dict) else None)})
+            if (state := journal.report_state(row["id"])) is not None:
+                reports.append({"run": row["id"], "state": state.value})
+        last_pass = LastPass.from_status(journal.status("lastPass"))
+        summary = ({"at": last_pass.at, "lastRunID": last_pass.run_id, "deferred": last_pass.deferred is not None,
+                    "checks": observed_checks(last_pass.checks)} if last_pass else {})
+        for name, value in (("runs", runs), ("reports", reports), ("last-pass", summary)):
             (evidence.out / f"engineer-{name}.json").write_text(json.dumps(value, indent=1))
 
 
@@ -263,7 +304,9 @@ def reinstall_problems(before, after, repair) -> list[str]:
                  if snap["sudoers"] is None]
     if len(set(after["users"])) != len(after["users"]):
         problems.append("duplicate users")
-    problems += [f"{key} changed" for key in ("users", "units", "groups", "sudo", "sudoers") if before[key] != after[key]]
+    problems += [f"{key} changed" for key in ("users", "units", "groups", "sudo") if before[key] != after[key]]
+    if None not in (before["sudoers"], after["sudoers"]) and before["sudoers"] != after["sudoers"]:
+        problems.append("sudoers changed")
     problems += [f"{table} went back: {before['state'][table]} -> {after['state'][table]}"
                  for table in before["state"]
                  if any(value > after["state"][table][key] for key, value in before["state"][table].items())]
@@ -277,7 +320,9 @@ class Harness:
         self.evidence, self.config, self.minutes, self.paths = evidence, config, minutes, paths
         self.clock, self.sleep, self.poll = clock, sleep, poll
         self.run = evidence.run
+        self.fleet = engineer.Fleet(config, run=self.run)
         self.probes = probes.Probes(self.run)  # On the VM the harness runs as root.
+        self.logout_at = None
 
     def wait_for(self, description, check):
         """Poll a check returning (unmet, found); return found once nothing remains unmet."""
@@ -294,20 +339,16 @@ class Harness:
 
     # The Engineer's view ---------------------------------------------------------------------------------------
 
-    @cached_property
-    def fleet_text(self):
-        return Path(self.config.fleet_config).read_text()
-
     def officer_check(self):
         """Read the route once, then make the actual officer request on each verification."""
-        installed = probes.fleet_input(self.fleet_text)
+        installed = probes.fleet_input(Path(self.config.fleet_config).read_text())
         route: OfficerRoute | None = probes.officer_route(installed)
         if route is None:
             self.evidence.log("officer request: not applicable")
             return lambda: True
         label = "signed enrolment" if route is OfficerRoute.ENROLMENT else "the agent URL"
         self.evidence.log(f"officer request: checking {label}")
-        probe = probes.Probes(lambda *args, **kwargs: self.as_engineer(*engineer.SUDO, *args, **kwargs))
+        probe = probes.Probes(engineer.Fleet(self.config, run=self.as_engineer).root)
         return lambda: probe.officer(installed).ok
 
     def as_engineer(self, *args, **kwargs):
@@ -319,19 +360,56 @@ class Harness:
     def journal(self):
         return Journal.read_only(self.config.database)
 
-    def gateway_restored(self, journal, officer_ok, broken_at):
+    def gateway_restored(self, journal, officer_ok, checkpoint):
+        self.verify_logged_out()
         active, dashboard, officer = self.active(model.GATEWAY), self.probes.gateway().ok, officer_ok()
-        restored = journal.runs_since(broken_at, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
+        restored = journal.runs_after(checkpoint, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
         try:
             last_pass = LastPass.from_status(journal.status("lastPass"))
         except ValueError as error:
             raise Failure("the Engineer's lastPass is malformed") from error
-        healthy = last_pass is not None and last_pass.healthy(model.GATEWAY, broken_at)
+        healthy = bool(restored and last_pass is not None and last_pass.healthy(model.GATEWAY, restored[-1]["id"]))
         return [label for label, ok in (("gateway active", active), ("dashboard endpoint", dashboard),
                                         ("officer request", officer), ("restored run", restored),
                                         ("fresh health pass", healthy)) if not ok]
 
     # Scenarios -------------------------------------------------------------------------------------------------
+
+    def sessions_absent(self):
+        result = self.run("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager", timeout=30, capture=True)
+        if result.returncode:
+            raise Failure("could not verify login-session absence")
+        return not (result.stdout or "").strip()  # Any non-empty row means a session or unknown output.
+
+    def wait_logged_out(self):
+        def absent():
+            before = time.monotonic_ns() // 1000
+            return ([], before) if self.sessions_absent() else (["all login sessions closed"], None)
+
+        self.logout_at = self.wait_for("the operator logs out", absent)
+        self.verify_logged_out()
+
+    def verify_logged_out(self):
+        if self.logout_at is None:
+            return
+        if not self.sessions_absent() or self.journal_first("journal-recovery-login.out", f"MESSAGE_ID={SESSION_STARTED}",
+                                                         earliest=self.logout_at) is not None:
+            raise Failure("a login session appeared during gateway recovery")
+        self.evidence.log("verified: no login sessions during gateway recovery")
+
+    @contextmanager
+    def health_gate(self):
+        # Open the running Engineer's lock read-only: do not create a root-owned lock in its state directory.
+        with (self.config.state_dir / "check.lock").open("rb") as lock:
+            def available():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return ["Engineer health pass finished"], None
+                return [], None
+
+            self.wait_for("the current Engineer pass finishes", available)
+            yield
 
     def start_gateway(self):
         if self.active(model.GATEWAY):
@@ -346,19 +424,23 @@ class Harness:
             raise Failure("could not stop the gateway")
 
     @contextmanager
-    def gateway_stopped(self, *breaks):
-        """Keep the gateway cleanup armed, undoing each break before any fallback start."""
+    def gateway_stopped(self, break_=nullcontext()):
+        """Yield the pre-fault run ID and undo the break before any fallback start."""
+        if self.logout_at is None:
+            self.wait_logged_out()
         with ExitStack() as undo:
-            with defer_interrupts():
-                undo.callback(self.evidence.guarded, self.start_gateway, "cleanup: ")
-                previous = tuple(undo.enter_context(change) for change in breaks)
-                self.stop_gateway()
-                broken_at = int(self.clock())
-            yield broken_at, previous
+            with self.health_gate():
+                self.verify_logged_out()
+                with self.journal() as journal:
+                    broken_at = journal.last_run_id()
+                with defer_interrupts():
+                    undo.callback(self.evidence.guarded, self.start_gateway, "cleanup: ")
+                    undo.enter_context(break_)
+                    self.stop_gateway()
+            yield broken_at
 
     @contextmanager
-    def settings_unreadable(self, path):
-        before = mode_owner(path)
+    def settings_unreadable(self, path, before):
         self.evidence.log(f"settings before: mode {before[0]:o}, owner {before[1]}:{before[2]}")
 
         def restore():
@@ -386,20 +468,27 @@ class Harness:
                 unmet.append("settings mode/owner")
             return unmet, None
 
-        with self.gateway_stopped(self.settings_unreadable(settings)) as (broken_at, (before,)):
+        before = mode_owner(settings)
+        with self.gateway_stopped(self.settings_unreadable(settings, before)) as broken_at:
             self.evidence.log("gateway broken and stopped; no operator action until the Engineer restores it")
             self.wait_for("the Engineer restores the gateway, its dashboard socket and an officer request",
                           lambda: check(broken_at, before))
 
-    def journal_first(self, name, *matches):
-        result = self.run("/usr/bin/journalctl", "-b", "-o", "json", "--no-pager", *matches, capture=True)
-        self.evidence.record(name, result)
-        for line in (result.stdout or "").splitlines():
-            try:
-                return int(json.loads(line)["__MONOTONIC_TIMESTAMP"])
-            except (ValueError, KeyError, TypeError):
-                continue
-        return None
+    def journal_first(self, name, *matches, earliest=0):
+        try:
+            result = self.run("/usr/bin/journalctl", "-b", "-o", "json", "--no-pager", "--output-fields=__MONOTONIC_TIMESTAMP",
+                              *matches, timeout=30, capture=True)
+        except subprocess.TimeoutExpired as error:
+            raise Failure("journal query timed out") from error
+        if result.returncode:
+            raise Failure(f"journal query failed (exit {result.returncode})")
+        try:
+            times = [int(json.loads(line)["__MONOTONIC_TIMESTAMP"]) for line in (result.stdout or "").splitlines()]
+        except (ValueError, KeyError, TypeError) as error:
+            raise Failure("journal query returned an invalid timestamp") from error
+        first = min((value for value in times if value >= earliest), default=None)
+        (self.evidence.out / name).write_text(f"{first if first is not None else 'none'}\n")
+        return first
 
     def after_reboot(self):
         result = unit_state(self.run, ENGINEER_UNIT, "ActiveState,UnitFileState")
@@ -429,7 +518,8 @@ class Harness:
                 sudo[user] = {"exitCode": result.returncode, "stdout": result.stdout}
         with self.journal() as journal:
             state = journal.totals()
-        return {"users": sorted(users), "units": sorted(line.split()[0] for line in units.stdout.splitlines() if line.strip()),
+        unit_states = dict(line.split()[:2] for line in units.stdout.splitlines() if line.strip())
+        return {"users": sorted(users), "units": unit_states,
                 "groups": sorted(groups.stdout.splitlines()), "sudo": sudo,
                 "sudoers": self.sudoers_digest(), "state": state}
 
@@ -445,13 +535,12 @@ class Harness:
         # The final redaction handles account names in both keys and values, retaining the Engineer's account.
         evidence = self.evidence.out / "reinstall.json"
         evidence.write_text(json.dumps({"before": before}, indent=1))
-        fleet = engineer.Fleet(self.config, run=self.run)
-        lock = engineer.installer_gate(fleet)
+        lock = engineer.installer_gate(self.fleet)
         if lock is model.LockState.HELD:
             raise Failure(INSTALLER_BUSY)
         if lock is model.LockState.UNKNOWN:
             raise Failure("could not check the installer locks")
-        repair = fleet.reapply()
+        repair = self.fleet.reapply()
         self.evidence.log(f"installer reapply: {repair.status.value}{f' ({repair.reason})' if repair.reason else ''}")
         after = self.snapshot()
         evidence.write_text(json.dumps({"before": before, "after": after}, indent=1))
@@ -486,31 +575,37 @@ class Harness:
         officer_ok = self.officer_check()
 
         def queued(broken_at):
+            self.verify_logged_out()
             with self.journal() as journal:
-                reports = journal.reports_since(broken_at, state=ReportState.QUEUED, target=model.GATEWAY)
-            return ([], reports[0]["run"]) if reports else (["queued gateway report"], None)
+                restored = journal.runs_after(broken_at, target=model.GATEWAY, outcome=model.Outcome.RESTORED)
+                if restored and journal.report_state(restored[-1]["id"]) is ReportState.QUEUED:
+                    return [], restored[-1]["id"]
+            return ["queued report for a restored gateway run"], None
 
         def delivered(report_id, broken_at):
             with self.journal() as journal:
                 unmet = self.gateway_restored(journal, officer_ok, broken_at)
-                sent = journal.reports_since(broken_at, state=ReportState.SENT, target=model.GATEWAY)
-            if not any(report["run"] == report_id for report in sent):
+                state = journal.report_state(report_id)
+            if state is ReportState.UNCERTAIN:
+                raise Failure("a report is uncertain: IRC delivery could not be confirmed")
+            if state is not ReportState.SENT:
                 unmet.append(f"report {report_id} sent")
             return unmet, None
 
-        def uncertain_count():
+        def uncertain_ids():
             with self.journal() as journal:
-                return journal.summary()["reports"].get(ReportState.UNCERTAIN.value, 0)
+                return journal.report_ids(state=ReportState.UNCERTAIN)
 
         with ExitStack() as gateway:
-            uncertain_before = uncertain_count()
+            self.wait_logged_out()
+            uncertain_before = uncertain_ids()
             with self.irc_blocked():
-                broken_at, _ = gateway.enter_context(self.gateway_stopped())
-                report_id = self.wait_for("a gateway repair report is queued while IRC is unreachable",
+                broken_at = gateway.enter_context(self.gateway_stopped())
+                report_id = self.wait_for("the gateway restoration report is queued while IRC is unreachable",
                                           lambda: queued(broken_at))
 
             self.wait_for(f"report {report_id} is sent and the gateway is restored", lambda: delivered(report_id, broken_at))
-            if uncertain_count() > uncertain_before:
+            if uncertain_ids() - uncertain_before:
                 raise Failure("a report is uncertain: IRC delivery could not be confirmed")
         self.evidence.log(f"report {report_id} queued, then sent, with no new uncertain reports")
 
@@ -536,7 +631,7 @@ SCENARIOS = {"break-gateway": Scenario(Harness.break_gateway), "after-reboot": S
              "inventory": Scenario(Harness.inventory, changes_vm=False)}
 
 
-def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, clock=time.time, sleep=time.sleep, poll=15):
+def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, clock=time.monotonic, sleep=time.sleep, poll=15):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenario", choices=SCENARIOS)
     parser.add_argument("--yes", action="store_true")
@@ -558,13 +653,17 @@ def main(argv=None, paths=Paths(), require_root=True, run=engineer.command, cloc
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        config = engineer.load_config(model.ETC / model.ENGINEER_CONFIG)
-        t0 = int(clock())
+        settings = model.ETC / model.ENGINEER_CONFIG
+        config = engineer.load_config(settings)
+        checkpoint = 0
         evidence = Evidence(paths.out, args.scenario, terms=lambda: redaction_terms(config, args.keep),
-                            on_close=lambda done: record_engineer(done, config, t0), run=run, clock=clock)
+                            on_close=lambda done: record_engineer(done, config, checkpoint), run=run, clock=clock)
         with evidence:
             evidence.log(f"scenario {args.scenario}")
             harness = Harness(evidence, config, args.minutes, paths, clock=clock, sleep=sleep, poll=poll)
+            with harness.journal() as journal:
+                checkpoint = journal.last_run_id()
+            (evidence.out / "source.json").write_text(json.dumps(source_evidence(json.loads(settings.read_text())), indent=1))
             SCENARIOS[args.scenario].run(harness)
         return int(bool(evidence.failures))
     except (OSError, TypeError, ValueError, KeyError) as error:

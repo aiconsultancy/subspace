@@ -20,6 +20,10 @@
     journal.reports_since(started, *, state=None, target=None)
                                                   matching reports by their run's start time (inclusive), oldest ID first
     journal.totals()                              count and greatest ID (zero when empty) for runs and reports
+    journal.last_run_id()                         newest run ID (zero when empty)
+    journal.runs_after(run_id, *, target=None, outcome=None)   matching newer runs, oldest first
+    journal.report_state(run_id)                  delivery state of the report for that exact run, or None
+    journal.report_ids(*, state)                  run IDs with reports in the requested delivery state
     journal.expire(faulty)                        drop ladder rows past their backoff whose target is not in faulty
     journal.status(key) / journal.set_status(key, value)   small JSON values, such as the last pass
 
@@ -113,6 +117,22 @@ class Journal:
         return {table: dict(zip(("count", "lastID"), self.db.execute(
             f"SELECT COUNT(*), COALESCE(MAX({key}), 0) FROM {table}").fetchone(), strict=True))
                 for table, key in (("runs", "id"), ("reports", "run"))}
+
+    def last_run_id(self):
+        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM runs").fetchone()[0]
+
+    def runs_after(self, run_id, *, target=None, outcome: Outcome | None = None):
+        value = outcome.value if outcome is not None else None
+        return [run_record(row) for row in self._rows(
+            "SELECT * FROM runs WHERE id>? AND (? IS NULL OR target=?) AND (? IS NULL OR outcome=?) ORDER BY id",
+            (run_id, target, target, value, value))]
+
+    def report_state(self, run_id):
+        row = self.db.execute("SELECT state FROM reports WHERE run=?", (run_id,)).fetchone()
+        return ReportState(row[0]) if row else None
+
+    def report_ids(self, *, state: ReportState):
+        return {run for run, in self.db.execute("SELECT run FROM reports WHERE state=?", (state.value,))}
 
     def now(self):
         return int(self.clock())
