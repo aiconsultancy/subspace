@@ -1162,10 +1162,10 @@ class ScreenshotTests(unittest.TestCase):
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
                     patch.object(runtime, "require_stargate_capabilities"), \
                     patch.object(runtime, "prepare_stargate_install"), \
+                    patch.object(runtime.stargate_source_tools, "acquire_bun", return_value="a" * 64), \
                     contextlib.redirect_stdout(io.StringIO()):
-                runtime.main(["prepare", "--bun", "fixture-bun", "--bun-asset", "a" * 64,
-                              "--stage", str(stage), str(work / "fleet.json"), str(work / "fleet.secrets.json"),
-                              "false"])
+                runtime.main(["prepare", "--stage", str(stage), str(work / "fleet.json"),
+                              str(work / "fleet.secrets.json"), "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
 
     def test_the_dry_run_says_what_an_existing_fleet_gains(self):

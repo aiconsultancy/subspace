@@ -57,8 +57,10 @@ real_preflight = fleet_setup.preflight
 
 
 def stage_stargate(repo, ref, directory, release=None):
-    return git_stage(runtime.APP, stargate_source.StargateSelection(repo, ref, release),
-                     directory, runtime.stargate_fetch_hint(repo))
+    if release is None:  # As the installer does for a pinned commit.
+        release = stargate_source.lookup_release(runtime.APP, repo, ref, runtime.stargate_fetch_hint(repo))
+    return git_stage(runtime.APP, stargate_source.StargateSelection(repo, ref, release), directory,
+                     runtime.stargate_fetch_hint(repo))
 
 
 def stage_fixture_source(repo, ref, directory, release=None):
@@ -971,7 +973,8 @@ class StargateRepositoryTests(setup_stubs.OfflineStargateTest):
         args = fleet_setup.parse_args([*self.argv, "--stargate-api", "off", "--stargate-ref", "a" * 40])
         with patch.object(stargate_source, "stage_stargate", git_stage), \
                 patch.object(stargate_source, "stage_stargate", git_stage), \
-                patch.object(stargate_source, "git", side_effect=["", subprocess.CalledProcessError(1, "git")]) as git, \
+                patch.object(stargate_source, "git",
+                             side_effect=["", "", subprocess.CalledProcessError(1, "git")]) as git, \
                 self.assertRaisesRegex(fleet_setup.SetupError, r"Could not fetch Stargate .* Open outbound HTTPS"):
             fleet_setup.setup(args)
         self.assertIn("fetch", git.call_args.args)
@@ -4202,11 +4205,23 @@ class IrcCertificateSetupTests(setup_stubs.OfflineStargateTest):
         configure.assert_not_called()
         self.assertEqual(server.accounts["atlas"], set())
         self.assertEqual(fleet_setup.registered_accounts(), {"atlas": fingerprints["atlas"]})
-        # Setup itself then stops part-way through the switch to the new names.
+        # Setup itself then stops part-way through the switch to the new names. The resumed rename's saved captain
+        # bundle is replaced once prepare has checked it: registration, the saved copies and the switch use the
+        # bytes prepare checked.
         output.clear()
+        checked_ouzel, check_switch = staged["ouzel"].read_text(), fleet_setup.check_switch
+
+        def replace_after_prepare(*args, **kwargs):
+            result = check_switch(*args, **kwargs)
+            fleet_setup.write_private(staged["ouzel"], runtime.new_irc_bundle("ouzel"))
+            return result
+
         with patch.object(fleet_setup, "configure", side_effect=fleet_setup.SetupError("setup stopped")), \
+                patch.object(fleet_setup, "check_switch", side_effect=replace_after_prepare), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "setup stopped"):
             fleet_setup.rename_officers(rename)
+        self.assertEqual(staged["ouzel"].read_text(), checked_ouzel, "the saved copy is prepare's")
+        self.assertEqual(server.requests.count(["CERT", "ADD", "ouzel", fingerprints["ouzel"]]), 1)
         self.assertIn(f"/NS CERT ADD atlas {fingerprints['atlas']}", "\n".join(output))
         self.assertEqual(server.requests.count(["SAREGISTER", "atlas"]), 1)
         self.assertEqual(server.requests.count(["CERT", "ADD", "atlas", fingerprints["atlas"]]), 1)

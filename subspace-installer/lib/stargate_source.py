@@ -5,12 +5,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
-import stat
+from urllib.error import URLError
+from urllib.request import urlopen
+import zipfile
 
 from fleet_validate import Invalid, require
 
@@ -21,6 +25,9 @@ COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 BUILD_RECEIPT = ".git/subspace-build.json"
 BUN = ".git/subspace-bun"
 ENTRYPOINT = "src/main.ts"
+RELEASES = Path(__file__).resolve().parent / "releases.tsv"
+ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+MAX_BUN_ARCHIVE = 256 << 20
 
 
 class StargateSourceUnavailable(Invalid):
@@ -49,7 +56,7 @@ class StargateRequest:
 
 @dataclass(frozen=True)
 class StargateSelection(StargatePin):
-    release: str | None = None
+    release: str  # Its release tag, or "" for none: lookup_release() finds it for a pinned commit.
 
 
 @dataclass(frozen=True)
@@ -278,14 +285,34 @@ def matching_release(repo, ref):
     return max((tag for tag, sha in release_tags(repo).items() if sha == ref), default="", key=version)
 
 
-def stage_stargate(app, selection, directory, hint):
-    """Fetch and check selection into directory. Its caller has checked for Git (require_git)."""
-    repo, ref, release = selection.repo, selection.ref, selection.release
+def previous_source(app, repo, ref):
+    """(the installed generation of repo at ref, or None; its receipt's source, if it can seed a fetch)."""
     try:
         cached = selected_checkout(app, repo, ref)
     except (OSError, Invalid):
         cached = None
-    previous = cached_source(repo, ref, cached)
+    return cached, cached_source(repo, ref, cached)
+
+
+def lookup_release(app, repo, ref, hint):
+    """The release tag of a pinned commit: the installed generation's, else the newest remote tag naming it, else
+    "" for none."""
+    _, previous = previous_source(app, repo, ref)
+    if previous:
+        return previous.release
+    require_remote_trust()
+    try:
+        return matching_release(repo, ref)
+    except (OSError, subprocess.SubprocessError):
+        raise StargateSourceUnavailable(
+            f"Could not fetch Stargate {ref[:12]}'s release tags from {repo}. {hint}") from None
+
+
+def stage_stargate(app, selection, directory, hint):
+    """Fetch and check selection into directory, at its release tag (none for ""). Its caller has checked for Git
+    (require_git)."""
+    repo, ref, release = selection.repo, selection.ref, selection.release
+    cached, previous = previous_source(app, repo, ref)
     if not previous or release and release != previous.release:
         require_remote_trust()
     try:
@@ -296,8 +323,6 @@ def stage_stargate(app, selection, directory, hint):
         require(git(directory, "rev-parse", "FETCH_HEAD^{commit}") == ref,
                 f"Stargate {ref[:12]} is not a commit SHA in {repo}.")
         git(directory, "checkout", "--quiet", "--detach", ref)
-        if release is None:
-            release = previous.release if previous else matching_release(repo, ref)
         if release:
             name = f"refs/tags/{release}"
             tag_origin = origin
@@ -309,6 +334,67 @@ def stage_stargate(app, selection, directory, hint):
         return verify_staged(repo, ref, directory)
     except (OSError, subprocess.SubprocessError):
         raise StargateSourceUnavailable(f"Could not fetch Stargate {ref[:12]} from {repo}. {hint}") from None
+
+
+@dataclass(frozen=True)
+class ReleaseRow:
+    """One releases.tsv row: a tool's pinned release asset for one architecture."""
+    tool: str
+    arch: str
+    version: str
+    repo: str
+    asset: str
+    checksum: str
+    member: str
+
+
+def release_row(tool, table=RELEASES, arch=None):
+    """The one releases.tsv row of tool for this machine's architecture (dpkg's name for it)."""
+    arch = arch or ARCHITECTURES.get(platform.machine())
+    rows = [ReleaseRow(*line.split()) for line in table.read_text().splitlines()
+            if line and not line.startswith("#") and line.split()[:2] == [tool, arch]]
+    require(len(rows) == 1 and len(rows[0].checksum) == 64, f"releases.tsv has no single {tool} row for {arch}.")
+    return rows[0]
+
+
+def acquire_bun(row, cache, stage):
+    """stage/bun, the pinned Bun of row: from cache (<sha256>-<asset>, kept across runs) or downloaded into it, its
+    archive verified by its checksum before the executable is extracted. Returns the checksum, the release's
+    identity."""
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    archive = cache / f"{row.checksum}-{row.asset}"
+    if not (archive.is_file() and not archive.is_symlink() and file_digest(archive) == row.checksum):
+        url = f"https://github.com/{row.repo}/releases/download/bun-v{row.version}/{row.asset}"
+        with tempfile.NamedTemporaryFile(dir=cache, prefix=".download-", delete=False) as output:
+            partial = Path(output.name)
+            try:
+                for attempt in range(3):
+                    try:
+                        output.seek(0)
+                        output.truncate()
+                        with urlopen(url, timeout=120) as response:
+                            shutil.copyfileobj(response, output)
+                        break
+                    except (OSError, URLError):
+                        if attempt == 2:
+                            raise Invalid(f"Could not download Bun {row.version} from {url}.") from None
+                output.close()
+                require(partial.stat().st_size <= MAX_BUN_ARCHIVE and file_digest(partial) == row.checksum,
+                        f"The downloaded Bun {row.version} archive does not match its pinned checksum.")
+                partial.replace(archive)
+            finally:
+                partial.unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            data = bundle.read(row.member)
+    except (OSError, KeyError, zipfile.BadZipFile):
+        raise Invalid(f"The Bun {row.version} archive has no {row.member}.") from None
+    target = stage / "bun"
+    target.unlink(missing_ok=True)
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755), "wb") as stream:
+        stream.write(data)
+    target.chmod(0o755)
+    return row.checksum
 
 
 def install_dependencies(bun, checkout, cache):

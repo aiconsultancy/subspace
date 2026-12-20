@@ -149,7 +149,7 @@ class FleetCheckoutTests(unittest.TestCase):
         extra = {"id": "site", "url": "https://github.com/example/site.git", "private": False}
         admiral = {"id": "example-admiral"}
         fleet = {"fleetCheckout": {"defaultRepository": "default"}, "members": [admiral],
-                 "integrations": {"slack": None, "teams": None},
+                 "integrations": {"slack": None, "teams": None}, "irc": {"auth": "password"},
                  "stargate": {"ref": "example-ref", "api": {"port": 8484}}}
         staged = {"previous": [], "phase": "staging", "staged": [extra]}
 

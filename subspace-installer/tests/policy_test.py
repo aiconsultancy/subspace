@@ -50,7 +50,7 @@ def officer_tools(cfg):
 def selection_args(verb, work):
     stage = work / f"stage-{verb}"
     stage.mkdir(exist_ok=True)
-    return ["--stage", str(stage)] + (["--bun", str(work / "bun"), "--bun-asset", "a" * 64] if verb == "prepare" else [])
+    return ["--stage", str(stage)]
 
 
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
@@ -4197,7 +4197,7 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
         with patch.object(runtime, "IRC_CERTS", certs), patch.object(runtime, "STATE", self.work), \
                 patch.object(runtime, "directory", lambda path, mode, *_: path.mkdir(mode=mode, exist_ok=True)), \
                 patch.object(runtime.pwd, "getpwnam", lookup):
-            runtime.irc_certificates(cfg)
+            runtime.irc_certificates(cfg, runtime.effective_irc_bundles(cfg, {}, preparing=True))
             self.assertEqual(owners, [runtime.GATEWAY, "ss-ouzel"])
             first = {path.name: path.read_text() for path in certs.iterdir()}
             self.assertEqual(set(first), {"atlas.pem", "ouzel.pem"})
@@ -4209,13 +4209,13 @@ class IrcCertificateTests(setup_stubs.OfflineStargateTest):
                 self.assertNotIn("ENCRYPTED", bundle)
             # An upgrade keeps each officer's certificate, so its bound fingerprint stays valid.
             (self.work / "pending").unlink()
-            runtime.irc_certificates(cfg)
+            runtime.irc_certificates(cfg, runtime.effective_irc_bundles(cfg, {}, preparing=True))
             self.assertEqual({path.name: path.read_text() for path in certs.iterdir()}, first)
             self.assertFalse((self.work / "pending").exists())
             # A bundle that is not a certificate and its key stops the render rather than reaching Stargate.
             (certs / "atlas.pem").write_text(self.split(first["ouzel.pem"])[0])
             with self.assertRaisesRegex(Invalid, "certificate and its unencrypted private key"):
-                runtime.irc_certificates(cfg)
+                runtime.irc_certificates(cfg, runtime.effective_irc_bundles(cfg, {}, preparing=True))
 
     def test_an_operator_can_bring_existing_bundles(self):
         cfg = validate(self.config, self.SECRETS)

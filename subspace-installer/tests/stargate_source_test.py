@@ -1,18 +1,22 @@
 """Exercise the shared source preflight using disposable local Git repositories."""
 
+import contextlib
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
 import fleet_setup as setup  # noqa: E402
@@ -24,16 +28,19 @@ from policy_test import FIXTURE_JWT, api_secrets, example_config, officer_secret
 runtime = setup.runtime
 run_plan = setup.installer_plan
 real_stage = source_tools.stage_stargate
+real_irc_source = setup.irc_source  # setup_stubs replaces it while this module's tests run.
 REPO = "https://git.example.com/team/stargate.git"
 FORK = "https://git.example.com/other/stargate.git"
 BUN_BINARY = b"fixture Bun binary\n"
 BUN_DIGEST = hashlib.sha256(BUN_BINARY).hexdigest()
-BUN_ASSET = "a" * 64
+BUN_ASSET = source_tools.release_row("bun").checksum  # What publication checks a prepared Bun against.
 
 
 def stage_stargate(repo, ref, directory, release=None):
-    return source_tools.stage_stargate(runtime.APP, source_tools.StargateSelection(repo, ref, release),
-                                     directory, runtime.stargate_fetch_hint(repo))
+    if release is None:  # As the installer does for a pinned commit.
+        release = source_tools.lookup_release(runtime.APP, repo, ref, runtime.stargate_fetch_hint(repo))
+    return source_tools.stage_stargate(runtime.APP, source_tools.StargateSelection(repo, ref, release), directory,
+                                       runtime.stargate_fetch_hint(repo))
 
 
 def setUpModule():
@@ -114,10 +121,17 @@ class SourcePreflightTest(unittest.TestCase):
             bun.chmod(0o755)
             return source_tools.build_candidate(bun, source, self.root / "bun-cache", hashlib.sha256(binary).hexdigest(), BUN_ASSET)
 
+    def acquire_bun(self, row, cache, stage):
+        """acquire_bun as the installer's: the fixture Bun, its release checksum BUN_ASSET."""
+        self.assertEqual((row.tool, cache), ("bun", runtime.STATE / "release-cache"))
+        shutil.copyfile(self.root / "bun", stage / "bun")
+        (stage / "bun").chmod(0o755)
+        return BUN_ASSET
+
     def prepare_runtime(self, args):
         with patch.object(source_tools, "install_dependencies", side_effect=self.dependencies), \
-             patch.object(source_tools, "check_bundle"):
-            runtime.main(["prepare", "--bun", str(self.root / "bun"), "--bun-asset", BUN_ASSET, *args])
+             patch.object(source_tools, "check_bundle"), patch.object(source_tools, "acquire_bun", self.acquire_bun):
+            runtime.main(["prepare", *args])
 
     def publish(self, source):
         source_tools.publish(runtime.APP, self.pending, source)
@@ -173,9 +187,11 @@ class SourcePreflightTest(unittest.TestCase):
         self.assertEqual(self.fetches, [REPO, cached.as_uri()])
         before = self.snapshot()
         args = setup.parse_args([*self.argv, "--stargate-repo", FORK, "--stargate-ref", self.commit])
-        with self.assertRaisesRegex(setup.SetupError, "Could not fetch Stargate"):
+        count = len(self.fetches)
+        # The other repository is asked (its release, then the commit), never the warm cache of this one.
+        with self.assertRaisesRegex(setup.SetupError, f"Could not fetch Stargate .*{re.escape(FORK)}"):
             setup.setup(args)
-        self.assertEqual(self.fetches[-1], FORK)
+        self.assertNotIn(cached.as_uri(), self.fetches[count:])
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(source_tools.verify_installed(REPO, self.commit, cached, bun_digest=BUN_DIGEST).repo, REPO)
         with self.assertRaisesRegex(runtime.Invalid, "does not match the selected source"):
@@ -329,9 +345,11 @@ class SourcePreflightTest(unittest.TestCase):
              patch.object(source_tools, "release_tags", side_effect=AssertionError("network tag lookup")), \
              patch.dict(runtime.STARGATE_FEATURES, fleet_api=runtime.Feature("fixture")), \
              patch.object(runtime, "ETC", self.etc), patch.object(runtime, "STATE", self.root / "state"), \
-             patch.object(runtime, "unreadable_repositories", return_value=[]), patch.object(runtime, "proxy_accounts", return_value=[]):
-            runtime.main(["prepare", "--stage", str(stage), "--bun", str(self.root / "bun"), "--bun-asset", BUN_ASSET, str(scratch / "fleet.json"),
-                          str(scratch / "secrets.json"), "false"])
+             patch.object(runtime, "unreadable_repositories", return_value=[]), \
+             patch.object(runtime, "proxy_accounts", return_value=[]), \
+             patch.object(source_tools, "acquire_bun", self.acquire_bun):
+            runtime.main(["prepare", "--stage", str(stage), str(scratch / "fleet.json"), str(scratch / "secrets.json"),
+                          "false"])
             self.assertTrue(runtime.stargate_features(applied).has("fleet_api"))
         with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
             prepared = runtime.PreparedInstall.parse(stage)
@@ -412,7 +430,7 @@ class SourcePreflightTest(unittest.TestCase):
                 runtime.publish_prepared(stage)
             late = {"initiatives": [], "apiToken": runtime.PLANNED_TOKENS["apiToken"]}
             runtime.write_private(handoff.late_path, json.dumps(late).encode())
-            with self.assertRaisesRegex(runtime.Invalid, "still contains placeholder credentials"):
+            with self.assertRaisesRegex(runtime.Invalid, "one of setup's placeholder credentials"):
                 runtime.publish_prepared(stage, handoff.late_path)
         self.assertEqual({path: path.read_bytes() for path in before}, before)
 
@@ -578,6 +596,7 @@ class SourcePreflightTest(unittest.TestCase):
             with patch.object(runtime, "render") as render, patch.object(runtime, "captain_roots", return_value={}):
                 runtime.render_install(SimpleNamespace(prepared_stage=stage, prune="false"))
             rendered = render.call_args.args[0]
+            self.assertEqual(render.call_args.kwargs["sites"], stage / runtime.web.SECRETS, "the stage's site files")
             self.assertEqual(len(rendered["members"][1]["crew"]) * len(rendered["repositories"]), 48)
 
     def test_guided_cutover_refuses_a_changed_registry_before_any_live_operation(self):
@@ -605,6 +624,79 @@ class SourcePreflightTest(unittest.TestCase):
             operation.assert_not_called()
         self.assertEqual(list(self.inputs.iterdir()), before)
 
+    def test_guided_cutover_refuses_a_reservations_only_change_before_any_live_operation(self):
+        reservations = self.etc / "repository-sources.json"
+        prepare = setup.installer_prepare
+
+        def reserve(*args, **kwargs):
+            checked = prepare(*args, **kwargs)
+            runtime.write_private(reservations, b'{"other":{"url":"https://github.com/example/other.git",'
+                                                b'"private":false}}')
+            return checked
+
+        argv = [arg for arg in self.argv if arg != "--no-api"]
+        args = setup.parse_args([*argv, "--stargate-repo", REPO, "--stargate-ref", self.commit,
+                                 "--irc-auth", "password", "--no-decision-outcome-dms"])
+        ingress = SimpleNamespace(quiesce=unittest.mock.Mock())
+        with patch.object(setup, "installer_prepare", side_effect=reserve), \
+                patch.object(setup.private_network.Network, "parse", return_value=object()), \
+                patch.object(setup, "planned_private_ingress", return_value=ingress), \
+                patch.object(setup, "api_up") as api, patch.object(setup, "gateway_cutover") as gateway, \
+                patch.object(setup, "installer_apply") as apply, setup_stubs.host_commands(setup), \
+                self.assertRaisesRegex(setup.SetupError, "Installed fleet inputs changed after prepare"):
+            setup.setup(args)
+        for operation in (api, gateway, ingress.quiesce, apply):
+            operation.assert_not_called()
+        # The one reservation rule, at preflight, cutover and render: an installed ID keeps its URL and visibility.
+        runtime.write_private(reservations, b'{"project":{"url":"https://github.com/example/old.git","private":false}}')
+        with self.assertRaisesRegex(runtime.Invalid, "immutable for an installed ID"):
+            runtime.check_repository_reservations({"project": {"url": "https://github.com/example/new.git",
+                                                               "private": False}})
+
+    def test_a_rejected_preflight_leaves_the_live_source_tree_untouched(self):
+        args = setup.parse_args([*self.argv, "--stargate-repo", REPO, "--stargate-ref", self.commit])
+        sources = sorted((runtime.APP / "src").iterdir())
+        with patch.object(setup, "irc_source", real_irc_source), patch.object(setup, "FLEET_APP", runtime.APP), \
+                patch.object(setup, "installer_prepare",
+                             side_effect=setup.SetupError("preflight refused")) as prepare, \
+                self.assertRaisesRegex(setup.SetupError, "preflight refused"):
+            setup.setup(args)
+        # The payload's IRC checkout was made in the private scratch and handed to prepare, never published.
+        checkout = prepare.call_args.kwargs["irc_checkout"]
+        self.assertEqual(checkout.name, "irc-source")
+        self.assertFalse(checkout.is_relative_to(runtime.APP))
+        self.assertEqual(sorted((runtime.APP / "src").iterdir()), sources)
+
+    def test_apply_publishes_the_staged_irc_checkout_under_its_lock_and_releases_the_lock_after(self):
+        checkout = self.root / "stage/irc"
+        checkout.mkdir(parents=True)
+        ref = real_irc_source(checkout)
+        script = (setup.INSTALLER / "install.sh").read_text()
+        function = re.search(r"(?ms)^publish_staged_source\(\) \{\n.*?^\}", script).group(0)
+        program = ('die() { printf "%s\\n" "$*" >&2; exit 1; }\n' + function
+                   + '\napp=$1 state=$2\npublish_staged_source irc "$3" "$4"\n')
+        state = self.root / "state"
+        state.mkdir()
+
+        def publish(revision):
+            return subprocess.run(["bash", "-euc", program, "publish", runtime.APP, state, checkout, revision],
+                                  capture_output=True, text=True)
+
+        self.assertEqual(publish("f" * 40).returncode, 1, "a checkout that changed after prepare is refused")
+        self.assertFalse((runtime.APP / "src" / f"irc-{'f' * 40}").exists())
+        self.assertEqual(publish(ref).returncode, 0)
+        self.assertTrue((runtime.APP / "src" / f"irc-{ref}" / "subspace-irc/compose.yaml").is_file())
+        self.assertTrue((state / "pending").exists())
+        (state / "pending").unlink()
+        self.assertEqual(publish(ref).returncode, 0)
+        self.assertFalse((state / "pending").exists(), "an installed revision is kept as it is")
+        # The guided apply holds the installer lock only until the apply child has finished.
+        cutover, events = SimpleNamespace(fd=7, release=lambda: events.append("released")), []
+        prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
+        with patch.object(setup, "run", side_effect=lambda *args, **kwargs: events.append(kwargs["pass_fds"])):
+            setup.installer_apply(prepared, {}, cutover)
+        self.assertEqual(events, [(7,), "released"])
+
     def test_apply_child_inherits_the_contended_installer_lock(self):
         script = (setup.INSTALLER / "install.sh").read_text()
         acquire = re.search(r"(?ms)^acquire_install_lock\(\) \{\n.*?^\}", script).group(0)
@@ -617,13 +709,49 @@ class SourcePreflightTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(subprocess.run(["flock", "-n", "-E", "75", lock.name, "true"]).returncode, 75)
 
-    def test_a_rejected_real_prepare_does_not_acquire_bun_or_install_packages(self):
+    def test_bun_is_acquired_from_its_cache_or_its_pinned_release_and_verified(self):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("bun-linux-x64-baseline/bun", BUN_BINARY)
+        data = archive.getvalue()
+        row = source_tools.ReleaseRow("bun", "amd64", "1.4.4", "oven-sh/bun", "bun-linux-x64-baseline.zip",
+                                      hashlib.sha256(data).hexdigest(), "bun-linux-x64-baseline/bun")
+        self.assertEqual(source_tools.release_row("bun", arch="amd64").asset, row.asset, "the pinned table's row")
+        cache, stage = self.root / "release-cache", self.root / "stage"
+        stage.mkdir()
+        fetched = []
+
+        def urlopen(url, timeout):
+            fetched.append(url)
+            return contextlib.closing(io.BytesIO(data))
+
+        with patch.object(source_tools, "urlopen", urlopen):
+            self.assertEqual(source_tools.acquire_bun(row, cache, stage), row.checksum)
+            self.assertEqual(fetched, ["https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/"
+                                       "bun-linux-x64-baseline.zip"])
+            self.assertEqual(((stage / "bun").read_bytes(), stat.S_IMODE((stage / "bun").stat().st_mode)),
+                             (BUN_BINARY, 0o755))
+            self.assertEqual(sorted(path.name for path in cache.iterdir()), [f"{row.checksum}-{row.asset}"])
+            source_tools.acquire_bun(row, cache, stage)  # A cached archive that still verifies is not fetched.
+            self.assertEqual(len(fetched), 1)
+            (cache / f"{row.checksum}-{row.asset}").write_bytes(b"damaged")
+            source_tools.acquire_bun(row, cache, stage)  # A damaged one is fetched again.
+            self.assertEqual(len(fetched), 2)
+        # A download that does not match its pin is refused, and nothing is cached or extracted.
+        wrong = source_tools.ReleaseRow(*{**row.__dict__, "checksum": "f" * 64}.values())
+        (stage / "bun").unlink()
+        with patch.object(source_tools, "urlopen", urlopen), \
+                self.assertRaisesRegex(runtime.Invalid, "does not match its pinned checksum"):
+            source_tools.acquire_bun(wrong, cache, stage)
+        self.assertFalse((stage / "bun").exists())
+        self.assertEqual(sorted(path.name for path in cache.iterdir()), [f"{row.checksum}-{row.asset}"])
+
+    def test_a_rejected_real_prepare_does_not_acquire_bun(self):
         fleet, secrets = self.root / "fleet.json", self.root / "secrets.json"
         runtime.write_private(fleet, b"{}")
         runtime.write_private(secrets, b"{}")
-        with patch.object(runtime.subprocess, "check_output") as get_bun, self.assertRaises(runtime.Invalid):
-            runtime.main(["prepare", "--acquire-bun", "guided", "--stage", str(self.root / "prepared"),
-                          str(fleet), str(secrets), "false"])
+        with patch.object(source_tools, "acquire_bun") as get_bun, self.assertRaises(runtime.Invalid):
+            runtime.main(["prepare", "--stage", str(self.root / "prepared"), str(fleet), str(secrets), "false"])
         get_bun.assert_not_called()
 
     def test_render_uses_the_retained_irc_bundle_checked_before_a_live_rotation(self):
@@ -691,19 +819,25 @@ class SourcePreflightTest(unittest.TestCase):
         (runtime.APP / "bin").mkdir()
         script = (setup.INSTALLER / "install.sh").read_text()
         functions = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}", script).group(0)
-                              for name in ("release_row", "extract_release", "prepare_bun", "install_releases"))
+                              for name in ("extract_release", "install_releases"))
         command = functions + '''
 fetch_release_archive() { echo 'unexpected network fetch' >&2; return 91; }
 install_file() { install -m "$3" -- "$1" "$2"; }
 here=$1 scratch=$2 state=$3 app=$4 arch=amd64
-prepare_bun "$scratch"
 install_releases "$scratch"
 '''
         for version, binary in (("1.0.0", BUN_BINARY), ("1.0.1", b"upgraded fixture Bun\n")):
-            digest = hashlib.sha256(binary).hexdigest()
-            (cache / f"{digest}-bun.fixture").write_bytes(binary)
-            (lib / "releases.tsv").write_text(f"bun amd64 {version} example/bun bun.fixture {digest} -\n")
-            with self.subTest(version=version):
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("bun/bun", binary)
+            digest = hashlib.sha256(archive.getvalue()).hexdigest()
+            (cache / f"{digest}-bun.zip").write_bytes(archive.getvalue())
+            (lib / "releases.tsv").write_text(f"bun amd64 {version} example/bun bun.zip {digest} bun/bun\n")
+            with self.subTest(version=version), patch.object(source_tools, "urlopen",
+                                                             side_effect=AssertionError("network fetch")):
+                # Prepare's Python acquisition, from the release cache; then apply installs the stage's own copy.
+                row = source_tools.release_row("bun", lib / "releases.tsv", "amd64")
+                self.assertEqual(source_tools.acquire_bun(row, cache, work), digest)
                 result = subprocess.run(["bash", "-euc", command, "bun-cache", self.root, work, state, runtime.APP],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

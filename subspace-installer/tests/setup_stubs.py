@@ -12,7 +12,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 import runtime
-from stargate_source import PreparedStargate, StagedStargate, checkout_path, selected_checkout
+from stargate_source import PreparedStargate, StagedStargate, checkout_path, release_row, selected_checkout
+
+BUN_ASSET = release_row("bun").checksum  # The pinned Bun release publication checks a prepared one against.
 
 real_features = runtime.stargate_features
 real_check_prepared = runtime.check_prepared
@@ -68,7 +70,8 @@ def prepared_stage(config, private, extra, directory):
     source = installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
                                             "ref": pin.get("ref", runtime.STARGATE_REF)}})
     directory.mkdir(mode=0o700, exist_ok=True)
-    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64, bun_asset="c" * 64)
+    prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64,
+                                bun_asset=BUN_ASSET)
     runtime.PreparedInstall(directory, prepared, runtime.PlanResult(None, (), False, False, False), source.path).record()
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         runtime.write_private(directory / name, runtime.json_text(value).encode())
@@ -191,8 +194,10 @@ def fake_install(fleet_setup, args, capture, inspect):
         # The handoff describes a candidate inside its own stage, just as prepare does.
         candidate = stage / "stargate"
         shutil.copytree(checkout, candidate, symlinks=True)
-        prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64, bun_asset="c" * 64)
-        runtime.PreparedInstall(stage, prepared, plan, required_late=runtime.pending_late(private, extra),
+        prepared = PreparedStargate(repo, ref, candidate, "", bun_digest="a" * 64, lock_digest="b" * 64,
+                                    bun_asset=BUN_ASSET)
+        late = tuple(sorted(args[index + 1] for index, arg in enumerate(args) if arg == "--late-field"))
+        runtime.PreparedInstall(stage, prepared, plan, required_late=late, repositories=cfg["repositories"],
                                 checkout_rows=tuple(rows), installed=runtime.installed_inputs()).record()
     elif not result.exists():
         cfg = runtime.validate(config, private, check_files=False)
@@ -239,7 +244,7 @@ def install(fleet_setup, *names):
     boundary.__enter__()
     unittest.addModuleCleanup(boundary.__exit__, None, None, None)
     for module, attribute, value in ((fleet_setup.stargate_source, "stage_stargate", staged_checkout()),
-                                     (fleet_setup, "irc_source", lambda: "a" * 40),
+                                     (fleet_setup, "irc_source", lambda _work: "a" * 40),
                                      (runtime, "stargate_features", fixture_features),
                                      *((fleet_setup, name, STUBS[name]) for name in names),
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),

@@ -37,6 +37,8 @@ prepared_install=
 late_values=
 audit_identity=
 defer_demo_overlay_user=false
+irc_checkout=
+late_fields=()
 
 usage() {
     cat <<'USAGE'
@@ -71,6 +73,11 @@ prepare_stargate_entry() {
             --secrets) secrets=${2:?missing secrets file}; shift 2 ;;
             --secrets-dir) app_secrets=${2:?missing secrets directory}; shift 2 ;;
             --defer-demo-overlay-user) defer_demo_overlay_user=true; shift ;;
+            --late-field)
+                [[ ${2:-} =~ ^(initiatives|apiToken|rearAdmiralApiToken|enrolmentToken)$ ]] ||
+                    die 'Unknown late installer value.'
+                late_fields+=(--late-field "$2"); shift 2 ;;
+            --irc-checkout) irc_checkout=$(realpath -- "${2:?missing IRC checkout}"); shift 2 ;;
             --audit-identity)
                 [[ ${2:-} == installed ]] || die 'The only other audit identity is installed.'
                 audit_identity=$2; shift 2 ;;
@@ -94,10 +101,6 @@ apply_prepared_entry() {
 case ${1:-} in
     prepare-stargate) prepare_stargate_entry "$@"; shift "$#" ;;
     apply-prepared) apply_prepared_entry "$@"; shift "$#" ;;
-    prepare-bun)
-        (( $# == 3 )) && [[ -d $2 && ! -L $2 && -O $2 && ( $3 == guided || $3 == packages-ready ) ]] ||
-            die 'prepare-bun needs a private stage and its package mode.'
-        action=$1; stargate_output=$(realpath -- "$2"); package_mode=$3; shift 3 ;;
     *)
 while (( $# )); do
     case $1 in
@@ -387,17 +390,12 @@ SOURCE
     ensure_packages docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 }
 
-release_row() {
-    awk -v tool="$1" -v arch="$arch" '$1 == tool && $2 == arch { print; found++ } END { exit found != 1 }' \
-        "$2"
-}
-
 fetch_release_archive() {
-    local tool version repo asset checksum tag
+    local tool version repo asset checksum url
     read -r tool _ version repo asset checksum _ <<< "$1"
-    tag=${2:-v$version}
+    url="https://github.com/$repo/releases/download/v$version/$asset"
     if [[ ! -f $scratch/$asset ]]; then
-        curl -fsSL --retry 3 "https://github.com/$repo/releases/download/$tag/$asset" -o "$scratch/$asset" || return
+        curl -fsSL --retry 3 "$url" -o "$scratch/$asset" || return
     fi
     (cd -- "$scratch" && printf '%s  %s\n' "$checksum" "$asset" | sha256sum --check --status) || return
     printf '%s\n' "$scratch/$asset"
@@ -406,7 +404,6 @@ fetch_release_archive() {
 extract_release() {
     local archive=$1 member=$2 destination=$3
     case ${4:-$archive} in
-        *.zip) unzip -p "$archive" "$member" > "$destination" ;;
         *.tar.gz) tar -xOzf "$archive" "$member" > "$destination" ;;
         *) [[ $member == - ]] || die 'Unknown release asset format.'; cp -- "$archive" "$destination" ;;
     esac
@@ -494,6 +491,21 @@ checkout_source() {
     touch "$state/pending"
 }
 
+publish_staged_source() {
+    # A checkout prepare kept in its private stage (guided setup's local IRC), published under the installer lock.
+    local name=$1 checkout=$2 revision=$3 destination=$app/src/$1-$3 staging=$app/src/.$1-$3
+    if [[ -d $destination ]]; then
+        [[ $(git -C "$destination" rev-parse HEAD) == "$revision" ]] || die "Unexpected revision in $destination."
+        return
+    fi
+    [[ $(git -C "$checkout" rev-parse HEAD) == "$revision" ]] || die "The prepared $name checkout changed."
+    rm -rf -- "$staging"
+    cp -a -- "$checkout" "$staging"
+    chmod -R a+rX "$staging"
+    mv -T -- "$staging" "$destination"
+    touch "$state/pending"
+}
+
 start_services() {
     local unit
     local -a units=() retired=() removing=()
@@ -547,39 +559,24 @@ start_services() {
     rm -f -- "$etc/retired-units"
 }
 
-prepare_bun() {
-    local stage=$1 row version asset checksum member archive downloaded
-    row=$(release_row bun "$here/lib/releases.tsv")
-    read -r _ _ version _ asset checksum member <<< "$row"
-    local cache=$state/release-cache
-    install -d -m 0700 "$cache"
-    archive=$cache/$checksum-$asset
-    if [[ ! -f $archive ]] || ! printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status; then
-        downloaded=$(fetch_release_archive "$row" "bun-v$version")
-        install -m 0600 "$downloaded" "$archive"
-    fi
-    extract_release "$archive" "$member" "$stage/bun" "$asset"
-    chmod 0755 "$stage/bun"
-    printf '%s\n' "$checksum"
-}
-
 ensure_base_packages() {
-    # Source, Bun extraction and the certificate checks used by both prepare and apply.
-    ensure_packages python3 git ca-certificates curl unzip openssl
+    # Source and the certificate checks used by both prepare and apply; runtime.py fetches and extracts Bun itself.
+    ensure_packages python3 git ca-certificates curl openssl
 }
 
 prepare_inputs() {
-    local stage=$1 mode=$2
+    local stage=$1
     local -a options=()
     if [[ -n $app_secrets ]]; then options+=(--secrets-dir "$app_secrets"); fi
     if "$defer_demo_overlay_user"; then options+=(--defer-demo-overlay-user); fi
-    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" --stage "$stage" --acquire-bun "$mode" \
+    if [[ -n $irc_checkout ]]; then options+=(--irc-checkout "$irc_checkout"); fi
+    python3 "$runtime" prepare "${stargate_options[@]}" "${options[@]}" "${late_fields[@]}" --stage "$stage" \
         "$config" "$secrets" "$prune_secrets"
 }
 
 prepare_stargate() {
     mkdir -m 0700 -- "$stargate_output"
-    prepare_inputs "$stargate_output" guided
+    prepare_inputs "$stargate_output"
 }
 
 install_fleet() {
@@ -591,7 +588,7 @@ install_fleet() {
         if [[ -n $late_values ]]; then publish_options=(--late "$late_values"); fi
     else
         ensure_base_packages
-        prepare_inputs "$scratch" packages-ready
+        prepare_inputs "$scratch"
         inputs=$scratch
     fi
     python3 "$runtime" publish-stargate "$inputs" "${publish_options[@]}"
@@ -603,7 +600,7 @@ install_fleet() {
     # Copy and use the validated snapshots so startup never reads a changed input file.
     install_file "$inputs/secrets.json" "$etc/secrets.json" 0600
     install_file "$inputs/extra-secrets.json" "$etc/extra-secrets.json" 0600
-    ensure_packages openssh-client tmux zip xz-utils build-essential jq ripgrep rsync nftables python3-venv
+    ensure_packages openssh-client tmux zip unzip xz-utils build-essential jq ripgrep rsync nftables python3-venv
     # fleet.json's systemPackages, which runtime.py prepare checked are Debian package names. Never removed.
     mapfile -t system_packages < "$inputs/system-packages"
     if (( ${#system_packages[@]} )); then
@@ -657,8 +654,12 @@ install_fleet() {
         done
     fi
     install_impeccable "$inputs"
-    if [[ ${source[0]} == local ]]; then
+    if [[ ${source[0]} == local && -d $inputs/irc ]]; then
+        publish_staged_source irc "$inputs/irc" "${source[2]}"
+    elif [[ ${source[0]} == local ]]; then
         checkout_source irc "${source[1]}" "${source[2]}"
+    fi
+    if [[ ${source[0]} == local ]]; then
         [[ -f $app/src/irc-${source[2]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
     fi
     rows=$(python3 "$here/lib/payload.py")
@@ -723,12 +724,7 @@ install_fleet() {
     printf 'Fleet installation complete.\n'
 }
 
-if [[ $action == prepare-bun ]]; then
-    # A private callback from runtime prepare, after checks, under the parent installer's lock.
-    scratch=$(mktemp -d)
-    if [[ $package_mode == guided ]]; then ensure_base_packages >&2; fi
-    prepare_bun "$stargate_output"
-elif "$dry_run"; then
+if "$dry_run"; then
     dry_plan
 else
     acquire_install_lock /run/lock/subspace-fleet.lock

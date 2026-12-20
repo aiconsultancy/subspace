@@ -4,7 +4,7 @@
 import base64
 import argparse
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import difflib
 from functools import cache
 import fcntl
@@ -3551,22 +3551,12 @@ def effective_irc_bundles(cfg, supplied, *, preparing):
     return bundles
 
 
-def irc_certificates(cfg, bundles=None):
-    """Give each officer's gateway user its IRC certificate bundle: the installed or supplied one, else a new one.
-
-    Prepared installs give render the exact bundles they checked. Maintenance reads the installed identities.
-    """
+def irc_certificates(cfg, bundles):
+    """Give each officer's gateway user its resolved IRC certificate bundle (effective_irc_bundles): a prepared
+    install's exact checked bundles, or for maintenance the installed ones, else new ones."""
     directory(IRC_CERTS, 0o711)
     for person in cfg["members"]:
-        path = irc_client_pem(person["id"])
-        if bundles is None:
-            bundle = read_irc_bundle(path)
-            if bundle is None:
-                bundle = new_irc_bundle(person["account"])
-            irc_fingerprint(bundle, str(path))
-        else:
-            bundle = bundles[person["id"]]
-        own_file(path, bundle, gateway_account(person)[0])
+        own_file(irc_client_pem(person["id"]), bundles[person["id"]], gateway_account(person)[0])
 
 
 def irc_sign_in(cfg, bundles=None, installed=True):
@@ -3945,7 +3935,7 @@ def render_mockups(cfg, source):
                        user_paths=[home, *private_sockets], toolchain=False, umask="0027", credential=credential)]
 
 
-def render_web(cfg, ports, seed, tokens, after):
+def render_web(cfg, ports, seed, tokens, after, sites):
     """The fleet's one web server (lib/web.py): previews, the officer code view and the operator's sites."""
     layout = web.Layout(ETC / "web", STATE / "web" / "caddy", STATE / mockups.STORE)
     caddy, adapted = layout.settings / "Caddyfile", layout.settings / "caddy.json"
@@ -3963,7 +3953,7 @@ def render_web(cfg, ports, seed, tokens, after):
             write(officer_sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
             write(officer_network, json_text({"operator_https": {route["url"]: options["address"]
                                                                  for route in routes.values()}}), 0o644)
-        files = web.site_files(cfg["sites"], None, ETC / web.SECRETS)
+        files = web.site_files(cfg["sites"], None, sites)
         plan = web.render(cfg, layout, officer, files, web.tokens(cfg["sites"], files),
                           tokens.get("proxy-management-key"), APP / "bin/caddy")
         directory(layout.storage, 0o700, web.USER)
@@ -4479,6 +4469,21 @@ def unserved_message(unserved, accounts):
             "--captain-model and --rear-admiral-model, or harness in fleet.json; installer README, 'Officer models').")
 
 
+def check_repository_reservations(repositories):
+    """The installed repository ID reservations (repository-sources.json), each of a validated fleet's repositories
+    checked against them: preflight, the prepared run's cutover and render share this one rule. A plan that cannot
+    read them leaves the check to the real run."""
+    path = ETC / "repository-sources.json"
+    previous = read_json(path, private=True) if path.exists() and os.access(path, os.R_OK) else {}
+    for name, repo in repositories.items():
+        if repo["private"]:
+            require(not (STATE / "repositories" / f"{name}.git").exists(),
+                    "Previously shared repositories need a new ID for private access.")
+        require(name not in previous or previous[name] == repo,
+                "Repository URL and visibility are immutable for an installed ID.")
+    return previous
+
+
 def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
     if not cfg["repositories"]:
         return None
@@ -4487,14 +4492,9 @@ def reconcile_workspaces(cfg, homes, refresh_only=False, *, pending=True):
     rear = cfg["members"][0]["id"]
     references = STATE / "references" / rear
     directory(references, 0o2750, REPOS, f"ss-{rear}")
-    path = ETC / "repository-sources.json"
-    previous = read_json(path, private=True) if path.exists() else {}
-    for name, repo in cfg["repositories"].items():
-        if repo["private"]:
-            require(not (cache / f"{name}.git").exists(), "Previously shared repositories need a new ID for private access.")
-        require(name not in previous or previous[name] == repo, "Repository URL and visibility are immutable for an installed ID.")
+    previous = check_repository_reservations(cfg["repositories"])
     # Reserve the ID/visibility before any clones are written, including partial runs.
-    write(path, json_text({**previous, **cfg["repositories"]}), pending=pending)
+    write(ETC / "repository-sources.json", json_text({**previous, **cfg["repositories"]}), pending=pending)
     prepare_workspaces(cfg["repositories"], cfg["members"], homes, cache, REPOS, references,
                        APP / "lib/github_app.py", refresh_only=refresh_only)
     return references
@@ -4630,7 +4630,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         # The checkout receipt tracks these writes and allows checkout recovery to retry them.
         tracking = TRACK_INSTALL_CHANGES.set(False)
         try:
-            render(candidate, read_json(ETC / "extra-secrets.json", private=True), source, install=False)
+            render(candidate, read_json(ETC / "extra-secrets.json", private=True), source, install=False,
+                   bundles=effective_irc_bundles(candidate, {}, preparing=True))
         finally:
             TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
@@ -5174,7 +5175,9 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def render(cfg, extra, source, prune=False, *, install=True, bundles=None):
+def render(cfg, extra, source, prune=False, *, install=True, bundles, sites=None):
+    """Install the fleet from cfg: bundles are its resolved IRC certificate bundles, and sites the folder its site
+    files come from (a prepared run's own stage, else the installed copies)."""
     require_stargate_capabilities(cfg, source)
     check_fleet_slug(cfg)
     slug_path = STATE / "slug"
@@ -5458,7 +5461,7 @@ def render(cfg, extra, source, prune=False, *, install=True, bundles=None):
     replaced = []
     if install:
         replaced = web.migrate(ETC, SYSTEMD)
-        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
+        units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines], sites or ETC / web.SECRETS))
     elif web_unit in previous_units:
         # The paired management panel's credential is also install-only.
         units.append(web_unit)
@@ -5527,7 +5530,8 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, read_json(ETC / "extra-secrets.json", private=True), stargate, prune, install=False)
+        render(cfg, read_json(ETC / "extra-secrets.json", private=True), stargate, prune, install=False,
+               bundles=effective_irc_bundles(cfg, {}, preparing=True))
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5721,10 +5725,7 @@ def collect_install_inputs(cfg, directory, saved_config, prune, audit, *, prepar
     # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
     site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
     web.check_files(cfg["sites"], site_files)
-    if defer_demo_overlay_user:
-        web.check_host(cfg["sites"], deferred_overlay_user=DEMO_OVERLAY_USER)
-    else:
-        web.check_host(cfg["sites"])
+    web.check_host(cfg["sites"], deferred_overlay_user=DEMO_OVERLAY_USER if defer_demo_overlay_user else None)
     if local_gateway := cfg["loopbackGateway"]:
         protected = {0, *(pwd.getpwnam(user).pw_uid for user in cfg["operators"])}
         protected.update(int(path.read_text()) for path in (STATE / "identity").glob("*"))
@@ -5913,8 +5914,8 @@ def plan_result(cfg):
 @dataclass(frozen=True)
 class PreparedInstall:
     """prepare's record of the run it prepared: its Stargate source (a candidate in the stage, or the verified
-    generation it reuses), its plan, and once published the generation
-    publish-stargate selected, which render alone uses."""
+    generation it reuses), its plan, the repositories it checked against their ID reservations, and once published
+    the generation publish-stargate selected, which render alone uses."""
     directory: Path
     source: stargate_source_tools.PreparedStargate
     plan: PlanResult
@@ -5922,11 +5923,13 @@ class PreparedInstall:
     required_late: tuple[str, ...] = ()
     checkout_rows: tuple[dict, ...] = ()
     installed: dict | None = None
+    repositories: dict = field(default_factory=dict)
 
     def wire(self):
         return {"source": self.source.wire(), "plan": self.plan.wire(), "requiredLate": list(self.required_late),
                 "generation": None if self.generation is None else str(self.generation),
-                "checkoutRows": list(self.checkout_rows), "installed": self.installed}
+                "checkoutRows": list(self.checkout_rows), "installed": self.installed,
+                "repositories": self.repositories}
 
     def config(self):
         return read_json(self.directory / "fleet.json", private=True)
@@ -5945,7 +5948,7 @@ class PreparedInstall:
 
     def irc_bundles(self, cfg):
         if cfg["irc"]["auth"] != "certificate":
-            return None
+            return {}
         bundles = {person["id"]: self.irc_bundle(person["id"]) for person in cfg["members"]}
         require(all(bundles.values()), "A prepared IRC certificate bundle is missing. Prepare the install again.")
         return bundles
@@ -5967,8 +5970,9 @@ class PreparedInstall:
         require(stat.S_ISDIR(owner.st_mode) and owner.st_uid == os.geteuid() and not owner.st_mode & 0o077,
                 "The prepared install must be in a private installer directory.")
         raw = read_json(directory / "prepared.json", private=True)
-        require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate", "checkoutRows", "installed"},
-                "Invalid prepared install record.")
+        require(isinstance(raw, dict) and set(raw) == {"source", "plan", "generation", "requiredLate", "checkoutRows",
+                                                       "installed", "repositories"}
+                and isinstance(raw["repositories"], dict), "Invalid prepared install record.")
         source = stargate_source_tools.PreparedStargate.parse(raw["source"])
         require(source.path == directory / "stargate" or cls.generation_of(source.pin(), source.path),
                 "Prepared Stargate path is not a candidate or verified generation.")
@@ -5981,7 +5985,8 @@ class PreparedInstall:
         rows = raw["checkoutRows"]
         require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "Invalid prepared checkout rows.")
         return cls(directory, source, PlanResult.parse(raw["plan"]),
-                   None if generation is None else Path(generation), tuple(required), tuple(rows), raw["installed"])
+                   None if generation is None else Path(generation), tuple(required), tuple(rows), raw["installed"],
+                   raw["repositories"])
 
     def record(self):
         write_private(self.directory / "prepared.json", json_text(self.wire()).encode())
@@ -6056,12 +6061,10 @@ def snapshot_file_inputs(stage, config):
     rebase(config, stage)
 
 
-def prepare_stargate_install(stage, source, cfg, bun, bun_asset, required_late, checkout_rows, installed):
-    """Build with the stage's own Bun, or pin the generation already built with those exact bytes."""
+def prepare_stargate_install(stage, source, cfg, bun_asset, required_late, checkout_rows, installed):
+    """Build with the stage's own Bun (stage/bun, acquire_bun's), or pin the generation already built with those
+    exact bytes."""
     staged_bun = stage / "bun"
-    if bun != staged_bun:
-        shutil.copyfile(bun, staged_bun)
-    staged_bun.chmod(0o755)
     digest = stargate_source_tools.file_digest(staged_bun)
     require(re.fullmatch(r"[0-9a-f]{64}", bun_asset), "Invalid Bun release checksum.")
     selected = stargate_source_tools.reusable(APP, source, digest, bun_asset)
@@ -6070,23 +6073,17 @@ def prepare_stargate_install(stage, source, cfg, bun, bun_asset, required_late, 
     else:
         stargate_source_tools.pin(APP, selected.path, stage)
     handoff = PreparedInstall(stage, selected, plan_result(cfg), required_late=required_late,
+                              repositories=cfg["repositories"],
                               checkout_rows=tuple(checkout_rows), installed=installed)
     handoff.record()
     return handoff
 
 
 # The values guided setup learns only once the local API runs, after prepare: nothing else crosses into the
-# prepared run.
+# prepared run. Setup declares the ones it stands in for when it prepares (--late-field), with these stand-ins.
 LATE_VALUES = {"initiatives", "apiToken", "rearAdmiralApiToken", "enrolmentToken"}
 PLANNED_TOKENS = {"apiToken": "planned.administrator.token", "rearAdmiralApiToken": "planned.rear-admiral.token"}
 PLANNED_ENROLMENT_TOKEN = "senr1." + "A" * 64
-
-
-def pending_late(private, extra):
-    fields = {key for key in PLANNED_TOKENS if private.get(key) in PLANNED_TOKENS.values()}
-    if extra.get("tokens", {}).get(ENROLMENT_TOKEN) == PLANNED_ENROLMENT_TOKEN:
-        fields.add("enrolmentToken")
-    return tuple(sorted({"initiatives", *fields})) if fields else ()
 
 
 def apply_late(config, private, extra, late):
@@ -6120,9 +6117,10 @@ def completed_inputs(handoff, late):
     require(isinstance(late, dict), "Invalid late installer values.")
     missing = sorted(set(handoff.required_late) - late.keys())
     require(not missing, f"The prepared install still needs late values: {', '.join(missing)}. Re-run setup.")
-    result = apply_late(handoff.config(), handoff.secrets(), handoff.extra(), late)
-    require(not pending_late(result[1], result[2]), "The prepared install still contains placeholder credentials. Re-run setup.")
-    return result
+    placeholders = {*PLANNED_TOKENS.values(), PLANNED_ENROLMENT_TOKEN}
+    require(not any(isinstance(value, str) and value in placeholders for value in late.values()),
+            "A late installer value is one of setup's placeholder credentials. Re-run setup.")
+    return apply_late(handoff.config(), handoff.secrets(), handoff.extra(), late)
 
 
 def finalise_prepared(stage, late_path):
@@ -6135,8 +6133,9 @@ def finalise_prepared(stage, late_path):
 
 def installed_inputs():
     """The mutable installed baseline used by prepare, not deliberately replaceable certificate snapshots."""
-    paths = [*(ETC / name for name in ("fleet.json", "secrets.json", "extra-secrets.json", "session-roots.json")),
-             STATE / "slug", Path(__file__).resolve().with_name("releases.tsv"), *SESSIONS.glob("*.json"),
+    paths = [*(ETC / name for name in ("fleet.json", "secrets.json", "extra-secrets.json", "session-roots.json",
+                                       "repository-sources.json")),
+             STATE / "slug", *SESSIONS.glob("*.json"),
              *(ETC / "github-apps").glob("*/github-app.pem"), *(ETC / web.SECRETS).glob("*")]
     return {str(path): stargate_source_tools.file_digest(path) for path in paths if path.is_file() and not path.is_symlink()}
 
@@ -6147,6 +6146,10 @@ def check_prepared(handoff, *, verify_source=False):
             "The fleet checkout registry changed after prepare. Re-run setup or the installer.")
     require(handoff.installed == installed_inputs(),
             "Installed fleet inputs changed after prepare. Re-run setup or the installer.")
+    require(handoff.source.bun_asset == stargate_source_tools.release_row("bun").checksum,
+            "The installer's pinned Bun release changed after prepare. Re-run setup or the installer.")
+    # The repository ID reservations again, before any live change, as preflight and render check them.
+    check_repository_reservations(handoff.repositories)
     if verify_source:
         stargate_source_tools.verify_bun(handoff.directory / "bun", handoff.source.bun_digest)
         stargate_source_tools.verify_prepared(handoff.source, handoff.generation or handoff.source.path)
@@ -6216,8 +6219,10 @@ def stage_and_check(cfg, checkout, *, stage, directory, saved, prune, audit, pre
     target = stage / "stargate"
     stargate_source_tools.require_git()
     if checkout is None:
-        source = stargate_source_tools.stage_stargate(APP, stargate_source_tools.StargateSelection(repo, ref),
-                                                     target, stargate_fetch_hint(repo))
+        hint = stargate_fetch_hint(repo)
+        release = stargate_source_tools.lookup_release(APP, repo, ref, hint)
+        source = stargate_source_tools.stage_stargate(APP, stargate_source_tools.StargateSelection(repo, ref, release),
+                                                     target, hint)
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)
@@ -6251,6 +6256,7 @@ def add_input_arguments(parser):
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--stargate-checkout", type=Path)
     parser.add_argument("--audit-identity", choices=AUDIT_IDENTITIES, default="supplied")
+    parser.add_argument("--defer-demo-overlay-user", action="store_true")
 
 
 class CheckedInstall(NamedTuple):
@@ -6275,11 +6281,12 @@ def checked_install(options, *, preparing=False):
     snapshot_file_inputs(options.stage, config)
     cfg = validate(config, private, installed=prior, checkout_rows=checkout_rows)
     checked_fleet_inputs(cfg, saved, installed)
+    check_repository_reservations(cfg["repositories"])
     source, features, inputs = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
                                                directory=options.secrets_dir, saved=saved,
                                                prune=options.prune == "true", audit=options.audit_identity,
                                                preparing=preparing,
-                                               defer_demo_overlay_user=getattr(options, "defer_demo_overlay_user", False))
+                                               defer_demo_overlay_user=options.defer_demo_overlay_user)
     return CheckedInstall(config, private, cfg, saved, source, features, inputs, checkout_rows, baseline)
 
 
@@ -6293,16 +6300,27 @@ def install_plan(options):
 def install_prepare(options):
     checked = checked_install(options, preparing=True)
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
-    if options.acquire_bun:
-        installer = Path(__file__).resolve().parents[1] / "install.sh"
-        bun_asset = subprocess.check_output([installer, "prepare-bun", options.stage, options.acquire_bun],
-                                            text=True, timeout=600).strip()
-        bun = options.stage / "bun"
-    else:
-        require(options.bun_asset is not None, "A supplied Bun needs its release checksum.")
-        bun, bun_asset = options.bun, options.bun_asset
-    prepare_stargate_install(options.stage, checked.source, checked.cfg, bun, bun_asset,
-                             pending_late(checked.private, checked.inputs.extra), checked.checkout_rows, checked.installed)
+    if options.irc_checkout:
+        stage_irc_checkout(options.irc_checkout, checked.cfg, options.stage)
+    bun_asset = stargate_source_tools.acquire_bun(stargate_source_tools.release_row("bun"), STATE / "release-cache",
+                                                  options.stage)
+    prepare_stargate_install(options.stage, checked.source, checked.cfg, bun_asset,
+                             tuple(sorted(set(options.late_field))), checked.checkout_rows, checked.installed)
+
+
+def stage_irc_checkout(checkout, cfg, stage):
+    """Copy guided setup's local IRC checkout into the private stage, at the revision fleet.json pins: apply
+    publishes it under the installer lock, and nothing reaches the live sources before then."""
+    irc = cfg["irc"]
+    require(irc["mode"] == "local", "Only local IRC takes a prepared IRC checkout.")
+    try:
+        head = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise Invalid("The prepared IRC checkout is not a Git checkout.") from None
+    require(head == irc["compose"]["ref"] and (Path(checkout) / "subspace-irc/compose.yaml").is_file(),
+            "The prepared IRC checkout does not match fleet.json's IRC revision.")
+    shutil.copytree(checkout, stage / "irc", symlinks=True)
 
 
 def render_install(options):
@@ -6312,13 +6330,14 @@ def render_install(options):
     prepared = PreparedInstall.parse(stage)
     require(prepared.generation is not None, "The prepared install has not been published.")
     private, extra = prepared.secrets(), prepared.extra()
-    require(not pending_late(private, extra), "The prepared install still contains placeholder credentials. Re-run setup.")
     cfg = validate(rebase(prepared.config(), stage, unit_root=ETC), private, checkout_rows=list(prepared.checkout_rows),
                    installed=installed_fleet_config(ETC / "fleet.json")[1])
     for root in captain_roots(cfg).values():
         if root["notice"]:
             print(root["notice"])
-    render(cfg, extra, stargate_features(prepared.generation), options.prune == "true", bundles=prepared.irc_bundles(cfg))
+    # The stage's own IRC bundles and site files: the installed copies are for later runs.
+    render(cfg, extra, stargate_features(prepared.generation), options.prune == "true",
+           bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS)
 
 
 @cache
@@ -6344,11 +6363,10 @@ def installer_actions():
     plan.add_argument("--no-systemd", action="store_true")
     prepare = actions["prepare"] = parser("prepare", install_prepare)
     add_input_arguments(prepare)
-    bun = prepare.add_mutually_exclusive_group(required=True)
-    bun.add_argument("--bun", type=Path)
-    bun.add_argument("--acquire-bun", choices=("guided", "packages-ready"))
-    prepare.add_argument("--bun-asset")
-    prepare.add_argument("--defer-demo-overlay-user", action="store_true")
+    # The values setup's inputs stand in for until its local API runs (LATE_VALUES), which publication requires.
+    prepare.add_argument("--late-field", action="append", choices=sorted(LATE_VALUES), default=[])
+    # Guided setup's local IRC checkout of its payload (irc_source), kept in the stage until apply publishes it.
+    prepare.add_argument("--irc-checkout", type=Path)
     return actions
 
 
