@@ -94,8 +94,7 @@ def passwd(accounts):
 
 
 def people(cfg, services=frozenset()):
-    """cfg's HumanUids, checked against services."""
-    return runtime.human_uids(cfg["members"], cfg["operators"], runtime.request_users(cfg["engineer"]), services)
+    return runtime.human_uids(cfg, services)
 
 
 class CrewMappingPolicyTests(unittest.TestCase):

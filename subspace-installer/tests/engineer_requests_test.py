@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
@@ -179,17 +180,19 @@ class RequestsTest(Fixture):
                           credentials=lambda _: OPERATOR)
         self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"reply": "not-found"})
 
-    def test_invalid_stored_data_is_retried_by_the_caller_and_restarts_the_listener(self):
-        _, first = self.handle(submission())
+    def test_invalid_stored_data_is_unavailable_without_restarting_the_listener(self):
+        server = self.start_server()
+        listener = server.server
+        kind, number = intake.exchange(submission(), path=self.socket)
+        self.assertIs(kind, intake.Reply.ADMITTED)
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute("UPDATE model_jobs SET state='lost', attempts=-1")
-        conn = Mock()
-        conn.getsockopt.return_value = intake.PEERCRED.pack(1234, OPERATOR, 789)
-        conn.recv.return_value = json.dumps({"op": "status", "id": first[-1]["id"]}).encode() + b"\n"
-        with closing(sqlite3.connect(self.database)) as db, redirect_stderr(StringIO()) as errors, \
-                self.assertRaises(engineer_journal.JournalDataError):
-            intake.handle(conn, engineer_journal.Journal(db), self.grant_file)
-        self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"reply": "retry"})
+        with redirect_stderr(StringIO()) as errors:
+            self.assertEqual(intake.exchange({"op": "status", "id": number}, path=self.socket),
+                             (intake.Reply.UNAVAILABLE, None))
+        self.assertEqual(intake.exchange(submission(requestID=str(uuid.uuid4())), path=self.socket),
+                         (intake.Reply.ADMITTED, number + 1))
+        self.assertIs(server.server, listener)
         self.assertIn("not answered: JournalDataError", errors.getvalue())
 
     def test_the_server_sends_only_kinds_legal_in_their_phase(self):
@@ -386,7 +389,7 @@ class RequestsTest(Fixture):
         self.database.write_bytes(b"not a journal")
         config = SimpleNamespace(skipped_units=[], journal_path=self.database)
         with patch.object(engineer, "load_config", return_value=config), patch.object(intake, "SOCKET", self.socket), \
-                patch.object(intake.describe, "__defaults__", (self.granted("status.json", {0: "root"}),)), \
+                patch.object(intake, "REQUEST_GRANT", self.granted("status.json", {0: "root"})), \
                 redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
@@ -397,19 +400,42 @@ class RequestsTest(Fixture):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})
         self.grant_file.write_text(encode_grant({0: "root"}))  # An install revokes the operator: no restart.
         self.assertEqual(self.handle(submission())[1], [{"reply": "not-authorised"}])
-        for broken in ('{"00": "root"}', '{"0": "root", "0": "root"}', "not json", None):
+        for broken in ('{"00": "root"}', '{"0": "root", "0": "root"}', "not json", "[" * 2000, None):
             with self.subTest(grant=broken):
                 if broken is None:
                     self.grant_file.unlink()
                 else:
                     self.grant_file.write_text(broken)
                 self.assertEqual(self.handle(submission(), uid=0)[1], [{"reply": "not-authorised"}])
-        self.assertEqual(intake.describe(self.grant_file), {"grant": None, "listener": "off"})
-        self.grant_file.write_text("not json")
-        self.assertIn("unreadable or malformed", intake.describe(self.grant_file)["grant"])
         with patch.object(intake.threading, "Thread") as thread:
             intake.start(self.database)
         thread.assert_called_once_with(target=intake.serve, args=(self.database,), daemon=True)
+
+    def test_recursive_bad_and_missing_grants_do_not_hide_a_listening_socket(self):
+        server = self.start_server()
+        listener = server.server
+        path = self.path / "self-grant.json"
+        config = SimpleNamespace(skipped_units=[], journal_path=self.database)
+        with patch.object(intake, "REQUEST_GRANT", path), patch.object(intake, "SOCKET", self.socket), \
+                patch.object(engineer, "load_config", return_value=config):
+            for bad in (b"[" * 2000, b"\xff", None):
+                with self.subTest(bad=str(bad)[:8]):
+                    if bad is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(bad)
+                    with redirect_stdout(StringIO()) as output:
+                        engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+                    seen = json.loads(output.getvalue())["localIntake"]
+                    self.assertEqual(seen["listener"], "listening")
+                    if bad is None:
+                        self.assertIsNone(seen["grant"])
+                    else:
+                        self.assertIn("unreadable or malformed", seen["grant"])
+                    self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.NOT_AUTHORISED, None))
+            path.write_text(encode_grant(SELF))
+            self.assertEqual(intake.exchange(submission(), path=self.socket), (intake.Reply.ADMITTED, 1))
+            self.assertIs(server.server, listener)
 
     def test_worker_answer_is_available_to_the_requester_without_an_irc_report(self):
         self.start_server()

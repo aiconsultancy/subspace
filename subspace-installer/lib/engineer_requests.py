@@ -12,8 +12,8 @@ UID and the account name that UID has now against the grant, read from its file 
 so a revocation applies as soon as an install writes it. Peer credentials carry only a UID, so accounts that share one
 cannot be told apart: an install refuses a requester whose name is not its UID's passwd name. Only root and the
 listed requesters can hold the listener, each for at most one read deadline and the journal's bounded busy wait. A
-caller that times out retries with the same request ID, which is idempotent. Concurrent handlers and an overload policy would be more machinery than a
-local operator intake needs."""
+caller that times out retries with the same request ID, which is idempotent. Concurrent handlers and an overload
+policy would be more machinery than a local operator intake needs."""
 
 import argparse
 from collections import namedtuple
@@ -54,6 +54,7 @@ class Reply(str, Enum):
     ADMITTED = "admitted"
     RECEIPT = "receipt"
     RETRY = "retry"
+    UNAVAILABLE = "unavailable"
     NOT_AUTHORISED = "not-authorised"
     INVALID = "invalid"
     REUSED = "reused"
@@ -61,6 +62,7 @@ class Reply(str, Enum):
 
 
 REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
+            Reply.UNAVAILABLE: "Engineer request unavailable: the journal could not answer this request.",
             Reply.REUSED: "That request ID was already used for other text. Send it without --request-id.",
             Reply.NOT_FOUND: "Request not found"}
 
@@ -73,14 +75,15 @@ def current_grant(path=REQUEST_GRANT):
         return {}
 
 
-def describe(path=REQUEST_GRANT):
-    """The local intake as status shows it: the grant in effect, from its file, and the listener as observed, which
-    is off without a grant. An install always grants root, so an empty grant is one that cannot be read."""
-    if not path.exists():
-        return {"grant": None, "listener": "off"}
-    grant = {str(uid): name for uid, name in current_grant(path).items()}
-    return {"grant": grant or f"{path} unreadable or malformed; every request is refused",
-            "listener": intake_state(SOCKET)}
+def describe():
+    """Report the grant in effect and the independently observed listener state."""
+    try:
+        grant = {str(uid): name for uid, name in decode_grant(REQUEST_GRANT.read_text()).items()}
+    except FileNotFoundError:
+        grant = None
+    except (OSError, ValueError):
+        grant = f"{REQUEST_GRANT} unreadable or malformed; every request is refused"
+    return {"grant": grant, "listener": intake_state(SOCKET)}
 
 
 def tagged(kind, **body):
@@ -125,7 +128,7 @@ def request_status(journal, who, number):
 # body), and the replies, each with its body's parser, it may end with besides COMMON, which every operation may.
 # Any other reply leaves the result unconfirmed; the server sends nothing else (reply).
 HELLO = {Reply.READY: bare, Reply.NOT_AUTHORISED: bare}
-COMMON = {Reply.RETRY: bare, Reply.INVALID: bare}
+COMMON = {Reply.RETRY: bare, Reply.INVALID: bare, Reply.UNAVAILABLE: bare}
 Operation = namedtuple("Operation", "decode handle replies")
 OPERATIONS = {"request": Operation(decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
               "status": Operation(decode_status, request_status, {Reply.RECEIPT: Receipt.from_wire,
@@ -196,8 +199,8 @@ def reply(conn, allowed, kind, **body):
 
 def handle(conn, journal, grant_path, credentials=peer_uid):
     """Answer one caller. True only after a journal answer is delivered, which resets the listener's backoff; a busy
-    journal asks the caller to retry, and any other journal error, invalid stored data included, after that
-    restarts the listener."""
+    journal asks the caller to retry. Other SQLite errors also restart the listener; malformed stored data
+    makes just that request unavailable."""
     conn.settimeout(TIMEOUT)
     try:
         uid = credentials(conn)
@@ -218,7 +221,11 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
             return False
         try:
             kind, body = operation.handle(journal, who, query)
-        except (sqlite3.Error, JournalDataError) as error:
+        except JournalDataError:
+            print("Engineer local request not answered: JournalDataError", file=sys.stderr, flush=True)
+            reply(conn, COMMON, Reply.UNAVAILABLE)
+            return False
+        except sqlite3.Error as error:
             # Never the request's text in the log.
             print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
             with suppress(OSError):

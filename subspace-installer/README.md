@@ -3143,14 +3143,16 @@ are not secret; checkout and session updates leave it as it is). The kernel
 reports only a UID, so accounts that share one cannot be told apart: the
 installer refuses a requester whose name is not its UID's own account name.
 To revoke an account, drop it from `engineer.requestUsers` and apply the
-installer configuration: the Engineer refuses it from the next connection,
-with no restart. Do this before removing the account, so a later account given
-the same UID is not granted, and confirm with `engineer.py status`, whose
-`localIntake` shows the grant in effect, from that file, and the listener as
-seen (`off` with no grant, `stopped` once the service stops, `listening` while
-its socket is there, else `retrying`). A grant file that cannot be read refuses
-every request. As root or an `engineer.requestUsers` account, without IRC,
-Stargate or the Subspace API:
+installer configuration. Once the install render passes its initial checks,
+it removes revoked identities from the grant before applying other changes.
+The next connection is refused without a restart, even if a later step fails.
+New identities are admitted only after the Engineer's configuration and sudo
+checks succeed. Revoke before removing an account so a later account with the
+same UID is not granted. `engineer.py status` shows the grant in effect and
+the observed listener (`stopped` without its runtime directory, `listening`
+with a socket, otherwise `retrying`), even if the grant is missing. A missing
+or malformed grant refuses every request. As root or an `engineer.requestUsers`
+account, without IRC, Stargate or the Subspace API:
 
 ```sh
 /opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'

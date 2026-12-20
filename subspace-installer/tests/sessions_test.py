@@ -23,6 +23,7 @@ from urllib.error import HTTPError, URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture  # noqa: E402
+from policy_test import passwd  # noqa: E402
 import runtime  # noqa: E402
 import sessions  # noqa: E402
 
@@ -777,8 +778,9 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(Path, "unlink", unlink):
             self.render(config, secrets)
         self.assertFalse(marker.exists())
-        # Only the revocation of the Chief Engineer's sudo, which writes nothing, may come first.
-        self.assertEqual([event for event in self.events if event != ("unlink", "ss-fleet-engineer")][0],
+        # Turning off the Engineer can revoke its sudo and request grants first.
+        self.assertEqual([event for event in self.events
+                          if event not in {("unlink", "ss-fleet-engineer"), ("unlink", "engineer-requests.json")}][0],
                          ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
 
@@ -797,13 +799,22 @@ class InstalledFleet(unittest.TestCase):
         self.events.clear()
         runtime.render(cfg, extra)
         writes = [name for event, name in self.events if event == "write"]
-        # Sudo last: once the Engineer's settings, its units and the fleet's units file name it.
-        self.assertEqual(writes[-1], "ss-fleet-engineer")
+        # Sudo follows the Engineer's settings and units; only then may request admission widen.
+        self.assertEqual(writes[-2:], ["ss-fleet-engineer", "engineer-requests.json"])
         self.assertLess(writes.index("engineer.json"), writes.index("subspace-fleet-engineer.service"))
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
         self.assertEqual((drop_ins / "ss-fleet-engineer").read_text(), runtime.engineer_install.SUDO_RULE)
+        grant_path = self.etc / "engineer-requests.json"
+        cfg["engineer"]["requestUsers"] = ["maintainer"]
+        with passwd({"maintainer": 1700}):
+            with patch.object(runtime.engineer_install, "grant_sudo", side_effect=runtime.Invalid("sudo check failed")), \
+                    self.assertRaisesRegex(runtime.Invalid, "sudo check failed"):
+                runtime.render(cfg, extra)
+            self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "a failed install never widens the grant")
+            runtime.render(cfg, extra)
+        self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()
         drop_ins.rmdir()
@@ -816,6 +827,7 @@ class InstalledFleet(unittest.TestCase):
         (drop_ins / "ss-fleet-engineer").write_text(runtime.engineer_install.SUDO_RULE)
         config.pop("engineer")
         self.render(config, secrets)
+        self.assertFalse(grant_path.exists())
         self.assertFalse((drop_ins / "ss-fleet-engineer").exists())
         self.assertNotIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
 

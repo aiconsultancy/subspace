@@ -2223,7 +2223,8 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
     if path.exists() and not path.is_symlink():
         info = path.stat()
-        if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode
+                and path.read_bytes() == content.encode("utf-8")):
             return
     if pending:
         mark_install_pending()
@@ -4111,17 +4112,23 @@ def slack_model_proxy_uids(agents, people):
 HumanUids = namedtuple("HumanUids", "operators requests proxies")
 
 
-def request_users(engineer):
-    """engineer.requestUsers, or none while the Engineer is off."""
-    return engineer["requestUsers"] if engineer else []
-
-
-def human_uids(members, operators, requests, services):
+def human_uids(cfg, services):
     """The fleet's HumanUids, each list kept apart, checked against services, the registered service UIDs the caller
-    read once (fleet_service_uids). Root is always a requester."""
-    proxies = slack_model_proxy_uids(members, [*operators, *requests])
-    granted = {0: pwd.getpwuid(0).pw_name, **user_uids(requests, "engineer.requestUsers")}
-    humans = HumanUids(set(user_uids(operators, "operatorUsers")), granted, proxies)
+    read once (fleet_service_uids). Root is always a requester while the Engineer is enabled."""
+    operators = cfg["operators"]
+    engineer = cfg["engineer"]
+    requests = engineer["requestUsers"] if engineer else []
+    proxies = slack_model_proxy_uids(cfg["members"], [*operators, *requests])
+    granted = {0: pwd.getpwuid(0).pw_name} if engineer else {}
+    for user in requests:
+        uid = linux_uid(user, "engineer.requestUsers")
+        try:
+            require(pwd.getpwuid(uid).pw_name == user,
+                    f"engineer.requestUsers entry {user} shares its UID with another account; name that account instead.")
+        except KeyError:
+            raise Invalid("Every engineer.requestUsers entry must name an existing Linux account.") from None
+        granted[uid] = user
+    humans = HumanUids({linux_uid(user, "operatorUsers") for user in operators}, granted, proxies)
     check_people(humans, services)
     return humans
 
@@ -4152,19 +4159,11 @@ def fleet_service_uids(*, strict):
     return set()
 
 
-def user_uids(users, label):
-    """{UID: name} for users, each an existing account whose UID's passwd name is that name: peer credentials carry
-    only the UID, so an alias that shares another account's UID would be granted under the other's name."""
-    resolved = {}
-    for user in users:
-        try:
-            uid = pwd.getpwnam(user).pw_uid
-            require(pwd.getpwuid(uid).pw_name == user,
-                    f"{label} entry {user} shares its UID with another account; name that account instead.")
-        except KeyError:
-            raise Invalid(f"Every {label} entry must name an existing Linux account.") from None
-        resolved[uid] = user
-    return resolved
+def linux_uid(user, label):
+    try:
+        return pwd.getpwnam(user).pw_uid
+    except KeyError:
+        raise Invalid(f"Every {label} entry must name an existing Linux account.") from None
 
 
 def render_firewall(cfg, engines, humans, collector_uid=None):
@@ -5042,18 +5041,12 @@ def service_irc(cfg, account_name, room, password):
     return {**irc, "account": account_name, "channel": room, "password": password}
 
 
-def engineer_units(cfg, extra, others, grant):
-    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay. Only an
-    install render passes grant, the local request grant file's checked text, which it writes, or removes with the
-    Engineer; a maintenance render (None) leaves it as it is."""
+def engineer_units(cfg, extra, others):
+    """The Chief Engineer's settings and units, or nothing while it is off; its account and state stay."""
     if not (engineer := cfg["engineer"]):
         for name in engineer_install.FILES:
             (ETC / f"{name}.json").unlink(missing_ok=True)
-        if grant is not None:
-            (ETC / engineer_model.REQUEST_GRANT.name).unlink(missing_ok=True)
         return []
-    if grant is not None:
-        write(ETC / engineer_model.REQUEST_GRANT.name, grant, 0o644)
     user, home = engineer_account()
     files = engineer_install.unit_files(home, ETC, APP)
     irc = service_irc(cfg, engineer["account"], engineer["channel"],
@@ -5387,21 +5380,29 @@ def render(cfg, extra, prune=False, *, install=True):
         engineer_install.check_sudo()
     else:
         engineer_install.revoke_sudo()
-    render_fleet(cfg, extra, prune, install=install)
+    grant = render_fleet(cfg, extra, prune, install=install)
     if engineer:
         engineer_install.grant_sudo(write)
+    # Commit new admissions only after the Engineer's configuration and sudo checks succeed.
+    if install and grant is not None:
+        write(ETC / engineer_model.REQUEST_GRANT.name, grant, 0o644, pending=False)
 
 
 def render_fleet(cfg, extra, prune, *, install):
     check_crew_ids(cfg)
     # Before anything is written, an install render checks every person's account again, as prepare did; a
     # maintenance render does not, and leaves the local request grant as it is.
-    humans = human_uids(cfg["members"], cfg["operators"], request_users(cfg["engineer"]),
-                        fleet_service_uids(strict=True)) if install else None
-    grant = engineer_install.grant_text(humans.requests) if install else None
+    humans = human_uids(cfg, fleet_service_uids(strict=True)) if install else None
+    grant = engineer_install.grant_text(humans.requests) if install and cfg["engineer"] else None
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
+    if install:
+        path = ETC / engineer_model.REQUEST_GRANT.name
+        if cfg["engineer"]:
+            engineer_install.narrow_request_grant(path, humans.requests, write)
+        else:
+            path.unlink(missing_ok=True)
     provision_accounts(cfg)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
@@ -5694,9 +5695,10 @@ def render_fleet(cfg, extra, prune, *, install):
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
-    units.extend(engineer_units(cfg, extra, units, grant))
+    units.extend(engineer_units(cfg, extra, units))
     retire_units(units, unit_file, previous_units, replaced)
     publish_ready(pins)
+    return grant
 
 
 def retire_units(units, unit_file, previous_units, replaced):
@@ -5940,11 +5942,9 @@ def main(args):
         installed = ETC / "fleet.json"
         saved_config, prior = installed_fleet_config(installed)
         cfg = validate(config, private, installed=prior)
-        if verb != "render":
-            # Before the installer changes anything: prepare checks every person's account strictly, and a plan as
-            # well as it can.
-            services = fleet_service_uids(strict=verb == "prepare")
-            humans = human_uids(cfg["members"], cfg["operators"], request_users(cfg["engineer"]), services)
+        # Render checks accounts again at its own boundary. Prepare checks strictly; plan checks as much as it can.
+        services = fleet_service_uids(strict=verb == "prepare") if verb != "render" else None
+        humans = human_uids(cfg, services) if services is not None else None
         if verb == "plan" and cfg["engineer"] and engineer_preflight(real=False):
             print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         if verb == "prepare" and cfg["engineer"]:

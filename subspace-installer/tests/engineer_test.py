@@ -454,7 +454,7 @@ class FleetIntegrationTest(unittest.TestCase):
         grant = self.path / "engineer-requests.json"
         grant.write_text('{"0": "root"}')
         with patch.object(engineer.intake, "SOCKET", absent), redirect_stdout(io.StringIO()) as out, \
-                patch.object(engineer.intake.describe, "__defaults__", (grant,)):
+                patch.object(engineer.intake, "REQUEST_GRANT", grant):
             engineer.main(["status", "--config", str(config_path)])
         self.assertEqual(json.loads(out.getvalue())["localIntake"], {"grant": {"0": "root"}, "listener": "stopped"})
 

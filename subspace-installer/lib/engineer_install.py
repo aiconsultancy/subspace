@@ -170,6 +170,18 @@ def grant_text(grant):
     raise Invalid("The local Engineer request grant cannot be written: every UID and account name must be valid.")
 
 
+def narrow_request_grant(path, grant, write):
+    """Apply revocations immediately, without admitting any newly configured identity."""
+    try:
+        old = engineer_model.decode_grant(path.read_text())
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError):
+        old = {}
+    retained = {uid: name for uid, name in grant.items() if old.get(uid) == name}
+    write(path, grant_text(retained), 0o644, pending=False)
+
+
 def settings(cfg, *, home, irc, units, etc, app, stargate_checkout, session_model):
     """engineer.json: the fleet, its inputs, each component's source, the units to watch, the IRC sign-in, who may
     make requests over IRC, and the expected sessionModel identity, OpenCode profile and proxy key. The local request

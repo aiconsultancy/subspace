@@ -180,7 +180,10 @@ def decode_grant(text):
                 raise ValueError("Malformed local request grant")
             grant[int(key)] = name
         return grant
-    grant = json.loads(text, object_pairs_hook=pairs)
+    try:
+        grant = json.loads(text, object_pairs_hook=pairs)
+    except RecursionError:
+        raise ValueError("Malformed local request grant") from None
     if not isinstance(grant, dict):
         raise ValueError("Malformed local request grant")
     return grant

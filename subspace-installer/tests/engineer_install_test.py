@@ -63,6 +63,14 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(users=users), self.assertRaisesRegex(Invalid, message):
                 enabled(requestUsers=users)
 
+    def test_dashboard_operator_can_share_a_nonservice_uid_with_the_engineer_off(self):
+        cfg = {**enabled(), "engineer": None, "operators": ["viewer-alias"]}
+        with passwd({"viewer": 1700, "viewer-alias": 1700}), \
+                patch.object(runtime.pwd, "getpwuid", side_effect=AssertionError("dashboard only needs UIDs")):
+            self.assertEqual(people(cfg), runtime.HumanUids({1700}, {}, set()))
+            with self.assertRaisesRegex(Invalid, "Fleet service and model proxy UIDs cannot be operators"):
+                people(cfg, {1700})
+
     def test_no_persons_uid_may_be_a_service_proxy_or_the_gateways_whatever_its_name(self):
         cfg = enabled(requestUsers=["maintainer"])
         uids = {"maintainer": 1800}
@@ -374,7 +382,7 @@ class SettingsTests(unittest.TestCase):
                 runtime.provision_accounts(cfg)
                 self.assertEqual([call.args for call in account.call_args_list].count(identity), 1)
                 account.reset_mock()
-                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [], GRANT_TEXT)
+                runtime.engineer_units(cfg, {"engineer": {"irc-password": "fixture-password"}}, [])
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
                 choice = cfg["engineer"]["model"]
@@ -385,8 +393,7 @@ class SettingsTests(unittest.TestCase):
                 self.assertEqual(profile["shell"], str(runtime.APP / "lib/engineer-shell"))
                 self.assertEqual((profile["plugins"], profile["mcp"]), ([], {"servers": {}}))
                 key = cfg["proxy"]["key"]
-                self.assertEqual(json.loads((etc / "engineer-requests.json").read_text()),
-                                 {"0": "root", "1700": "maintainer"})
+                self.assertFalse((etc / "engineer-requests.json").exists(), "units don't publish admissions")
                 self.assertEqual((settings["opencodeConfig"], settings["proxyKey"]),
                                  (str(etc / "engineer-opencode.json"), key))
                 self.assertNotIn("proxyKeyEnv", settings)
@@ -395,20 +402,16 @@ class SettingsTests(unittest.TestCase):
                                  {f"{{env:{PROXY_KEY_ENV}}}"})
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
                 self.assertEqual(written, {"engineer.json": (0o640, "ss-fleet-engineer"),
-                                           "engineer-requests.json": (0o644, "root"),
                                            "engineer-opencode.json": (0o640, "ss-fleet-engineer"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
                 self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
-                                 ["engineer-opencode.json", "engineer-requests.json", "engineer.json"])
+                                 ["engineer-opencode.json", "engineer.json"])
                 # A rotated key reaches the Engineer at the next install.
                 rotated = {**cfg, "proxy": {**cfg["proxy"], "key": "fixture-rotated-proxy-key"}}
-                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [], None)
+                runtime.engineer_units(rotated, {"engineer": {"irc-password": "fixture-password"}}, [])
                 self.assertEqual(json.loads((etc / "engineer.json").read_text())["proxyKey"],
                                  "fixture-rotated-proxy-key")
-                self.assertTrue((etc / "engineer-requests.json").exists(), "only an install render rewrites the grant")
-                runtime.engineer_units({**cfg, "engineer": None}, {}, [], None)
-                self.assertEqual([path.name for path in etc.glob("engineer*.json")], ["engineer-requests.json"])
-                runtime.engineer_units({**cfg, "engineer": None}, {}, [], GRANT_TEXT)
+                runtime.engineer_units({**cfg, "engineer": None}, {}, [])
                 self.assertEqual(list(etc.glob("engineer*.json")), [])
                 account.assert_not_called()
 
@@ -444,6 +447,39 @@ class SettingsTests(unittest.TestCase):
         for grant in ({1700: "Bad Name"}, {2**32 - 1: "maintainer"}, {"1700": "maintainer"}):
             with self.subTest(grant=grant), self.assertRaisesRegex(Invalid, "grant cannot be written"):
                 engineer_install.grant_text(grant)
+
+    def test_failed_install_keeps_revocations_before_accounts_are_provisioned(self):
+        cfg = enabled(requestUsers=["kept", "new-name", "added"])
+        with tempfile.TemporaryDirectory() as folder, patch.object(runtime, "ETC", Path(folder)), \
+                patch.object(runtime, "STATE", Path(folder)), patch.object(runtime, "check_crew_ids"), \
+                patch.object(runtime, "provision_accounts", side_effect=Invalid("provisioning failed")), \
+                patch.object(runtime.os, "fchown"), passwd({"kept": 1700, "new-name": 1701, "added": 1702}):
+            path = Path(folder) / engineer_model.REQUEST_GRANT.name
+            old = {0: "root", 1700: "kept", 1701: "old-name", 1703: "removed"}
+            for enabled_cfg in (cfg, {**cfg, "engineer": None}):
+                path.write_text(engineer_model.encode_grant(old))
+                with self.assertRaisesRegex(Invalid, "provisioning failed"):
+                    runtime.render_fleet(enabled_cfg, {}, False, install=True)
+                if enabled_cfg["engineer"]:
+                    self.assertEqual(engineer_model.decode_grant(path.read_text()), {0: "root", 1700: "kept"})
+                else:
+                    self.assertFalse(path.exists())
+
+    def test_reinstall_replaces_an_invalid_utf8_grant_at_its_original_path(self):
+        class FixturePath(type(Path())):
+            # Model the installer replacing a file it already owns on a VM.
+            def stat(self, **kwargs):
+                info = super().stat(**kwargs)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_gid=0)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(runtime.os, "fchown"):
+            path = FixturePath(folder) / engineer_model.REQUEST_GRANT.name
+            path.write_bytes(b"\xff")
+            path.chmod(0o644)
+            engineer_install.narrow_request_grant(path, {0: "root"}, runtime.write)
+            self.assertEqual(engineer_model.decode_grant(path.read_text()), {})
+            runtime.write(path, GRANT_TEXT, 0o644, pending=False)
+            self.assertEqual(engineer_model.decode_grant(path.read_text()), {0: "root", 1700: "maintainer"})
 
     def test_firewall_adds_the_engineer_only_to_the_model_proxy(self):
         cfg = enabled()
