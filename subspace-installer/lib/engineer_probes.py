@@ -38,17 +38,23 @@ def start_timeout(value):
     return sum(int(amount) * seconds[unit] for amount, unit in tokens)
 
 
-def classify(name, props, now):
+def timer_jobs(units):
+    """The services the installed timers among units start, by systemd's default name for a timer's job."""
+    return {unit.removesuffix(".timer") + ".service" for unit in units if unit.endswith(".timer")}
+
+
+def classify(name, props, now, timer_job=False):
     """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock
     in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not
-    answer."""
+    answer. timer_job says an installed timer starts the unit (timer_jobs); TriggeredBy is only runtime evidence of
+    it, absent once the timer is disabled or unloaded."""
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     if state == "inactive" and (props.get("UnitFileState") in DISABLED or oneshot
                                 or load == "loaded" and props.get("UnitFileState") not in ENABLED):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
-    if oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
+    if timer_job or oneshot and any(unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split()):
         # A timer's job is not a daemon, and never enters the repair ladder: a restart would only run it once more,
         # and its timer runs it again. Stale definitions are left to a reload for another unit or the next install.
         failed = Fault(name, state, "timer job failed; its timer runs it again", ladder=False)

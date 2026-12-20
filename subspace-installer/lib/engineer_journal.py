@@ -11,11 +11,12 @@ record, including every attempt count, cooldown and due time.
     journal.settled(run)                          whether run has ended
     journal.recover()                             runs a crash left started, as (run, Fault, units); unconfirmed
                                                   sends become uncertain, never resent
-    with journal.transaction():                   one commit for the next three
+    with journal.transaction():                   one commit for the indented calls
         journal.finish_run(run, outcome, verification, report=None)   end a run, queueing its report
         journal.climb(target, action, attempts, after, outcome) / journal.clear_ladder(target, keep)
                                                   a ladder row, and dropping a target's other rows
         journal.set_cooldown(action, attempts, after)   a fleet-wide action's cooldown, apart from every ladder
+        journal.put_status(key, value)            a status value that commits with them
     journal.alert_once(key, fault, verification, report_for)   record and report fault once for key, atomically
     journal.queue_report(run, message)            queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run, message, refusals)
@@ -210,7 +211,10 @@ class Journal:
 
     def set_status(self, key, value):
         with self.db:
-            if value is None:
-                self.db.execute("DELETE FROM status WHERE key=?", (key,))
-            else:
-                self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))
+            self.put_status(key, value)
+
+    def put_status(self, key, value):
+        if value is None:
+            self.db.execute("DELETE FROM status WHERE key=?", (key,))
+        else:
+            self.db.execute("INSERT OR REPLACE INTO status VALUES (?, ?)", (key, json.dumps(value)))

@@ -47,6 +47,7 @@ class FleetVM:
         self.reapplies = {}  # Loaded reapply units, as systemctl show gives their properties.
         self.launch_rc = 0  # systemd-run's exit status; 125 is command()'s timeout.
         self.launch_queues = True  # Whether systemd took the unit, whatever systemd-run returned.
+        self.reapply_show_rc, self.reapply_show_silent = 0, False  # systemctl show on a reapply unit it lacks
         self.reapply_waits = None  # A state, such as "queued", to leave a new reapply in instead of finishing it.
         self.installer_locked = None
         self.lock_check_rc = None  # The lock check's own exit status, as when sudo refuses or times out.
@@ -92,6 +93,9 @@ class FleetVM:
                     properties = "--property=LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus"
                     assert args[2:4] == (properties, "--")
                     output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\n")
+                    # systemctl can exit non-zero for a unit it says is not found, or say nothing at all.
+                    rc = self.reapply_show_rc if args[-1] not in self.reapplies else 0
+                    output = "" if rc and self.reapply_show_silent else output
                 elif self.show_rc is not None:
                     rc = self.show_rc
                 elif args[-1] == engineer.GATEWAY and self.gateway_properties:
@@ -378,8 +382,10 @@ class FleetIntegrationTest(unittest.TestCase):
                 self.vm.reapplies = {} if props is None else {
                     unit: props if isinstance(props, str) and "=" in props else reapply_props(props)}
                 self.assertEqual(self.job.fleet.reapply_state(unit), expected)
-        with patch.object(self.job.fleet, "run", lambda *a, **k: CompletedProcess(a, 1, "", "")):
-            self.assertEqual(self.job.fleet.reapply_state(unit), UnitState.UNREADABLE)
+        self.vm.reapplies, self.vm.reapply_show_rc = {}, 1
+        self.assertEqual(self.job.fleet.reapply_state(unit), UnitState.ABSENT, "said outright despite the status")
+        self.vm.reapply_show_silent = True
+        self.assertEqual(self.job.fleet.reapply_state(unit), UnitState.UNREADABLE, "no answer stays fail-closed")
         self.assertEqual(self.job.fleet.repair(fault(action=Action.RELOAD)).status,
                          engineer.RepairStatus.APPLIED)
         # Python alone knows which actions take a unit: a reload resets none, a restart resets its own.

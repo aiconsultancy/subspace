@@ -187,6 +187,30 @@ class FleetWideTest(Fixture):
         self.assertEqual(sorted((item.key, item.action) for item in self.novel),
                          [(job, Action.OBSERVE), (GATEWAY, Action.ESCALATE)])
 
+    def test_a_unit_seen_unsteady_after_the_reapply_escalates_in_the_same_pass(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.crashes.add(GATEWAY)  # Restarts during the settle interval, then is active again.
+        self.passes(1000, 1000)
+        self.assertEqual(json.loads(self.rows("SELECT verification FROM runs WHERE id=1")[0][0])["units"],
+                         {GATEWAY: "unresolved"})
+        self.assertEqual([(item.key, item.action) for item in self.novel], [(GATEWAY, Action.ESCALATE)])
+        self.assertIn(GATEWAY, self.job.journal.status("lastPass")["faults"], "status shows the verified pass")
+
+    def test_the_unconfirmed_streak_commits_with_its_settlement(self):
+        self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
+        self.fleet.lost = True
+        for start in (1000, 1200):
+            self.passes(start, start + engineer.LAUNCH_GRACE)
+        self.passes(1400)
+        self.db.execute("CREATE TRIGGER fail_report BEFORE INSERT ON reports BEGIN SELECT raise(ABORT, 'x'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.passes(1400 + engineer.LAUNCH_GRACE)
+        self.assertEqual(self.job.journal.status(engineer.UNCONFIRMED), 2, "rolled back with the run")
+        self.db.execute("DROP TRIGGER fail_report")
+        self.passes(1500)
+        self.assertEqual(len(self.inbox.messages), 1)
+        self.assertIn("3 reapply launches unconfirmed", self.inbox.messages[0])
+
     def test_a_failed_timer_job_is_observed_once_and_never_repaired(self):
         job = "example-medical.service"
         props = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot", "TriggeredBy": TIMER}
@@ -272,6 +296,17 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(self.job.journal.status(engineer.LEFTOVER), {"run": 1, "at": 1000}, "and recorded")
         self.assertEqual(self.rows("SELECT id, outcome FROM runs WHERE action='reapply'"),
                          [(1, "unresolved"), (2, "started")])
+
+    def test_a_job_whose_installed_timer_is_disabled_and_unloaded_is_still_only_observed(self):
+        timer, job = "example-maintenance.timer", "example-maintenance.service"
+        self.vm.files[str(engineer.ETC / "units")] = f"{engineer.GATEWAY}\n{timer}\n{job}\n"
+        self.vm.gateway_properties = None
+        self.vm.gateway_up = self.vm.dashboard = True
+        self.vm.gateway_setting_broken = False
+        self.vm.unit_properties[timer] = "LoadState=not-found\nActiveState=inactive\nUnitFileState=disabled\n"
+        self.vm.unit_properties[job] = "LoadState=loaded\nActiveState=failed\nType=oneshot\nTriggeredBy=\n"
+        item = self.job.fleet.scan().faults[job]
+        self.assertEqual((item.action, item.ladder), (Action.OBSERVE, False))
 
     def test_a_socket_that_opens_after_the_installer_finishes_is_not_escalated(self):
         self.job.check()
@@ -374,6 +409,7 @@ class ReapplyUnitTest(unittest.TestCase):
         manifest.write_text("".join(f"{hashlib.sha256((self.installer / name).read_bytes()).hexdigest()}  {name}\n"
                                     for name in ("install.sh", "lib/payload.list", "lib/payload.py")))
         for name, value in (("MANIFEST", manifest), ("SETUP_LOCK", str(self.path / "setup.lock")),
+                            ("STAGING", self.path / "staging"),
                             ("INSTALL_LOCK", str(self.path / "install.lock")), ("ROOT", os.getuid())):
             patcher = patch.object(reapply, name, value)
             patcher.start()
@@ -452,6 +488,8 @@ class ReapplyUnitTest(unittest.TestCase):
             return real(staged)
 
         def run(argv, pass_fds, check):
+            self.assertEqual(argv[0], reapply.BASH, "nothing is executed from the staging tree itself")
+            argv = argv[1:]
             staged = Path(argv[0]).parent
             still_held = subprocess.run(["flock", "-n", "-E", "75", reapply.INSTALL_LOCK, "true"]).returncode
             handed = os.path.samefile(f"/proc/self/fd/{reapply.LOCK_FD}", reapply.INSTALL_LOCK)
@@ -472,6 +510,20 @@ class ReapplyUnitTest(unittest.TestCase):
         for code, check in ((reapply.UNPROTECTED, "protected"), (reapply.MISMATCH, "matches")):
             with self.subTest(code=code), self.lstat_as_root_above(), patch.object(reapply, check, return_value=False):
                 self.assertEqual(self.main(), code)
+
+    def test_a_real_child_runs_the_staged_install_sh_through_bash_holding_descriptor_9(self):
+        (self.installer / "install.sh").write_text(
+            f'[[ /proc/self/fd/9 -ef {reapply.INSTALL_LOCK} ]] && flock -n 9 && [[ $1 == upgrade ]] && '
+            f'echo handed > "$4"\n')  # Not executable: bash runs it.
+        reapply.MANIFEST.write_text("".join(
+            f"{hashlib.sha256((self.installer / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in ("install.sh", "lib/payload.list", "lib/payload.py")))
+        marker = self.path / "child-saw"
+        with self.lstat_as_root_above():
+            self.assertEqual(reapply.main(str(self.tree), str(marker)), 0)
+        self.assertEqual(marker.read_text(), "handed\n")
+        self.assertEqual(stat.S_IMODE(reapply.STAGING.stat().st_mode), 0o700)
+        self.assertEqual(list(reapply.STAGING.iterdir()), [], "the staging copy is removed")
 
     def test_install_sh_keeps_a_lock_it_is_handed(self):
         script = (INSTALLER / "install.sh").read_text()

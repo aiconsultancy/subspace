@@ -2,8 +2,8 @@
 """The Chief Engineer's installer reapply, as its transient unit runs it as root: engineer_reapply.py TREE CONFIG.
 
 It takes subspace-setup's lock and the installer's own. With both held, it copies the payload TREE's list names into
-a private staging tree, checks that copy against the installed payload, and runs the copy's install.sh as a child,
-handing it the installer lock on descriptor 9. What runs is exactly what was checked, and nothing from TREE runs
+a private staging tree under a root-only directory, checks that copy against the installed payload, and runs the
+copy's install.sh with the installed bash as a child, handing it the installer lock on descriptor 9. What runs is exactly what was checked, and nothing from TREE runs
 before: the installed payload parser reads its list as data. It exits BUSY if another installer held a lock and
 nothing was done, with a refusal in ERRORS (engineer_model.py), or with install.sh's own status, where any status
 that would read as one of those is 1."""
@@ -23,7 +23,8 @@ from payload import payload_entries  # The installed copy, beside this file: nev
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
-STAGING = None  # Where the private staging tree is made: the system's temporary directory.
+BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed from the staging tree itself.
+STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
 
 
 def lock(path):
@@ -94,7 +95,9 @@ def main(tree, config):
     tree = Path(tree)
     if not protected(tree):
         return UNPROTECTED
-    with tempfile.TemporaryDirectory(prefix="subspace-reapply-", dir=STAGING) as private:
+    STAGING.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(STAGING, 0o700)
+    with tempfile.TemporaryDirectory(prefix="reapply-", dir=STAGING) as private:
         try:
             staged = stage(tree / "subspace-installer", Path(private))
         except (OSError, ValueError):
@@ -102,7 +105,7 @@ def main(tree, config):
         if not matches(staged):
             return MISMATCH
         os.dup2(install, LOCK_FD)
-        code = subprocess.run([staged / "install.sh", "upgrade", "--no-wait", "--config", config],
+        code = subprocess.run([BASH, staged / "install.sh", "upgrade", "--no-wait", "--config", config],
                               pass_fds=(LOCK_FD,), check=False).returncode
     return 1 if code < 0 or code in {BUSY, UNPROTECTED, MISMATCH} else code
 

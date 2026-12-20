@@ -19,7 +19,7 @@ from engineer_model import (API_CHECK, APP, BUSY, CONFIG, DEPENDENT_CHECKS, ERRO
                             INSTALL_LOCK, INSTALLER, IRC_CHECK, LADDER, OBSERVED, PROXY, REAPPLY, REPORT_NEXT_STEP,
                             REPORTED_CHECKS, SELF, SETUP_LOCK, SYSTEMCTL_VERBS, WAITING, Action, Fault, LockState,
                             Outcome, Repair, RepairStatus, ScanResult, UnitState, reapply_unit)
-from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units
+from engineer_probes import INVALID_LOAD, SKIP, Probes, classify, fleet_input, irc_reachable, live_units, timer_jobs
 from engineer_report import report_line
 from fleet_validate import UNIT, Invalid, absolute, fleet_slug, mapping, require
 from irc_client import IrcError, IrcRejected, IrcSettings, connection
@@ -108,10 +108,10 @@ class Fleet:
         units = probes.read(ETC / "units", live_units, "units", missing=self.config.units) or ()
         unit_probes = {GATEWAY: probes.gateway, PROXY: lambda: probes.proxy(installed)}
         faults, health, endpoints = {}, {}, {}
-        now = self.clock()
+        now, jobs = self.clock(), timer_jobs((*units, *self.config.units))
         for unit in units:
             props = self.unit_properties(unit)
-            fault = classify(unit, props, now)
+            fault = classify(unit, props, now, unit in jobs)
             if fault is SKIP:
                 continue
             if unit in unit_probes:
@@ -159,13 +159,15 @@ class Fleet:
                           "--", unit, capture=True)
         props = flags(result.stdout)
         state, code, status = props.get("ActiveState"), props.get("ExecMainCode"), props.get("ExecMainStatus", "")
+        if props.get("LoadState") == "not-found" and props.get("Job", "0") in {"", "0"}:
+            return UnitState.ABSENT  # Said outright, even if systemctl also exits non-zero for a missing unit.
         if result.returncode or state is None:
             return UnitState.UNREADABLE
         if props.get("Job", "0") not in {"", "0"}:
             return UnitState.QUEUED if state == "inactive" else UnitState.RUNNING
         if state in {"activating", "deactivating", "reloading"}:
             return UnitState.RUNNING
-        if props.get("LoadState") == "not-found" or state == "inactive" and code in {None, "0"}:
+        if state == "inactive" and code in {None, "0"}:
             return UnitState.ABSENT
         if props.get("Result") == "success":
             return Repair(RepairStatus.APPLIED)
@@ -283,12 +285,14 @@ class Engineer:
         return report_line(run, fault, outcome, after, scan, self.config.irc.channel, REPORT_NEXT_STEP[outcome],
                            repair.reason if repair else None, unverified, results if fault.key == FLEET else None)
 
-    def record(self, run, action, outcome, verification, report=None, climbs=(), cooldown=None):
-        """End run with its report, ladder rows (target, Outcome, delay) and a fleet-wide cooldown (attempts, delay),
-        in one transaction."""
+    def record(self, run, action, outcome, verification, report=None, climbs=(), cooldown=None, status=None):
+        """End run with its report, ladder rows (target, Outcome, delay), a fleet-wide cooldown (attempts, delay) and
+        a status (key, value) that goes with it, in one transaction."""
         now = self.journal.now()
         with self.journal.transaction():
             self.journal.finish_run(run, outcome, verification, report)
+            if status is not None:
+                self.journal.put_status(*status)
             for target, result, delay in climbs:
                 self.journal.climb(target, action.value, self.journal.attempts(target, action.value) + 1, now + delay,
                                    result)
@@ -297,23 +301,24 @@ class Engineer:
             if cooldown is not None:
                 self.journal.set_cooldown(action.value, cooldown[0], now + cooldown[1])
 
-    def settle(self, run, fault, units, scan, repair=None, recovered=False):
+    def settle(self, run, fault, units, scan, repair=None, recovered=False, status=None):
         """Settle a run from the pass after it, returning whether it was deferred. A fleet-wide run is restored only
         if every unit is; each unit's own ladder records how it ended for that unit, due at once, and the action's
         cooldown grows until a run restores them all. Any other run backs off on its target's ladder."""
         outcome, results, after, verification = self.verdict(fault, units, scan, repair)
         if outcome is Outcome.DEFERRED:
-            self.record(run, fault.action, outcome, verification)
+            self.record(run, fault.action, outcome, verification, status=status)
             return True
         report = self.report(run, fault, outcome, after, scan, repair, results)
         if fault.key == FLEET:
             attempts = 0 if outcome is Outcome.RESTORED else self.journal.fleet_attempts(fault.action) + 1
             self.record(run, fault.action, outcome, verification, report, [(unit, result, 0) for unit, result in
                                                                            results.items()],
-                        (attempts, 60 if outcome is Outcome.RESTORED else exponential(attempts - 1)))
+                        (attempts, 60 if outcome is Outcome.RESTORED else exponential(attempts - 1)), status)
         else:
             delay = 60 if recovered else exponential(self.journal.attempts(fault.key, fault.action.value))
-            self.record(run, fault.action, outcome, verification, report, [(fault.key, outcome, delay)])
+            self.record(run, fault.action, outcome, verification, report, [(fault.key, outcome, delay)],
+                        status=status)
         return False
 
     def reconcile(self, scan):
@@ -326,8 +331,9 @@ class Engineer:
 
     def settle_reapply(self):
         """The pending reapply's turn, first in each pass: WAITING_REAPPLY while its unit is queued, running or
-        unreadable (or not yet seen, within LAUNCH_GRACE of its run's start), otherwise settled and unloaded once
-        finished, or settled as an unconfirmed launch, which uses no attempt. None without a pending reapply."""
+        unreadable (or not yet seen, within LAUNCH_GRACE of its run's start). A finished one is settled and unloaded,
+        and the pass goes on with the verified scan it returns, so a unit seen unsteady stays faulty. An unconfirmed
+        launch is settled without an attempt, and the pass goes on (None), as it does without a pending reapply."""
         pending = self.journal.pending(Action.REAPPLY)
         if pending is None:
             return None
@@ -338,19 +344,17 @@ class Engineer:
         if state is UnitState.ABSENT:
             # systemd never showed it. A short cooldown without an attempt stops a loop; repeated, it is reported.
             count = (self.journal.status(UNCONFIRMED) or 0) + 1
-            self.journal.set_status(UNCONFIRMED, count)
             alert = Fault(FLEET, f"{count} reapply launches unconfirmed", "systemd never showed the unit",
                           Action.REAPPLY)
             report = self.report(pending.run, alert, Outcome.DEFERRED, "not started", NOTHING)
             self.record(pending.run, Action.REAPPLY, Outcome.DEFERRED, {"launch": "unconfirmed", "inARow": count},
                         report if count == UNCONFIRMED_LIMIT else None,
-                        cooldown=(self.journal.fleet_attempts(Action.REAPPLY), 60))
+                        cooldown=(self.journal.fleet_attempts(Action.REAPPLY), 60), status=(UNCONFIRMED, count))
             return None
-        self.journal.set_status(UNCONFIRMED, None)
-        self.settle(pending.run, pending.fault, pending.units,
-                    self.fleet.verify(pending.fault, state, pending.units), state)
+        scan = self.fleet.verify(pending.fault, state, pending.units)
+        self.settle(pending.run, pending.fault, pending.units, scan, state, status=(UNCONFIRMED, None))
         self.fleet.release(unit)
-        return None
+        return scan
 
     def sweep(self):
         """Unload any finished reapply unit left loaded after its run was settled, as after a crash, and record it."""
@@ -477,7 +481,8 @@ class Engineer:
             self.flush()  # Reports queued before the lock was taken still go out.
 
     def check(self):
-        if self.settle_reapply() == WAITING_REAPPLY:
+        verified = self.settle_reapply()
+        if verified == WAITING_REAPPLY:
             return
         lock = self.fleet.installer_lock()
         if lock is LockState.UNKNOWN:
@@ -487,7 +492,7 @@ class Engineer:
         if lock is LockState.HELD:
             self.defer()
             return
-        scan = self.fleet.scan()
+        scan = verified if isinstance(verified, ScanResult) else self.fleet.scan()
         self.reconcile(scan)
         self.sweep()
         # Plan from the journal first, then apply configuration before restarting services that might depend on it.
