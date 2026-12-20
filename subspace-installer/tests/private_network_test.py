@@ -1127,12 +1127,11 @@ assert not Path({str(root / 'etc/engineer-requests.json')!r}).exists()
                 path.write_text("fixture\n")
             program = "\n".join([f"app={root / 'app'} etc={root / 'etc'} state={root / 'state'} here={root}",
                                   "request_grant=$etc/engineer-requests.json",
-                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', '. "$1"', revoke_requests,
+                                  "no_systemd=true", 'die() { printf "%s\\n" "$*" >&2; exit 1; }', revoke_requests,
                                   revoke.replace("/etc/sudoers.d", str(root / "sudoers.d")),
                                   function.replace("/usr/local/bin", str(root / "bin")),
                                   "uninstall"])
-            helper = Path(runtime.__file__).parent / "request-grant.sh"
-            run = ["bash", "-euc", program, "uninstall-fixture", helper]
+            run = ["bash", "-euc", program, "uninstall-fixture"]
             environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
             rule = root / "sudoers.d/ss-fleet-engineer"
             rule.unlink()

@@ -340,7 +340,7 @@ class SettingsTests(unittest.TestCase):
                 patch.object(runtime, "write") as write, \
                 patch.object(runtime, "provision_accounts") as provision, \
                 patch.object(runtime, "check_crew_ids"), \
-                patch.object(people, "firewall_uids", side_effect=Invalid("fixture operators")):
+                patch.object(people, "resolve", side_effect=Invalid("fixture operators")):
             with self.assertRaisesRegex(Invalid, "fixture operators"):
                 runtime.render_fleet(enabled(), {}, False, install=True)
         write.assert_not_called()
@@ -375,7 +375,7 @@ class SettingsTests(unittest.TestCase):
                   patch.object(runtime, "SYSTEMD", path), patch.object(runtime.network, "resolvers", return_value=[]),
                   patch.object(runtime, "write", lambda target, text, *_: target.write_text(text)),
                   patch.object(runtime.pwd, "getpwnam", lambda user: SimpleNamespace(pw_uid=uids[user]))):
-                operators = people.firewall_uids(cfg)
+                operators = people.resolve(people.inputs(cfg), state=path, strict=True, accounts=people.Accounts())
                 runtime.render_firewall({**cfg, "engineer": None}, {"atlas": 4097, "ouzel": 4098}, operators)
                 before = (path / "firewall.nft").read_text().splitlines()
                 runtime.render_firewall(cfg, {"atlas": 4097, "ouzel": 4098}, operators)
@@ -513,7 +513,7 @@ class SudoTests(unittest.TestCase):
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
-             patch.object(people, "firewall_uids") as resolve:
+             patch.object(people, "resolve") as resolve:
             runtime.render(enabled(), {})
         resolve.assert_not_called()
         self.assertEqual(order, ["identity", "sudoers", "render", "grant"])
@@ -523,7 +523,7 @@ class SudoTests(unittest.TestCase):
         self.rule.write_text(RULE)
         with patch.object(runtime, "account_matches", return_value=False), \
                 patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=1900)), \
-                patch.object(people, "firewall_uids", side_effect=Invalid("fixture host preflight")) as preflight:
+                patch.object(people, "resolve", side_effect=Invalid("fixture host preflight")) as preflight:
             with self.assertRaisesRegex(Invalid, "outside this fleet, so its sudo rule was removed"):
                 runtime.render(enabled(), {})
         self.assertFalse(self.rule.exists())
@@ -545,7 +545,7 @@ class SudoTests(unittest.TestCase):
         self.rule.write_text(RULE)
         cfg = validate(example_config(), officer_secrets(), check_files=False)
         with patch.object(runtime, "check_crew_ids", side_effect=Invalid("fixture failure")), \
-                patch.object(people, "firewall_uids", return_value=people.FirewallPeople(set(), set())), \
+                patch.object(people, "resolve", return_value=people.HostPeople(set(), set(), {}, None, set())), \
                 patch.object(people, "fleet_service_uids", return_value=set()):
             with self.assertRaisesRegex(Invalid, "fixture failure"):
                 runtime.render(cfg, {})

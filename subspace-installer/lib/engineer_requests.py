@@ -75,7 +75,8 @@ def describe():
     """The grant in effect, a dict or None, why it cannot be read if it cannot (grantError: every request is then
     refused), and the listener as observed."""
     path = engineer_grant.PATH
-    status = {"grant": None, "listener": intake_state(SOCKET), "publicationGuard": engineer_grant.guarded(path)}
+    status = {"grant": None, "listener": intake_state(SOCKET), "publicationGuard": engineer_grant.guarded(path),
+              "lockHealth": engineer_grant.lock_health(path)}
     try:
         grant = engineer_grant.load(path)
     except ValueError:
@@ -242,8 +243,8 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
             reply(conn, COMMON, Reply.INVALID)
             return False
         try:
-            # A request queued behind SQLite is not admitted yet. Take its write slot before the shared lock,
-            # then keep authorisation stable through the durable enqueue and reply (or receipt delivery).
+            # Do not hold up an install while waiting for SQLite. Publication never acquires the SQLite writer;
+            # the reverse wait is bounded by SHARED_WAIT, then our empty SQLite transaction is rolled back.
             slot = journal.request_write_slot() if operation.name == "request" else nullcontext()
             with slot, engineer_grant.admission_lock(grant_path):
                 if (engineer_grant.effective(grant_path).get(uid) != grant[uid]
@@ -253,6 +254,11 @@ def handle(conn, journal, grant_path, credentials=peer_uid):
                 kind, body = operation.handle(journal, query)
                 reply(conn, replies(operation), kind, body)
                 return True
+        except engineer_grant.LockBusy:
+            reply(conn, COMMON, Reply.RETRY)
+        except engineer_grant.LockUnavailable as error:
+            log(operation.name, str(error))
+            reply(conn, COMMON, Reply.UNAVAILABLE)
         except sqlite3.Error as error:
             log(operation.name, f"failed: {failure(error)}")
             with suppress(OSError):

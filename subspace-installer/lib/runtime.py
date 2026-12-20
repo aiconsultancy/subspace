@@ -3,6 +3,7 @@
 
 import base64
 from contextvars import ContextVar
+from dataclasses import replace
 import difflib
 import fcntl
 import grp
@@ -4079,12 +4080,9 @@ def agent_egress(values):
     return list(dict.fromkeys(entries))
 
 
-def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid=None):
-    """The fleet's firewall; its people, including model proxies, are resolved before provisioning.
-    It reads the service registry after provisioning, and checks only what a first install's new
-    service accounts can change: that none of them is a person's UID."""
-    admins, services, proxies = firewall.operators, people.fleet_service_uids(STATE, strict=True), firewall.proxies
-    people.check_service_uids(admins, services | proxies, "operators")
+def render_firewall(cfg, engines, hosts: people.HostPeople, collector_uid=None):
+    """Render the firewall from the same host identities already checked in network preflight."""
+    admins, proxies = hosts.operators, hosts.proxies
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
     gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
     clients = {*officers.values(), gateway_uid}
@@ -4148,10 +4146,8 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
         if service in ports:
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
-    overlays = people.overlay_uids(people.overlay_users(cfg["sites"]))
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = people.gateway_protected(firewall, services, overlays) | clients | proxy_clients | {web_uid}
-        local_gateway_uid = web.gateway_uid(local_gateway, people.gateway_account(local_gateway["user"]), protected)
+        local_gateway_uid = hosts.gateway.pw_uid
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
             service_clients.setdefault(service, set()).add(local_gateway_uid)
@@ -4165,7 +4161,7 @@ def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid
                 targets.add(port)
         gateway_rules = (local_gateway_uid, local_gateway["port"], targets, aliases, local_gateway["httpsEgress"])
     # A loopback site's listener is for its resolved overlay node's forwarding alone.
-    loopback_sites = {(site["address"], site["port"]): {overlays[site["overlayUser"]]}
+    loopback_sites = {(site["address"], site["port"]): {hosts.overlays[site["overlayUser"]]}
                       for site in cfg["sites"] if "overlayUser" in site}
     config = ETC / "firewall.nft"
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
@@ -5306,7 +5302,10 @@ def render_fleet(cfg, extra, prune, *, install: bool):
     slug_path = STATE / "slug"
     if slug_path.exists():
         require(slug_path.read_text().strip() == cfg["slug"], "Fleet slug is immutable on this VM.")
-    firewall = people.firewall_uids(cfg) if install else None
+    if install:
+        accounts = people.Accounts()
+        hosts = people.resolve(people.inputs(cfg), state=STATE, strict=True, accounts=accounts)
+        check_network_hosts(cfg, hosts)
     provision_accounts(cfg)
     write(slug_path, cfg["slug"] + "\n")
     roots = captain_roots(cfg)
@@ -5593,7 +5592,7 @@ def render_fleet(cfg, extra, prune, *, install: bool):
         units.append(web_unit)
     # Checkout changes keep the installed listeners and network policy.
     if install:
-        units.insert(0, render_firewall(cfg, ports, firewall, collector_uid))
+        units.insert(0, render_firewall(cfg, ports, rendered_hosts(hosts, accounts), collector_uid))
     else:
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
@@ -5827,13 +5826,25 @@ def compose(args):
     os.execvpe("docker", [*opts, *args], env)
 
 
-def check_network_hosts(cfg, exclusions, accounts):
+def check_network_hosts(cfg, hosts):
     """Network preflight only: validate dashboard operators, dedicated proxies and the bind-capable gateway."""
-    firewall = people.resolve_firewall(cfg["operators"], people.slack_model_proxy_users(cfg), accounts)
-    people.check_service_uids(firewall.operators, exclusions.registered | firewall.proxies, "operators")
+    people.check_service_uids(hosts.operators, hosts.registered | hosts.proxies, "operators")
     if gateway := cfg["loopbackGateway"]:
-        protected = people.gateway_protected(firewall, exclusions.registered, exclusions.overlays)
-        web.gateway_uid(gateway, exclusions.gateway, protected)
+        web.gateway_uid(gateway, hosts.gateway, people.gateway_protected(hosts))
+    web.check_listeners(cfg["sites"])
+
+
+def rendered_hosts(hosts, accounts):
+    """All render-time service UIDs are now known, but their roles have not been activated."""
+    registered = people.fleet_service_uids(STATE, strict=True)
+    added = registered - hosts.registered
+    hosts = replace(hosts, registered=registered)
+    engineer_request_install.guard_if_retained_conflict(engineer_grant.PATH, hosts, accounts)
+    people.check_service_uids(hosts.operators, added, "operators")
+    people.check_service_uids(hosts.proxies, added, "model proxy accounts")
+    if hosts.gateway:
+        people.check_service_uids({hosts.gateway.pw_uid}, added, "the loopback gateway")
+    return hosts
 
 
 def checked_config(directory):
@@ -5891,10 +5902,7 @@ def check_inputs(cfg, saved_config, *, installed_only):
         require_decision_dm_source(cfg["stargate"]["repo"], cfg["stargate"]["ref"], installed_only=installed_only)
 
 
-COMMANDS = {"finish-request-grant": lambda _: engineer_admission.finish_request_grant(engineer_grant.PATH),
-            "grant-requests": lambda tail: engineer_request_install.grant_requests(
-                tail, state=STATE, path=engineer_grant.PATH, read_json=read_json),
-            "usage-guard-summary": usage_guard_summary, "render": render_command}
+COMMANDS = {"usage-guard-summary": usage_guard_summary, "render": render_command}
 
 
 def main(args):
@@ -5913,8 +5921,10 @@ def main(args):
         config, private = read_json(tail[0]), read_json(tail[1], private=True)
         saved_config, prior = installed_fleet_config(ETC / "fleet.json")
         cfg = validate(config, private, installed=prior)
-        if cfg["engineer"] and engineer_preflight(real=preparing) and not preparing:
-            print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
+        if cfg["engineer"]:
+            deferred = engineer_preflight(real=preparing)
+            if not preparing and deferred:
+                print(f"The real run checks {engineer_model.ENGINEER_USER}'s registration and sudo configuration.")
         check_inputs(cfg, saved_config, installed_only=False)
         cache = ETC / "extra-secrets.json"
         prune = tail[-1] == "true"
@@ -5936,15 +5946,15 @@ def main(args):
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)
         web.check_files(cfg["sites"], site_files)
-        web.check_listeners(cfg["sites"])
         # Both checks use this phase's same passwd lookups. Publication repeats only the requester check.
-        inputs = engineer_request_install.admission_input(cfg)
+        host_inputs = people.inputs(cfg)
         accounts = people.Accounts()
+        hosts = people.resolve(host_inputs, state=STATE, strict=preparing, accounts=accounts)
+        inputs = engineer_request_install.admission_input(cfg["engineer"], host_inputs)
         requests = engineer_request_install.configured_requests(inputs.users, reapply=reapply,
                                                                 path=engineer_grant.PATH, accounts=accounts)
-        exclusions = engineer_request_install.resolve_exclusions(inputs, state=STATE, strict=preparing, accounts=accounts)
-        check_network_hosts(cfg, exclusions, accounts)
-        engineer_request_install.check_eligible(requests, exclusions)
+        check_network_hosts(cfg, hosts)
+        engineer_request_install.check_eligible(requests, hosts)
         if cfg["irc"]["mode"] == "remote" and cfg["irc"]["auditChannel"]:
             check_remote_audit(cfg, bundles)
         for person in cfg["members"]:

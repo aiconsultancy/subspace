@@ -286,7 +286,7 @@ class HostTests(unittest.TestCase):
         overlay = web.config([site(address="127.0.0.1", port=18444, overlayUser="subspace-missing-router",
                                    allow=["127.0.0.1/32"])], UPSTREAMS, RESERVED)
         with self.assertRaisesRegex(Invalid, "overlayUser subspace-missing-router is not a Linux account"):
-            people.overlay_uids(people.overlay_users(overlay))
+            people.overlay_uids(people.overlay_users(overlay), people.Accounts())
         ss = ("LISTEN 0 511 10.20.0.6:443 0.0.0.0:* users:((\"httpd\",pid=123,fd=6)) uid:0 ino:1 sk:1\n"
               "LISTEN 0 511 [::]:80 [::]:* uid:0 ino:2 sk:2\n")
         with patch.object(web, "owned", return_value=True), \

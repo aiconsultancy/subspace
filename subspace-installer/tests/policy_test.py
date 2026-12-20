@@ -252,9 +252,10 @@ class SiteTests(unittest.TestCase):
             (root / "identity").mkdir()
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[ipaddress.ip_address("127.0.0.53")]):
-                runtime.render_firewall(cfg, {"example": 4096}, people.firewall_uids(cfg))
+                hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
+                runtime.render_firewall(cfg, {"example": 4096}, hosts)
                 # Without anything to serve, the web server has no rule of its own.
-                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, people.firewall_uids(cfg))
+                runtime.render_firewall({**cfg, "sites": []}, {"example": 4096}, hosts)
                 # A management site's API origin is allowed on HTTPS at the address it resolves to; one that does not
                 # resolve is reported and left out.
                 destinations = runtime.network.destinations
@@ -269,8 +270,8 @@ class SiteTests(unittest.TestCase):
                            for host in ("api.example.com", "missing.example.com")]
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
-                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, people.firewall_uids(cfg))
-                runtime.render_firewall(cfg, {"example": 4096}, people.firewall_uids(cfg), collector_uid=708)
+                    runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096}, hosts)
+                runtime.render_firewall(cfg, {"example": 4096}, hosts, collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -468,7 +469,8 @@ class AgentEgressTests(unittest.TestCase):
             with patch.object(runtime, "STATE", root), patch.object(runtime, "write") as write, passwd(uids), \
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network.socket, "getaddrinfo", return_value=dns_result) as resolve:
-                runtime.render_firewall(cfg, {}, people.firewall_uids(cfg))
+                hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
+                runtime.render_firewall(cfg, {}, hosts)
         resolve.assert_called_once_with("db.example.com", 8443, type=runtime.socket.SOCK_STREAM)
         rendered = write.call_args_list[0].args[1]
         self.assertIn("meta skuid { 701, 702 } jump officer_destinations", rendered)
@@ -627,14 +629,15 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
                 saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people.firewall_uids(cfg))
+                hosts = people.resolve(people.inputs(cfg), state=runtime.STATE, strict=True, accounts=people.Accounts())
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts)
                 initial = firewall.read_text()
                 unit = (root / runtime.FIREWALL).read_text()
                 self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
-                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), people.firewall_uids(cfg))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg), hosts)
                 updated = firewall.read_text()
                 self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
@@ -3009,14 +3012,15 @@ class OfficerSlackTests(unittest.TestCase):
         account = type("User", (), {"pw_uid": 901, "pw_name": "fixture-participant"})()
         with patch.object(runtime.pwd, "getpwnam", return_value=account), patch.object(runtime.pwd, "getpwuid", return_value=account):
             cfg = validate(self.config, self.secrets)
-            uids = people.slack_model_proxy_uids(people.slack_model_proxy_users(cfg))
+            uids = people.slack_model_proxy_uids(people.slack_model_proxy_users(cfg), people.Accounts())
             self.assertEqual(uids, {901})
             rules = runtime.network.rules({"proxy": 8317, "agentsview": 8080}, [], {800}, 850, clients={"proxy": uids})
             self.assertIn('tcp dport 8317 meta skuid != { 0, 800, 901 }', rules)
             self.assertIn('tcp dport 8080 meta skuid != { 0, 850 }', rules)
-            firewall = people.firewall_uids({**cfg, "operators": ["fixture-participant"]})
+            hosts = people.resolve(people.inputs({**cfg, "operators": ["fixture-participant"]}), state=runtime.STATE,
+                                   strict=False, accounts=people.Accounts())
             with self.assertRaisesRegex(Invalid, "cannot be operators"):
-                people.check_service_uids(firewall.operators, firewall.proxies, "operators")
+                people.check_service_uids(hosts.operators, hosts.proxies, "operators")
 
     def test_participant_port_conflicts_are_refused_during_configuration_validation(self):
         slack = self.config["captains"][0]["slack"]
@@ -4283,17 +4287,19 @@ class PayloadInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Supply an existing fleet config with --config", result.stderr)
 
-    def test_missing_request_helper_revokes_only_after_acquiring_the_install_lock(self):
+    def test_missing_admission_program_revokes_only_after_acquiring_the_install_lock(self):
         import fcntl
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         start = script.index("\nacquire_install_lock() {")
         lock_and_load = script[start:script.index("\n    check_secrets_directory\n", start)]
-        program = ('here=$1 etc=$1 action=install wait_for_install_lock=false\n'
+        program = ('here=$1 etc=$1 config=$1/source.json action=install wait_for_install_lock=false\n'
+                   'export TMPDIR=$1\n'
                    'request_grant=$etc/engineer-requests.json\n'
                    'die() { printf "%s\\n" "$*" >&2; exit 1; }\n'
                    + lock_and_load.replace("/run/lock/subspace-fleet.lock", '"$1/install.lock"')
                    + '\nfi\necho unexpected >&2; exit 9\n')
         with tempfile.TemporaryDirectory() as folder, (Path(folder) / "install.lock").open("w") as lock:
+            (Path(folder) / "source.json").write_text("{}\n")
             grant = Path(folder) / "engineer-requests.json"
             old = '{"0":"root","1700":"maintainer"}\n'
             grant.write_text(old)
@@ -4304,7 +4310,7 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertEqual(grant.read_text(), old)
             fcntl.flock(lock, fcntl.LOCK_UN)
             failed = subprocess.run(run, capture_output=True, text=True, timeout=5)
-            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
             self.assertIn("the local request grant was revoked", failed.stderr)
             self.assertFalse(grant.exists())
 
@@ -4352,7 +4358,6 @@ class PayloadInstallTests(unittest.TestCase):
             self.assertTrue((state / "pending").exists())
             self.assertNotIn(skill, manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
-            self.assertIn("lib/request-grant.sh", manifest.read_text())
             # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             self.assertEqual((app / "lib/runtime.py").read_bytes(), (here / "lib/runtime.py").read_bytes())

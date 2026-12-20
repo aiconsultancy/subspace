@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from pwd import struct_passwd
 
 import engineer_admission as admission
 import engineer_grant as grant
@@ -15,13 +14,12 @@ REQUEST_INPUT = "engineer-admission.json"
 @dataclass(frozen=True)
 class AdmissionInput:
     users: tuple[str, ...] | None
-    proxies: tuple[str, ...]
-    overlays: tuple[str, ...]
-    gateway: str | None
+    host_inputs: people.HostInputs
 
     def to_json(self):
-        return {"users": None if self.users is None else list(self.users), "proxies": list(self.proxies),
-                "overlays": list(self.overlays), "gateway": self.gateway}
+        hosts = self.host_inputs
+        return {"users": None if self.users is None else list(self.users), "proxies": list(hosts.proxies),
+                "overlays": list(hosts.overlays), "gateway": hosts.gateway}
 
     @classmethod
     def from_json(cls, data):
@@ -31,17 +29,14 @@ class AdmissionInput:
         if gateway is not None:
             checked_name(gateway, LINUX_USER, "loopbackGateway.user")
         require(isinstance(data["overlays"], list), "Invalid staged site overlay accounts.")
-        return cls(None if users is None else tuple(linux_users(users, "engineer.requestUsers")),
-                   tuple(linux_users(data["proxies"], "model proxy accounts")),
-                   tuple(checked_name(name, LINUX_USER, "site overlay account") for name in data["overlays"]), gateway)
+        hosts = people.HostInputs((), tuple(linux_users(data["proxies"], "model proxy accounts")),
+                                  tuple(checked_name(name, LINUX_USER, "site overlay account") for name in data["overlays"]),
+                                  gateway)
+        return cls(None if users is None else tuple(linux_users(users, "engineer.requestUsers")), hosts)
 
 
-def admission_input(cfg):
-    """The validated names that can affect local request eligibility, with no network policy or credentials."""
-    gateway = cfg["loopbackGateway"]
-    return AdmissionInput(tuple(cfg["engineer"]["requestUsers"]) if cfg["engineer"] else None,
-                          tuple(people.slack_model_proxy_users(cfg)), tuple(people.overlay_users(cfg["sites"])),
-                          gateway["user"] if gateway else None)
+def admission_input(engineer, hosts):
+    return AdmissionInput(tuple(engineer["requestUsers"]) if engineer else None, hosts)
 
 
 def root_name(accounts):
@@ -53,11 +48,10 @@ def root_name(accounts):
         raise Invalid("Cannot resolve root's passwd name for the Engineer request grant.") from None
 
 
-def fresh(users, accounts=None):
+def fresh(users, accounts):
     """Resolve an operator's policy afresh, refusing aliases and missing accounts."""
     if users is None:
         return {}
-    accounts = accounts or people.Accounts()
     granted = {0: root_name(accounts)}
     for user in sorted(users - {granted[0]}):
         try:
@@ -87,27 +81,12 @@ def configured_requests(users, *, reapply, path, accounts):
     return retained(names, path=path, accounts=accounts) if reapply else fresh(names, accounts)
 
 
-@dataclass(frozen=True)
-class Exclusions:
-    registered: set[int]
-    proxies: set[int]
-    overlays: dict[str, int]
-    gateway: struct_passwd | None
-
-
-def resolve_exclusions(inputs, *, state, strict, accounts):
-    return Exclusions(people.fleet_service_uids(state, strict=strict),
-                      {people.linux_uid(user, "Slack modelProxyUser", accounts) for user in inputs.proxies},
-                      people.overlay_uids(inputs.overlays, accounts),
-                      people.gateway_account(inputs.gateway, accounts) if inputs.gateway else None)
-
-
-def check_eligible(requests, exclusions):
-    people.check_service_uids(requests.keys(), exclusions.registered | exclusions.proxies, "Engineer request users")
-    for user, uid in exclusions.overlays.items():
+def check_eligible(requests, hosts):
+    people.check_service_uids(requests.keys(), hosts.registered | hosts.proxies, "Engineer request users")
+    for user, uid in hosts.overlays.items():
         require(uid not in requests, f"A site's overlayUser {user} shares a UID with an Engineer request user.")
-    if exclusions.gateway is not None:
-        require(exclusions.gateway.pw_uid not in requests,
+    if hosts.gateway is not None:
+        require(hosts.gateway.pw_uid not in requests,
                 "The loopbackGateway account cannot be an Engineer request user.")
     try:
         grant.encode(requests)
@@ -120,12 +99,51 @@ def reapply_args(tail):
     return (tail[:-1], True) if tail[-1:] == ["--reapply"] else (tail, False)
 
 
-def grant_requests(tail, *, state, path, read_json):
+def check_retained(current, hosts, accounts):
+    """Every admission still in force must have the same UID/name and remain separate from services."""
+    for uid, name in current.items():
+        try:
+            same = accounts.by_uid(uid).pw_name == name and accounts.by_name(name).pw_uid == uid
+        except (KeyError, OSError):
+            same = False
+        require(same, "Cannot verify a retained Engineer request identity.")
+    check_eligible(current, hosts)
+
+
+def guard_if_retained_conflict(path, hosts, accounts):
+    if not admission.non_root_grant(path):
+        return
+    with grant.admission_lock(path, exclusive=True):
+        current = admission.non_root_grant(path)
+        try:
+            check_retained(current, hosts, accounts)
+        except (OSError, Invalid):
+            admission.close_admission(path)
+            raise
+
+
+def grant_requests(tail, *, state, path):
     tail, reapply = reapply_args(tail)
-    require(len(tail) == 1 and not tail[0].startswith("--"), "grant-requests takes STAGE [--reapply].")
-    inputs = AdmissionInput.from_json(read_json(Path(tail[0]) / REQUEST_INPUT, private=True))
-    accounts = people.Accounts()
-    requests = configured_requests(inputs.users, reapply=reapply, path=path, accounts=accounts)
-    if requests:
-        check_eligible(requests, resolve_exclusions(inputs, state=state, strict=True, accounts=accounts))
-    admission.commit_request_grant(requests, path=path)
+    require(len(tail) == 1 and not tail[0].startswith("--"), "publish takes STAGE [--reapply].")
+    document = Path(tail[0]) / REQUEST_INPUT
+    if not path.exists() and not grant.guarded(path):
+        inputs = AdmissionInput.from_json(admission.read_private_json(document))
+        if inputs.users is None or reapply:
+            return  # A fresh disabled install or retain-only reapply needs no lock or host lookups.
+    with grant.admission_lock(path, exclusive=True):
+        accounts = people.Accounts()
+        current = admission.non_root_grant(path)
+        hosts = None
+        try:
+            inputs = AdmissionInput.from_json(admission.read_private_json(document))
+            if current and inputs.users is not None:
+                hosts = people.resolve(inputs.host_inputs, state=state, strict=True, accounts=accounts)
+                check_retained(current, hosts, accounts)
+        except (OSError, Invalid):
+            if current:
+                admission.close_admission(path)
+            raise
+        requests = configured_requests(inputs.users, reapply=reapply, path=path, accounts=accounts)
+        if requests:
+            check_eligible(requests, hosts or people.resolve(inputs.host_inputs, state=state, strict=True, accounts=accounts))
+        admission.commit_request_grant(requests, path=path)

@@ -3151,7 +3151,9 @@ packages, checkouts or services change. The next connection is refused without
 a restart, even if a later step fails or the configuration has another error.
 New identities are admitted only after the configuration checks, service
 activation and commissioning succeed, when the installer resolves the
-prepared requesters and their service-account exclusions again. While the
+prepared requesters and their service-account exclusions again. It also
+rechecks existing admissions against the service UIDs registered during
+render, before it activates those services. While the
 installer publishes the grant and clears the pending markers,
 `engineer-requests.json.publishing` keeps admission root-only. If that
 publication fails, the guard stays; a successful operator install can admit
@@ -3159,6 +3161,10 @@ non-root requesters again. `--no-systemd` leaves only the narrowed grant.
 `engineer.py status` reports `publicationGuard`: `true` means non-root requests
 are paused until a managed install successfully publishes the grant and durably
 clears the pending markers.
+The listener rechecks authorisation under `engineer-requests.json.lock`, a
+root-owned file with mode `0640` and the Engineer's group. If the lock is
+busy, the caller retries; if it is missing or unsafe, the listener reports
+that the request is unavailable. `engineer.py status` shows `lockHealth`.
 Revoke before removing an account so a later account with the
 same UID is not granted. `engineer.py status` shows the grant in effect and
 the observed listener (`stopped` without its runtime directory, `listening`

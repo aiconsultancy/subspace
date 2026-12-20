@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise local admission without using any deployed service or real operator."""
 
-from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
+from contextlib import ExitStack, closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 import json
 import os
@@ -114,7 +114,8 @@ class Fixture(unittest.TestCase):
         self.names = {**GRANT, OUTSIDER: "example-outsider", **SELF}
         self.grant_file = self.granted("engineer-requests.json", GRANT)
         for patcher in (patch.object(engineer_grant, "OWNER", os.getuid()),
-                        patch.object(engineer_grant, "PATH", self.grant_file)):
+                        patch.object(engineer_grant, "PATH", self.grant_file),
+                        patch.object(engineer_grant, "engineer_gid", return_value=os.getgid())):
             patcher.start()
             self.addCleanup(patcher.stop)
         names = patch.object(intake, "account_name", lambda uid: self.names.get(uid))
@@ -124,7 +125,9 @@ class Fixture(unittest.TestCase):
     def granted(self, name, grant):
         """A grant file for grant, as an install writes it."""
         path = self.path / name
-        engineer_grant.lock_path(path).touch(mode=0o644)
+        lock = engineer_grant.lock_path(path)
+        lock.touch()
+        lock.chmod(0o640)
         path.write_text(encode_grant(grant))
         return path
 
@@ -248,8 +251,9 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            self.assertEqual(people.firewall_uids(cfg), people.FirewallPeople({OPERATOR}, set()))
-            requests = engineer_request_install.fresh(engineer_admission.policy({"enabled": True}))
+            hosts = people.resolve(people.inputs(cfg), state=self.path, strict=True, accounts=people.Accounts())
+            self.assertEqual(hosts.operators, {OPERATOR})
+            requests = engineer_request_install.fresh(engineer_admission.policy({"enabled": True}), people.Accounts())
             self.assertEqual(requests, {0: "root"})
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", requests),
                                            credentials=lambda _: OPERATOR))
@@ -289,7 +293,8 @@ class RequestsTest(Fixture):
             try:
                 self.assertTrue(waiting.wait(2), "the request is waiting for SQLite's write lock")
                 # The caller would still be authorised under the new grant, but not while it is provisional.
-                engineer_admission.commit_request_grant({**GRANT, 1705: "example-added"}, path=self.grant_file)
+                with engineer_grant.admission_lock(self.grant_file, exclusive=True):
+                    engineer_admission.commit_request_grant({**GRANT, 1705: "example-added"}, path=self.grant_file)
                 self.assertTrue(intake.describe()["publicationGuard"])
             finally:
                 writer.rollback()
@@ -299,6 +304,47 @@ class RequestsTest(Fixture):
                          [{"reply": "ready"}, {"reply": "retry"}])
         self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
 
+    def test_admission_lock_wait_is_bounded_and_releases_sqlites_writer(self):
+        lock = engineer_grant.lock_path(self.grant_file)
+        with lock.open("rb") as blocker:
+            engineer_grant.fcntl.flock(blocker, engineer_grant.fcntl.LOCK_EX)
+            began = time.monotonic()
+            _, sent = self.handle(submission())
+            elapsed = time.monotonic() - began
+            self.assertEqual(sent, [{"reply": "ready"}, {"reply": "retry"}])
+            self.assertGreaterEqual(elapsed, engineer_grant.SHARED_WAIT)
+            self.assertLess(elapsed, 2)
+            with closing(sqlite3.connect(self.database, timeout=0)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                self.assertEqual(writer.execute("SELECT id FROM model_jobs").fetchall(), [])
+
+    def test_missing_or_drifted_lock_reports_unavailable_with_diagnostics(self):
+        path = engineer_grant.lock_path(self.grant_file)
+        for issue in ("missing", "world-readable", "wrong owner", "wrong group"):
+            with self.subTest(issue=issue):
+                self.granted(self.grant_file.name, GRANT)
+                if issue == "missing":
+                    path.unlink()
+                elif issue == "world-readable":
+                    path.chmod(0o644)
+                with ExitStack() as stack, redirect_stderr(StringIO()) as errors:
+                    if issue == "wrong owner":
+                        # The grant loader uses OWNER too, so introduce owner drift only on the lock's descriptor.
+                        real_fstat = os.fstat
+                        info = path.stat()
+                        def owner_check(fd):
+                            seen = real_fstat(fd)
+                            if os.path.samestat(seen, info):
+                                return SimpleNamespace(st_mode=seen.st_mode, st_uid=seen.st_uid + 1)
+                            return seen
+                        stack.enter_context(patch.object(engineer_grant.os, "fstat", side_effect=owner_check))
+                    elif issue == "wrong group":
+                        stack.enter_context(patch.object(engineer_grant, "engineer_gid", return_value=os.getgid() + 1))
+                    _, sent = self.handle(submission())
+                    self.assertEqual(sent, [{"reply": "ready"}, {"reply": "unavailable"}])
+                    self.assertIn("admission lock", errors.getvalue())
+                    self.assertEqual(intake.describe()["lockHealth"], "missing" if issue == "missing" else "unavailable")
+        self.assertEqual(self.rows("SELECT id FROM model_jobs"), [])
     def test_one_validation_rule_refuses_bad_text_ids_and_numbers(self):
         conn, sent = self.handle(None, raw=b"x" * (intake.MAX_FRAME + 1))
         conn.recv.assert_called_once_with(intake.MAX_FRAME + 1)
@@ -484,7 +530,8 @@ class RequestsTest(Fixture):
                 redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
-        self.assertEqual(result["localIntake"], {"grant": {"0": "root"}, "listener": "retrying", "publicationGuard": False})
+        self.assertEqual(result["localIntake"], {"grant": {"0": "root"}, "listener": "retrying",
+                                                "publicationGuard": False, "lockHealth": "ready"})
         self.assertIn("summary unavailable", result["summaryError"])
 
     def test_status_shows_local_intake_whatever_the_config_path_or_summary_raises(self):

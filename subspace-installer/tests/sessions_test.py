@@ -425,6 +425,8 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime, "render_proxy", return_value="subspace-fleet-proxy.service"))
         self.start(patch.object(runtime, "render_view", return_value=["subspace-fleet-view.service"]))
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
+        self.start(patch.object(runtime.web, "owned", return_value=True))
+        self.start(patch.object(runtime.web, "listening", return_value=[]))
         self.start(patch.object(runtime, "maintenance_units", return_value=[]))
         self.start(patch.object(runtime, "reconcile_workspaces",
                                        side_effect=lambda cfg, homes, **_: self.state / "references" / "atlas"))
@@ -794,7 +796,7 @@ class InstalledFleet(unittest.TestCase):
             self.start(patch.object(runtime.engineer_install, name, value))
         self.start(patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", Path(self.root.name) / "bootstrap"))
         grant_path = self.etc / "engineer-requests.json"
-        self.start(patch.multiple(runtime.engineer_grant, PATH=grant_path, OWNER=os.getuid()))
+        self.start(patch.multiple(runtime.engineer_grant, PATH=grant_path, OWNER=os.getuid(), engineer_gid=os.getgid))
         cfg = runtime.validate(config, secrets)
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "engineer": {"irc-password": "fixture-engineer-password"}}
         self.events.clear()
@@ -816,10 +818,11 @@ class InstalledFleet(unittest.TestCase):
             runtime.render(cfg, extra)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root"}, "render never publishes the grant")
         inputs = self.etc / runtime.engineer_request_install.REQUEST_INPUT
-        inputs.write_text(json.dumps(runtime.engineer_request_install.admission_input(cfg).to_json()))
+        inputs.write_text(json.dumps(runtime.engineer_request_install.admission_input(cfg["engineer"],
+                                                                                     runtime.people.inputs(cfg)).to_json()))
         inputs.chmod(0o600)
         with passwd({"maintainer": 1700}):
-            runtime.main(["grant-requests", str(self.etc)])
+            runtime.engineer_admission.main(["publish", str(self.etc)], state=self.state)
         self.assertEqual(json.loads(grant_path.read_text()), {"0": "root", "1700": "maintainer"})
         # A missing drop-in directory stops the next render before it writes anything.
         (drop_ins / "ss-fleet-engineer").unlink()

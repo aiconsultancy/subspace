@@ -156,7 +156,7 @@ revoke_request_grant() {
         [[ -e $etc || -L $etc ]] || return 0
         # A listener can admit only with a valid lock. If one exists, wait for the authorised operations to finish.
         if [[ -f $request_grant.lock && ! -L $request_grant.lock ]]; then
-            exec 8<"$request_grant.lock" && flock -x 8 || return
+            exec 8<"$request_grant.lock" && flock -x -w 15 8 || return
         fi
         rm -f -- "$request_grant" "$@" && sync -- "$etc"
     )
@@ -164,17 +164,9 @@ revoke_request_grant() {
 prepare_request_grant() {
     local code
     local -r invalid_policy=65  # Narrowed successfully, but bad policy stops the installation.
-    # shellcheck source-path=SCRIPTDIR source=lib/request-grant.sh
-    if . "$here/lib/request-grant.sh" && declare -F stage_request_config narrow_request_grant publish_request_grant >/dev/null; then
-        if scratch=$(mktemp -d); then
-            if stage_request_config; then return 0; else code=$?; fi
-            if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
-        else
-            code=$?
-        fi
-    else
-        code=1
-    fi
+    if ! command -v python3 >/dev/null && [[ ! -e $request_grant && ! -L $request_grant ]]; then return 0; fi
+    if python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then return 0; else code=$?; fi
+    if [[ $code == "$invalid_policy" ]]; then return "$code"; fi
     revoke_request_grant || die 'Could not durably revoke the local Engineer request grant.'
     printf 'subspace-fleet: Could not prepare Engineer admissions; the local request grant was revoked.\n' >&2
     return "$code"
@@ -182,17 +174,22 @@ prepare_request_grant() {
 
 finalise_install() {
     local admission_error=0
-    publish_request_grant "$@" || admission_error=$?
+    python3 -B "$app/lib/engineer_admission.py" publish "$scratch" "$@" || admission_error=$?
     # Fleet activation is complete independently of admission. A changed grant remains guarded through this sync.
     rm -f -- "$state/pending-fleet-checkouts" "$state/pending" && sync -- "$state" || return
     (( admission_error == 0 )) || return "$admission_error"
-    if [[ -e $request_grant.publishing || -L $request_grant.publishing ]]; then
-        python3 "$app/lib/runtime.py" finish-request-grant
-    fi
+    python3 -B "$app/lib/engineer_admission.py" finish
 }
 
 acquire_install_lock /run/lock/subspace-fleet.lock
 if [[ $action != uninstall ]]; then
+    scratch=$(mktemp -d) || { revoke_request_grant || die 'Could not revoke the local Engineer request grant.'; die 'Could not stage fleet inputs.'; }
+    # Narrow and prepare must see the same policy; a later source edit belongs to the next install.
+    if [[ ! -f $config ]] || ! install -m 0600 -- "$config" "$scratch/input-fleet.json"; then
+        revoke_request_grant || die 'Could not revoke the local Engineer request grant.'
+        die 'Could not snapshot the fleet config; supply a regular file with --config.'
+    fi
+    config=$scratch/input-fleet.json
     prepare_request_grant
     check_secrets_directory
 fi

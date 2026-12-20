@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import cache
 import pwd
+from pwd import struct_passwd
 
 from fleet_validate import Invalid, require
 
@@ -20,10 +21,9 @@ def slack_model_proxy_users(cfg):
     return sorted({entry["modelProxyUser"] for entry in settings if "modelProxyUser" in entry})
 
 
-def slack_model_proxy_uids(users, accounts=None):
+def slack_model_proxy_uids(users, accounts):
     """Resolve dedicated proxy accounts. The host checks exclude UID overlap with people."""
     uids = set()
-    accounts = accounts or Accounts()
     for user in users:
         require(not user.startswith("ss-"),
                 "A Slack participant's modelProxyUser must be its dedicated service account.")
@@ -39,29 +39,41 @@ def slack_model_proxy_uids(users, accounts=None):
 
 
 @dataclass(frozen=True)
-class FirewallPeople:
+class HostInputs:
+    operators: tuple[str, ...]
+    proxies: tuple[str, ...]
+    overlays: tuple[str, ...]
+    gateway: str | None
+
+
+@dataclass(frozen=True)
+class HostPeople:
     operators: set[int]
     proxies: set[int]
+    overlays: dict[str, int]
+    gateway: struct_passwd | None
+    registered: set[int]
 
 
-def resolve_firewall(operators, proxies, accounts=None):
-    accounts = accounts or Accounts()
-    return FirewallPeople({linux_uid(user, "operatorUsers", accounts) for user in operators},
-                          slack_model_proxy_uids(proxies, accounts))
+def inputs(cfg):
+    gateway = cfg.get("loopbackGateway")
+    return HostInputs(tuple(cfg["operators"]), tuple(slack_model_proxy_users(cfg)), tuple(overlay_users(cfg["sites"])),
+                      gateway["user"] if gateway else None)
 
 
-def firewall_uids(cfg):
-    """The people the firewall uses: the dashboard operators and the model proxies. No requester is resolved: their
-    exclusions are checked at prepare and grant-requests."""
-    return resolve_firewall(cfg["operators"], slack_model_proxy_users(cfg))
+def resolve(inputs, *, state, strict, accounts):
+    """The common host identities for network policy and request eligibility."""
+    return HostPeople({linux_uid(user, "operatorUsers", accounts) for user in inputs.operators},
+                      slack_model_proxy_uids(inputs.proxies, accounts), overlay_uids(inputs.overlays, accounts),
+                      gateway_account(inputs.gateway, accounts) if inputs.gateway else None,
+                      fleet_service_uids(state, strict=strict))
 
 
 def overlay_users(sites):
     return sorted({site["overlayUser"] for site in sites if site.get("overlayUser")})
 
 
-def overlay_uids(users, accounts=None):
-    accounts = accounts or Accounts()
+def overlay_uids(users, accounts):
     result = {}
     for user in users:
         try:
@@ -71,9 +83,9 @@ def overlay_uids(users, accounts=None):
     return result
 
 
-def gateway_account(user, accounts=None):
+def gateway_account(user, accounts):
     try:
-        return (accounts or Accounts()).by_name(user)
+        return accounts.by_name(user)
     except KeyError:
         raise Invalid("The loopbackGateway account does not exist.") from None
 
@@ -82,9 +94,9 @@ def check_service_uids(uids, services, label):
     require(not uids & services, f"Fleet service and model proxy UIDs cannot be {label}.")
 
 
-def gateway_protected(firewall, services, overlays):
+def gateway_protected(hosts):
     """The loopback gateway's exclusions: root, operators, proxies, services and overlay accounts."""
-    return {0, *firewall.operators, *firewall.proxies, *services, *overlays.values()}
+    return {0, *hosts.operators, *hosts.proxies, *hosts.registered, *hosts.overlays.values()}
 
 
 def fleet_service_uids(state, *, strict):
@@ -100,8 +112,8 @@ def fleet_service_uids(state, *, strict):
     return set()
 
 
-def linux_uid(user, label, accounts=None):
+def linux_uid(user, label, accounts):
     try:
-        return (accounts or Accounts()).by_name(user).pw_uid
+        return accounts.by_name(user).pw_uid
     except KeyError:
         raise Invalid(f"Every {label} entry must name an existing Linux account.") from None

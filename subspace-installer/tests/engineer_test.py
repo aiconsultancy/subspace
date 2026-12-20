@@ -459,7 +459,8 @@ class FleetIntegrationTest(unittest.TestCase):
                 patch.object(engineer.intake.engineer_grant, "OWNER", os.getuid()):
             engineer.main(["status", "--config", str(config_path)])
         self.assertEqual(json.loads(out.getvalue())["localIntake"],
-                         {"grant": {"0": "root"}, "listener": "stopped", "publicationGuard": False})
+                         {"grant": {"0": "root"}, "listener": "stopped", "publicationGuard": False,
+                          "lockHealth": "missing"})
 
     def test_status_reports_intake_without_valid_settings(self):
         socket_path = self.path / "request.sock"
@@ -475,7 +476,8 @@ class FleetIntegrationTest(unittest.TestCase):
                 result = json.loads(out.getvalue())
                 self.assertIn("configError", result)
                 self.assertIn("summaryError", result)
-                self.assertEqual(result["localIntake"], {"grant": None, "listener": "retrying", "publicationGuard": False})
+                self.assertEqual(result["localIntake"], {"grant": None, "listener": "retrying", "publicationGuard": False,
+                                                         "lockHealth": "missing"})
 
     def test_irc_probe_connects_to_the_normalised_configured_host(self):
         self.vm.config["irc"].update(host="IRC.Example.com.", tls=False)
