@@ -40,7 +40,6 @@ from github_policy import github_repository, officer_github_repositories
 import memory
 import mockups
 import network
-from payload import PACKAGE, payload_entries
 import officer_code
 from roles import API_SKILL_MISSING, add_request_guidance, api_skill_path, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
@@ -2191,10 +2190,13 @@ def write(path, content, mode=0o600, group="root", *, pending=True, durable=Fals
     """Atomically install a root-owned file, unchanged if it already matches. The temporary file has a dotted name,
     which include directories such as sudoers.d skip; check, if given, vets it before it replaces path."""
     gid = group if isinstance(group, int) else grp.getgrnam(group).gr_gid
-    if path.exists() and not path.is_symlink():
-        info = path.stat()
-        if info.st_uid == 0 and info.st_gid == gid and stat.S_IMODE(info.st_mode) == mode and path.read_text() == content:
-            return
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if (info and stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == gid
+            and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode()):
+        return
     if pending:
         mark_install_pending()
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False,
@@ -5272,21 +5274,18 @@ def check_engineer_or_revoke():
             engineer_install.revoke_sudo()
 
 
-def bootstrap_problem(*, plan=False):
-    """Why the Engineer could not reapply the bootstrap once this payload is installed: it must be root's alone, run
-    install.sh directly and match, file for file, the manifest install.sh will write. A plan that cannot read the
-    bootstrap leaves it to the real run (Deferred)."""
-    bootstrap = engineer_model.BOOTSTRAP_CHECKOUT
-    if plan and os.geteuid():
+def bootstrap_readable(bootstrap):
+    """An unprivileged plan leaves an unreadable bootstrap to the real run."""
+    if os.geteuid():
         errors = []
         for top, _, files in os.walk(bootstrap, onerror=errors.append):
             errors += [name for name in files if not os.access(Path(top, name), os.R_OK)]
         if any(not isinstance(error, FileNotFoundError) for error in errors):
             raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
-    with tempfile.NamedTemporaryFile("w", prefix="installer-payload.", suffix=".sha256") as manifest:
-        manifest.write(engineer_source.candidate_manifest(PACKAGE, payload_entries()))
-        manifest.flush()
-        problem = engineer_source.repair_source_problem(bootstrap, manifest.name, engineer_source.run, detail=True)
+
+
+def bootstrap_problem(bootstrap, manifest):
+    problem = engineer_source.repair_source_problem(bootstrap, manifest, engineer_source.run, detail=True)
     return problem and (f"Chief Engineer cannot reapply: {problem}. Run guided setup or provide a matching "
                         f"root-owned bootstrap copy at {bootstrap}.")
 
@@ -5309,7 +5308,7 @@ def engineer_sudo(cfg, install):
     engineer_install.check_sudo()
     yield
     require(check_engineer_or_revoke(), "The Chief Engineer's account is missing; sudo was not granted.")
-    problem = bootstrap_problem()
+    problem = bootstrap_problem(engineer_model.BOOTSTRAP_CHECKOUT, APP / "lib/installer-payload.sha256")
     require(not problem, problem)
     engineer_install.grant_sudo(write)
     engineer_install.verify_sudo()
@@ -5848,6 +5847,11 @@ def compose(args):
 
 def main(args):
     verb, *tail = args
+    manifest, bootstrap = None, engineer_model.BOOTSTRAP_CHECKOUT
+    if verb == "plan" and tail[:1] == ["--payload-manifest"]:
+        manifest, tail = Path(tail[1]), tail[2:]
+    if verb == "plan" and tail[:1] == ["--bootstrap-preview"]:
+        bootstrap, tail = Path(tail[1]), tail[2:]
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
         configured = validate(config, read_json(ETC / "secrets.json", private=True), check_files=False)
@@ -5870,15 +5874,17 @@ def main(args):
             except engineer_install.Deferred:
                 print(f"The real run checks {engineer_install.USER}'s registration and sudo configuration.")
             try:
-                problem = bootstrap_problem(plan=True)
+                bootstrap_readable(bootstrap)
             except engineer_install.Deferred as deferred:
                 print(f"The real run checks the bootstrap: {deferred}")
             else:
+                require(manifest is not None, "Run install.sh to check the candidate installer payload.")
+                problem = bootstrap_problem(bootstrap, manifest)
                 require(not problem, problem)
         if verb == "prepare" and cfg["engineer"]:
             check_engineer_or_revoke()
             engineer_install.preflight()
-            problem = bootstrap_problem()
+            problem = bootstrap_problem(bootstrap, Path(tail[2]) / "installer-payload.sha256")
             require(not problem, problem)
         slug_path = STATE / "slug"
         if slug_path.exists() and os.access(slug_path, os.R_OK):

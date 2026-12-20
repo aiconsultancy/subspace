@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer  # noqa: E402
 import engineer_install  # noqa: E402
 from engineer_source_test import as_root, copy_payload  # noqa: E402
+from payload import candidate_manifest  # noqa: E402
 from policy_test import example_config, officer_secrets  # noqa: E402
 import runtime  # noqa: E402
 from runtime import Invalid, validate  # noqa: E402
@@ -338,7 +339,7 @@ class SudoTests(unittest.TestCase):
         order = []
         with patch.object(runtime, "check_engineer_identity", side_effect=lambda: order.append("identity") or True), \
              patch.object(engineer_install, "check_sudoers", side_effect=lambda: order.append("sudoers")), \
-             patch.object(runtime, "bootstrap_problem", side_effect=lambda: order.append("bootstrap")), \
+             patch.object(runtime, "bootstrap_problem", side_effect=lambda *_: order.append("bootstrap")), \
              patch.object(runtime, "render_fleet", side_effect=lambda *_, **__: order.append("render")), \
              patch.object(engineer_install, "grant_sudo", side_effect=lambda _: order.append("grant")), \
              patch.object(engineer_install, "verify_sudo", side_effect=lambda: order.append("verify")):
@@ -361,14 +362,40 @@ class SudoTests(unittest.TestCase):
             render.assert_called_once()
             grant.assert_not_called()
 
-    def test_a_stale_bootstrap_stops_the_install_before_the_grant(self):
-        stale = "Chief Engineer cannot reapply: installer checkout does not match the installed payload"
-        with patch.object(runtime, "check_engineer_identity", return_value=True), \
-             patch.object(runtime, "bootstrap_problem", return_value=stale), \
-             patch.object(runtime, "render_fleet"), patch.object(engineer_install, "grant_sudo") as grant:
+    def test_render_uses_the_installed_manifest_to_gate_the_grant(self):
+        bootstrap = copy_payload(self.root / "bootstrap")
+        app = self.root / "app"
+        (app / "lib").mkdir(parents=True)
+        (app / "lib/installer-payload.sha256").write_text(candidate_manifest())
+        with patch.object(runtime, "APP", app), patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
+             patch.object(runtime.engineer_source, "run", as_root(self.root)), \
+             patch.object(runtime, "check_engineer_identity", return_value=True), \
+             patch.object(runtime, "render_fleet"), patch.object(engineer_install, "grant_sudo") as grant, \
+             patch.object(engineer_install, "verify_sudo"):
+            runtime.render(enabled(), {})
+            grant.assert_called_once()
+            grant.reset_mock()
+            (bootstrap / "subspace-installer/lib/web.py").write_text("# stale\n")
             with self.assertRaisesRegex(Invalid, "does not match"):
                 runtime.render(enabled(), {})
             grant.assert_not_called()
+
+    def test_grant_replaces_non_exact_rule_bytes_but_leaves_the_exact_rule_alone(self):
+        info = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFREG | 0o440)
+        lstat, stat_path = Path.lstat, Path.stat
+        for raw in (RULE.replace("\n", "\r\n").encode(), b"\xff\n", RULE.encode()):
+            with self.subTest(raw=raw):
+                self.rule.unlink(missing_ok=True)
+                self.rule.write_bytes(raw)
+                with patch.object(Path, "lstat", lambda path: info if path == self.rule else lstat(path)), \
+                     patch.object(Path, "stat", lambda path, **kwargs: info if path == self.rule else stat_path(path, **kwargs)), \
+                     patch.object(runtime.os, "fchown"), \
+                     patch.object(engineer_install.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as check:
+                    engineer_install.grant_sudo(runtime.write)
+                self.assertEqual(self.rule.read_bytes(), RULE.encode())
+                self.assertEqual(check.call_count, int(raw != RULE.encode()))
+                if check.called:
+                    self.assertTrue(Path(check.call_args.args[0][-1]).name.startswith(f".{self.rule.name}."))
 
     def test_a_policy_that_overrides_the_rule_fails_the_install_and_keeps_the_rule(self):
         """A later rule that wants a password for the Engineer: sudo still lists ours, but the probe fails. Real sudo
@@ -458,8 +485,11 @@ class PrepareTests(unittest.TestCase):
             (work / "secrets/engineer/irc-password").write_text("fixture-engineer-password\n")
             (work / "secrets/engineer/irc-password").chmod(0o600)
             inputs = [str(work / "fleet.json"), str(work / "fleet.secrets.json")]
+            manifest = work / "stage/installer-payload.sha256"
+            manifest.write_text(candidate_manifest())
             prepare = ["prepare", *inputs, str(work / "stage"), str(work / "secrets"), "false"]
-            plan = ["plan", *inputs, str(work / "secrets"), "false", "no-systemd"]
+            plan = ["plan", "--payload-manifest", str(manifest), *inputs, str(work / "secrets"), "false", "no-systemd"]
+            preview = [*plan[:3], "--bootstrap-preview", str(copy_payload(work / "preview")), *plan[3:]]
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
@@ -480,7 +510,8 @@ class PrepareTests(unittest.TestCase):
                         for argv in (plan, prepare):
                             with self.assertRaisesRegex(Invalid, f"Chief Engineer cannot reapply: .*{message}"):
                                 runtime.main(argv)
-                        self.assertEqual(os.listdir(work / "stage"), [], "refused before anything is staged")
+                        self.assertEqual(list((work / "stage").iterdir()), [manifest], "refused before fleet files are staged")
+                        runtime.main(preview)
                 copy_payload(bootstrap)
                 (bootstrap / "subspace-installer/install.sh").chmod(0o755)
                 runtime.main(plan)
@@ -513,7 +544,7 @@ class PrepareTests(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     (work / "sudoers.d").mkdir()
                     prepare = ["prepare", *inputs, str(work / "stage"), directory, "false"]
-                    plan = ["plan", *inputs, directory, "false", "no-systemd"]
+                    plan = ["plan", "--payload-manifest", str(work / "candidate"), *inputs, directory, "false", "no-systemd"]
                     runtime.main(prepare)
                     self.assertEqual("stock %sudo/%admin rules" in output.getvalue(), on)
                     output.truncate(0)
@@ -590,11 +621,14 @@ class PrepareTests(unittest.TestCase):
             secrets = str(work / "secrets")
             plan = ["plan", *inputs, secrets, "false", "no-systemd"]
             account = SimpleNamespace(pw_uid=990, pw_dir=str(work / "state/engineer"))
+            bootstrap = work / "bootstrap"
+            bootstrap.mkdir(mode=0o000)
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
                     patch.object(engineer_install, "SUDOERS", sudoers), \
                     patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
+                    patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
                     patch.object(runtime.pwd, "getpwnam", lambda _user: account), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
                 # The installed modes, as a user other than root sees them: root's sudoers and identity records.
@@ -603,6 +637,7 @@ class PrepareTests(unittest.TestCase):
                 try:
                     runtime.main(plan)
                     self.assertIn("The real run checks ss-fleet-engineer", output.getvalue())
+                    self.assertIn("The real run checks the bootstrap", output.getvalue())
                     with self.assertRaisesRegex(Invalid, "Cannot read the registration"):
                         runtime.main(["prepare", *inputs, str(work / "stage"), secrets, "false"])
                     # What can be read still counts: another account under the Engineer's name is refused.
@@ -613,6 +648,7 @@ class PrepareTests(unittest.TestCase):
                 finally:
                     identity.chmod(0o700)
                     sudoers.chmod(0o600)
+                    bootstrap.chmod(0o700)
 
 
 if __name__ == "__main__":

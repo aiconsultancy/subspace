@@ -2245,7 +2245,7 @@ def install_copy(folder):
     return folder / FLEET_CONFIG
 
 
-def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, bootstrap_preview=None):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
     args = [INSTALLER / "install.sh", "--config", config_path]
@@ -2253,6 +2253,8 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
         args += ["--secrets-dir", secrets_dir]
     if dry_run:
         args.append("--dry-run")
+    if bootstrap_preview is not None:
+        args += ["--bootstrap-preview", bootstrap_preview]
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
     run(*args, capture=quiet)
 
@@ -4420,7 +4422,8 @@ def configure(args, staging):
         if answers["agentDispatch"] and not planned_config["agentDispatch"]["enabled"]:
             say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
         with tempfile.TemporaryDirectory(prefix="subspace-planned-secrets-") as scratch:
-            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)))
+            installer(config_path, dry_run=True, secrets_dir=planned_secrets(planned_config, Path(scratch)),
+                      bootstrap_preview=PAYLOAD)
         ownership_check(answers, members, read_json(config_path, {}), adopt=bool(args.initiative))
         if answers["toolchains"] == "derive":
             propose_safely(read_json(config_path, {}), read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)

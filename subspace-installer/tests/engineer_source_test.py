@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_source  # noqa: E402
-from payload import PACKAGE, payload_entries  # noqa: E402
+from payload import PACKAGE, candidate_manifest, payload_entries  # noqa: E402
 
 
 def as_root(base, run=engineer_source.run):
@@ -49,7 +49,7 @@ class SourceTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.tree = copy_payload(self.root / "bootstrap")
         self.manifest = self.root / "installer-payload.sha256"
-        self.manifest.write_text(engineer_source.candidate_manifest(PACKAGE, payload_entries()))
+        self.manifest.write_text(candidate_manifest())
         self.run = as_root(self.root)
 
     def problem(self, detail=True):
@@ -57,6 +57,17 @@ class SourceTests(unittest.TestCase):
 
     def test_a_matching_protected_tree_may_be_reapplied(self):
         self.assertIsNone(self.problem())
+
+    def test_an_extra_optional_file_is_refused_even_when_every_required_hash_matches(self):
+        optional = Path("agent-skills/opencode/subspace-tracker/SKILL.md")
+        extra = self.tree / optional
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.unlink(missing_ok=True)
+        self.manifest.write_text(candidate_manifest(self.tree / "subspace-installer"))
+        self.assertIsNone(self.problem())
+        extra.write_text("Fixture skill\n")
+        self.assertEqual(self.problem(), f"{engineer_source.MISMATCH}: unexpected ../{optional}")
+        self.assertEqual(self.problem(detail=False), engineer_source.MISMATCH)
 
     def test_a_mismatch_names_the_first_differing_file_only_for_the_installer(self):
         (self.tree / "subspace-installer/lib/web.py").write_text("# stale\n")

@@ -1,6 +1,7 @@
 """Parse the fleet installer's payload list without loading the installer. Standard library only. Run as a program,
-it prints the rows to install, as <source> <installed path> <mode>."""
+it prints the rows to install, as <source> <installed path> <mode>, or the manifest with --manifest."""
 
+import hashlib
 from pathlib import Path
 import sys
 
@@ -41,9 +42,20 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
             if not maybe or optional and (base / source).is_file()]
 
 
+def candidate_manifest(base=PACKAGE):
+    text = payload_text(None, base)
+    present = {source for source, _, _ in payload_entries(text, base=base)}
+    return "# installer-payload v1\n" + "".join(
+        f"{hashlib.sha256((base / source).read_bytes()).hexdigest()}  {source}\n" if source in present
+        else f"# absent {source}\n" for source, *_ in parse(text))
+
+
 if __name__ == "__main__":
     try:
-        for row in payload_entries():
-            print(*row)
+        if sys.argv[1:] == ["--manifest"]:
+            print(candidate_manifest(), end="")
+        else:
+            for row in payload_entries():
+                print(*row)
     except (OSError, ValueError) as error:
         sys.exit(f"subspace-fleet: {error}")

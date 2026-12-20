@@ -5,7 +5,6 @@ Engineer checks it against the installed payload before a reapply. Both pass run
 takes engineer.command's keywords: the installer runs as root itself, the Engineer through sudo. Standard library only.
 """
 
-import hashlib
 from pathlib import Path
 import re
 import stat
@@ -63,16 +62,17 @@ def repair_source_problem(tree, manifest, run, *, detail=False):
     entry = modes((installer / "install.sh",), run)
     if entry is None or not stat.S_ISREG(entry[0][1]) or not entry[0][1] & 0o100:
         return NOT_EXECUTABLE
-    result = run("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check",
-                 "--quiet" if detail else "--status", manifest, timeout=30,
-                 capture=detail)
+    listing = run("/usr/bin/cat", "--", manifest, capture=True)
+    if listing.returncode or not (listing.stdout or "").startswith("# installer-payload v1\n"):
+        return MISMATCH
+    for line in listing.stdout.splitlines():
+        if line.startswith("# absent "):
+            source = line.removeprefix("# absent ")
+            if run("/usr/bin/test", "!", "-e", installer / source).returncode:
+                return f"{MISMATCH}: unexpected {source}" if detail else MISMATCH
+    result = run("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check", "--strict",
+                 "--quiet" if detail else "--status", "-", timeout=30, capture=detail, input=listing.stdout)
     if not result.returncode:
         return None
     failed = re.search(r"^(.+): FAILED", result.stdout or "", re.M) if detail else None
     return f"{MISMATCH}: {failed.group(1)} differs" if failed else MISMATCH
-
-
-def candidate_manifest(base, entries):
-    """The manifest install.sh will write for entries, payload_entries() rows relative to base, as sha256sum would."""
-    return "".join(f"{hashlib.sha256((base / source).read_bytes()).hexdigest()}  {source}\n"
-                   for source, _, _ in entries)

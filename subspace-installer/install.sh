@@ -30,17 +30,19 @@ dry_run=false
 no_systemd=false
 verify_toolchains=false
 wait_for_install_lock=true
+bootstrap_preview=
 
 usage() {
     cat <<'USAGE'
 Usage: install.sh [install|upgrade|uninstall] [--config FILE] [--secrets FILE]
                   [--secrets-dir DIR] [--prune-secrets] [--dry-run] [--no-systemd]
-                  [--verify-toolchains] [--no-wait]
+                  [--verify-toolchains] [--no-wait] [--bootstrap-preview DIR]
 Config is required for the first install. Upgrade reuses the saved inputs by
 default. Uninstall stops the fleet and retains its accounts and persistent data.
 --verify-toolchains runs each repository's basic check as a crew member would
 after installing, and reports pass or fail per repository without failing.
 Exit 75 is reserved for --no-wait when another fleet installer holds the lock.
+--bootstrap-preview checks the incoming bootstrap during a guided dry run only.
 USAGE
 }
 
@@ -57,10 +59,16 @@ while (( $# )); do
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
         --no-wait) wait_for_install_lock=false; shift ;;
+        --bootstrap-preview) bootstrap_preview=${2:?missing bootstrap directory}; shift 2 ;;
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
 done
+
+if [[ -n $bootstrap_preview ]]; then
+    [[ $dry_run == true && $action != uninstall ]] || die '--bootstrap-preview needs an install or upgrade dry run.'
+    bootstrap_preview=$(realpath -- "$bootstrap_preview")
+fi
 
 if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
@@ -105,14 +113,18 @@ arch=$(dpkg --print-architecture)
 [[ $arch == amd64 || $arch == arm64 ]] || die "Unsupported architecture $arch."
 runtime=$here/lib/runtime.py
 payload_rows() { python3 "$here/lib/payload.py"; }
+payload_manifest() { python3 "$here/lib/payload.py" --manifest > "$scratch/installer-payload.sha256"; }
 
 if "$dry_run"; then
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
     else
-        payload_rows >/dev/null
-        plan=(plan "$config" "$secrets" "$app_secrets" "$prune_secrets")
+        scratch=$(mktemp -d)
+        payload_manifest
+        plan=(plan --payload-manifest "$scratch/installer-payload.sha256")
+        if [[ -n $bootstrap_preview ]]; then plan+=(--bootstrap-preview "$bootstrap_preview"); fi
+        plan+=("$config" "$secrets" "$app_secrets" "$prune_secrets")
         # The plan says what this run would do: with --no-systemd, leave swap as it is.
         if "$no_systemd"; then plan+=(no-systemd); fi
         python3 "$runtime" "${plan[@]}"
@@ -176,9 +188,6 @@ install_payload_files() {
 # bootstrap. It only describes the payload, so a new manifest alone, as from a change to install.sh or the pins,
 # restarts nothing: it is replaced without marking the install pending.
 install_payload_manifest() {
-    local -a sources
-    mapfile -t sources < <(cut -d ' ' -f1 <<< "$1")
-    (cd "$here" && sha256sum -- "${sources[@]}") > "$scratch/installer-payload.sha256"
     if ! cmp -s -- "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256"; then
         replace_file "$scratch/installer-payload.sha256" "$app/lib/installer-payload.sha256" 0644
     fi
@@ -472,6 +481,7 @@ if ! command -v python3 >/dev/null; then
 fi
 # Refuse an incomplete payload before prepare or any fleet write.
 rows=$(payload_rows)
+payload_manifest
 if ! command -v git >/dev/null; then
     ensure_packages git
 fi
@@ -556,7 +566,7 @@ if [[ ${source[2]} == local ]]; then
     [[ -f $app/src/irc-${source[4]}/subspace-irc/compose.yaml ]] || die 'Pinned Subspace revision has no IRC Compose file.'
 fi
 install_payload_files "$rows"
-install_payload_manifest "$rows"
+install_payload_manifest
 if [[ $(readlink /usr/local/bin/subspace-fleetctl) != "$app/lib/fleetctl.py" ]]; then
     ln -sfnT "$app/lib/fleetctl.py" /usr/local/bin/subspace-fleetctl
 fi

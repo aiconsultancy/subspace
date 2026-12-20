@@ -76,7 +76,10 @@ class FleetVM:
                 assert args[1:4] == ("-c", engineer.LOCKED_REPAIR, "engineer-unit-repair")
                 args = args[5:]
             exe = Path(args[0]).name
-        if exe in {"cat", "test"}:
+        if exe == "cat" and args[-1] == str(engineer.APP / "lib/installer-payload.sha256"):
+            self.assert_root(root)
+            output = "# installer-payload v1\n"
+        elif exe in {"cat", "test"}:
             self.assert_root(root)
             files = {self.config["fleetConfig"]: json.dumps(self.settings),
                      str(engineer.ETC / "stargate.json"): json.dumps(
@@ -153,8 +156,8 @@ class FleetVM:
             output = "unsafe" if self.checkout_unsafe_entry else ""
         elif exe == "env" and "/usr/bin/sha256sum" in args:
             self.assert_root(root)
-            assert {"-C", str(self.tree() / "subspace-installer"), str(engineer.APP / "lib/installer-payload.sha256"),
-                    "--check", "--status"} <= set(args)
+            assert {"-C", str(self.tree() / "subspace-installer"), "--strict", "--check", "--status", "-"} <= set(args)
+            assert kwargs["input"] == "# installer-payload v1\n"
             rc = int(not self.manifest_ok)
         elif exe == "curl":
             self.assert_root(root)

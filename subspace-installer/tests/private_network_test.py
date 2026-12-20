@@ -1045,7 +1045,7 @@ esac
                 config["engineer"] = {"enabled": True if engineer_enabled is None else engineer_enabled}
                 path.write_text(json.dumps(config))
             (root / "sudoers.d").mkdir()
-            (root / "sudoers").write_text("@includedir /etc/sudoers.d\n" if sudo_includes else "")
+            (root / "sudoers").write_text(f"@includedir {root / 'sudoers.d'}\n" if sudo_includes else "")
             unit_file = root / "subspace-fleet-engineer.service"
             if engineer and engineer_unit:
                 unit_file.touch()
@@ -1089,12 +1089,13 @@ esac
         directory = re.search(r"^sudoers_d=\$\{AUDIT_SUDOERS_D:-(\S+)\}$", audit, re.M).group(1)
         self.assertEqual(f"{directory}/ss-fleet-engineer", drop_in)
         # The installer and the audit agree on which lines include the drop-in directory.
-        includedir = re.search(r"^engineer_includedir='(.*)'$", audit, re.M).group(1)
+        includedir = next(line for line in audit.splitlines() if line.startswith("engineer_includedir="))
         for line in ("@includedir /etc/sudoers.d", "#includedir /etc/sudoers.d/", "@includedir\t/etc/sudoers.d \t",
                      "@includedir /etc/sudoers.dx", "# includedir /etc/sudoers.d", " @includedir /etc/sudoers.d",
                      "@include /etc/sudoers.d", "@includedir /etc/sudoers.d/extra"):
             with self.subTest(line=line):
-                grep = subprocess.run(["grep", "-Eq", includedir], input=line + "\n", text=True)
+                grep = subprocess.run(["bash", "-ec", includedir + '\ngrep -Eq "$engineer_includedir"', "audit"],
+                                      input=line + "\n", text=True, env={**os.environ, "sudoers_d": directory})
                 self.assertEqual(grep.returncode == 0, runtime.engineer_install.includes_drop_ins(line + "\n"))
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True)
         self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule, in a directory \S+ "
@@ -1117,7 +1118,7 @@ esac
         self.assertRegex(result.stdout, r"PASS  \S+/ss-fleet-engineer is the installer's rule")
         self.assertIn("FAIL  ss-fleet-engineer cannot run sudo -n /bin/true without a password.", result.stdout)
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, sudo_includes=False)
-        self.assertRegex(result.stdout, r"FAIL  \S+/sudoers does not include /etc/sudoers\.d, so sudo never reads")
+        self.assertRegex(result.stdout, r"FAIL  \S+/sudoers does not include \S+/sudoers\.d, so sudo never reads")
         result = self.audit("", choice="", sudoers={"ss-fleet-engineer": rule}, engineer=True, engineer_unit=False)
         self.assertIn("FAIL  The Chief Engineer systemd service file is missing.", result.stdout)
         # A rule left behind after the Engineer is turned off or uninstalled fails; an interrupted write warns.

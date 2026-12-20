@@ -431,7 +431,7 @@ sudoers_d=${AUDIT_SUDOERS_D:-/etc/sudoers.d}
 sudoers_owner=${AUDIT_SUDOERS_OWNER:-root:root}
 engineer_sudoers=$sudoers_d/ss-fleet-engineer
 engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
-engineer_includedir='^[@#]includedir[[:blank:]]+/etc/sudoers\.d/?[[:blank:]]*$'
+engineer_includedir="^[@#]includedir[[:blank:]]+$(printf '%s' "$sudoers_d" | sed 's/[][\.^$*+?(){}|]/\\&/g')/?[[:blank:]]*\$"
 if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
     if ! jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
         fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off. Remove it or re-run the installer."
@@ -445,7 +445,7 @@ if [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
             ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then
         fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
     elif ! grep -Eq "$engineer_includedir" "$sudoers"; then
-        fail "$sudoers does not include /etc/sudoers.d, so sudo never reads $engineer_sudoers."
+        fail "$sudoers does not include $sudoers_d, so sudo never reads $engineer_sudoers."
     else
         pass "$engineer_sudoers is the installer's rule, in a directory $sudoers includes."
     fi

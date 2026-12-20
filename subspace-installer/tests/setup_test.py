@@ -85,7 +85,7 @@ def fleet_installer(root, output=None):
     real run's 'prepare' makes the same checks before it installs anything, which here it never does. Git's reading
     of public repositories and the fixture Stargate's feature checks are left out. Each run's (dry_run, quiet, plan
     text) goes to output."""
-    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, **_):
         if secrets_dir is None and (beside := Path(config_path).with_name("fleet.secrets")).is_dir():
             secrets_dir = beside  # As install.sh takes the secrets directory beside the configuration.
         text = io.StringIO()
@@ -1965,7 +1965,7 @@ class SetupInputsTests(unittest.TestCase):
         def dry_run():
             seen = []
 
-            def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+            def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, **_):
                 self.assertTrue(dry_run)
                 folder = Path(config_path).parent
                 seen.append((json.loads(Path(config_path).read_text()),
@@ -3388,10 +3388,11 @@ class ExternalDatabaseTests(unittest.TestCase):
                 "--database-url-file", self.url_file, "--dry-run"]
         output, written, vm_inputs = [], [], fleet_setup.INPUTS
 
-        def dry_installer(config_path, dry_run=False, secrets_dir=None):
+        def dry_installer(config_path, dry_run=False, secrets_dir=None, *, bootstrap_preview=None):
             self.assertTrue((secrets_dir / runtime.ENROLMENT_TOKEN).exists())
             # The installer validates inputs written to a private copy, never to the VM's inputs.
             self.assertTrue(dry_run)
+            self.assertEqual(bootstrap_preview, fleet_setup.PAYLOAD)
             self.assertFalse(Path(config_path).is_relative_to(vm_inputs))
             written.extend(path.read_text() for path in Path(config_path).parent.iterdir()
                            if path.is_file() and path.name != "database-url")
@@ -4669,7 +4670,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     installed.write_text(before)
                     checked = []
 
-                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, **_):
                         config = json.loads(Path(config_path).read_text())
                         private = json.loads((Path(config_path).parent / "fleet.secrets.json").read_text())
                         cfg = validate(config, private, check_files=False)

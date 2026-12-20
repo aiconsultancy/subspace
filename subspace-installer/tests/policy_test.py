@@ -4318,7 +4318,8 @@ class PayloadInstallTests(unittest.TestCase):
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             program = (f"set -euo pipefail\nhere={here}\napp={app}\nstate={state}\nscratch={scratch}\n"
                        f'{functions}rows=$(python3 "$here/lib/payload.py")\n'
-                       'install_payload_files "$rows"\ninstall_payload_manifest "$rows"\n')
+                       'python3 "$here/lib/payload.py" --manifest > "$scratch/installer-payload.sha256"\n'
+                       'install_payload_files "$rows"\ninstall_payload_manifest\n')
             manifest = app / "lib/installer-payload.sha256"
 
             def install():
@@ -4326,11 +4327,15 @@ class PayloadInstallTests(unittest.TestCase):
 
             install()
             self.assertTrue((state / "pending").exists())
-            self.assertNotIn(skill, manifest.read_text())
+            self.assertIn(f"# absent ../{skill}\n", manifest.read_text())
             self.assertIn("lib/payload.list", manifest.read_text())
             # The manifest checks the payload it was made from, as a repair checks a bootstrap against it.
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
             self.assertEqual((app / "lib/runtime.py").read_bytes(), (here / "lib/runtime.py").read_bytes())
+            self.assertFalse((app / "lib/payload.py").exists())
+            self.assertFalse((app / "lib/payload.list").exists())
+            subprocess.run([sys.executable, "-I", "-B", "-c", "import sys; sys.path.insert(0, '.'); import runtime, fleetctl"],
+                           cwd=app / "lib", check=True, capture_output=True, text=True)
             for changed in ("install.sh", "lib/releases.tsv"):
                 with self.subTest(changed=changed):
                     (state / "pending").unlink(missing_ok=True)
@@ -4348,12 +4353,13 @@ class PayloadInstallTests(unittest.TestCase):
             (root / skill).write_text("Fixture API skill\n")
             install()
             self.assertIn(f"../{skill}", manifest.read_text())
+            self.assertNotIn(f"# absent ../{skill}", manifest.read_text())
             self.assertEqual((app / "lib/agent-skills/subspace-tracker/SKILL.md").read_text(), "Fixture API skill\n")
             subprocess.run(["sha256sum", "--check", "--status", str(manifest)], cwd=here, check=True)
 
     def test_an_incomplete_payload_stops_before_plan_prepare_or_fleet_writes(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
-        dry = script.index("payload_rows >/dev/null")
+        dry = script.index("\n        payload_manifest\n")
         real = script.index("rows=$(payload_rows)")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
         self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
