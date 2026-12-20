@@ -2,7 +2,12 @@
 
 The long-running service listens on SOCKET in a daemon thread. systemd makes its runtime directory when the service
 starts and removes it when it stops, so no earlier socket is ever there to replace, and the listener's state can be
-read from the filesystem alone (intake_state)."""
+read from the filesystem alone (intake_state).
+
+The listener answers one caller at a time, on purpose. It checks the caller's Linux user before reading anything, so
+only root and the listed operators can hold it, each for at most one read deadline and the journal's bounded busy
+wait. A caller that times out retries with the same request ID, which is idempotent. Concurrent handlers and an
+overload policy would be more machinery than a local operator intake needs."""
 
 import argparse
 from contextlib import closing, contextmanager, suppress
@@ -23,7 +28,6 @@ from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, Request, canon
 
 SOCKET = Path("/run") / ENGINEER_RUNTIME / "request.sock"
 ORIGIN = "local"
-LOCAL_INTAKE = "localIntake"  # the key engineer.py status shows the listener's state under
 MAX_FRAME = 16 * 1024
 TIMEOUT = 2
 # How long a client waits for each reply, the hello included. The server reads a body within TIMEOUT, and admission
@@ -57,8 +61,9 @@ def receive(conn, timeout=TIMEOUT):
             break
         data += part
         if b"\n" in data:
-            frame, remainder = data.split(b"\n", 1)
-            if not remainder and len(frame) <= MAX_FRAME:
+            # The first newline ends the frame, wherever recv() split the stream; anything after it is ignored.
+            frame = data.split(b"\n", 1)[0]
+            if len(frame) <= MAX_FRAME:
                 value = json.loads(frame)
                 if isinstance(value, dict):
                     return value
@@ -71,19 +76,22 @@ def caller(uid):
     return f"{ORIGIN}:{uid}"
 
 
-def answer(journal, uid, request):
-    """The response to one authorised caller's request or status query."""
-    if request.get("op") == "status":
-        id_ = request.get("id")
-        if not valid_request_number(id_):
-            raise ValueError("Invalid request number")
-        # Every caller, root included, sees only their own requests.
-        receipt = journal.request_result(caller(uid), id_)
-        return {"error": "Request not found"} if receipt is None else asdict(receipt)
+def decode(uid, request):
+    """uid's status query (a request number) or submission (a Request) from its frame. Raises ValueError (or
+    TypeError) for anything else, which is the caller's to fix."""
+    if request.get("op") == "status" and valid_request_number(request.get("id")):
+        return request["id"]
     if request.get("op") == "request":
-        key = canonical_request_id(request.get("requestID"))
-        return {"id": journal.enqueue_request(Request(caller(uid), key, request.get("text")))}
+        return Request(caller(uid), canonical_request_id(request.get("requestID")), request.get("text"))
     raise ValueError("Invalid operation")
+
+
+def answer(journal, uid, query):
+    if isinstance(query, Request):
+        return {"id": journal.enqueue_request(query)}
+    # Every caller, root included, sees only their own requests.
+    receipt = journal.request_result(caller(uid), query)
+    return {"error": "Request not found"} if receipt is None else asdict(receipt)
 
 
 def handle(conn, journal, operators, credentials=peer_uid):
@@ -95,15 +103,22 @@ def handle(conn, journal, operators, credentials=peer_uid):
             return
         # Authorise before the client sends its body; no claimed identity is consulted.
         send(conn, {"ready": True})
-        send(conn, answer(journal, uid, receive(conn)))
+        query = decode(uid, receive(conn))
     except (OSError, struct.error):
-        return  # A timeout or disconnect, even after commit, leaves an unconfirmed result the client retries.
-    except RequestReused:
-        refuse(conn, "That request ID was already used for other text. Send it without --request-id.")
-    except sqlite3.Error:
-        refuse(conn, "Request queue unavailable")
+        return  # A timeout or disconnect leaves an unconfirmed result the client retries with the same request ID.
     except (ValueError, TypeError, RecursionError):
         refuse(conn, "Invalid request or oversized body")
+        return
+    try:
+        reply = answer(journal, uid, query)
+    except RequestReused:
+        reply = {"error": "That request ID was already used for other text. Send it without --request-id."}
+    except sqlite3.Error as error:
+        # Not the caller's to fix: say so without the request's text, and let it retry with the same request ID.
+        print(f"Engineer local request not answered: {type(error).__name__}", file=sys.stderr, flush=True)
+        reply = {"error": "Engineer request queue unavailable; retry with the same request ID"}
+    with suppress(OSError):
+        send(conn, reply)
 
 
 def refuse(conn, text):
@@ -129,44 +144,24 @@ def listener(path):
 def intake_state(path=SOCKET):
     """The listener's state, from the filesystem alone: stopped without its runtime directory, which systemd removes
     with the service, listening while its socket is there, and otherwise retrying."""
-    if not path.parent.is_dir():
-        return {"state": "stopped"}
-    return {"state": "listening" if path.is_socket() else "retrying"}
+    return "stopped" if not path.parent.is_dir() else "listening" if path.is_socket() else "retrying"
 
 
-def accept_forever(server, journal, operators, sleep, accepted=lambda: None):
-    """Answer callers, calling accepted() after each successful accept(); a failed one, such as running out of
-    descriptors, backs off."""
+def serve(database, operators, path=SOCKET, sleep=time.sleep):
+    """Listen on path for the life of the service, answering one caller at a time. Any failure, a failed accept()
+    included (out of descriptors, say), closes and removes the socket, so status shows retrying, is logged and is
+    retried with a backoff that resets once a caller has been answered."""
     failures = 0
-    while True:
-        try:
-            conn, _ = server.accept()
-        except OSError:
-            failures += 1
-            sleep(min(LONGEST_BACKOFF, 0.1 * 2 ** min(failures, 10)))
-            continue
-        failures = 0
-        accepted()
-        with conn:
-            handle(conn, journal, operators)
-
-
-def serve(database, operators, path=SOCKET, sleep=time.sleep, on_listen=None):
-    """Listen on path, calling on_listen(server) if given; any failure is logged and retried with backoff, which a
-    caller served resets."""
-    failures = 0
-
-    def accepted():
-        nonlocal failures
-        failures = 0
     while True:
         try:
             with closing(sqlite3.connect(database)) as db:
                 journal = Journal(db)
                 with listener(path) as server:
-                    if on_listen is not None:
-                        on_listen(server)
-                    accept_forever(server, journal, operators, sleep, accepted)
+                    while True:
+                        conn, _ = server.accept()
+                        with conn:
+                            handle(conn, journal, operators)
+                        failures = 0
         except Exception as error:  # noqa: BLE001 - intake must outlive any failure, and say so.
             failures += 1
             print(f"Engineer local request listener unavailable: {error}", file=sys.stderr, flush=True)
@@ -222,12 +217,12 @@ def submit(args):
     key = str(args.request_id or uuid.uuid4())
     try:
         result = exchange({"op": "request", "requestID": key, "text": args.text})
-        if "error" not in result and not valid_request_number(result.get("id")):
-            raise ValueError("Invalid admission receipt")
-    except (OSError, ValueError):
-        sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
+    except (OSError, ValueError):  # No connection, no reply in time, or an unreadable one.
+        result = {}
     if "error" in result:
         sys.exit(result["error"])
+    if not valid_request_number(result.get("id")):
+        sys.exit(f"Admission not confirmed. Retry the same text with --request-id {key}.")
     print(result["id"])
 
 

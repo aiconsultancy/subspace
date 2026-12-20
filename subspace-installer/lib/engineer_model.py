@@ -148,7 +148,9 @@ class Request:
 
 def canonical_request_id(key):
     """The request ID key, a UUID's text in any form uuid reads, in canonical form. Raises ValueError."""
-    return str(uuid.UUID(key if isinstance(key, str) else ""))
+    if not isinstance(key, str):
+        raise ValueError("A request ID must be text")
+    return str(uuid.UUID(key))
 
 
 def valid_request_number(value):

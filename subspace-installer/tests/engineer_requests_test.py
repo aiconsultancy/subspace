@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise local admission without using any deployed service or real operator."""
 
-from contextlib import closing, redirect_stderr, redirect_stdout, suppress
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 import json
 from pathlib import Path
@@ -38,19 +38,24 @@ class Stop(BaseException):
 
 
 class Server:
-    """A real listener in a thread. stop() shuts its socket, which wakes accept(), and the next backoff ends it."""
+    """A real listener in a thread. stop() shuts its socket, which fails accept(), and the backoff that follows ends
+    serve()."""
 
     def __init__(self, database, operators, path):
-        self.stopping, self.server = threading.Event(), None
+        self.stopping, self.server, real = threading.Event(), None, requests.listener
+
+        @contextmanager
+        def watched(listen_path):
+            with real(listen_path) as self.server:
+                yield self.server
+        self.watch = patch.object(requests, "listener", watched)
+        self.watch.start()
         self.thread = threading.Thread(target=self.serve, args=(database, operators, path), daemon=True)
         self.thread.start()
 
     def serve(self, database, operators, path):
-        with suppress(Stop):
-            requests.serve(database, operators, path, self.sleep, on_listen=self.listening)
-
-    def listening(self, server):
-        self.server = server
+        with suppress(Stop), redirect_stderr(StringIO()):
+            requests.serve(database, operators, path, self.sleep)
 
     def sleep(self, seconds):
         if self.stopping.is_set():
@@ -58,10 +63,12 @@ class Server:
         time.sleep(seconds)
 
     def stop(self):
-        self.stopping.set()
-        with suppress(OSError, AttributeError):
-            self.server.shutdown(socket.SHUT_RDWR)
-        self.thread.join(4)
+        if not self.stopping.is_set():
+            self.stopping.set()
+            with suppress(OSError, AttributeError):
+                self.server.shutdown(socket.SHUT_RDWR)
+            self.thread.join(4)
+            self.watch.stop()
 
 
 def stop_after(count, calls):
@@ -116,7 +123,7 @@ class Fixture(unittest.TestCase):
         self.fail("Fixture socket did not start")
 
     def intake(self):
-        return requests.intake_state(self.socket)
+        return {"state": requests.intake_state(self.socket)}
 
 
 class RequestsTest(Fixture):
@@ -197,7 +204,7 @@ class RequestsTest(Fixture):
     def test_real_socket_restart_keeps_queue_and_records_the_listener(self):
         server = self.start_server()
         self.assertEqual(stat.S_IMODE(self.socket.stat().st_mode), 0o666)
-        self.assertEqual(self.intake()["state"], "listening")
+        self.assertEqual(self.intake(), {"state": "listening"})
         first = requests.exchange(submission(), path=self.socket)
         server.stop()
         self.assertFalse(server.thread.is_alive())
@@ -208,25 +215,51 @@ class RequestsTest(Fixture):
         self.assertEqual((status["state"], status["attempts"]), ("queued", 0))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(1,)])
 
-    def test_accept_errors_back_off_and_the_listener_keeps_serving(self):
-        server, conn = Mock(), MagicMock()
-        calls = []
+    def test_any_failure_closes_the_socket_and_backs_off_until_a_caller_is_answered(self):
+        real, sleeps, accepts = requests.listener, [], iter([OSError(24, "Too many open files"), OSError(24, "again"),
+                                                             "conn", "conn", OSError(24, "again"), Stop()])
 
         def accept():
-            calls.append("accept")
-            if len(calls) == 5:
-                raise Stop
-            if len(calls) <= 3:
-                raise OSError(24, "Too many open files")
-            return conn, None
+            self.assertEqual(self.intake(), {"state": "listening"})
+            outcome = next(accepts)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return MagicMock(), None
 
-        server.accept.side_effect = accept
-        sleeps = []
-        with closing(sqlite3.connect(self.database)) as db, \
-                patch.object(requests, "handle") as handle, self.assertRaises(Stop):
-            requests.accept_forever(server, engineer_journal.Journal(db), {OPERATOR}, sleeps.append)
-        self.assertEqual(sleeps, [0.2, 0.4, 0.8])
-        handle.assert_called_once()
+        @contextmanager
+        def failing(path):
+            with real(path):
+                yield SimpleNamespace(accept=accept)
+
+        def sleep(seconds):
+            self.assertEqual(self.intake(), {"state": "retrying"}, "the failed socket is closed and removed")
+            sleeps.append(seconds)
+
+        with patch.object(requests, "listener", failing), redirect_stderr(StringIO()) as errors, \
+                patch.object(requests, "handle", side_effect=[RuntimeError("fixture handler fault"), None]), \
+                self.assertRaises(Stop):
+            requests.serve(self.database, {OPERATOR}, self.socket, sleep)
+        # An accept() alone does not reset the backoff; a caller answered does.
+        self.assertEqual(sleeps, [2, 4, 8, 2])
+        self.assertIn("listener unavailable: [Errno 24] Too many open files", errors.getvalue())
+        self.assertIn("listener unavailable: fixture handler fault", errors.getvalue())
+
+    def test_the_first_newline_ends_a_frame_however_recv_splits_it(self):
+        data = json.dumps({"op": "status", "id": 1}).encode() + b"\n{ignored"
+        for offsets in ((), (1,), (5, 17), (len(data) - 9,), (len(data) - 3, len(data) - 1)):
+            with self.subTest(offsets=offsets):
+                bounds = (0, *offsets, len(data))
+                conn = Mock()
+                conn.recv.side_effect = [data[start:end] for start, end in zip(bounds, bounds[1:])]
+                self.assertEqual(requests.receive(conn), {"op": "status", "id": 1})
+
+    def test_a_journal_failure_is_not_blamed_on_the_caller(self):
+        with redirect_stderr(StringIO()) as errors, \
+                patch.object(engineer_journal.Journal, "enqueue_request", side_effect=sqlite3.OperationalError("x")):
+            _, sent = self.handle(submission())
+        self.assertEqual(sent[-1], {"error": "Engineer request queue unavailable; retry with the same request ID"})
+        self.assertIn("Engineer local request not answered: OperationalError", errors.getvalue())
+        self.assertNotIn(submission()["text"], errors.getvalue())
 
     def test_a_listener_that_cannot_start_retries_with_backoff_and_says_so(self):
         sleeps = []
@@ -236,28 +269,6 @@ class RequestsTest(Fixture):
         self.assertEqual(sleeps, [2, 4, 8])
         self.assertIn("listener unavailable: [Errno 2] No such file or directory", errors.getvalue())
 
-    def test_any_failure_shows_as_retrying_and_backs_off_until_a_caller_is_served(self):
-        calls, sleeps = [], []
-
-        def accept_forever(_server, _journal, _operators, _sleep, accepted):
-            calls.append(len(calls))
-            self.assertEqual(self.intake()["state"], "listening")
-            if len(calls) == 3:
-                accepted()
-            if len(calls) == 4:
-                raise Stop
-            raise RuntimeError("fixture listener fault")
-
-        def sleep(seconds):
-            self.assertEqual(self.intake()["state"], "retrying")
-            sleeps.append(seconds)
-
-        with patch.object(requests, "accept_forever", accept_forever), redirect_stderr(StringIO()) as errors, \
-                self.assertRaises(Stop):
-            requests.serve(self.database, {OPERATOR}, self.socket, sleep)
-        self.assertEqual(sleeps, [2, 4, 2], "a caller served resets the backoff")
-        self.assertIn("listener unavailable: fixture listener fault", errors.getvalue())
-
     def test_status_reads_the_listener_state_from_the_filesystem(self):
         server = self.start_server()
         self.assertEqual(self.intake(), {"state": "listening"})
@@ -265,7 +276,7 @@ class RequestsTest(Fixture):
         # The runtime directory without its socket: between retries.
         self.assertEqual(self.intake(), {"state": "retrying"})
         # systemd removes the runtime directory when the service stops.
-        self.assertEqual(requests.intake_state(self.path / "absent" / "request.sock"), {"state": "stopped"})
+        self.assertEqual(requests.intake_state(self.path / "absent" / "request.sock"), "stopped")
 
     def test_start_always_starts_the_listener(self):
         with patch.object(requests.threading, "Thread") as thread:

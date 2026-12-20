@@ -1,6 +1,6 @@
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -434,6 +434,18 @@ class FleetIntegrationTest(unittest.TestCase):
             if started:
                 start.assert_called_once_with(self.path / "engineer.sqlite3", frozenset({0}))
             self.assertEqual(passes.call_args.kwargs.get("once", False), verb == "check")
+
+    def test_config_goes_before_or_after_the_verb_and_the_request_verbs_take_none(self):
+        config_path = self.path / "engineer.json"
+        config_path.write_text(json.dumps(self.vm.config))
+        for argv in (["--config", str(config_path), "check"], ["check", "--config", str(config_path)]):
+            with self.subTest(argv=argv), patch.object(engineer, "run_passes") as passes, \
+                    patch.object(engineer.os, "umask"):
+                engineer.main(argv)
+            self.assertEqual(passes.call_args.args[0].config.state_dir, self.path)
+        self.assertEqual(engineer.parser().parse_args(["status"]).config, Path("/etc/subspace-fleet/engineer.json"))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            engineer.parser().parse_args(["request", "text", "--config", str(config_path)])
 
     def test_status_shows_a_dead_listener_as_stopped(self):
         config_path = self.path / "engineer.json"

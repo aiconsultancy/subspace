@@ -3148,6 +3148,11 @@ printed `--request-id`, which returns the same number. `request-status` shows
 the sanitised answer, or why there is none; everyone, root included, sees only
 their own requests. Do not include credentials in a request.
 
+The intake answers one caller at a time. It checks the caller's Linux user
+before reading anything, so only root and `operatorUsers` can hold it, each
+for at most one read deadline and the journal's bounded wait; a caller that
+times out retries with the same request ID.
+
 When a repair needs a model, the Engineer uses the fleet's existing model
 proxy and provider, as the officers do. Its firewall rule lets it reach the
 proxy and no other service the fleet's firewall guards. The fleet's proxy client key is in
