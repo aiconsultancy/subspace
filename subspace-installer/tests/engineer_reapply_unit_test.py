@@ -123,14 +123,17 @@ class ReapplyUnitTest(unittest.TestCase):
                   f"Id={incomplete}\nLoadState=not-found\nActiveState=inactive\n\n"
                   f"Id={unreadable}\nLoadState=\n\n"
                   f"Id={linked}\nLoadState=not-found\nActiveState=inactive\nJob=0\n")
-        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, output)) as command:
+        def systemctl(args, **kwargs):
+            return subprocess.CompletedProcess(args, 0, "") if args[1] == "list-units" else (
+                subprocess.CompletedProcess(args, 1, output))
+
+        with patch.object(reapply.subprocess, "run", side_effect=systemctl) as command:
             for lock in (reapply.SETUP_LOCK, reapply.INSTALL_LOCK):
                 with open(lock, "a") as holder:
                     fcntl.flock(holder, fcntl.LOCK_EX)
                     self.assertEqual(reapply.main(["--sweep"]), reapply.BUSY)
-            command.assert_not_called()
-            self.assertEqual(reapply.main(["--sweep"]), 0)
-        command.assert_called_once()
+            self.assertTrue(all(call.args[0][1] == "list-units" for call in command.call_args_list))
+            self.assertEqual(reapply.main(["--sweep"]), model.SWEEP_INCOMPLETE)
         args, kwargs = command.call_args
         self.assertEqual(set(args[0][args[0].index("--") + 1:]), set(names[:-1]))
         self.assertLess(kwargs["timeout"], 8)
@@ -145,8 +148,9 @@ class ReapplyUnitTest(unittest.TestCase):
             (reapply.STAGING / name).mkdir()
         # systemctl's not-found status, with a block for one unit only: the other is not proven absent.
         output = f"Id={absent}\nLoadState=not-found\nActiveState=inactive\nJob=0\n"
-        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 4, output)):
-            self.assertEqual(reapply.main(["--sweep"]), model.INCOMPLETE)
+        with patch.object(reapply.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, ""),
+                                                                 subprocess.CompletedProcess([], 4, output)]):
+            self.assertEqual(reapply.main(["--sweep"]), model.SWEEP_INCOMPLETE)
         self.assertEqual({path.name for path in reapply.STAGING.iterdir()}, {absent, omitted}, "nothing removed")
 
     def test_a_timed_out_batch_keeps_every_staging_directory(self):
@@ -155,12 +159,35 @@ class ReapplyUnitTest(unittest.TestCase):
         leftover.mkdir(parents=True)
         output = f"Id={name}\nLoadState=not-found\nActiveState=inactive\nJob=0\n".encode()
         with patch.object(reapply.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 5, output=output)) as run:
-            self.assertEqual(reapply.main(["--sweep"]), model.INCOMPLETE, "an unfinished sweep is not a success")
+            self.assertEqual(reapply.main(["--sweep"]), model.SWEEP_INCOMPLETE, "an unfinished discovery is not empty")
+        self.assertEqual(run.call_args.args[0][1], "list-units")
         run.assert_called_once()
         self.assertTrue(leftover.is_dir())
-        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 3, "")):
-            self.assertEqual(reapply.main(["--sweep"]), model.INCOMPLETE, "nor is a systemd failure")
+        with patch.object(reapply.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, ""),
+                                                                 subprocess.TimeoutExpired([], 5, output=output)]):
+            self.assertEqual(reapply.main(["--sweep"]), model.SWEEP_INCOMPLETE, "nor is a timed-out staging sample")
         self.assertTrue(leftover.is_dir())
+        with patch.object(reapply.subprocess, "run", return_value=subprocess.CompletedProcess([], 3, "")):
+            self.assertEqual(reapply.main(["--sweep"]), model.SWEEP_INCOMPLETE, "nor is a systemd failure")
+        self.assertTrue(leftover.is_dir())
+
+    def test_sweep_discovers_a_finished_transient_even_without_a_staging_tree(self):
+        name = self.receipt.stem
+        loaded = f"Id={name}\nTransient=yes\nLoadState=loaded\nActiveState=failed\nJob=0\n"
+        gone = f"Id={name}\nLoadState=not-found\nActiveState=inactive\nJob=0\n"
+        for stop_code, final, expected_code, commands in (
+                (0, gone, 0, ["list-units", "show", "stop", "reset-failed", "show"]),
+                (1, gone, 0, ["list-units", "show", "stop", "show"]),
+                (1, loaded, model.SWEEP_INCOMPLETE, ["list-units", "show", "stop", "show"])):
+            replies = iter([subprocess.CompletedProcess([], 0, f"{name} loaded failed failed\n"),
+                            subprocess.CompletedProcess([], 0, loaded), subprocess.CompletedProcess([], stop_code, ""),
+                            *([subprocess.CompletedProcess([], 1, "")] if stop_code == 0 else []),
+                            subprocess.CompletedProcess([], 0, final)])
+            with self.subTest(stop=stop_code, expected=expected_code), \
+                    patch.object(reapply.subprocess, "run", side_effect=replies) as run:
+                self.assertFalse(reapply.STAGING.exists())
+                self.assertEqual(reapply.main(["--sweep"]), expected_code)
+                self.assertEqual([call.args[0][1] for call in run.call_args_list], commands)
 
     def test_the_payload_must_match_file_for_file_including_optional_files(self):
         self.assertTrue(self.matches())

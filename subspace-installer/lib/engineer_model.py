@@ -36,9 +36,8 @@ BUSY = 75
 BUSY_REASON = "installer busy"
 # The reapply unit's other refusals (engineer_reapply_unit.py), by exit status, as reports name them.
 UNPROTECTED, MISMATCH, UNRECORDED, UNSTAGED, UNCONFIGURED, OVERSIZED = 3, 4, 5, 6, 7, 8
-# The helper's --sweep when systemd did not say which staged units are absent: nothing unproven was removed, and the
-# Engineer sweeps again on a later free pass.
-INCOMPLETE = 9
+# The helper could not confirm discovery, unloading or staging cleanup. The Engineer retries on a later free pass.
+SWEEP_INCOMPLETE = 9
 ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file",
           MISMATCH: "installer checkout does not match the installed payload",
           UNRECORDED: "installer reapply could not record its run",
@@ -61,8 +60,10 @@ OFFICER_CHECK = "officer request"
 IRC_CHECK = "IRC"
 # Endpoint checks whose failure is itself a fault to report.
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
-# Checks a unit is restored only once they pass, too: the gateway serves the officers' requests.
-DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK,)}
+# The systemd fields used for health, repair verification and transient reapply units.
+PROPERTIES = ("LoadState,ActiveState,SubState,Type,NRestarts,StateChangeTimestampMonotonic,NeedDaemonReload,"
+              "UnitFileState,TimeoutStartUSec,TriggeredBy,Result,ExecMainExitTimestampMonotonic,ExecMainCode,"
+              "ExecMainStatus,Job,Transient")
 # The target of a fleet-wide run, whose one backoff row covers every unit it was run for.
 FLEET = "fleet"
 RUNS = " runs"  # A timer job's runs are their own target, apart from its definition (runs()).
@@ -173,6 +174,14 @@ class Outcome(str, Enum):
     UNVERIFIED = "not verified"
 
 
+class Evidence(Enum):
+    """What a scan can settle: terminal stops, incidental failures, full verification, or a busy repair."""
+    TERMINAL = "terminal"
+    FAILURES = "failures"
+    FULL = "full"
+    DEFERRED = "deferred"
+
+
 # What a report says comes next after each outcome.
 REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTORED: "monitor",
                     Outcome.UNRESOLVED: "inspect after backoff", Outcome.OBSERVED: "check dependency",
@@ -242,7 +251,7 @@ class ScanResult:
     jobs: frozenset = frozenset()
     listed: frozenset | None = None
     runs_read: frozenset = frozenset()
-    required: frozenset = frozenset()
+    required: dict[str, tuple[str, ...]] = field(default_factory=dict)
     properties: dict = field(default_factory=dict)
     stability_failures: dict = field(default_factory=dict)
     verified_units: frozenset = frozenset()  # Successful stability samples, or a valid timer-job definition.
@@ -398,9 +407,8 @@ class ScanResult:
         return None
 
     def failing_dependents(self, key):
-        """The checks key depends on (DEPENDENT_CHECKS) that apply here and did not pass: failed, or not made."""
-        return [check for check in DEPENDENT_CHECKS.get(key, ())
-                if check in self.required and self.endpoints.get(check) is not True]
+        """The required checks for key that failed or were not made."""
+        return [check for check in self.required.get(key, ()) if self.endpoints.get(check) is not True]
 
     def restored(self, key):
         """Whether this pass saw key, a unit, its runs or a check, healthy, with every check it depends on passed: the
@@ -411,7 +419,6 @@ class ScanResult:
     def fleet_restored(self):
         """The fleet ladder can end only when its inputs and remaining units are verified."""
         return (self.config_ok is True and self.listed is not None and not self.stability_failures
-                and not self.verification_pending
                 and all(self.terminal_reason(unit) is not None or self.restored(unit) for unit in self.units))
 
 
@@ -478,14 +485,35 @@ def ladder_rows(run, outcome, results, attempts, now, recovered=False):
 
 
 def recheck_rows(run, resolved, outcome, rows):
-    """Write only rows still pending from this run; a recheck never clears a different action's rows."""
+    """Write only rows still pending from this run. Restoration clears older rows on the same target."""
     updates = {**resolved, FLEET: outcome} if run.fleet_wide else resolved
-    return [Climb(target, run.fault.action, row.attempts, row.after, result)
-            for target, result in updates.items() if (row := rows[target]) is not None
-            and row.run == run.id and row.outcome is Outcome.PENDING]
+    climbs = [Climb(target, run.fault.action, row.attempts, row.after, result)
+              for target, result in updates.items() if (row := rows[target]) is not None
+              and row.run == run.id and row.outcome is Outcome.PENDING]
+    clears = [Clear(row.target, row.action) for row in climbs
+              if row.outcome is Outcome.RESTORED and row.target != FLEET]
+    return climbs, clears
 
 
-def aggregate(results, pending, fleet_wide, *, deferred=False, observed=False):
+def cooldown_row(run, attempts, now):
+    """A reapply that never launched waits one minute without charging an attempt."""
+    return Climb(run.fault.key, run.fault.action, attempts, now + 60, Outcome.DEFERRED)
+
+
+def observed_settlement(run, after, verification, report, now, *, attempts=None, outcome=Outcome.OBSERVED):
+    """An observation (or an unconfirmed launch), with no participants waiting for verification."""
+    results = dict.fromkeys(run.units, outcome)
+    record = {**verification, "after": after, "units": {unit: result.value for unit, result in results.items()}}
+    climbs = ()
+    if attempts is not None:
+        if outcome is Outcome.DEFERRED:
+            climbs = [cooldown_row(run, attempts, now)]
+        else:
+            climbs, _ = ladder_rows(run, outcome, results, {run.fault.key: attempts}, now)
+    return Settlement(outcome, record, report, climbs, results=results)
+
+
+def aggregate(results, pending, fleet_wide, *, evidence=Evidence.FULL):
     """(outcome, after) of a run's participants: results ({unit: Outcome}), the ones still pending ({unit: why}), for
     a fleet-wide run or not. DEFERRED for an installer lock, REMOVED once every participant is, OBSERVED for
     observations, UNRESOLVED if any failed, PENDING while any awaits verification, UNVERIFIED if any ran out of
@@ -493,9 +521,9 @@ def aggregate(results, pending, fleet_wide, *, deferred=False, observed=False):
     restored units and those awaiting verification for a fleet-wide run; otherwise its own target describes it.
     The same rule is used for settlement (Engineer.verdict) and every later recheck (Engineer.recheck)."""
     present = [result for result in results.values() if result is not Outcome.REMOVED]
-    outcome = (Outcome.DEFERRED if deferred or Outcome.DEFERRED in present else
+    outcome = (Outcome.DEFERRED if evidence is Evidence.DEFERRED or Outcome.DEFERRED in present else
                Outcome.REMOVED if results and not present else
-               Outcome.OBSERVED if observed or Outcome.OBSERVED in present else
+               Outcome.OBSERVED if Outcome.OBSERVED in present else
                Outcome.UNRESOLVED if Outcome.UNRESOLVED in present else
                Outcome.PENDING if Outcome.PENDING in present else
                Outcome.UNVERIFIED if Outcome.UNVERIFIED in present else Outcome.RESTORED)
@@ -535,14 +563,16 @@ def seen_after(run, outcome, counted, pending, reasons):
     return pending.get(run.fault.key) or reasons.get(run.fault.key, "not checked")
 
 
-def participant(scan, unit, *, terminal_only=False, expired=False) -> Outcome | None:
+def participant(scan, unit, *, evidence=Evidence.FULL, expired=False) -> Outcome | None:
     """The verdict supported by this evidence, or None when verification still needs evidence. Once verification
     has expired (verification_scan), one still without enough evidence is UNVERIFIED: the run ends, unconfirmed."""
     if scan.terminal_reason(unit) is not None:
         return Outcome.REMOVED
-    if not terminal_only:
-        if scan.fault_of(unit, include_unread=False) is not None:
-            return Outcome.UNRESOLVED
+    if evidence is Evidence.DEFERRED:
+        return Outcome.DEFERRED
+    if evidence is not Evidence.TERMINAL and scan.fault_of(unit, include_unread=False) is not None:
+        return Outcome.UNRESOLVED
+    if evidence is Evidence.FULL:
         if scan.restored(unit):
             return Outcome.RESTORED
         if expired:
@@ -575,28 +605,23 @@ def verification_scan(scan, since, participants):
         direction = scan.transitioning.get(unit)
         if (direction is not None and scan.fault_of(unit, include_unread=False) is None
                 and (unit in scan.overdue or expired)):
-            failures[unit] = Fault(unit, OVERDUE[Transition(direction)], "verification deadline elapsed")
+            failures[unit] = Fault(unit, OVERDUE[direction], "verification deadline elapsed")
     return scan.with_stability_failures(failures), expired
 
 
-def verification_record(run, scan, pending, results=None, reasons=None, *, terminal_only=False, expired=False,
-                        restores=True, deferred=False):
+def verification_record(run, scan, pending, results=None, reasons=None, *, evidence=Evidence.FULL, expired=False):
     """(outcome, results, reasons, after, pending) of run once scan has decided what it can of pending ({unit: why}),
     from earlier results and reasons ({unit: Outcome}, {unit: why}): the one verification-record builder. A verdict
-    is a recheck that starts with every participant pending. terminal_only takes only terminal evidence, restores
-    False takes no restoration, and deferred makes each undecided participant DEFERRED (an installer held its lock)."""
+    is a recheck that starts with every participant pending. Only FULL evidence can restore or expire a participant."""
     results, reasons, pending = dict(results or {}), dict(reasons or {}), dict(pending)
     for unit in list(pending):
-        result = participant(scan, unit, terminal_only=terminal_only, expired=expired)
-        if result is None and deferred:
-            result = Outcome.DEFERRED
-        if result is None or result is Outcome.RESTORED and not restores:
+        result = participant(scan, unit, evidence=evidence, expired=expired)
+        if result is None:
             results[unit] = Outcome.PENDING
             continue
         results[unit], reasons[unit] = result, participant_reason(scan, unit, result)
         del pending[unit]
-    outcome, counted = aggregate(results, pending, run.fleet_wide, deferred=deferred,
-                                 observed=run.fault.action in OBSERVED)
+    outcome, counted = aggregate(results, pending, run.fleet_wide, evidence=evidence)
     return outcome, results, reasons, seen_after(run, outcome, counted, pending, reasons), pending
 
 

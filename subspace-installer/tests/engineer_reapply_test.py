@@ -461,7 +461,7 @@ class FleetWideTest(Fixture):
                              *((code, reapplier.INCOMPLETE) for code in (1, 2, 75, *model.ERRORS))):
             with self.subTest(code=code):
                 self.assertEqual(reapplier.decode_receipt(json.dumps({"started": True, "exit": code}).encode()), repair)
-        self.assertEqual(reapplier.decode_receipt(b'{"started": true}'), reapplier.STARTED)
+        self.assertEqual(reapplier.decode_receipt(b'{"started": true}'), reapplier.RECEIPT_STARTED)
         self.assertEqual(reapplier.decode_receipt(b'{"started": false}'), reapplier.SPAWN_FAILED)
         for data in (b'{"exit": "0"}', b'{"started": false, "exit": 0}', b"[]", b"not json"):
             self.assertEqual(reapplier.decode_receipt(data), reapplier.RECEIPT_UNREADABLE)
@@ -652,7 +652,7 @@ class ReapplyLaunchTest(unittest.TestCase):
     def test_a_crash_between_settlement_and_unload_leaves_one_settlement_and_no_blocked_launch(self):
         self.vm.repair_works = False
         self.job.check()
-        with patch.object(self.job.reapplies, "release", side_effect=KeyboardInterrupt), \
+        with patch.object(self.job.reapplies, "sweep", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.job.check()
         self.assertEqual(list(self.vm.reapplies), [unit_of(self.db, 1)], "settled, still loaded")
@@ -767,7 +767,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual([(action, outcome, json.loads(verification).get("units")) for action, outcome, verification
                           in self.rows("SELECT action, outcome, verification FROM runs ORDER BY id")],
                          [("reapply", "restored", {job: "restored"}),
-                          ("watch", "observed", {model.runs(job): "unresolved"})])
+                          ("watch", "observed", {model.runs(job): "observed"})])
 
     def test_a_reboot_after_the_installer_ran_settles_the_run_as_interrupted_and_charges_it(self):
         self.vm.reapply_waits = "running"

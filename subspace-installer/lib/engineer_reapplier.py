@@ -1,7 +1,7 @@
 """The Engineer's own installer reapply, the one owner of its transient unit (name, launch, state), its receipt and
-staging, and the Lease its settlement holds: it says whether the pending reapply holds the pass or is to be settled,
+staging sweep, and the Lease its settlement holds: it says whether the pending reapply holds the pass or is to be settled,
 with which Repair (poll), and engineer.py carries the settlement out. The Fleet gives it only generic primitives:
-show, list_units, read and root."""
+show, read and root."""
 
 from array import array
 from collections import namedtuple
@@ -11,8 +11,8 @@ import socket
 import subprocess
 
 from engineer_journal import REAPPLY_SHOWN
-from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED,
-                            REAPPLY, REAPPLY_UNIT, SUDO, SYSTEMCTL, Action, LockState, Repair, RepairStatus,
+from engineer_model import (APP, BUSY, BUSY_REASON, ERRORS, LEASE_DESCRIPTORS, LEASE_GRANTED, LEASE_REFUSED, PROPERTIES,
+                            REAPPLY, REAPPLY_UNIT, SUDO, Action, LockState, Repair, RepairStatus,
                             receipt_path)
 from systemd_show import main_exit
 
@@ -37,9 +37,8 @@ Settle = namedtuple("Settle", "run repair")
 # without a normal exit of its helper, as when it was killed while cleaning up: its receipt may still say how
 # install.sh ended.
 WAITING, UNREADABLE, ENDED = "waiting", "unreadable", "ended"
-MISSING, STARTED = "missing", "started"
+MISSING, RECEIPT_STARTED = "missing", "started"
 RECEIPT_UNREADABLE = "installer reapply receipt unreadable"
-PROPERTIES = "LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus,Transient"
 
 
 def unit(run):
@@ -96,7 +95,7 @@ def unit_state(props, ok):
 
 
 def decode_receipt(data):
-    """The Repair a completed receipt records, STARTED for a start-only record, or RECEIPT_UNREADABLE.
+    """The Repair a completed receipt records, RECEIPT_STARTED for a start-only record, or RECEIPT_UNREADABLE.
     A recorded refusal to spawn means no installer ran. Otherwise the exit is install.sh's, not the helper's:
     0 is APPLIED, anything else FAILED, even a reserved code."""
     try:
@@ -108,7 +107,7 @@ def decode_receipt(data):
     if not isinstance(receipt, dict) or receipt.get("started") is not True:
         return RECEIPT_UNREADABLE
     if "exit" not in receipt:
-        return STARTED
+        return RECEIPT_STARTED
     code = receipt["exit"]
     if type(code) is not int:
         return RECEIPT_UNREADABLE
@@ -214,7 +213,7 @@ class Reapplier:
         return run
 
     def receipt(self, name):
-        """The completed Repair, a recorded STARTED, MISSING, or RECEIPT_UNREADABLE."""
+        """The completed Repair, a recorded RECEIPT_STARTED, MISSING, or RECEIPT_UNREADABLE."""
         try:
             data = self.fleet.read(receipt_path(self.state_dir, name))
         except FileNotFoundError:
@@ -249,33 +248,14 @@ class Reapplier:
             if state is None:
                 return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
             return Settle(run, state if isinstance(state, Repair) and refused(state) else NOT_STARTED)
-        if found != STARTED:
+        if found != RECEIPT_STARTED:
             return Settle(run, found)
         if isinstance(state, Repair) and state.status is RepairStatus.APPLIED:
             return Settle(run, state)
         return Settle(run, INTERRUPTED if state is None else INCOMPLETE)
 
-    def release(self, name):
-        """Unload only a positively identified finished transient reapply, including an exited oneshot."""
-        if not REAPPLY_UNIT.fullmatch(name):
-            return
-        props, ok = self.fleet.show(name, PROPERTIES)
-        state = unit_state(props, ok)
-        finished = props.get("ActiveState") in {"inactive", "failed"} or (
-            isinstance(state, Repair) and state.status is RepairStatus.APPLIED)
-        if (props.get("LoadState"), props.get("Transient")) != ("loaded", "yes") or not (
-                finished and (state is ENDED or isinstance(state, Repair))):
-            return
-        for verb in ("stop", "reset-failed"):
-            self.fleet.root(SYSTEMCTL, verb, "--", name)
-
     def sweep(self):
-        """Unload any finished reapply unit but the pending run's, by its full name and so its start too: one left
-        loaded after its run settled, as after a crash, or from an earlier journal. Then sweep staging directories
-        whose units are already absent, which list-units cannot show."""
+        """The root helper discovers, unloads and cleans up old reapply units. Keep the pending run's full name."""
         pending = self.journal.pending(Action.REAPPLY)
-        keep = pending and unit(pending)
-        for name in self.fleet.list_units(REAPPLY + "-*.service"):
-            if name != keep:
-                self.release(name)
-        return self.fleet.root("/usr/bin/python3", "-B", HELPER, "--sweep").returncode
+        keep = (unit(pending),) if pending else ()
+        return self.fleet.root("/usr/bin/python3", "-B", HELPER, "--sweep", *keep).returncode

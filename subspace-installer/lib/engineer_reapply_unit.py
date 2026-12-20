@@ -3,8 +3,8 @@
 
     engineer_reapply_unit.py UNIT           the installer reapply, as its transient unit UNIT runs it
     engineer_reapply_unit.py --lease        the lease broker: both installer locks, sent on the socket at stdin
-    engineer_reapply_unit.py --sweep        remove leftover staging directories for units confirmed absent; INCOMPLETE
-                                            if systemd could not confirm which are
+    engineer_reapply_unit.py --sweep [UNIT] unload finished orphan units and sweep their staging; SWEEP_INCOMPLETE
+                                            if discovery, unloading or staging cleanup is not confirmed
 
 Any other arguments exit UNCONFIGURED.
 
@@ -35,13 +35,15 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 
-from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INCOMPLETE, INSTALL_LOCK,
-                            LEASE_GRANTED, LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, REAPPLY_UNIT, SETUP_LOCK,
-                            SYSTEMCTL, UNCONFIGURED, UNPROTECTED, UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
+from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ERRORS, INSTALL_LOCK, LEASE_GRANTED,
+                            LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, PROPERTIES, REAPPLY, REAPPLY_UNIT,
+                            SETUP_LOCK, SWEEP_INCOMPLETE, SYSTEMCTL, UNCONFIGURED, UNPROTECTED, UNRECORDED,
+                            UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
 from payload import parse, selected  # The installed copy, beside this file: never the tree's.
-from systemd_show import show_blocks
+from systemd_show import main_exit, show_blocks
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
 ROOT = 0
@@ -50,7 +52,7 @@ SHA256SUM = "/usr/bin/sha256sum"  # As install_payload_manifest runs it.
 # Root's alone, not a shared temporary directory: each run stages in STAGING/UNIT, named for its transient unit, so
 # one left by a killed run is found and removed (--sweep) once its unit is absent.
 STAGING = Path("/run/subspace-fleet-reapply")
-SWEEP_SHOW_TIMEOUT = 5  # One budget for the whole batch, below the Engineer's eight-second command deadline.
+SWEEP_TIMEOUT = 5  # One systemd budget for the sweep, below the Engineer's eight-second command deadline.
 RECEIPT = re.compile(REAPPLY_UNIT.pattern + r"\.json")
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
 LIST = "lib/payload.list"
@@ -256,8 +258,10 @@ def main(argv):
         with socket.socket(fileno=0) as channel:
             send_lease(channel)
         return 0
-    if argv == ["--sweep"]:
-        return sweep()
+    if argv[:1] == ["--sweep"]:
+        if len(argv) == 1:
+            return sweep()
+        return sweep(argv[1]) if len(argv) == 2 and REAPPLY_UNIT.fullmatch(argv[1]) else UNCONFIGURED
     if len(argv) != 1 or not REAPPLY_UNIT.fullmatch(argv[0]):
         return UNCONFIGURED
     name = argv[0]
@@ -287,28 +291,58 @@ def remove_staging(name):
     shutil.rmtree(path)
 
 
-def absent_units(names):
-    """The requested names with an explicit not-found state and no queued job in one systemd reply, or None when
-    systemd gave no usable reply: it timed out or failed, or its reply does not account for every requested unit,
-    as a not-found exit status alone proves nothing about a unit it left out."""
+def unit_properties(run, names):
+    """Properties for every requested unit, or None. Even a not-found exit proves nothing about an omitted unit."""
     if not names:
-        return set()
-    try:
-        shown = subprocess.run([SYSTEMCTL, "show", "--all", "--property=Id,LoadState,ActiveState,Job", "--", *sorted(names)],
-                               capture_output=True, text=True, timeout=SWEEP_SHOW_TIMEOUT, check=False)
-    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return {}
+    shown = run("show", "--all", "--property=Id," + PROPERTIES, "--", *sorted(names))
+    if shown is None or shown.returncode not in {0, 1, 4}:
         return None
     blocks = show_blocks(shown.stdout)
-    if shown.returncode not in {0, 1, 4} or not names <= blocks.keys():
+    return {name: blocks[name] for name in names} if names <= blocks.keys() else None
+
+
+def absent(props):
+    return (props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
+            and props.get("Job") in {"", "0"})
+
+
+def finished(props):
+    if (props.get("LoadState"), props.get("Transient")) != ("loaded", "yes") or props.get("Job") not in {"", "0"}:
+        return False
+    return (props.get("ActiveState") in {"failed", "inactive"}
+            or (props.get("ActiveState"), props.get("SubState"), props.get("Result"), main_exit(props))
+            == ("active", "exited", "success", 0))
+
+
+def sweep_units(run, keep):
+    """Discover and unload finished orphan units, then verify absence even after a command fails.
+
+    None means discovery failed. False means some discovered transient units are still loaded or unconfirmed.
+    """
+    listed = run("list-units", "--all", "--plain", "--no-legend", "--full", REAPPLY + "-*.service")
+    if listed is None or listed.returncode != 0:
         return None
-    return {name for name, props in blocks.items() if name in names
-            and props.get("LoadState") == "not-found" and props.get("ActiveState") == "inactive"
-            and props.get("Job") in {"", "0"}}
+    names = {line.split()[0] for line in listed.stdout.splitlines() if line.strip()}
+    names = {name for name in names if name != keep and REAPPLY_UNIT.fullmatch(name)}
+    before = unit_properties(run, names)
+    if before is None:
+        return None
+    unloading = {name for name, props in before.items() if finished(props)}
+    if unloading:
+        stopped = run("stop", "--", *sorted(unloading))
+        if stopped is not None and stopped.returncode == 0:
+            run("reset-failed", "--", *sorted(unloading))
+        after = unit_properties(run, unloading)
+        if after is None or not all(absent(props) for props in after.values()):
+            return False
+    # A persistent unit with a generated-looking name is not ours. A still-running orphan may finish before the
+    # next pass, so leave the sweep due until it too can be unloaded.
+    return all(name in unloading or absent(props) or props.get("Transient") == "no" for name, props in before.items())
 
 
-def sweep_staging():
-    """With both locks held, start from staging names so already unloaded units can also be found. Returns whether
-    the sweep is complete: False when systemd could not say which units are absent, so nothing was removed."""
+def sweep_staging(run, keep):
+    """With both locks held, remove staging only for proven-absent units. Complete when no orphan staging remains."""
     try:
         info = STAGING.lstat()
     except FileNotFoundError:
@@ -316,25 +350,42 @@ def sweep_staging():
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT or info.st_mode & 0o022:
         raise Untrusted(STAGING)
     names = {path.name for path in STAGING.iterdir()
-             if REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir()}
-    absent = absent_units(names)
-    for name in sorted(absent or ()):
+             if path.name != keep and REAPPLY_UNIT.fullmatch(path.name) and not path.is_symlink() and path.is_dir()}
+    blocks = unit_properties(run, names)
+    if blocks is None:
+        return False
+    removable = {name for name, props in blocks.items() if absent(props)}
+    for name in sorted(removable):
         remove_staging(name)
-    return absent is not None
+    return removable == names
 
 
-def sweep():
-    """Under both installer locks, sweep staging left by already absent units."""
+def sweep(keep=None):
+    """Unload finished orphan units, then clean their staging under both installer locks."""
+    deadline = time.monotonic() + SWEEP_TIMEOUT
+
+    def run(*args):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        try:
+            return subprocess.run([SYSTEMCTL, *args], capture_output=True, text=True, timeout=left, check=False)
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
+            return None
+
+    unloaded = sweep_units(run, keep)
+    if unloaded is None:
+        return SWEEP_INCOMPLETE
     with installer_locks() as locks:
         if locks is None:
             return BUSY
         try:
-            complete = sweep_staging()
+            cleaned = sweep_staging(run, keep)
         except Untrusted:
             return UNPROTECTED
         except OSError:
             return UNSTAGED
-    return 0 if complete else INCOMPLETE
+    return 0 if unloaded and cleaned else SWEEP_INCOMPLETE
 
 
 def reapply(tree, install, config, receipt, name):

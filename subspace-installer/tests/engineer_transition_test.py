@@ -157,14 +157,14 @@ class TransitionTests(Fixture):
                          [("restart", "restored")])
         self.assertEqual(self.job.journal.awaiting(), [])
         scan = self.job.fleet.scan()
-        self.assertNotIn(model.OFFICER_CHECK, scan.required)
+        self.assertNotIn(model.OFFICER_CHECK, scan.required[GATEWAY])
         vm.api_up, vm.officer_up = True, False
         scan = self.job.fleet.scan()
         self.assertIs(scan.endpoints[model.OFFICER_CHECK], False)
         self.assertIn(model.OFFICER_CHECK, scan.faults, "reported apart from the gateway")
         self.assertTrue(scan.restored(GATEWAY))
         vm.settings["api"] = {"url": "https://api.example.com/api", "enrolment": True}
-        self.assertIn(model.OFFICER_CHECK, self.job.fleet.scan().required, "an enrolled fleet's goes through it")
+        self.assertIn(model.OFFICER_CHECK, self.job.fleet.scan().required[GATEWAY], "an enrolled fleet's goes through it")
 
     def test_the_journal_alone_authorises_the_planner(self):
         self.pending_restart()

@@ -1,5 +1,6 @@
 """Verification evidence, fresh diagnoses and ladder expiry in the same repair pass."""
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
@@ -231,10 +232,17 @@ class VerificationTests(Fixture):
         (_, _), (second, verification) = self.job.journal.awaiting()
         newer, _ = self.job.recheck(second, verification, restored)
         self.assertEqual({row.target for row in newer.climbs}, {model.FLEET, GATEWAY})
-        self.assertFalse(newer.clears)
+        self.assertEqual(newer.clears, [model.Clear(GATEWAY, Action.REAPPLY)])
 
     def test_an_older_reloads_recheck_cannot_clear_a_newer_restarts_row(self):
         fault_, units = self.job.fleet_fault(Action.RELOAD, [fault(action=Action.RELOAD)])
+        self.fleet.faults[GATEWAY] = fault(action=Action.START)
+        first = self.job.journal.begin(self.fleet.faults[GATEWAY], units)
+        with self.job.journal.transaction():
+            self.job.write_result(first, self.fleet.verify(units, sample=True))
+        self.job.record_observed(fault(action=Action.WATCH), self.fleet.scan())
+        watch = self.job.journal.ladder(GATEWAY, Action.WATCH)
+        self.fleet.faults.clear()
         older = self.job.journal.begin(fault_, units)
         self.fleet.unread.add(GATEWAY)
         with self.job.journal.transaction():
@@ -250,9 +258,63 @@ class VerificationTests(Fixture):
         self.fleet.faults.clear()
         self.job.settle_outstanding(None, [], self.job.journal.awaiting())
         self.assertEqual(self.job.journal.ladder(GATEWAY, Action.RESTART), restart)
+        self.assertEqual(self.job.journal.ladder(GATEWAY, Action.WATCH), watch)
+        self.assertIsNone(self.job.journal.ladder(GATEWAY, Action.START), "restoration clears older repair rows")
         reload = self.job.journal.ladder(GATEWAY, Action.RELOAD)
         self.assertEqual((reload.run, reload.outcome), (older.id, model.Outcome.RESTORED))
         self.assertEqual(self.job.journal.awaiting(), [])
+
+    def test_expiry_keeps_a_pending_reload_row_through_incidental_failure_then_health(self):
+        self.fleet.units.append(OTHER)
+        reload_, units = self.job.fleet_fault(Action.RELOAD, [fault(action=Action.RELOAD)])
+        run = self.job.journal.begin(reload_, units)
+        self.fleet.unread.add(GATEWAY)
+        verified = self.fleet.verify(units, sample=True)
+        self.job.accept_settlement(run, verified, verified)
+        unit_row = self.job.journal.ladder(GATEWAY, Action.RELOAD)
+        cooldown = self.job.journal.ladder(model.FLEET, Action.RELOAD)
+        self.assertIs(unit_row.outcome, model.Outcome.PENDING)
+        self.now += 70  # Both backoffs elapsed, but not the verification deadline.
+        self.fleet.unread.clear()
+        self.fleet.faults.update({TIMER: fault(TIMER, Action.START), OTHER: fault(OTHER, Action.RESTART)})
+        repair = self.fleet.repair
+
+        def repairs(item):
+            result = repair(item)
+            if item.key == TIMER:
+                self.fleet.faults[GATEWAY] = fault(observed="failed incidentally")
+            else:
+                self.fleet.faults.pop(GATEWAY)
+            return result
+
+        with patch.object(self.fleet, "repair", side_effect=repairs):
+            finished = self.job.plan_repairs(self.fleet.scan(), checked=model.LockState.FREE,
+                                             lock=model.LockState.FREE, freed=False)
+        self.assertEqual(self.fleet.repairs, [(Action.START, TIMER), (Action.RESTART, OTHER)])
+        self.assertTrue(finished.scan.restored(GATEWAY), "the latest scan lost the pending evidence")
+        self.assertEqual(self.job.journal.ladder(GATEWAY, Action.RELOAD), unit_row)
+        self.assertEqual(self.job.journal.ladder(model.FLEET, Action.RELOAD), cooldown)
+        self.job.settle_outstanding(None, [], self.job.journal.awaiting())
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE id=?", (run.id,)), [("restored",)])
+
+    def test_unavailable_observation_has_no_pending_repair_fields(self):
+        self.fleet.unread.add(GATEWAY)
+        self.fleet.faults[GATEWAY] = fault(action=Action.OBSERVE, observed="unit unreadable")
+        self.passes(1000)
+        outcome, data = self.rows("SELECT outcome, verification FROM runs")[0]
+        record = json.loads(data)
+        self.assertEqual((outcome, record["after"], record["checks"][GATEWAY]), ("observed", "unit unreadable", None))
+        self.assertFalse({"verificationPending", "verifyingSince"} & record.keys())
+        self.assertEqual(self.job.journal.awaiting(), [])
+
+    def test_expiry_ignores_pending_text_not_owned_by_the_journal(self):
+        with self.db:
+            self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 1000, 'restored', 1)", (GATEWAY,))
+            self.db.execute("INSERT INTO retry VALUES (?, 'reload', 1, 1000, 'restored', 1)", (model.FLEET,))
+        scan = replace(self.fleet.scan(), verification_pending={GATEWAY: "leftover presentation evidence"})
+        self.assertIn(GATEWAY, scan.verification_pending)
+        self.job.expire(scan)
+        self.assertEqual(self.rows("SELECT target FROM retry"), [])
 
     def test_one_participant_model_settles_and_rechecks_a_run(self):
         restored, pending, removed = model.Outcome.RESTORED, model.Outcome.PENDING, model.Outcome.REMOVED

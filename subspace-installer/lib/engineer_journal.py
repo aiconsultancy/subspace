@@ -18,7 +18,7 @@ record, including every attempt count, backoff and due time.
         journal.insert_run(fault, units)              a started run, as a Run
         journal.write_settlement(run_id, settlement, status=None)
                                                       a run's Settlement: its report, ladder rows (Climb), each Clear
-                                                      target's other repair rows dropped, and status values
+                                                      target's older repair rows dropped, and status values
         journal.write_update(run_id, settlement)      a rechecked run, its queued report and its ladder writes
     journal.queue_report(run_id, message)         queue one report line
     journal.pending_reports(limit)                due queued reports, oldest first, as (run ID, message, refusals,
@@ -188,9 +188,15 @@ class Journal:
         if settlement.report is not None:
             self.db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'", (settlement.report, run_id))
         # A recheck cannot reinsert an expired row or update one written by another run.
-        self.db.executemany("UPDATE retry SET outcome=? WHERE target=? AND action=? AND run=? AND outcome=?",
-                            [(climb.outcome.value, climb.target, climb.action.value, run_id, Outcome.PENDING.value)
-                             for climb in settlement.climbs])
+        changed = set()
+        for climb in settlement.climbs:
+            row = self.db.execute("UPDATE retry SET outcome=? WHERE target=? AND action=? AND run=? AND outcome=?",
+                                  (climb.outcome.value, climb.target, climb.action.value, run_id, Outcome.PENDING.value))
+            if row.rowcount and climb.outcome is Outcome.RESTORED:
+                changed.add((climb.target, climb.action))
+        for target, kept in settlement.clears:
+            if (target, kept) in changed:
+                self.write_clear(target, kept, run_id)
 
     def write_run(self, run_id, settlement):
         self.db.execute("UPDATE runs SET outcome=?, verification=? WHERE id=?",
@@ -203,19 +209,18 @@ class Journal:
                             after=max(retry.after, excluded.after), outcome=excluded.outcome, run=excluded.run""",
                             (climb.target, climb.action.value, climb.attempts, climb.after, climb.outcome.value, run_id))
         for target, kept in settlement.clears:
-            self.write_clear(target, kept)
+            self.write_clear(target, kept, run_id)
 
-    def write_clear(self, target, kept):
-        self.db.execute("DELETE FROM retry WHERE target=? AND action NOT IN (?, ?)",
-                        (target, Action.WATCH.value, kept.value))
+    def write_clear(self, target, kept, run_id):
+        self.db.execute("DELETE FROM retry WHERE target=? AND run<? AND action NOT IN (?, ?)",
+                        (target, run_id, Action.WATCH.value, kept.value))
 
     def awaiting(self):
         """The settled runs whose verification still awaits a participant, oldest first, as (Run, verification), even
         when another participant already failed."""
         return [(self.run_of(row[:7]), json.loads(row[7])) for row in self.db.execute(
             f"SELECT {RUN_COLUMNS}, verification FROM runs "
-            "WHERE outcome IN (?, ?) AND json_extract(verification, '$.verificationPending') IS NOT NULL ORDER BY id",
-            (Outcome.PENDING.value, Outcome.UNRESOLVED.value))]
+            "WHERE json_type(verification, '$.verificationPending')='object' ORDER BY id")]
 
     def ladder(self, target, action):
         row = self.db.execute("SELECT attempts, after, outcome, run FROM retry WHERE target=? AND action=?",

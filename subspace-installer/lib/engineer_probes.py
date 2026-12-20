@@ -74,10 +74,10 @@ def completed_run(props):
     return props.get("LoadState") == "loaded" and (state == "failed" or success)
 
 
-def stopped_on_purpose(props, job):
+def stopped_on_purpose(props):
     loaded = props.get("LoadState") == "loaded"
     file_state = props.get("UnitFileState")
-    return (props.get("ActiveState") == "inactive" and not (loaded and job)
+    return (props.get("ActiveState") == "inactive"
             and (file_state in DISABLED or loaded and (props.get("Type") == "oneshot" or file_state not in ENABLED)))
 
 
@@ -107,7 +107,7 @@ def diagnose(name, props, now, job) -> UnitAssessment:
         # unit's does.
         failed = Fault(runs(name), state, "timer job failed; its timer runs it again", Action.WATCH)
         return UnitAssessment(fault=failed if state == "failed" else None)
-    if stopped_on_purpose(props, job):
+    if stopped_on_purpose(props):
         # Do not let a failed endpoint probe override an intentional stop either.
         return SKIP
     starting = state in STARTING_STATES
@@ -146,7 +146,7 @@ class Probe:
 HTTP_CODE = re.compile(r"[0-9]{3}")
 # The officer probe's wrapper prints this before it execs subspace-request, so a request that ran is told apart from a
 # runuser or sudo that never started it; a shell that cannot exec it then exits 126 or 127.
-STARTED = "subspace-engineer-probe-started"
+PROBE_STARTED = "subspace-engineer-probe-started"
 EXEC_FAILED = {126, 127}
 NOT_STARTED, WRAPPER_FAILED = "the probe could not be started", "the probe's wrapper could not run its request"
 
@@ -301,7 +301,8 @@ class Probes:
         sock = self.read(ETC / "stargate.json", gateway_socket, "stargate.json")
         # The socket is inside the gateway account's private directory.
         ok, why = self.http("http://stargate/api/fleet", unix=sock, privileged=True) if sock is not None else (None, None)
-        fault = Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART) if ok is False else None
+        fault = (Fault(GATEWAY, "dashboard not responding", "gateway endpoint unavailable", Action.RESTART)
+                 if ok is False else None)
         return Probe(GATEWAY_CHECK, ok, fault, why)
 
     def proxy(self, installed):
@@ -311,7 +312,8 @@ class Probes:
         # The firewall allows the proxy port to officers and the gateway, not the Engineer (pre-D2b).
         ok, why = (self.http(f"http://127.0.0.1:{installed.proxy_port}/v1/models",
                              header=f"Authorization: Bearer {key}\n", privileged=True) if key is not None else (None, None))
-        fault = Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART) if ok is False else None
+        fault = (Fault(PROXY, "model catalogue not responding", "proxy endpoint unavailable", Action.RESTART)
+                 if ok is False else None)
         return Probe(PROXY_CHECK, ok, fault, why)
 
     def officer(self, installed) -> Probe:
@@ -319,7 +321,7 @@ class Probes:
         if installed.enrolment:
             # The signing proxy socket is bound to the officer's UID and is not shared with the Engineer.
             result = self.root("/usr/sbin/runuser", "-u", "ss-" + installed.officer_id, "--", "/bin/sh", "-c",
-                               f'printf "%s\\n" {STARTED}; exec "$0" "$@"', APP / "bin/subspace-request", "/api/v1/me",
+                               f'printf "%s\\n" {PROBE_STARTED}; exec "$0" "$@"', APP / "bin/subspace-request", "/api/v1/me",
                                capture=True)
             ok, why = officer_answer(result)
         else:
@@ -340,11 +342,11 @@ def http_answer(result):
 
 
 def officer_answer(result):
-    """(ok, why) of the officer probe's CommandResult: unavailable unless its wrapper started (STARTED) and could exec
+    """(ok, why) of the officer probe's CommandResult: unavailable unless its wrapper emitted PROBE_STARTED and could exec
     subspace-request; otherwise subspace-request's own exit says whether the request passed."""
     if not result.started:
         return None, NOT_STARTED
     first = (result.stdout or "").split("\n", 1)[0] if isinstance(result.stdout, str) else ""
-    if first != STARTED or result.returncode in EXEC_FAILED:
+    if first != PROBE_STARTED or result.returncode in EXEC_FAILED:
         return None, WRAPPER_FAILED
     return result.returncode == 0, None

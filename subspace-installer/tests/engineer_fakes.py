@@ -49,6 +49,8 @@ class FleetVM:
         self.proxy_up, self.api_up, self.officer_up = True, True, True
         self.repair_works = True
         self.reapplies = {}  # Loaded reapply units, as systemctl show gives their properties.
+        self.list_units_rc, self.unload_rc = 0, 0
+        self.unloads_on_error = False
         self.launch_rc = 0  # systemd-run's exit status; 125 is command()'s timeout.
         self.launch_queues = True  # Whether systemd took the unit, whatever systemd-run returned.
         self.reapply_show_rc, self.reapply_show_silent = 0, False  # systemctl show on a reapply unit it lacks
@@ -138,9 +140,11 @@ class FleetVM:
                 output = output.encode("utf-8")
         elif exe == "systemctl":
             names = args[args.index("--") + 1:] if "--" in args else ()
-            if args[1] == "show" and args[2].startswith("--property=Id,Names,"):  # A batched show: a block per unit.
+            property_arg = (args[3] if args[2] == "--all" else args[2]) if args[1] == "show" else ""
+            if args[1] == "show" and property_arg.startswith("--property=Id,"):
                 logged = len(self.commands)
-                single = (*args[:2], args[2].replace("--property=Id,Names,", "--property="), "--")
+                fields = property_arg.removeprefix("--property=Id,").removeprefix("Names,")
+                single = (*args[:2], "--property=" + fields, "--")
                 shown = [self.run(*single, name) for name in names]
                 del self.commands[logged:]  # The fake's own per-unit reads: systemctl ran once.
                 if self.show_stalls:
@@ -153,7 +157,7 @@ class FleetVM:
                 if args[-1].startswith(engineer_model.REAPPLY):
                     properties = "--property=" + reapplier.PROPERTIES
                     assert args[2:4] == (properties, "--")
-                    output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\n")
+                    output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\nJob=0\n")
                     # systemctl can exit non-zero for a unit it says is not found, or say nothing at all.
                     rc = self.reapply_show_rc if args[-1] not in self.reapplies else 0
                     output = "" if rc and self.reapply_show_silent else output
@@ -179,10 +183,14 @@ class FleetVM:
                     self.gateway_properties = None
             elif args[1] == "list-units":
                 assert args[-1] == engineer_model.REAPPLY + "-*.service"
+                rc = self.list_units_rc
                 output = "".join(f"{unit} loaded active exited Fixture\n" for unit in self.reapplies)
             elif args[1] in ("stop", "reset-failed") and args[-1].startswith(engineer_model.REAPPLY):
                 self.assert_root(root)
-                self.reapplies.pop(args[-1], None)
+                rc = self.unload_rc if args[1] == "stop" else 0
+                if rc == 0 or self.unloads_on_error:
+                    for name in names:
+                        self.reapplies.pop(name, None)
             elif args[1] in ("restart", "start", "reset-failed"):
                 self.assert_root(root)
                 if args[1] == "restart" and self.repair_works:
@@ -247,13 +255,16 @@ class FleetVM:
             self.assert_root(root)
             assert {"-u", "ss-example-officer", "/api/v1/me"} <= set(args) and args[4:6] == ("/bin/sh", "-c")
             rc = int(not (self.gateway_up and not self.gateway_setting_broken and self.officer_up))
-            output = engineer_probes.STARTED + "\n"
+            output = engineer_probes.PROBE_STARTED + "\n"
             if self.officer_wrapper is not None:  # The wrapper failed: (exit, whether the shell started).
                 rc, started = self.officer_wrapper
                 output = output if started else ""
-        elif exe == "python3" and args[3:] == ("--sweep",):
+        elif exe == "python3" and args[3:4] == ("--sweep",):
             self.assert_root(root)
             assert args[1:3] == ("-B", str(engineer_model.APP / "lib/engineer_reapply_unit.py")), args
+            keep = args[4] if len(args) == 5 else None
+            complete = helper.sweep_units(lambda *verb: self.run(*engineer.SUDO, engineer.SYSTEMCTL, *verb), keep)
+            rc = 0 if complete else engineer_model.SWEEP_INCOMPLETE
         else:
             raise AssertionError(args)
         return engineer.CommandResult(rc, output)
@@ -364,11 +375,28 @@ class FakeFleet:
         if args[0] == "/usr/bin/systemd-run":
             self.launch_reapply(args[3].removeprefix("--unit="))
         elif args[1:2] in (("stop",), ("reset-failed",)):
-            self.reapplies.pop(args[-1], None)
-        elif args[3:] == ("--sweep",):
+            for name in args[3:]:
+                self.reapplies.pop(name, None)
+        elif args[3:4] == ("--sweep",):
+            keep = args[4] if len(args) == 5 else None
+            complete = helper.sweep_units(self.sweep_systemd, keep)
             self.swept.append(frozenset(self.reapplies))
-            return engineer.CommandResult(self.sweep_rc, "")
+            return engineer.CommandResult(self.sweep_rc or (0 if complete else engineer_model.SWEEP_INCOMPLETE), "")
         return engineer.CommandResult(0, "")
+
+    def sweep_systemd(self, verb, *args):
+        if verb == "list-units":
+            return engineer.CommandResult(0, "\n".join(self.reapplies))
+        names = args[args.index("--") + 1:]
+        if verb == "show":
+            blocks = []
+            for name in names:
+                props, ok = self.show(name, engineer.PROPERTIES)
+                if not ok:
+                    return engineer.CommandResult(1, "")
+                blocks.append(f"Id={name}\n" + "\n".join(f"{key}={value}" for key, value in props.items()))
+            return engineer.CommandResult(0, "\n\n".join(blocks))
+        return self.root(engineer.SYSTEMCTL, verb, "--", *names)
 
     def launch_reapply(self, unit):
         """Queue the reapply, which finishes on its own (unless hung): one reinstall restores every installed unit."""
@@ -389,23 +417,20 @@ class FakeFleet:
         """What systemctl show says of a reapply unit in the state self.reapplies gives it."""
         repair = self.reapplies.get(unit)
         if repair is None:
-            return {"LoadState": "not-found", "ActiveState": "inactive"}, True
+            return {"LoadState": "not-found", "ActiveState": "inactive", "Job": "0"}, True
         if repair is reapplier.WAITING:
             return {"LoadState": "loaded", "ActiveState": "activating", "Job": "42"}, True
         if repair is reapplier.UNREADABLE:
             return {}, False
         if repair is reapplier.ENDED:  # Its helper killed: no normal exit.
             return {"LoadState": "loaded", "Transient": "yes", "ActiveState": "failed", "Result": "signal", "ExecMainCode": "2",
-                    "ExecMainStatus": "9"}, True
+                    "ExecMainStatus": "9", "Job": "0"}, True
         code = {RepairStatus.APPLIED: 0, RepairStatus.BUSY: 75}.get(repair.status, next(
             (code for code, reason in engineer_model.ERRORS.items() if reason == repair.reason), 1))
         return {"LoadState": "loaded", "Transient": "yes", "ActiveState": "active" if code == 0 else "failed",
                 "SubState": "exited" if code == 0 else "failed", "Job": "",
                 "Result": "success" if code == 0 else "exit-code", "ExecMainCode": "1",
                 "ExecMainStatus": str(code)}, True
-
-    def list_units(self, pattern):
-        return list(self.reapplies)
 
     def read(self, path):
         if (receipt := self.receipts.get(Path(path).name.removesuffix(".json"))) is None:

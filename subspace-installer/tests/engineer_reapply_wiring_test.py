@@ -12,7 +12,7 @@ import engineer  # noqa: E402
 import engineer_journal as keys  # noqa: E402
 import engineer_model as model  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
-from engineer_fakes import GATEWAY, OTHER, Fixture, fault, reapply_unit, unit_of  # noqa: E402
+from engineer_fakes import GATEWAY, OTHER, Fixture, FleetVM, fault, reapply_props, reapply_unit, unit_of  # noqa: E402
 from engineer_reapply_test import kind  # noqa: E402
 
 Action, Outcome, RepairStatus = engineer.Action, engineer.Outcome, engineer.RepairStatus
@@ -146,6 +146,27 @@ class PassWiringTest(Fixture):
         self.job.reapplies.sweep()
         self.assertEqual(sorted(self.fleet.reapplies), sorted([reapply_unit(9, 900), unit_of(self.db, run.id)]))
 
+    def test_sweep_stays_due_after_failed_discovery_or_unload_until_the_unit_is_gone(self):
+        vm = FleetVM(self.path)
+        orphan = reapply_unit(1, 500)
+        vm.reapplies[orphan] = reapply_props(0)
+        self.job.reapplies.fleet = engineer.Fleet(self.job.config, run=vm.run)
+        vm.list_units_rc = model.COMMAND_TIMEOUT
+        self.job.sweep_reapplies()
+        self.assertIn(orphan, vm.reapplies, "a partial timed-out listing is not discovery")
+        self.assertTrue(self.job.sweep_due)
+
+        vm.list_units_rc, vm.unload_rc = 0, 1
+        self.job.sweep_reapplies()
+        self.assertIn(orphan, vm.reapplies)
+        self.assertTrue(self.job.sweep_due)
+        self.assertEqual(len(self.rows("SELECT id FROM runs WHERE target=?", (model.SWEEP_CHECK,))), 1)
+
+        vm.unloads_on_error = True
+        self.job.sweep_reapplies()
+        self.assertNotIn(orphan, vm.reapplies)
+        self.assertFalse(self.job.sweep_due, "a failed stop followed by confirmed absence completed the sweep")
+
     def test_a_finished_unit_is_unloaded_even_when_the_sweep_cannot_take_the_locks(self):
         finished, running = reapply_unit(1, 500), reapply_unit(9, 900)
         self.fleet.reapplies = {finished: engineer.Repair(engineer.RepairStatus.APPLIED), running: reapplier.WAITING}
@@ -158,7 +179,7 @@ class PassWiringTest(Fixture):
 
     def test_sweep_runs_until_one_completes_then_after_each_settlement_and_reports_a_failure_once(self):
         sweeps = lambda: len(self.fleet.swept)  # noqa: E731
-        for rc in (model.UNSTAGED, model.INCOMPLETE, model.BUSY):
+        for rc in (model.UNSTAGED, model.SWEEP_INCOMPLETE, model.BUSY):
             self.fleet.sweep_rc = rc
             self.passes(self.now + 1)
         self.assertEqual(sweeps(), 3, "each free pass retries until a sweep completes")
