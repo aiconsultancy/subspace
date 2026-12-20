@@ -400,6 +400,7 @@ Set-StrictMode -Version 3
 $State = $PSScriptRoot
 class FixtureProcess {
     [int]$Id = 123
+    [datetime]$StartTime = [datetime]"2025-01-02"
     [int]$Handle = 4
     [int]$ExitCode = 0
     [bool]$HasExited = $false
@@ -420,7 +421,8 @@ function taskkill.exe { }
 function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
     if ($Filter -ne 'ParentProcessId = 123') { throw 'Wrong parent' }
     [IO.File]::AppendAllText($env:TRACE, 'children;')
-    return [pscustomobject]@{ ProcessId = 456 }
+    [pscustomobject]@{ ProcessId = 321; CreationDate = [datetime]"2025-01-01" }
+    [pscustomobject]@{ ProcessId = 456; CreationDate = [datetime]"2025-01-03" }
 }
 function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$PassThru, $RedirectStandardOutput) {
     $process = [FixtureProcess]::new()
@@ -435,7 +437,7 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
         result = subprocess.run(["pwsh", "-NoProfile", "-File", script], capture_output=True, timeout=10,
                                 env={**os.environ, "TRACE": str(trace)})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(trace.read_text(), "kill;children;/T /F /PID 456;reap;")
+        self.assertEqual(trace.read_text(), "kill;reap;children;/T /F /PID 456;")
 
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_powershell_result_timeout_terminates_a_stalled_child_after_ssh_exits(self):
@@ -466,7 +468,7 @@ function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
     $parent, $child = [IO.File]::ReadAllText($env:PIDS).Split(' ')
     if ($Filter -ne "ParentProcessId = $parent") { throw 'Wrong parent' }
     if (Get-Process -Id $parent -ErrorAction SilentlyContinue) { throw 'SSH leader still running' }
-    return [pscustomobject]@{ ProcessId = [int]$child }
+    return [pscustomobject]@{ ProcessId = [int]$child; CreationDate = [datetime]::Now }
 }
 ''' + fresh + receive + "\nReceive-SetupResults '/root/fixture-upload'\n")
         pids, trace = self.work / "child.pids", self.work / "kill.trace"

@@ -284,12 +284,16 @@ function Format-Arguments([string[]]$Values) {
 
 function Stop-FreshSsh($Process) {
     if (-not $Process.HasExited) { try { $Process.Kill() } catch { Write-Verbose $_.Exception.Message } }
+    $exited = $Process.WaitForExit(2000)
     $treeStopped = $true
     if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) {
         # Windows records the old parent PID even after the SSH leader exits.
         $roots = @($Process.Id)
-        if ($Process.HasExited) {
+        if ($exited) {
+            # An orphan from a previous use of this PID can still name it as its parent.
+            $started = $Process.StartTime
             $roots = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($Process.Id)" -OperationTimeoutSec 2 |
+                        Where-Object { $_.CreationDate -ge $started } |
                         Select-Object -ExpandProperty ProcessId)
         }
         if ($roots) {
@@ -301,7 +305,7 @@ function Stop-FreshSsh($Process) {
             } finally { $killer.Dispose() }
         }
     }
-    return $Process.WaitForExit(2000) -and $treeStopped
+    return $Process.HasExited -and $treeStopped
 }
 
 function Read-Vm([string[]]$Rest, [switch]$Fresh) {
