@@ -17,6 +17,7 @@ import engineer_pair_stage as stage  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
 from payload import manifest_text, read_payload  # noqa: E402
+import runtime  # noqa: E402
 import stargate_source  # noqa: E402
 
 
@@ -30,7 +31,7 @@ def engineer_fixture():
     config = example_config()
     config.update(engineer={"enabled": True, "account": "fixture-engineer"}, captainTools="standard",
                   crew={"claude": {"count": 0}, "codex": {"count": 0}}, usageGuard={"enabled": False},
-                  irc={"mode": "local", "allowedAccounts": [], "auth": "password",
+                  irc={"mode": "local", "allowedAccounts": ["example-operator"], "auth": "password",
                        "compose": {"operator": "ircop", "ref": "1" * 40}})
     config["captains"][0].pop("crewNames", None)
     return pair.PlanInputs(config, {**officer_secrets(), "ircOperatorPassword": "fixture-operator-password"})
@@ -157,7 +158,8 @@ class PairTests(unittest.TestCase):
     def test_engineer_enabled_plan_receives_only_synthetic_system_files(self):
         self.inputs = engineer_fixture()
         self.run_pair()
-        self.assertTrue(self.vm.config["engineer"]["enabled"])
+        effective = runtime.validate(self.vm.config, self.inputs.fixture_secrets, check_files=False, checkout_rows=[])
+        self.assertEqual(effective["engineer"]["account"], "fixture-engineer")
         self.assertEqual(self.vm.passwd.split(":")[:4], ["root", "x", "0", "0"])
         self.assertEqual(self.vm.group, "root:x:0:\n")
         self.assertEqual(self.vm.sudoers_mode, 0o440)
@@ -236,6 +238,17 @@ class PairTests(unittest.TestCase):
         self.assertEqual(stargate_source.git(app / "subspace", "rev-parse", "HEAD"), subspace)
         self.assertEqual(stargate_source.verify_staged(REPO, stargate, app / "stargate").release, "v1.2.3")
         self.assertTrue((app / "payload.sha256").is_file())
+
+    def test_namespace_dependency_install_refuses_a_changed_lockfile(self):
+        app = self.root / "app"
+        checkout = app / "stargate"
+        checkout.mkdir(parents=True)
+        lock = checkout / "bun.lock"
+        lock.write_text("original")
+        with (patch.object(stage, "APP", app), patch.object(stage, "MIRRORS", self.root),
+              patch.object(stargate_source, "install_dependencies", side_effect=lambda *_: lock.write_text("changed")),
+              self.assertRaisesRegex(stargate_source.Invalid, "lockfile changed")):
+            stage.install_deps()
 
     @unittest.skipUnless(BWRAP.is_file(), "needs bubblewrap and user namespaces on a disposable VM")
     def test_real_engineer_enabled_plan_in_namespace(self):
