@@ -9,11 +9,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-def privacy_audit(_warning):
+def privacy_audit(host, _warning):
     """The privacy audit as the run a test patches sees it (audit.sh); PrivacyAuditTests checks the real one."""
     fleet_setup = sys.modules["fleet_setup"]
     code = fleet_setup.run(fleet_setup.HERE / "audit.sh", check=False)
-    return {"audit.txt": "PASS fixture audit\n", "audit.exit": f"{code if isinstance(code, int) else 0}\n"}
+    host.add("audit.txt", "PASS fixture audit\n")
+    host.add("audit.exit", f"{code if isinstance(code, int) else 0}\n")
 
 
 STUBS = {

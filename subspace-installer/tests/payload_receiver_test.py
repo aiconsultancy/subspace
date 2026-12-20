@@ -357,15 +357,22 @@ fi''')
 
     @receiver_tools
     def test_only_what_the_vm_runs_by_path_is_gated_on_its_execute_bit(self):
-        """host-payload/executables normalises a Windows host's archive modes; the VM neither needs nor reads it."""
+        """host-payload/executables normalises a Windows host's other archive modes; the VM neither needs nor reads
+        it. host-payload/run-by-path is the one list of what the VM runs, which the receiver checks."""
         smoke = self.root / "subspace-installer/tests/smoke.sh"
         smoke.chmod(0o644)
         (self.root / "subspace-installer/host-payload/executables").unlink()
         self.archive(publish=True)
         self.assertFalse(os.access(self.installed / "subspace-installer/tests/smoke.sh", os.X_OK))
-        run_by_path = re.search(r"\nrun_by_path=\(([^)]*)\)", RECEIVER).group(1).split()
-        executables = (REPO / "subspace-installer/host-payload/executables").read_text().splitlines()
-        self.assertEqual({f"subspace-installer/{path}" for path in run_by_path} - set(executables), set())
+        for name in sorted(listed_paths(LISTS / "run-by-path")):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.chmod(0o644)
+                self.assertIn(f"The payload's {path.name} is not executable.", self.archive(publish=True, fails=True))
+                path.chmod(0o755)
+        (self.root / "subspace-installer/host-payload/run-by-path").unlink()
+        self.assertIn("The payload has no subspace-installer/host-payload/run-by-path.",
+                      self.archive(publish=True, fails=True))
 
     def test_the_receiver_and_launcher_take_the_setup_lock_alike(self):
         body = re.compile(r"^take_setup_lock\(\) \{\n.*?^\}\n", re.MULTILINE | re.DOTALL)
@@ -680,7 +687,7 @@ def configure(args, staging, host):
     setup.host_artifacts(host, args, {{"irc": "local"}}, False)
     host.add("audit.txt", "fixture audit\\n")
     host.add("audit.exit", "0\\n")
-    return {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}, {{"irc": "local", "admin": "example-admin"}}
+    return {{"SUBSPACE_STARGATE_API": "0", "SUBSPACE_FLEET_NAME": "Fixture A"}}
 setup.configure = configure
 setup.main(sys.argv[1:])
 ''')

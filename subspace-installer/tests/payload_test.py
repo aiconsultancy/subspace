@@ -4,7 +4,6 @@ from inspect import getsource
 import io
 import json
 import os
-import re
 from pathlib import Path
 import shlex
 import shutil
@@ -66,14 +65,13 @@ def listed_paths(path):
 
 
 def run_by_path():
-    """The receiver's list of what the VM runs by path from the tree, so needs its execute bit."""
-    words = re.search(r"(?ms)^run_by_path=\((.*?)\)$", RECEIVER).group(1).split()
-    return {f"subspace-installer/{word}" for word in words}
+    """What the VM runs by path from the tree, so needs its execute bit (host-payload/run-by-path)."""
+    return set(listed_paths(LISTS / "run-by-path"))
 
 
 def contract_paths():
-    """What the receiver requires of a payload: the manifest's required rows, the required list and its run-by-path
-    list, never the Windows mode list (host-payload/executables)."""
+    """What the receiver requires of a payload: the manifest's required rows and the paths the required and
+    run-by-path lists name, never the Windows mode list (host-payload/executables)."""
     listing = payload_text(None, REPO / "subspace-installer")
     required = {f"subspace-installer/{source}" for source, _, _, optional in parse_manifest(listing) if not optional}
     return required.union(listed_paths(LISTS / "required"), run_by_path())
@@ -164,6 +162,9 @@ import time
 host = next(index for index, arg in enumerate(sys.argv) if arg == 'subspace-target' or arg.startswith('lima-'))
 command = ' '.join(sys.argv[host + 1:])
 remote = shlex.split(command)
+if log := os.environ.get('FIXTURE_SSH_LOG'):
+    with open(log, 'a') as record:
+        record.write(command + '\n')
 # A control master may outlive the installer: no ssh may hold the target's run lock.
 held = [os.readlink(f'/proc/self/fd/{fd}') for fd in os.listdir('/proc/self/fd') if fd.isdecimal()
         and os.path.exists(f'/proc/self/fd/{fd}')]
@@ -595,6 +596,67 @@ function Start-Process {
 exit $LASTEXITCODE
 """)
 
+    def two_runs_against_one_target(self, powershell=False, path=None):
+        """Run A spools its payload and stalls there; run B, a complete invocation against the same target, waits
+        before it reads the target or touches the VM, then finishes once A has."""
+        if powershell:
+            self.powershell_host()
+        spooling, release = self.work / "a.spooling", self.work / "a.release"
+        logs, runs = {name: self.work / f"{name}.ssh" for name in "ab"}, {}
+        try:
+            for name in "ab":
+                command, env = self.archive_command(powershell=powershell)
+                env["FIXTURE_SSH_LOG"] = str(logs[name])
+                if path:
+                    env["PATH"] = os.pathsep.join([str(self.tools), path])
+                if name == "a":
+                    env.update(FIXTURE_SPOOL_STARTED=str(spooling), FIXTURE_SPOOL_RELEASE=str(release))
+                runs[name] = subprocess.Popen(command, cwd=self.work, env=env, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, text=True)
+                deadline = time.monotonic() + 30
+                while name == "a" and not spooling.exists():
+                    if runs["a"].poll() is not None:
+                        self.fail(f"run A ended before spooling: {runs['a'].communicate()}")
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.05)
+            time.sleep(2)
+            self.assertIsNone(runs["b"].poll(), "run B ended while run A held the target")
+            self.assertFalse(logs["b"].exists(), "run B reached the VM while run A held the target")
+            release.touch()
+            output = {name: runs[name].communicate(timeout=60) for name in "ab"}
+            for name in "ab":
+                self.assertEqual(runs[name].returncode, 0, output[name])
+            self.assertIn("Waiting for another installer run against target 'example' to finish.", output["b"][0])
+            self.assertTrue(logs["b"].read_text(), "run B ran once run A had finished")
+        finally:
+            release.touch()
+            for run in runs.values():
+                if run.poll() is None:
+                    run.kill()
+                    run.communicate()
+
+    def test_a_second_bash_run_waits_for_the_first_with_flock(self):
+        if not shutil.which("flock"):
+            self.skipTest("needs util-linux flock")
+        self.two_runs_against_one_target()
+
+    def test_a_second_bash_run_waits_for_the_first_with_perl_where_there_is_no_flock(self):
+        if not shutil.which("perl"):
+            self.skipTest("needs Perl")
+        # Every tool on PATH but flock, as on macOS.
+        tools = self.work / "no-flock"
+        tools.mkdir()
+        for folder in os.environ["PATH"].split(os.pathsep):
+            for program in Path(folder).glob("*") if Path(folder).is_dir() else ():
+                if program.name != "flock" and not (tools / program.name).exists() and os.access(program, os.X_OK):
+                    (tools / program.name).symlink_to(program)
+        self.two_runs_against_one_target(path=str(tools))
+
+    @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
+    @unittest.skipUnless(BSDTAR and os.name == "posix", "needs bsdtar and the POSIX SSH fixture")
+    def test_a_second_powershell_run_waits_for_the_first(self):
+        self.two_runs_against_one_target(powershell=True)
+
     def results_bundle(self, files):
         """The fixture setup's results: these files, by name."""
         with tarfile.open(self.results, "w:gz") as result:
@@ -811,8 +873,11 @@ exit $LASTEXITCODE
         self.assertEqual(json.loads(self.sent_record.read_bytes()), {"repo": None, "commit": commit,
                                                                      "localChanges": True})
 
-    def test_the_executables_list_names_files_git_keeps_executable(self):
-        listed = [line for line in EXECUTABLES.read_text().splitlines() if line and not line.startswith("#")]
+    def test_the_executable_lists_name_files_git_keeps_executable(self):
+        # What the VM runs by path and the other executables: one list each, with no file in both.
+        others = listed_paths(EXECUTABLES)
+        self.assertFalse(run_by_path() & set(others))
+        listed = sorted(run_by_path()) + others
         roots = [line for line in (LISTS / "roots").read_text().splitlines() if line and not line.startswith("#")]
         modes = subprocess.run(["git", "-C", REPO, "ls-files", "-s", "--", *roots], capture_output=True, text=True,
                                check=True).stdout.splitlines()
@@ -1056,80 +1121,6 @@ printf '%s\\n' "$input" | {shlex.quote(shutil.which("iconv"))} "$@"
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
             self.assertEqual(stat.S_IMODE(payload.getmember(f"{PATHS[0]}/{self.tracked.name}").mode), 0o644)
             self.assertEqual(stat.S_IMODE(payload.getmember("subspace-installer/vm/setup.sh").mode), 0o755)
-
-
-class TargetLockTests(unittest.TestCase):
-    """One installer run at a time against a target from this workstation: run B cannot finish while run A holds
-    the target, in both host installers, and in bash with util-linux flock or, where there is none, Perl's."""
-
-    def wait(self, path, process):
-        deadline = time.monotonic() + 20
-        while not path.exists():
-            if process.poll() is not None:
-                self.fail(f"{path.name} never came: {process.communicate()}")
-            self.assertLess(time.monotonic(), deadline)
-            time.sleep(.05)
-
-    def check(self, run):
-        with tempfile.TemporaryDirectory() as folder:
-            state = Path(folder)
-            first = subprocess.Popen(run(state, "a"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            second = None
-            try:
-                self.wait(state / "a.started", first)
-                second = subprocess.Popen(run(state, "b"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                time.sleep(1)
-                self.assertFalse((state / "b.started").exists(), "B ran while A held the target")
-                self.assertIsNone(second.poll())
-                (state / "a.release").touch()
-                self.assertEqual(first.wait(timeout=20), 0)
-                self.wait(state / "b.started", second)
-                (state / "b.release").touch()
-                output, errors = second.communicate(timeout=20)
-                self.assertEqual(second.returncode, 0, errors)
-                self.assertIn("Waiting for another installer run against target 'example' to finish.", output)
-            finally:
-                for path in ("a.release", "b.release"):
-                    (state / path).touch()
-                for process in (first, second):
-                    if process:
-                        process.communicate(timeout=20)
-
-    def bash(self, path):
-        script = (REPO / "install.sh").read_text()
-        functions = re.search(r"(?ms)^lock_target\(\) \{\n.*?^\}\n", script).group(0)
-        opener = re.search(r"(?ms)^open_setup_run\(\) \{\n(.*?)    trap cleanup_setup_upload EXIT", script).group(1)
-        program = ('state=$1 target=example\nsay() { printf "==> %s\\n" "$*"; }\n'
-                   'die() { printf "install: %s\\n" "$*" >&2; exit 1; }\n' + functions + opener +
-                   ': > "$state/$2.started"\nwhile [ ! -e "$state/$2.release" ]; do sleep 0.05; done\n')
-        bash = shutil.which("bash")
-        return lambda state, name: ["env", f"PATH={path}", bash, "-euc", program, "lock-test", str(state), name]
-
-    @unittest.skipUnless(shutil.which("flock"), "needs util-linux flock")
-    def test_bash_with_flock(self):
-        self.check(self.bash(os.environ["PATH"]))
-
-    @unittest.skipUnless(shutil.which("perl"), "needs Perl")
-    def test_bash_with_perl_where_there_is_no_flock(self):
-        with tempfile.TemporaryDirectory() as folder:
-            tools = Path(folder)
-            for tool in ("perl", "sleep"):
-                (tools / tool).symlink_to(shutil.which(tool))
-            self.check(self.bash(str(tools)))
-
-    @unittest.skipUnless(shutil.which("pwsh"), "needs PowerShell (pwsh)")
-    def test_powershell(self):
-        function = re.search(r"(?ms)^function Lock-Target \{\n.*?^\}\n", (REPO / "install.ps1").read_text()).group(0)
-        program = ("param($State, $Name)\n$Target = 'example'\nfunction Say([string]$Message) { Write-Host \"==> $Message\" }\n"
-                   + function + "$lock = Lock-Target\n[IO.File]::WriteAllText((Join-Path $State \"$Name.started\"), '')\n"
-                   "while (-not (Test-Path (Join-Path $State \"$Name.release\"))) { Start-Sleep -Milliseconds 50 }\n"
-                   "$lock.Dispose()\n")
-
-        def run(state, name):
-            script = state / "lock.ps1"
-            script.write_text(program)
-            return ["pwsh", "-NoProfile", "-File", str(script), str(state), name]
-        self.check(run)
 
 
 if __name__ == "__main__":

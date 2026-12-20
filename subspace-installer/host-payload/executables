@@ -1,6 +1,5 @@
-# Required executable paths under the payload roots.
+# Other executable paths under the payload roots, which a Windows host's archive also marks executable.
 subspace-installer/dispatch.sh
-subspace-installer/install.sh
 subspace-installer/lib/dashboard.py
 subspace-installer/lib/engineer.py
 subspace-installer/lib/fleetctl.py
@@ -9,14 +8,7 @@ subspace-installer/lib/medical.py
 subspace-installer/lib/runtime.py
 subspace-installer/pack-payload.sh
 subspace-installer/tests/smoke.sh
-subspace-installer/vm/audit.sh
-subspace-installer/vm/docker.sh
 subspace-installer/vm/fleet_setup.py
 subspace-installer/vm/headscale-router.sh
 subspace-installer/vm/headscale.sh
 subspace-installer/vm/irc_server.py
-subspace-installer/vm/local-demo-network.sh
-subspace-installer/vm/lockdown.sh
-subspace-installer/vm/providers.sh
-subspace-installer/vm/setup-launcher.sh
-subspace-installer/vm/setup.sh

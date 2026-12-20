@@ -42,9 +42,11 @@ function New-ReleasePayload([string]$Root, [string]$Scratch) {
     $receiver = Get-PlainPayloadPath $Root 'subspace-installer/vm/receive-payload.sh'
     if ($receiver -isnot [IO.FileInfo]) { throw 'The installer payload receiver is not a regular file.' }
     [IO.File]::Copy($receiver.FullName, (Join-Path $Scratch 'receiver.sh'))
-    # Windows release tar does not preserve execute bits. Add these entries again with their mtree modes.
+    # Windows release tar does not preserve execute bits. Add these entries again with their mtree modes: what the VM
+    # runs by path, the receiver's own list, and the other executables.
     $manifest = Join-Path $Scratch 'executables.mtree'
-    $lines = @('#mtree') + @(Read-PayloadList $Root 'executables' | ForEach-Object {
+    $executables = @(Read-PayloadList $Root 'run-by-path') + @(Read-PayloadList $Root 'executables') | Select-Object -Unique
+    $lines = @('#mtree') + @($executables | ForEach-Object {
         if ($_ -cnotmatch '\A[A-Za-z0-9._/-]+\z') { throw "Invalid executable payload path: $_" }
         if ((Get-PlainPayloadPath $Root $_) -isnot [IO.FileInfo]) { throw "Installer payload executable is not a regular file: $_" }
         "$_ type=file mode=0755 uid=0 gid=0 contents=$_"

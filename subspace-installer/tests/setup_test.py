@@ -3436,11 +3436,11 @@ class ExternalDatabaseTests(unittest.TestCase):
         # URL and the CA files to a scratch directory they remove afterwards, and stop before reading anything back.
         root = Path(fleet_setup.HERE).parents[1]
         cases = (("install.sh", "mktemp -d /root/subspace-setup-run.XXXXXXXX", 'say "Running subspace-setup --dry-run',
-                  ["trap cleanup_setup_upload EXIT", 'vm sudo -n rm -rf "$path"'],
+                  ["trap cleanup_setup_run EXIT", 'vm sudo -n rm -rf "$path"'],
                   "upload_input irc-operator-password-file",
-                  r"\bupload_input ([a-z-]+) ", "cat > $inputs/$option"),
+                  r"\bupload_input ([a-z-]+) ", "cat > $upload/$option"),
                  ("install.ps1", "'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX'", 'Say "Running subspace-setup --dry-run',
-                  ["} finally { Remove-VmSetupScratch $inputs }", "'rm', '-rf', $Upload"],
+                  ["} finally { Remove-VmUpload $upload }", "'rm', '-rf', $Upload"],
                   "Send-UploadInput $Upload 'irc-operator-password-file'", r"Send-UploadInput \$Upload '([a-z-]+)'",
                   "cat > $Upload/$Option"))
         # The Windows installer has no live previews.
@@ -3461,8 +3461,8 @@ class ExternalDatabaseTests(unittest.TestCase):
                 self.assertNotRegex(dry, r"receive_setup_results|Receive-SetupResults")
                 # The receiver puts a dry run's installer copy in the scratch directory too, never over
                 # /opt/subspace/bootstrap, which only the real run replaces.
-                self.assertRegex(dry, r'(run_setup_upload "\$inputs" "\$\{setup_args\[@\]\}"|'
-                                      r'Invoke-SetupRun \$prepare \$null)')
+                self.assertRegex(dry, r"(finish_setup_run '' \"The dry run failed; read subspace-setup's output above.\" "
+                                      r'"\$\{setup_args\[@\]\}"|Invoke-SetupRun \$prepare \$null)')
                 # The scratch directory and the operator's password files are removed however the run ends, and
                 # passwords reach the private upload before the receiver acquires the setup lock.
                 for part in cleanup:
@@ -4498,8 +4498,9 @@ class HostUploadSetupTests(unittest.TestCase):
             fleet_setup.INPUTS = Path(scratch) / "inputs"
             try:
                 staging = fleet_setup.setup_inputs.Staging(live, fleet_setup.INPUTS, publishing=True)
-                host = host_upload.HostUpload(None, os.getuid(), live, fleet_setup.INPUTS)
-                values, answers = fleet_setup.configure(args, staging, host)
+                # The demo's network is an artifact, which only a run with an upload gathers.
+                host = host_upload.HostUpload(Path(scratch), os.getuid(), live, fleet_setup.INPUTS)
+                values = fleet_setup.configure(args, staging, host)
             finally:
                 fleet_setup.INPUTS, fleet_setup.GUARD = live, None
         results = host.results
@@ -4511,9 +4512,53 @@ class HostUploadSetupTests(unittest.TestCase):
             "address": "100.64.0.1", "controlCA": "fixture control CA\n", "fleetCA": "fixture fleet CA\n",
             "owner-invite": "fixture owner-invite\n"})
         self.assertEqual((results["audit.txt"], results["audit.exit"]), ("PASS fixture audit\n", "0\n"))
-        self.assertEqual(answers["name"], "Example Fleet")
+        self.assertEqual(fleet_setup.read_json(live / "answers.json")["name"], "Example Fleet")
         self.assertEqual(results["irc-bundle.json"], (live / "irc-bundle.json").read_text(), "where it was written")
         self.assertEqual(host_upload.summary_text(values), (live / "summary.env").read_text())
+
+    def test_a_failed_demo_command_is_carried_and_the_lockdown_still_follows(self):
+        live = fleet_setup.INPUTS
+        (live / fleet_setup.SECRETS_DIR).mkdir(mode=0o700)
+        (live / fleet_setup.SECRETS_DIR / fleet_setup.LOCAL_DEMO_CA[0]).write_text("fixture fleet CA\n")
+        control = self.root / "control.crt"
+        control.write_text("fixture control CA\n")
+        limits, stub = {}, fleet_setup.run.side_effect
+
+        def run(*command, **options):
+            if Path(str(command[0])).name == "local-demo-network.sh":
+                limits[command[1]] = options.get("timeout")
+                if command[1] == "owner-invite":
+                    self.events.append("local-demo-network.sh owner-invite")
+                    raise fleet_setup.SetupError("local-demo-network.sh owner-invite failed with exit code 1.")
+            return stub(*command, **options)
+        args = fleet_setup.parse_args([*self.base, "--demo-network-port", "23456", "--demo-owner-invite"])
+        with tempfile.TemporaryDirectory() as scratch, patch.object(fleet_setup, "LOCAL_DEMO_CONTROL_CA", control), \
+                patch.object(fleet_setup, "run", side_effect=run):
+            fleet_setup.INPUTS = Path(scratch) / "inputs"
+            try:
+                staging = fleet_setup.setup_inputs.Staging(live, fleet_setup.INPUTS, publishing=True)
+                host = host_upload.HostUpload(Path(scratch), os.getuid(), live, fleet_setup.INPUTS)
+                self.assertIsNotNone(fleet_setup.configure(args, staging, host))
+            finally:
+                fleet_setup.INPUTS, fleet_setup.GUARD = live, None
+        self.assertEqual(host.errors, ["local-demo.json: local-demo-network.sh owner-invite failed with exit code 1."])
+        self.assertNotIn("local-demo.json", host.results)
+        self.assertEqual(host.results["audit.exit"], "0\n", "the summary and audit still return")
+        self.assertLess(self.events.index("local-demo-network.sh owner-invite"), self.events.index("lockdown.sh apply"))
+        self.assertEqual(limits, {"install": fleet_setup.DEMO_INSTALL_SECONDS, "address": fleet_setup.DEMO_STEP_SECONDS,
+                                  "owner-invite": fleet_setup.DEMO_STEP_SECONDS}, "every step has a time limit")
+
+    def test_prune_compares_the_files_upload_options_keep_not_spellings(self):
+        live = fleet_setup.INPUTS
+        run_folder = live / host_upload.HOST_INPUTS / "run-a"
+        run_folder.mkdir(parents=True)
+        kept, stale = run_folder / "database_url_file", run_folder / "agentsview_database_url_file"
+        for path in (kept, stale):
+            path.write_text("fixture\n")
+        host = host_upload.HostUpload(None, os.getuid(), live, self.root / "scratch" / "inputs")
+        # The same file spelt through '..' is kept; a free-text answer that happens to name a path keeps nothing.
+        host.prune({"databaseUrlFile": str(run_folder / ".." / "run-a" / kept.name), "name": str(stale)})
+        self.assertEqual(sorted(run_folder.iterdir()), [kept])
 
     def test_demo_network_options_need_a_host_demo_install(self):
         upload, _ = self.upload()
@@ -4576,12 +4621,49 @@ class PrivacyAuditTests(unittest.TestCase):
         with patch.object(fleet_setup.subprocess, "run", return_value=audit) as run, \
                 patch.object(fleet_setup.sys, "stdout", io.StringIO()) as shown, \
                 patch.object(fleet_setup, "say") as say:
-            self.assertEqual(REAL_PRIVACY_AUDIT("fixture warning"),
-                             {"audit.txt": "FAIL fixture finding\n\ufffd\n", "audit.exit": "1\n"})
+            host = host_upload.HostResults(None, os.getuid())
+            REAL_PRIVACY_AUDIT(host, "fixture warning")
+        self.assertEqual(host.results, {"audit.txt": "FAIL fixture finding\n\ufffd\n", "audit.exit": "1\n"})
         run.assert_called_once_with([str(fleet_setup.HERE / "audit.sh")], check=False, text=True, errors="replace",
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(shown.getvalue(), "FAIL fixture finding\n\ufffd\n")
         say.assert_called_once_with("fixture warning")
+
+
+class IrcServerSetupTests(unittest.TestCase):
+    def test_a_stalled_ca_read_is_carried_before_the_lockdown(self):
+        import irc_server
+        events = []
+
+        def run(*command, **options):
+            if command[:2] == ("docker", "compose"):
+                events.append("ca")
+                # Ergo's CA read stalls: the real runner's time limit ends it.
+                return fleet_setup.run("sleep", "5", capture=options.get("capture"), timeout=options.get("timeout"))
+            name = Path(str(command[0])).name
+            events.append(" ".join([name, *map(str, command[1:2])]))
+            return "fixture-id" if command[1:2] == ("applied-id",) else ""
+        answers = {"serverName": "irc.example.com", "port": 6697, "bind": "10.0.0.2", "humans": ["admiral"],
+                   "operator": "operator", "lockdown": True, "sshFrom": [], "access": "ssh", "history": "sqlite"}
+        with tempfile.TemporaryDirectory() as folder:
+            state, upload = Path(folder) / "state", Path(folder) / "upload"
+            upload.mkdir()
+            host = host_upload.HostResults(upload, os.getuid())
+            with patch.object(irc_server, "STATE", state), patch.object(irc_server, "CA_SECONDS", .2), \
+                    patch.object(irc_server.os, "geteuid", return_value=0), \
+                    patch.object(irc_server, "gather", return_value=answers), patch.object(irc_server, "check"), \
+                    patch.object(irc_server, "hq_access", return_value=[]), patch.object(irc_server, "run", side_effect=run), \
+                    patch.object(irc_server, "configure_hq_refresh"), patch.object(irc_server.shutil, "copytree"), \
+                    patch.object(irc_server, "update_service",
+                                 return_value=contextlib.nullcontext(lambda _answers: None)), \
+                    patch.object(irc_server, "render"), patch.object(irc_server, "database"), \
+                    patch.object(irc_server, "say"), \
+                    patch.object(irc_server, "privacy_audit", side_effect=lambda host, _w: host.add("audit.exit", "0\n")):
+                values = irc_server.setup(SimpleNamespace(), host)
+        self.assertEqual(values["SUBSPACE_LOCKDOWN_ID"], "fixture-id")
+        self.assertEqual(host.errors, ["ca.pem: sleep 5 did not finish within 0.2 seconds."])
+        self.assertLess(events.index("ca"), events.index("lockdown.sh apply"))
+        self.assertEqual(host.results, {"audit.exit": "0\n"})
 
 
 class HostedApiSetupTests(unittest.TestCase):
@@ -5527,7 +5609,7 @@ class HostedApiSetupTests(unittest.TestCase):
                  'api_target=$(cat "$state/api-target")', 'if "$hosted"; then rm -f "$state/api-target"; fi',
                  'say "Dry run complete.'),
                 (powershell, 'if ($hosted) { Write-Host "    Leaving out the saved --api-target',
-                 "else { $script:ApiTarget = (Get-Content $apiFile -Raw).Trim() }",
+                 "$script:ApiTarget = (Get-Content $apiFile -Raw).Trim()",
                  "if ($Hosted) { Remove-Item -Force -ErrorAction SilentlyContinue $apiFile }",
                  "Say 'Dry run complete.")):
             self.assertLess(text.index(load), text.index(keep))
@@ -5586,7 +5668,7 @@ class HostedApiSetupTests(unittest.TestCase):
 
     def test_the_host_scripts_take_api_url_with_an_equals_sign(self):
         root = Path(fleet_setup.HERE).parents[1]
-        self.assertIn("case $arg in --api-url|--api-url=*) hosted=true ;; esac", (root / "install.sh").read_text())
+        self.assertIn("            --api-url|--api-url=*) hosted=true ;;", (root / "install.sh").read_text())
         self.assertIn("$_ -ceq '--api-url' -or $_ -clike '--api-url=*'", (root / "install.ps1").read_text())
 
     def test_a_dry_run_on_the_pinned_release_stops_before_anything_else(self):

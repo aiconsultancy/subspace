@@ -128,19 +128,17 @@ listed_paths() {
         LC_ALL=C awk -f "$stage/subspace-installer/host-payload/lines.awk"
 }
 
-# What the VM runs by path from this tree, so needs its execute bit: the launcher's entry, setup's helpers and the
-# fleet installer. (host-payload/executables only normalises a Windows host's archive modes; the fleet installer
-# installs each payload.list row with its own mode.)
-run_by_path=(install.sh vm/setup.sh vm/setup-launcher.sh vm/lockdown.sh vm/audit.sh vm/docker.sh
-    vm/local-demo-network.sh vm/providers.sh)
-
 check_payload() {
-    local root=subspace-installer lists=subspace-installer/host-payload rows required path
+    local root=subspace-installer lists=subspace-installer/host-payload rows required run_by_path path
     require_file "$lists/lines.awk"
     require_file "$root/lib/payload.list"
     require_file "$lists/required"
+    require_file "$lists/run-by-path"
     rows=$(manifest_required "$stage/$root/lib/payload.list") || die 'Malformed installer payload list.'
     required=$(listed_paths "$stage/$lists/required") || die 'Could not read required payload paths.'
+    # What the VM runs by path from this tree, so needs its execute bit (host-payload/run-by-path, which a Windows
+    # host's packer marks executable too; the fleet installer installs each payload.list row with its own mode).
+    run_by_path=$(listed_paths "$stage/$lists/run-by-path") || die 'Could not read the payload paths the VM runs.'
     while IFS= read -r path; do
         [[ -n $path ]] || continue
         require_file "$path"
@@ -148,10 +146,11 @@ check_payload() {
     while IFS= read -r path; do
         case $path in */) require_directory "${path%/}" ;; '') ;; *) require_file "$path" ;; esac
     done <<< "$required"
-    for path in "${run_by_path[@]}"; do
-        require_file "$root/$path"
-        [[ -x $stage/$root/$path ]] || die "The payload's ${path##*/} is not executable."
-    done
+    while IFS= read -r path; do
+        [[ -n $path ]] || continue
+        require_file "$path"
+        [[ -x $stage/$path ]] || die "The payload's ${path##*/} is not executable."
+    done <<< "$run_by_path"
 }
 
 tar --warning=no-unknown-keyword --no-same-owner -xzf "$upload/payload.tgz" -C "$stage" || die 'could not unpack the payload.'

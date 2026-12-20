@@ -136,7 +136,8 @@ assume_yes=false
 background=false
 local_demo=false
 passthrough=()
-inputs=  # This run's private upload directory on the VM (vm_setup_scratch), removed when the run ends.
+upload=  # This run's private upload directory on the VM (open_upload), removed when the run ends.
+payload_scratch=  # The payload as packed here for this run (run_setup_upload), removed once spooled or when the run ends.
 setup_results=  # This run's private copy of setup's results here (receive_setup_results).
 
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
@@ -279,7 +280,7 @@ file_mode() {
 
 upload_input() {
     # upload_input OPTION FILE: spool FILE, readable and private to you (a CA certificate need not be), over SSH's
-    # standard input to this run's upload as $inputs/OPTION, and pass setup --OPTION with that copy. Setup imports
+    # standard input to this run's upload as $upload/OPTION, and pass setup --OPTION with that copy. Setup imports
     # only the options in UPLOAD_OPTIONS (subspace-installer/vm/host_upload.py).
     local option=$1 file=$2
     [ -f "$file" ] && [ -r "$file" ] || die "Cannot read --$option $file."
@@ -290,21 +291,22 @@ upload_input() {
                *) die "--$option $file must be private to you: chmod 600 it." ;;
            esac ;;
     esac
-    vm sudo -n sh -c "'umask 077; cat > $inputs/$option'" < "$file" || die "Could not copy --$option to the VM."
-    passthrough+=("--$option" "$inputs/$option")
+    vm sudo -n sh -c "'umask 077; cat > $upload/$option'" < "$file" || die "Could not copy --$option to the VM."
+    passthrough+=("--$option" "$upload/$option")
 }
 
-remove_setup_scratch() {
+remove_upload() {
     # Remove this run's upload from the VM, once, as soon as setup's results are read and on any exit.
-    [ -n "$inputs" ] || return 0
-    local path=$inputs
-    inputs=
+    [ -n "$upload" ] || return 0
+    local path=$upload
+    upload=
     vm sudo -n rm -rf "$path" 2>/dev/null ||
         note "Remove $path on the VM by hand: it holds this run's copies, such as the IRC operator's password."
 }
 
-cleanup_setup_upload() {
-    remove_setup_scratch
+cleanup_setup_run() {
+    remove_upload
+    if [ -n "$payload_scratch" ]; then rm -rf -- "$payload_scratch"; fi
     if [ -n "$setup_results" ]; then rm -rf -- "$setup_results"; fi
 }
 
@@ -319,43 +321,54 @@ lock_target() {
     fi
 }
 
-open_setup_run() {
-    # One run at a time against this target from this workstation: its lock is held until this installer exits, and
-    # no ssh it starts (a control master may outlive it) is given the descriptor. Runs against one target from
-    # different workstations are not supported (README). Then this run's upload on the VM, removed once setup's
-    # results are read, or however the run ends.
+take_target_lock() {
+    # One run at a time against this target from this workstation, from before anything reads or changes the target
+    # (its saved files, ssh_config, connection) through cleanup: the lock is held until this installer exits, and
+    # no process it starts that may outlive it (an ssh control master, Lima's host agent) is given the descriptor.
+    # Runs against one target from different workstations are not supported (README).
+    { mkdir -p "$state" && chmod 700 "$home" "$home/targets" "$state"; } || die "Could not create $state."
     exec 8>>"$state/run.lock" || die "Could not open $state/run.lock."
     if ! lock_target -n; then
         say "Waiting for another installer run against target '$target' to finish."
         lock_target || die "Could not lock target '$target'."
     fi
-    trap cleanup_setup_upload EXIT
-    inputs=$(vm_setup_scratch) || exit 1
+    trap cleanup_setup_run EXIT
+}
+
+open_upload() {
+    # This run's upload on the VM, removed once setup's results are read, or however the run ends.
+    upload=$(vm sudo -n mktemp -d /root/subspace-setup-run.XXXXXXXX) || die "Could not create this run's upload on the VM."
+    [[ $upload =~ ^/root/subspace-setup-run\.[A-Za-z0-9]{8}$ ]] || die 'Invalid upload directory from the VM.'
 }
 
 finish_setup_run() {
-    # finish_setup_run FINISH FAILURE SETUP_ARGS...: run setup from this run's upload (FAILURE if it fails), read
-    # its results and publish its summary, confirm the lockdown and audit (require_private), then report any
-    # artifact setup could not gather, and only then run FINISH, the command's own steps.
+    # finish_setup_run FINISH FAILURE SETUP_ARGS...: run setup from this run's upload (FAILURE if it fails). For a
+    # dry run (no FINISH), that is all. Otherwise read its results and publish its summary, confirm the lockdown and
+    # audit (require_private), then report any artifact setup could not gather, and only then run FINISH, the
+    # command's own steps, with any arguments it carries.
     local finish=$1 failure=$2
     shift 2
-    run_setup_upload "$inputs" "$@" || die "$failure"
+    run_setup_upload "$failure" "$@"
+    if [ -z "$finish" ]; then
+        remove_upload
+        return
+    fi
     receive_setup_results
     publish_summary
     read_summary
     require_private
-    if [ -s "$setup_results/artifact-errors.txt" ]; then
+    if [ -f "$setup_results/artifact-errors.txt" ]; then
         sed 's/^/    /' "$setup_results/artifact-errors.txt" >&2
         die "Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again."
     fi
-    "$finish"
+    # shellcheck disable=SC2086 # FINISH is a function and its arguments, as words.
+    $finish
 }
 
-vm_setup_scratch() {
-    local path
-    path=$(vm sudo -n mktemp -d /root/subspace-setup-run.XXXXXXXX) || die 'Could not create setup scratch space.'
-    [[ $path =~ ^/root/subspace-setup-run\.[A-Za-z0-9]{8}$ ]] || die 'Invalid setup scratch directory from the VM.'
-    printf '%s\n' "$path"
+setup_result() {
+    # setup_result NAME: the path of this run's result NAME, which setup must have returned.
+    [ -f "$setup_results/$1" ] || die "The setup result is missing $1."
+    printf '%s\n' "$setup_results/$1"
 }
 
 do_ssh() {
@@ -596,25 +609,23 @@ remote_connect() {
 # Payload --------------------------------------------------------------------
 
 run_setup_upload() {
-    # run_setup_upload UPLOAD SETUP_ARGS...: spool the payload, its source record and its receiver to UPLOAD without
-    # a lock, then run that receiver in one foreground TTY command, which publishes and runs setup
-    # (receive-payload.sh).
-    local upload=$1
+    # run_setup_upload FAILURE SETUP_ARGS...: pack the payload, its source record and its receiver here and spool
+    # them to this run's upload without a VM lock, each failing with its own message, then run that receiver in one
+    # foreground TTY command, which publishes and runs setup (receive-payload.sh), FAILURE if it fails.
+    local failure=$1 file
     shift
     say "Copying the installer to the VM."
-    (
-        local scratch file
-        scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
-        trap 'rm -rf -- "$scratch"' EXIT
-        cd "$root"
-        # Everything is built in full before anything reaches the VM (pack-payload.sh).
-        sh "$root/subspace-installer/pack-payload.sh" "$scratch" "$root" || exit 1
-        for file in payload.tgz source.json receiver.sh; do
-            vm sudo -n sh -c "'umask 077; cat > $upload/$file'" < "$scratch/$file" ||
-                die 'Could not spool the installer on the VM.'
-        done
-        vm_tty sudo -n bash "$upload/receiver.sh" "$upload" -- "$(quote_args "$@")"
-    )
+    payload_scratch=$(mktemp -d) || die 'Could not create payload scratch space.'
+    # Everything is built in full before anything reaches the VM (pack-payload.sh).
+    (cd "$root" && sh "$root/subspace-installer/pack-payload.sh" "$payload_scratch" "$root") ||
+        die 'Could not pack the installer; read the message above.'
+    for file in payload.tgz source.json receiver.sh; do
+        vm sudo -n sh -c "'umask 077; cat > $upload/$file'" < "$payload_scratch/$file" ||
+            die 'Could not spool the installer on the VM.'
+    done
+    rm -rf -- "$payload_scratch"
+    payload_scratch=
+    vm_tty sudo -n bash "$upload/receiver.sh" "$upload" -- "$(quote_args "$@")" || die "$failure"
 }
 
 on_target() {
@@ -633,14 +644,17 @@ fetch_private() {
 receive_setup_results() {
     # This run's results, kept private to it; then the VM's copy of its upload goes.
     setup_results=$(mktemp -d) || die 'Could not create a private results directory.'
-    fetch_private "$setup_results/result.tgz" sudo -n cat "$inputs/result.tgz" || die 'Could not read the setup results.'
+    fetch_private "$setup_results/result.tgz" sudo -n cat "$upload/result.tgz" || die 'Could not read the setup results.'
     tar -xzf "$setup_results/result.tgz" -C "$setup_results" || die 'Could not extract the setup results.'
-    remove_setup_scratch
+    remove_upload
 }
 
 publish_summary() {
-    # The target's saved summary, which later commands (tunnel, desktop) and other fleets read.
-    install -m 0600 "$setup_results/summary.env" "$state/summary.env"
+    # The target's saved summary, which later commands (tunnel, desktop) and other fleets read, replaced whole.
+    local file
+    file=$(setup_result summary.env) || exit 1
+    { install -m 0600 "$file" "$state/.summary.env.new" && mv -f "$state/.summary.env.new" "$state/summary.env"; } ||
+        die "Could not save $state/summary.env."
 }
 
 confirm_lockdown() {
@@ -655,10 +669,12 @@ confirm_lockdown() {
 
 require_private() {
     # Keep the lockdown only once a fresh SSH connection works, then require a passing audit.
-    local status
+    local status audit audit_exit
+    audit=$(setup_result audit.txt) || exit 1
+    audit_exit=$(setup_result audit.exit) || exit 1
     if [ "${SUBSPACE_LOCKDOWN:-1}" = 0 ]; then
         say "WARNING: setup ran with --no-lockdown, so this VM has no lockdown firewall or SSH hardening."
-        grep '^FAIL' "$setup_results/audit.txt" >&2 || true
+        grep '^FAIL' "$audit" >&2 || true
         return 0
     fi
     status=$(vm sudo -n subspace-setup lockdown status 2>&1) || die "Could not read the lockdown status on the VM."
@@ -683,8 +699,8 @@ require_private() {
             *) die "The lockdown change $SUBSPACE_LOCKDOWN_ID rolled back before it was confirmed. Run the installer again." ;;
         esac
     fi
-    if [ "$(cat "$setup_results/audit.exit")" != 0 ]; then
-        grep '^FAIL' "$setup_results/audit.txt" >&2 || true
+    if [ "$(cat "$audit_exit")" != 0 ]; then
+        grep '^FAIL' "$audit" >&2 || true
         die "Setup finished, but the privacy audit failed. Fix the FAIL lines, then run the installer again."
     fi
     say "The lockdown is confirmed and the privacy audit passed."
@@ -1001,9 +1017,32 @@ PY
 # Commands -------------------------------------------------------------------
 
 do_install() {
+    # The checks of this command's own arguments come first: they read nothing of the target.
+    local hosted=false dry_run=false arg
+    for arg in ${passthrough[@]+"${passthrough[@]}"}; do
+        case $arg in
+            --api-url|--api-url=*) hosted=true ;;
+            --dry-run) dry_run=true ;;
+        esac
+    done
+    if "$local_demo" && { [ "$mode" = remote ] || [ -n "$irc_target$api_target$database_url_file" ] || "$hosted"; }; then
+        die "--local-demo requires a local VM with its own API, database and IRC."
+    fi
+    # A Subspace API on another host (--api-url, passed to setup) excludes another fleet's API and a database here.
+    if "$hosted"; then
+        [ -z "$api_target" ] || die "--api-url names the fleet's API, so --api-target does not apply."
+        [ -z "$database_url_file" ] || die "--api-url uses an API on another host, which keeps its own database: leave out --database-url-file."
+    else
+        [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
+    fi
+    [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
+        die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
+    if [ -n "$irc_target" ]; then
+        [ -f "$home/targets/$irc_target/summary.env" ] || die "No shared IRC server '$irc_target'. Run ./install.sh irc-server first."
+    fi
+
+    take_target_lock
     if "$local_demo"; then
-        [ "$mode" != remote ] && [ -z "$irc_target$api_target$database_url_file" ] ||
-            die "--local-demo requires a local VM with its own API, database and IRC."
         if [ -f "$state/target.env" ]; then
             load_target
             [ "$KIND" = lima ] || die "This target is a remote VM. Choose a new --target for the local demo."
@@ -1028,8 +1067,8 @@ do_install() {
         fi
     fi
     case $mode in
-        local) lima_create; load_target ;;
-        remote) remote_connect ;;
+        local) lima_create 8>&-; load_target ;;
+        remote) remote_connect 8>&- ;;
         reuse) ;;
     esac
     vm true || die "Cannot reach the VM over SSH."
@@ -1037,15 +1076,15 @@ do_install() {
     # shellcheck disable=SC2153
     if [ "$KIND" = ssh ]; then passthrough+=(--vm-host "${HOST#*@}"); fi
 
-    # A Subspace API on another host (--api-url, passed to setup) replaces another fleet's API, so a saved
-    # --api-target from an earlier run is set aside, and forgotten once a real run succeeds.
-    local hosted=false arg
-    for arg in ${passthrough[@]+"${passthrough[@]}"}; do case $arg in --api-url|--api-url=*) hosted=true ;; esac; done
+    # A Subspace API on another host replaces another fleet's API, so a saved --api-target from an earlier run is set
+    # aside, and forgotten once a real run succeeds.
     if [ -z "$api_target" ] && [ -f "$state/api-target" ]; then
         if "$hosted"; then
             note "Leaving out the saved --api-target $(cat "$state/api-target"): --api-url names this fleet's API now."
         else
             api_target=$(cat "$state/api-target")
+            [ -z "$database_url_file" ] ||
+                die "--database-url-file runs this VM's own Subspace API, which the saved --api-target leaves out."
         fi
     fi
     if [ -n "$api_target" ]; then
@@ -1056,30 +1095,18 @@ do_install() {
             die "The Subspace API on '$api_target' cannot register this fleet; nothing was changed."
         passthrough+=(--shared-api-target)
     fi
-    # subspace-setup --dry-run changes nothing on the VM: the files it is given go to a scratch directory that
-    # is removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
-    local dry_run=false
-    for arg in ${passthrough[@]+"${passthrough[@]}"}; do [[ $arg != --dry-run ]] || dry_run=true; done
     if "$local_demo"; then
-        if [ "$KIND" != lima ] || "$hosted"; then
-            die "--local-demo requires a local VM with its own API."
-        fi
+        [ "$KIND" = lima ] || die "--local-demo requires a local VM with its own API."
         passthrough+=(--local-demo)
         if ! "$dry_run"; then check_local_demo_profile; fi
     elif [ -f "$state/local-demo-port" ]; then
         die "Rerun this target with --local-demo."
     fi
-    # This run's own copies on the VM (a dry run's files, the IRC operator's passwords) go in its upload.
-    open_setup_run
-    # A Subspace API on another host excludes another fleet's API and a database here.
-    if "$hosted"; then
-        [ -z "$api_target" ] || die "--api-url names the fleet's API, so --api-target does not apply."
-        [ -z "$database_url_file" ] || die "--api-url uses an API on another host, which keeps its own database: leave out --database-url-file."
-    else
-        [ -z "$api_enrolment_token_file" ] || die "--api-enrolment-token-file goes with --api-url."
-    fi
+    # subspace-setup --dry-run changes nothing on the VM: the files it is given go to this run's upload, which is
+    # removed afterwards, never over the inputs (such as the database URL) that the next real run uses. A real run's
+    # own copies (the IRC operator's passwords) go there too.
+    open_upload
     if [ -n "$irc_target" ]; then
-        [ -f "$home/targets/$irc_target/summary.env" ] || die "No shared IRC server '$irc_target'. Run ./install.sh irc-server first."
         local irc_host irc_port self_signed
         irc_host=$(sed -n 's/^SUBSPACE_IRC_HOST=//p' "$home/targets/$irc_target/summary.env")
         irc_port=$(sed -n 's/^SUBSPACE_IRC_PORT=//p' "$home/targets/$irc_target/summary.env")
@@ -1098,8 +1125,6 @@ do_install() {
     fi
 
     # Each file travels over SSH on standard input, never in a command line: the database URL holds its password.
-    [ -z "$database_url_file" ] || [ -z "$api_target" ] ||
-        die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
     [ -z "$database_url_file" ] || upload_input database-url-file "$database_url_file"
     [ -z "${preview_cloudflare_credentials_file:-}" ] ||
         upload_input preview-cloudflare-credentials-file "$preview_cloudflare_credentials_file"
@@ -1116,9 +1141,8 @@ do_install() {
     interactive || setup_args+=(--non-interactive)
     if "$dry_run"; then
         setup_args+=(${passthrough[@]+"${passthrough[@]}"})
-        say "Running subspace-setup --dry-run on the VM from $inputs, which is removed afterwards."
-        run_setup_upload "$inputs" "${setup_args[@]}" || die "The dry run failed; read subspace-setup's output above."
-        remove_setup_scratch
+        say "Running subspace-setup --dry-run on the VM from $upload, which is removed afterwards."
+        finish_setup_run '' "The dry run failed; read subspace-setup's output above." "${setup_args[@]}"
         say "Dry run complete. Run the same command without --dry-run to install."
         return
     fi
@@ -1129,19 +1153,24 @@ do_install() {
         say "Running subspace-setup on the VM. This takes a while the first time."
     fi
     setup_args+=(${passthrough[@]+"${passthrough[@]}"})
-    finish_setup_run finish_install "subspace-setup failed on the VM; read its output above." "${setup_args[@]}"
+    finish_setup_run "finish_install $hosted" "subspace-setup failed on the VM; read its output above." "${setup_args[@]}"
 }
 
 finish_install() {
-    # do_install's own steps, from its run's results (finish_setup_run), with do_install's settings.
+    # finish_install HOSTED: do_install's own steps, from its run's results (finish_setup_run), with do_install's
+    # settings; HOSTED (true or false) says whether the fleet's API is on another host (--api-url).
+    local hosted=$1 file
     if "$local_demo"; then
-        finish_local_demo "$setup_results/local-demo.json"
+        file=$(setup_result local-demo.json) || exit 1
+        finish_local_demo "$file"
         return
     fi
     if [ "$SUBSPACE_IRC_MODE" = local ]; then
-        install -m 0600 "$setup_results/irc.password" "$state/irc.password"
+        file=$(setup_result irc.password) || exit 1
+        install -m 0600 "$file" "$state/irc.password"
     elif [ -n "$irc_target" ]; then
-        local bundle=$setup_results/irc-bundle.json
+        local bundle
+        bundle=$(setup_result irc-bundle.json) || exit 1
         say "Adding the fleet's accounts and channels to the shared IRC server '$irc_target'."
         on_target "$irc_target" vm sudo -n subspace-setup irc-server add - < "$bundle"
         on_target "$irc_target" fetch_private "$home/targets/$irc_target/$SUBSPACE_ADMIN_ACCOUNT.password" \
@@ -1157,10 +1186,12 @@ finish_install() {
         printf '%s\n' "$irc_target" > "$state/irc-target"
     fi
     if [ "$SUBSPACE_STARGATE_API" = 1 ]; then
-        install -m 0600 "$setup_results/stargate-api.token" "$state/stargate-api.token"
+        file=$(setup_result stargate-api.token) || exit 1
+        install -m 0600 "$file" "$state/stargate-api.token"
     fi
     if [ -n "$api_target" ]; then
-        local registration=$setup_results/fleet-registration.json
+        local registration
+        registration=$(setup_result fleet-registration.json) || exit 1
         say "Registering fleet '$SUBSPACE_FLEET_NAME' and its initiative with the Subspace API on '$api_target'."
         on_target "$api_target" vm sudo -n subspace-setup register-fleet - < "$registration"
         printf '%s\n' "$api_target" > "$state/api-target"
@@ -1184,12 +1215,13 @@ finish_install() {
 }
 
 do_irc_server() {
+    take_target_lock
     case $mode in
-        local) lima_create; load_target ;;
-        remote) remote_connect ;;
+        local) lima_create 8>&-; load_target ;;
+        remote) remote_connect 8>&- ;;
         '') load_target ;;
     esac
-    open_setup_run
+    open_upload
     local -a args=(irc-server setup)
     interactive || args+=(--non-interactive)
     args+=(${passthrough[@]+"${passthrough[@]}"})
@@ -1197,7 +1229,9 @@ do_irc_server() {
 }
 
 finish_irc_server() {
-    install -m 0644 "$setup_results/ca.pem" "$state/ca.pem"
+    local file
+    file=$(setup_result ca.pem) || exit 1
+    install -m 0644 "$file" "$state/ca.pem"
     say "Shared IRC server '$target' is ready. Add fleets with: ./install.sh --irc-server $target ..."
 }
 

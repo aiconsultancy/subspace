@@ -38,7 +38,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 import fleet_setup
 from fleet_setup import (PAYLOAD, SetupError, password_file, privacy_audit, read_json, require, run, say, setup_lock,
                          write_json, write_private)
-from host_upload import HostUpload, summary_text
+from host_upload import HostResults, summary_text
 import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
 
@@ -54,15 +54,16 @@ CHANNEL = re.compile(r"#[^\s,:\x00-\x1f]{1,49}")
 HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 OPERATOR = "ircop"
 ORG_HQ = "#org-hq"
+CA_SECONDS = 60  # How long setup waits for Ergo's CA certificate before carrying it as an artifact error.
 HQ_REFRESH = "subspace-irc-hq-refresh"
 DB_PROJECT = "subspace-irc-db"
 POSTGRES_IMAGE = "postgres:17.12-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
 
 
-def compose(*args, capture=False, check=True):
+def compose(*args, capture=False, check=True, timeout=None):
     return run("docker", "compose", "--project-name", PROJECT, "--project-directory", SOURCE,
                "--env-file", ETC / "compose.env", "-f", SOURCE / "compose.yaml", "-f", ETC / "override.yaml",
-               *args, capture=capture, check=check)
+               *args, capture=capture, check=check, timeout=timeout)
 
 
 def addresses():
@@ -561,8 +562,8 @@ WantedBy=timers.target
 
 
 def setup(args, host):
-    """Set the shared IRC server up and return its summary values; host, the run's HostUpload, collects the privacy
-    audit and the server's CA certificate."""
+    """Set the shared IRC server up and return its summary values; host, the run's HostResults, collects the
+    server's CA certificate and the privacy audit."""
     require(os.geteuid() == 0, "Run as root (sudo).")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     (STATE / "fleets").mkdir(mode=0o700, exist_ok=True)
@@ -581,6 +582,9 @@ def setup(args, host):
         activate(answers)
     if not api_refresh:
         configure_hq_refresh(False)
+    # Before the lockdown's rollback timer starts, with a time limit: a CA that cannot be read is carried as an error,
+    # so the host still confirms the lockdown.
+    host.artifact("ca.pem", lambda: certificate(CA_SECONDS))
     lockdown_id = ""
     if answers["lockdown"]:
         command = [HERE / "lockdown.sh", "apply", "--operator", answers["operator"], "--allow-port", str(answers["port"]),
@@ -599,12 +603,7 @@ def setup(args, host):
         "SUBSPACE_LOCKDOWN": 1 if answers["lockdown"] else 0, "SUBSPACE_LOCKDOWN_ID": lockdown_id,
     }
     write_private(STATE / "summary.env", summary_text(values))
-    for name, text in privacy_audit(
-            "WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.").items():
-        host.add(name, text)
-    if host.upload is not None:
-        # After the lockdown: a CA that cannot be read is carried as an error, so the host still confirms it.
-        host.artifact("ca.pem", certificate)
+    privacy_audit(host, "WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
     say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
     say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
     return values
@@ -689,11 +688,13 @@ def remove(slug):
     say(f"fleet {slug} removed from the seed list. Its accounts remain in Ergo until you drop them with NickServ.")
 
 
-def certificate():
+def certificate(timeout=None):
+    """The server's CA certificate: its given chain, or Ergo's own, read within timeout seconds if given."""
     answers = read_json(STATE / "answers.json", {})
     if "tlsCert" in answers:
         return Path(answers["tlsCert"]).read_text()
-    return compose("exec", "-T", "irc", "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True) + "\n"
+    return compose("exec", "-T", "irc", "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True,
+                   timeout=timeout) + "\n"
 
 
 def main(argv):
@@ -722,7 +723,7 @@ def main(argv):
         args = parser.parse_args(rest)
         with setup_lock():
             upload = os.environ.get("SUBSPACE_SETUP_UPLOAD")
-            host = HostUpload(Path(upload) if upload else None, fleet_setup.SECRET_OWNER)
+            host = HostResults(Path(upload) if upload else None, fleet_setup.SECRET_OWNER)
             host.finish(setup(args, host))
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")

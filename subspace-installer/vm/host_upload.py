@@ -1,10 +1,12 @@
-"""A host installer's upload to one subspace-setup run: the files it gives setup's options, where the saved answers
-keep them, and the results archive the host reads back."""
+"""A host installer's upload to one subspace-setup run: the results archive the host reads back (HostResults), and
+for guided setup the files it gives setup's options and where the saved answers keep them (HostUpload)."""
 
+import io
 import json
 from pathlib import Path
 import shutil
 import stat
+import tarfile
 import tempfile
 
 from agent_files import private_file, write_private
@@ -39,6 +41,21 @@ def summary_text(values):
     return "".join(f"{key}={value}\n" for key, value in values.items())
 
 
+def saved_answer(answers, path):
+    """The saved answer at path, a tuple of keys, or None."""
+    *parents, key = path
+    holder = answers
+    for parent in parents:
+        holder = holder.get(parent) if isinstance(holder, dict) else None
+    return holder.get(key) if isinstance(holder, dict) else None
+
+
+def saved_files(answers):
+    """Each file the saved answers keep for an upload option (UPLOAD_OPTIONS), resolved."""
+    return {Path(value).resolve() for path in filter(None, UPLOAD_OPTIONS.values())
+            if isinstance(value := saved_answer(answers, path), str) and value}
+
+
 def answer_strings(value):
     """Every string in saved answers, at any depth."""
     if isinstance(value, dict):
@@ -50,19 +67,13 @@ def answer_strings(value):
         yield value
 
 
-class HostUpload:
-    """One run's upload folder (None for a run without one) and, for guided setup, the live inputs and the run's
-    scratch copy of them (inputs). The uploaded files are imported into the copy (import_), the saved answers name
-    where publication puts them (relocate), the copies no answer names go once the run's install is active (prune),
-    and the host's results are collected (add, artifact) and go back in the upload (finish)."""
+class HostResults:
+    """One run's results for its host, in its upload folder (None for a run without one, which gathers no
+    artifact and writes nothing): collected (add, artifact), then written back in the upload (finish)."""
 
-    def __init__(self, upload, owner, live=None, inputs=None):
-        self.upload, self.live, self.owner = upload, live, owner
-        self.staged = (inputs / HOST_INPUTS, inputs.parent / "run-only") if inputs is not None else ()
-        self.locations = {}  # Each persistent staged copy: where publication puts it.
+    def __init__(self, upload, owner):
+        self.upload, self.owner = upload, owner
         self.results, self.errors = {}, []
-        require(upload is None or live is None or not live.resolve().is_relative_to(upload.resolve()),
-                "The fleet inputs cannot be inside the upload.")
 
     def check(self):
         """Use the upload only once the launcher and setup lock have admitted this run, and only root's own private
@@ -75,6 +86,62 @@ class HostUpload:
                     "Invalid setup upload directory.")
         except OSError:
             raise Refused("Cannot open the setup upload directory.") from None
+
+    def add(self, name, text):
+        """A result file for the host."""
+        self.results[name] = text
+
+    def artifact(self, name, produce):
+        """A result file the host finishes with, from produce(), which runs only for a run with an upload. One that
+        cannot be made is carried as an error in the results instead, so the host still confirms the lockdown first,
+        then reports it."""
+        if self.upload is None:
+            return
+        try:
+            self.add(name, produce())
+        except Exception as error:  # Any failure: the host must still read the bundle and confirm the lockdown.
+            self.errors.append(f"{name}: {error}")
+
+    def finish(self, values):
+        """Write the host's results from a run that set up, with its summary values, in its upload: nothing for a run
+        without one, or a dry run (no values)."""
+        if self.upload is None or values is None:
+            return
+        self.check()
+        files = {"summary.env": summary_text(values), **self.results}
+        if self.errors:
+            files[ARTIFACT_ERRORS] = "".join(f"{error}\n" for error in self.errors)
+        self._write(files)
+
+    def _write(self, files):
+        """Publish a private archive of the results as the upload's result.tgz, only once every member is in it."""
+        with tempfile.NamedTemporaryFile(dir=self.upload, delete=False) as output:
+            path = Path(output.name)
+            try:
+                with tarfile.open(fileobj=output, mode="w:gz") as archive:
+                    for name, text in files.items():
+                        data = text.encode("utf-8")
+                        member = tarfile.TarInfo(name)
+                        member.size, member.mode = len(data), 0o600
+                        archive.addfile(member, io.BytesIO(data))
+                output.close()
+                path.replace(self.upload / "result.tgz")
+            finally:
+                path.unlink(missing_ok=True)
+
+
+class HostUpload(HostResults):
+    """Guided setup's HostResults, with the live inputs and the run's scratch copy of them (inputs). The uploaded
+    files are imported into the copy (import_), the saved answers name where publication puts them (relocate), and
+    the copies no answer names go once the run's install is active (prune)."""
+
+    def __init__(self, upload, owner, live, inputs):
+        super().__init__(upload, owner)
+        self.live = live
+        self.staged = (inputs / HOST_INPUTS, inputs.parent / "run-only")
+        self.locations = {}  # Each persistent staged copy: where publication puts it.
+        require(upload is None or not live.resolve().is_relative_to(upload.resolve()),
+                "The fleet inputs cannot be inside the upload.")
 
     def import_(self, args):
         """Import only this invocation's uploaded files and point args at the imported copies."""
@@ -117,9 +184,7 @@ class HostUpload:
         result = json.loads(json.dumps(answers))
         for path in filter(None, UPLOAD_OPTIONS.values()):
             *parents, key = path
-            holder = result
-            for parent in parents:
-                holder = holder.get(parent) if isinstance(holder, dict) else None
+            holder = saved_answer(result, parents) if parents else result
             if isinstance(holder, dict) and holder.get(key) in self.locations:
                 holder[key] = self.locations[holder[key]]
         require(not any(Path(value).is_relative_to(folder) for value in answer_strings(result)
@@ -129,15 +194,16 @@ class HostUpload:
 
     def prune(self, answers):
         """Once the run's install is active, under the same setup lock: remove each uploaded copy under the live
-        host-inputs that answers, the installed ones, no longer name, then each run-* folder left empty. Until then a
-        service the run has not yet replaced, such as the preview publisher, may still load a superseded copy."""
+        host-inputs that answers, the installed ones, no longer keep for an upload option, then each run-* folder left
+        empty. Files are compared, not spellings: both sides resolved. Until then a service the run has not yet
+        replaced, such as the preview publisher, may still load a superseded copy."""
         root = self.live / HOST_INPUTS
-        named = {Path(value) for value in answer_strings(answers)}
+        named = saved_files(answers)
         for folder in root.glob("run-*"):
             if folder.is_symlink() or not folder.is_dir():
                 continue
             for path in folder.iterdir():
-                if path in named:
+                if path.resolve() in named:
                     continue
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
@@ -145,26 +211,3 @@ class HostUpload:
                     path.unlink()
             if not any(folder.iterdir()):
                 folder.rmdir()
-
-    def add(self, name, text):
-        """A result file for the host."""
-        self.results[name] = text
-
-    def artifact(self, name, produce):
-        """A result file the host's desktop needs, from produce(). One that cannot be made is carried as an error in
-        the results instead, so the host still confirms the lockdown first, then reports it."""
-        try:
-            self.add(name, produce())
-        except Exception as error:  # Any failure: the host must still read the bundle and confirm the lockdown.
-            self.errors.append(f"{name}: {error}")
-
-    def finish(self, values):
-        """Write the host's results from a run that set the fleet up, with its summary values, in its upload: nothing
-        for a run without one, or a dry run (no values)."""
-        if self.upload is None or values is None:
-            return
-        self.check()
-        files = {"summary.env": summary_text(values), **self.results}
-        if self.errors:
-            files[ARTIFACT_ERRORS] = "".join(f"{error}\n" for error in self.errors)
-        setup_inputs.write_results(self.upload, files)

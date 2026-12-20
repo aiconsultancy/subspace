@@ -464,13 +464,14 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
-function New-VmSetupScratch {
+function New-VmUpload {
+    # This run's private upload directory on the VM.
     $path = (Get-VmOutput @('sudo', '-n', 'mktemp', '-d', '/root/subspace-setup-run.XXXXXXXX')).Trim()
-    if ($path -cnotmatch '\A/root/subspace-setup-run\.[A-Za-z0-9]{8}\z') { Die 'Invalid setup scratch directory from the VM.' }
+    if ($path -cnotmatch '\A/root/subspace-setup-run\.[A-Za-z0-9]{8}\z') { Die 'Invalid upload directory from the VM.' }
     return $path
 }
 
-function Remove-VmSetupScratch([string]$Upload) {
+function Remove-VmUpload([string]$Upload) {
     # This run's upload on the VM holds its private files, such as the IRC operator's password.
     if ($Upload -and (Invoke-Vm @('sudo', '-n', 'rm', '-rf', $Upload)) -ne 0) {
         Write-Warning "Remove $Upload on the VM by hand: it holds this run's private files."
@@ -513,50 +514,68 @@ function Invoke-SetupUpload([string]$Upload, [string[]]$SetupArgs) {
     }
 }
 
+function Test-SharingViolation([Exception]$Exception) {
+    # Whether opening a file failed only because another process holds it: Windows' sharing or lock violation, or on
+    # other systems .NET's emulated FileShare (EWOULDBLOCK).
+    $code = $Exception.HResult -band 0xFFFF
+    return $code -eq 32 -or $code -eq 33 -or ($code -eq 11 -and [IO.Path]::DirectorySeparatorChar -eq '/')
+}
+
 function Lock-Target {
-    # One run at a time against this target from this computer: an exclusive lock on its run.lock, held until the
-    # run ends (Invoke-SetupRun). Runs against one target from different computers are not supported (README).
+    # An exclusive lock on this target's run.lock (Invoke-Locked). Only another run holding it is waited for; any
+    # other failure to open it ends this one.
     $path = Join-Path $State 'run.lock'
     $waiting = $false
     while ($true) {
         try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
-        catch [IO.IOException] {
+        catch {
+            $failure = $_.Exception
+            if ($failure.InnerException) { $failure = $failure.InnerException }
+            if (-not ($failure -is [IO.IOException]) -or -not (Test-SharingViolation $failure)) {
+                Die "Could not lock target '$Target': $($failure.Message)"
+            }
             if (-not $waiting) { Say "Waiting for another installer run against target '$Target' to finish."; $waiting = $true }
             Start-Sleep -Seconds 1
         }
     }
 }
 
-function Invoke-SetupRun([scriptblock]$Prepare, [scriptblock]$Finish) {
-    # One setup run against this target, under its lock: Prepare copies the run's inputs into its VM upload and
-    # returns the setup arguments; the upload goes once setup's results are read, or however the run ends. Unless a
-    # dry run (no Finish), the results stay in a private folder while the summary is published, the lockdown and
-    # audit confirmed and any artifact setup could not gather reported, then Finish takes them.
+function Invoke-Locked([scriptblock]$Body) {
+    # One run at a time against this target from this computer, from before anything reads or changes the target
+    # (its saved files, ssh_config, connection) through cleanup: Body runs under the lock. Runs against one target
+    # from different computers are not supported (README).
+    New-Item -ItemType Directory -Force -Path $State | Out-Null
     $lock = Lock-Target
+    try { & $Body } finally { $lock.Dispose() }
+}
+
+function Invoke-SetupRun([scriptblock]$Prepare, [scriptblock]$Finish) {
+    # One setup run against this target, under its lock (Invoke-Locked): Prepare copies the run's inputs into its
+    # VM upload and returns the setup arguments; the upload goes once setup's results are read, or however the run
+    # ends. Unless a dry run (no Finish), the results stay in a private folder while the summary is published, the
+    # lockdown and audit confirmed and any artifact setup could not gather reported, then Finish takes them.
+    $upload = ''
     try {
-        $inputs = ''
-        try {
-            $inputs = New-VmSetupScratch
-            $runArgs = [string[]]@(& $Prepare $inputs)
-            Invoke-SetupUpload $inputs $runArgs
-            if (-not $Finish) { return }
-            $encoded = Receive-SetupResults $inputs
-        } finally { Remove-VmSetupScratch $inputs }
-        $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"
-        try {
-            Expand-SetupResults $encoded $results
-            Publish-Summary $results
-            Confirm-Lockdown $results
-            $errors = Join-Path $results 'artifact-errors.txt'
-            if (Test-Path -LiteralPath $errors -PathType Leaf) {
-                (Read-SetupResult $results 'artifact-errors.txt') -split "`n" | Where-Object { $_ } | ForEach-Object { Note $_ }
-                Die 'Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again.'
-            }
-            & $Finish $results
-        } finally {
-            Remove-Item -Recurse -Force -LiteralPath $results -ErrorAction SilentlyContinue
+        $upload = New-VmUpload
+        $runArgs = [string[]]@(& $Prepare $upload)
+        Invoke-SetupUpload $upload $runArgs
+        if (-not $Finish) { return }
+        $encoded = Receive-SetupResults $upload
+    } finally { Remove-VmUpload $upload }
+    $results = Join-Path $State ".setup-results-$([guid]::NewGuid().ToString('N'))"
+    try {
+        Expand-SetupResults $encoded $results
+        Publish-Summary $results
+        Confirm-Lockdown $results
+        $errors = Join-Path $results 'artifact-errors.txt'
+        if (Test-Path -LiteralPath $errors -PathType Leaf) {
+            (Read-SetupResult $results 'artifact-errors.txt') -split "`n" | Where-Object { $_ } | ForEach-Object { Note $_ }
+            Die 'Setup finished and the lockdown is confirmed, but it could not gather the files above. Run the installer again.'
         }
-    } finally { $lock.Dispose() }
+        & $Finish $results
+    } finally {
+        Remove-Item -Recurse -Force -LiteralPath $results -ErrorAction SilentlyContinue
+    }
 }
 
 function Receive-SetupResults([string]$Upload) {
@@ -581,8 +600,8 @@ function Read-SetupResult([string]$Results, [string]$Name) {
 }
 
 function Publish-Summary([string]$Results) {
-    # The target's saved summary, which later commands (tunnel, desktop) and other fleets read.
-    Write-Private (Join-Path $State 'summary.env') (Read-SetupResult $Results 'summary.env')
+    # The target's saved summary, which later commands (tunnel, desktop) and other fleets read, replaced whole.
+    Write-PrivateAtomically (Join-Path $State 'summary.env') (Read-SetupResult $Results 'summary.env')
 }
 
 function Confirm-Lockdown([string]$Results) {
@@ -854,14 +873,36 @@ function Start-Tunnel {
 # Commands -------------------------------------------------------------------
 
 function Invoke-Install {
-    # A further fleet shares the first fleet's Subspace API instead of running its own.
-    $apiFile = Join-Path $State 'api-target'
-    # A Subspace API on another host (--api-url, passed to setup) replaces another fleet's API, so a saved
-    # --api-target from an earlier run is set aside, and forgotten once a real run succeeds.
+    # The checks of this command's own arguments come first: they read nothing of the target.
     $hosted = [bool]($Passthrough | Where-Object { $_ -ceq '--api-url' -or $_ -clike '--api-url=*' })
+    # subspace-setup --dry-run changes nothing on the VM: the files it is given go to this run's upload, which is
+    # removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
+    $dryRun = $Passthrough -contains '--dry-run'
+    # A Subspace API on another host (--api-url, passed to setup) excludes another fleet's API and a database here.
+    if ($hosted) {
+        if ($ApiTarget) { Die "--api-url names the fleet's API, so --api-target does not apply." }
+        if ($DatabaseUrlFile) { Die '--api-url uses an API on another host, which keeps its own database: leave out --database-url-file.' }
+    } elseif ($ApiEnrolmentTokenFile) { Die '--api-enrolment-token-file goes with --api-url.' }
+    if ($DatabaseUrlFile -and $ApiTarget) { Die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out." }
+    $ircState = if ($IrcTarget) { Join-Path (Join-Path $SubspaceHome 'targets') $IrcTarget } else { '' }
+    if ($IrcTarget -and -not (Read-Env (Join-Path $ircState 'summary.env')).SUBSPACE_IRC_HOST) {
+        Die "No shared IRC server '$IrcTarget'. Run .\install.ps1 irc-server first."
+    }
+    Invoke-Locked { Install-Locked }
+}
+
+function Install-Locked {
+    # Invoke-Install, under the target's lock, with its settings ($hosted, $dryRun, $ircState).
+    # A further fleet shares the first fleet's Subspace API instead of running its own. A Subspace API on another
+    # host replaces another fleet's API, so a saved --api-target from an earlier run is set aside, and forgotten once
+    # a real run succeeds.
+    $apiFile = Join-Path $State 'api-target'
     if (-not $ApiTarget -and (Test-Path $apiFile)) {
         if ($hosted) { Write-Host "    Leaving out the saved --api-target $((Get-Content $apiFile -Raw).Trim()): --api-url names this fleet's API now." }
-        else { $script:ApiTarget = (Get-Content $apiFile -Raw).Trim() }
+        else {
+            $script:ApiTarget = (Get-Content $apiFile -Raw).Trim()
+            if ($DatabaseUrlFile) { Die "--database-url-file runs this VM's own Subspace API, which the saved --api-target leaves out." }
+        }
     }
     if ($ApiTarget) {
         if ($ApiTarget -ceq $Target) { Die '--api-target must name another fleet, the one whose Subspace API this fleet shares.' }
@@ -892,21 +933,11 @@ function Invoke-Install {
     $targetEnv = Get-TargetEnv
     if ($targetEnv.KIND -eq 'ssh') { $Passthrough.AddRange([string[]]@('--vm-host', ($targetEnv.HOST -split '@', 2)[-1])) }
 
-    # subspace-setup --dry-run changes nothing on the VM: the files it is given go to a scratch directory that
-    # is removed afterwards, never over the inputs (such as the database URL) that the next real run uses.
-    $dryRun = $Passthrough -contains '--dry-run'
-    # A Subspace API on another host (--api-url, passed to setup) excludes another fleet's API and a database here.
-    if ($hosted) {
-        if ($ApiTarget) { Die "--api-url names the fleet's API, so --api-target does not apply." }
-        if ($DatabaseUrlFile) { Die '--api-url uses an API on another host, which keeps its own database: leave out --database-url-file.' }
-    } elseif ($ApiEnrolmentTokenFile) { Die '--api-enrolment-token-file goes with --api-url.' }
     # This run's own copies on the VM (a dry run's files, the IRC operator's passwords) go in its upload.
     $prepare = {
         param($Upload)
         if ($IrcTarget) {
-            $ircState = Join-Path (Join-Path $SubspaceHome 'targets') $IrcTarget
             $irc = Read-Env (Join-Path $ircState 'summary.env')
-            if (-not $irc.SUBSPACE_IRC_HOST) { Die "No shared IRC server '$IrcTarget'. Run .\install.ps1 irc-server first." }
             $Passthrough.AddRange([string[]]@('--irc', 'remote', '--irc-host', $irc.SUBSPACE_IRC_HOST, '--irc-port', $irc.SUBSPACE_IRC_PORT))
             if ($irc.SUBSPACE_IRC_CERTIFICATE_SEEDS -eq '1') {
                 $Passthrough.Add('--managed-shared-irc')
@@ -921,9 +952,6 @@ function Invoke-Install {
         }
 
         # Each file travels over SSH on standard input, never in a command line: the database URL holds its password.
-        if ($DatabaseUrlFile -and $ApiTarget) {
-            Die "--database-url-file runs this VM's own Subspace API, which --api-target leaves out."
-        }
         if ($DatabaseUrlFile) { Send-UploadInput $Upload 'database-url-file' $DatabaseUrlFile }
         if ($null -ne $AgentsViewDatabaseUrlFile -and $AgentsViewDatabaseUrlFile -eq '') {
             $Passthrough.Add('--agentsview-database-url-file=')
@@ -1010,13 +1038,15 @@ function Complete-Install {
 }
 
 function Invoke-IrcServer {
-    Connect-Target
-    $setupArgs = @('irc-server', 'setup')
-    if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
-    $setupArgs += $Passthrough
-    Invoke-SetupRun { param($Upload) $setupArgs } {
-        param($Results)
-        [IO.File]::WriteAllText((Join-Path $State 'ca.pem'), (Read-SetupResult $Results 'ca.pem'))
+    Invoke-Locked {
+        Connect-Target
+        $setupArgs = @('irc-server', 'setup')
+        if (-not (Test-Interactive)) { $setupArgs += '--non-interactive' }
+        $setupArgs += $Passthrough
+        Invoke-SetupRun { param($Upload) $setupArgs } {
+            param($Results)
+            [IO.File]::WriteAllText((Join-Path $State 'ca.pem'), (Read-SetupResult $Results 'ca.pem'))
+        }
     }
     Say "Shared IRC server '$Target' is ready. Add fleets with: .\install.ps1 --irc-server $Target ..."
 }
