@@ -110,6 +110,7 @@ class PreparedInstallTest(SourcePreflightCase):
         scratch.mkdir(mode=0o700)
         source = stage_stargate(REPO, self.commit, scratch / "stargate")
         applied = self.publish(self.build(source))
+        self.apply(applied)  # The repeat of the running repository and commit: reused offline.
         self.assertFalse(runtime.stargate_features(applied).has("fleet_api"))
         stage = self.root / "repeat"
         stage.mkdir(mode=0o700)

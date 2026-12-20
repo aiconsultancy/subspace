@@ -3049,7 +3049,8 @@ def stage_selected(request, *, dispatch, directory):
     try:
         stargate_source.require_git()
         choice = resolve_stargate(request, dispatch=dispatch)
-        return stargate_source.stage_pin(runtime.APP, choice, directory, runtime.stargate_fetch_hint(choice.repo))
+        return stargate_source.stage_pin(runtime.APP, choice, directory, runtime.stargate_fetch_hint(choice.repo),
+                                         runtime.installed_stargate())
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
 
