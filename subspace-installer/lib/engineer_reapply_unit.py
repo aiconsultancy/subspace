@@ -37,10 +37,10 @@ import subprocess
 import sys
 import time
 
-from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ENGINEER_PATH, ERRORS, INSTALL_LOCK, LEASE_GRANTED,
-                            LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, PROPERTIES, REAPPLY, REAPPLY_UNIT,
-                            SETUP_LOCK, SWEEP_INCOMPLETE, SYSTEMCTL, UNCONFIGURED, UNPROTECTED, UNRECORDED,
-                            UNSTAGED, reapply_paths, receipt_path)
+from engineer_model import (BOOTSTRAP_CHECKOUT, BUSY, ENGINEER_CONFIG, ENGINEER_PATH, ERRORS, INSTALL_LOCK,
+                            LEASE_GRANTED, LEASE_REFUSED, MANIFEST, MISMATCH, OVERSIZED, PROPERTIES, REAPPLY,
+                            REAPPLY_UNIT, SETUP_LOCK, SWEEP_INCOMPLETE, SYSTEMCTL, UNCONFIGURED, UNPROTECTED,
+                            UNRECORDED, UNSTAGED, reapply_paths, receipt_path)
 from fleet_validate import mapping
 from payload import manifest_text, parse, read_payload  # The installed copy, beside this file: never the tree's.
 from systemd_show import main_exit, queued_job, show_blocks
@@ -103,11 +103,20 @@ def send_lease(channel):
     channel.sendall(LEASE_REFUSED)
 
 
+# The only inherited variables install.sh gets: an egress proxy (systemd's DefaultEnvironment, say), as an interactive
+# root install sees it. The locale is not passed: Python coerces the C locale to UTF-8 (PEP 538), and Bash, Git and
+# sort then give the plain, untranslated output install.sh and its helpers parse.
+PROXY_VARIABLES = tuple(name for base in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+                        for name in (base, base.lower()))
+
+
 def run_install(argv, install):
     """install.sh's exit status, or None when no child was started. Run as argv in a child with the installer lock on
-    LOCK_FD and the unit's journal streams. Use root's Git configuration, not the helper's inherited environment."""
+    LOCK_FD and the unit's journal streams. Use root's Git configuration, not the helper's inherited environment,
+    which passes on only its proxy settings (PROXY_VARIABLES)."""
     try:
-        environment = {"HOME": pwd.getpwuid(0).pw_dir, "PATH": ENGINEER_PATH}
+        environment = {"HOME": pwd.getpwuid(0).pw_dir, "PATH": ENGINEER_PATH,
+                       **{name: os.environ[name] for name in PROXY_VARIABLES if name in os.environ}}
         if install == LOCK_FD:  # dup2 onto itself would leave it close-on-exec.
             os.set_inheritable(install, True)
         pid = os.posix_spawn(argv[0], argv, environment, file_actions=[(os.POSIX_SPAWN_DUP2, install, LOCK_FD)])

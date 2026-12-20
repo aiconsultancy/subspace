@@ -475,7 +475,9 @@ sudo journalctl --namespace=subspace-fleet -u 'subspace-fleet-engineer-reapply-*
 
 If the log says Git could not fetch a private source, check root's Git
 access as you would for a manual install. A reapply reads Git settings
-from root's home, not the Engineer account's home. Keep the journal on the VM.
+from root's home, not the Engineer account's home, and keeps only the
+proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`,
+in either case) from its environment. Keep the journal on the VM.
 
 **Drift reported after an upgrade.** The inventory compares what runs with
 what is pinned. Run the inventory command and read each component's
