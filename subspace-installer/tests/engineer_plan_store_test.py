@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Exercise the journal's version 3 upgrade and the update plan store, without a planner."""
+"""Exercise the journal's additive schema and the update plan store, without a planner."""
 
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+from types import ModuleType
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
@@ -16,6 +19,8 @@ from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 
 SCOPE = "subspace+stargate"
 BASE = {"subspace": {"repo": "https://git.example.com/example-oss/subspace.git", "commit": "1" * 40}}
+# Last main journal before the plan store. Pin the source, not a moving local branch.
+PRE_PLAN_MAIN = "64c3be5b732622f1045e727c37e3f4e1a3982885"
 
 
 def target(commit):
@@ -61,14 +66,42 @@ class MigrationTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "engineer.sqlite3"
 
-    def test_a_version_2_journal_is_upgraded_in_place_and_keeps_its_records(self):
+    def test_a_version_2_journal_gains_plan_tables_without_changing_version_or_records(self):
         version_2(self.path)
         with closing(sqlite3.connect(self.path)) as db:
             PlanStore(db)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertLessEqual({"update_plans", "plan_steps", "plan_decisions", "runs", "model_jobs"}, tables(db))
             self.assertEqual(db.execute("SELECT message FROM reports").fetchall(), [("fixture report",)])
             self.assertEqual(Journal(db).job_counts(), {"queued": 1})
+
+    def test_the_previous_main_journal_can_read_and_write_after_plans_are_added(self):
+        version_2(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            plan = PlanStore(db).create(SCOPE, target("a" * 40), BASE)
+
+        path = "subspace-installer/lib/engineer_journal.py"
+        try:
+            source = subprocess.run(["git", "show", f"{PRE_PLAN_MAIN}:{path}"], capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[2], check=False)
+        except FileNotFoundError:
+            self.skipTest("Git is unavailable; cannot load the pinned previous journal")
+        if source.returncode:
+            self.skipTest("The pinned previous journal is not available in this checkout")
+
+        previous = ModuleType("previous_engineer_journal")
+        with patch.dict(sys.modules, {previous.__name__: previous}):
+            exec(compile(source.stdout, f"{PRE_PLAN_MAIN}:{path}", "exec"), vars(previous))
+            self.assertEqual(previous.VERSION, 2)
+            self.assertEqual(previous.Journal.summary_at(self.path)["reports"], {"queued": 1})
+            with closing(sqlite3.connect(self.path)) as db:
+                journal = previous.Journal(db)
+                self.assertEqual(journal.job_counts(), {"queued": 1})
+                journal.set_status("fixture", "updated by the previous payload")
+
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(Journal(db).status("fixture"), "updated by the previous payload")
+            self.assertEqual(PlanStore(db).get(plan.id), plan)
 
     def test_a_reader_accepts_version_2_and_changes_nothing(self):
         version_2(self.path)
@@ -76,7 +109,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(Journal.summary_at(self.path)["reports"], {"queued": 1})
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_a_new_journal_is_version_3_and_upgrading_again_is_a_no_op(self):
+    def test_a_new_journal_is_version_2_and_preparing_again_is_a_no_op(self):
         with closing(sqlite3.connect(self.path)) as db:
             Journal(db)
             PlanStore(db)
@@ -84,7 +117,7 @@ class MigrationTest(unittest.TestCase):
             self.assertIn("update_plans", tables(db))
 
     def test_unknown_versions_are_refused_by_writers_and_readers(self):
-        for version in (1, 4):
+        for version in (1, 3, 4):
             with self.subTest(version=version), closing(sqlite3.connect(self.path)) as db:
                 db.execute(f"PRAGMA user_version={version}")
                 with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):

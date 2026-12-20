@@ -38,7 +38,7 @@ record, including every attempt count, backoff and due time.
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
-Version 3 adds the update plan tables (PLAN_SCHEMA), whose queries are engineer_plans.py's alone.
+The update plan tables (PLAN_SCHEMA) extend version 2 without changing its existing records.
 Standard library only.
 """
 
@@ -107,8 +107,9 @@ CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
 CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
-VERSION = 3
-READABLE = (2, VERSION)  # A read-only reader also accepts a version 2 journal that the service has not yet upgraded.
+VERSION = 2
+READABLE = (VERSION,)
+UPGRADABLE = (0, VERSION)
 RECENT_RUN_LIMIT = 6
 JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
@@ -117,7 +118,7 @@ JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     version INTEGER NOT NULL DEFAULT 0
 )""", """CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
-# Version 3: update plans (engineer_plans.py), their steps and the decisions they ask. Nothing outside engineer_plans.py
+# Additive version 2 tables: update plans, their steps and the decisions they ask. Nothing outside engineer_plans.py
 # reads them. One plan in flight per scope; a plan waiting behind it is queued.
 PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, base TEXT NOT NULL, state TEXT NOT NULL,
@@ -140,28 +141,27 @@ Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
 def prepare(db, *, create=True):
-    """Create the schema, upgrade a version 2 journal to 3 in one transaction, or refuse an unknown version. A reader
-    that may not create (create=False) changes nothing and also accepts version 2."""
+    """Prepare additive tables atomically. Read-only opens never change the schema."""
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if create and version == VERSION and db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='model_job_identity'").fetchone():
-        return
-    if create and version in (0, *READABLE):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version, = db.execute("PRAGMA user_version").fetchone()
-            if version == 0:
-                for statement in SCHEMA.split(";"):
-                    db.execute(statement)
-                version = 2
-            if version in READABLE:
-                for statement in (*JOB_SCHEMA, *PLAN_SCHEMA):
-                    db.execute(statement)
-                db.execute(f"PRAGMA user_version={VERSION}")
-                version = VERSION
-    if version != VERSION and (create or version not in READABLE):
+    if version not in (UPGRADABLE if create else READABLE):
         raise ValueError("Unsupported Engineer journal schema")
+    if not create:
+        return
+    # The additive tables and these markers are created in the same transaction.
+    if version == VERSION and db.execute("SELECT count(*) FROM sqlite_master WHERE "
+                                        "(type='index' AND name='model_job_identity') OR "
+                                        "(type='table' AND name='plan_decisions')").fetchone() == (2,):
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        version, = db.execute("PRAGMA user_version").fetchone()
+        if version not in UPGRADABLE:
+            raise ValueError("Unsupported Engineer journal schema")
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA):
+            db.execute(statement)
+        if version == 0:
+            db.execute(f"PRAGMA user_version={VERSION}")
 
 
 JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
