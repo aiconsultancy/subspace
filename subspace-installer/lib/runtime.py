@@ -230,8 +230,8 @@ def read_json(path, private=False):
 
 
 def read_protected_cache(path, *, missing_ok=True):
-    """read_json for the root-owned credential cache: an absent cache is empty, its visible and opened metadata
-    are checked before it is read, and a non-root plan that cannot read it defers (installer_io.unreadable)."""
+    """read_json for the root-owned credential cache, a JSON object: an absent cache is empty, its visible and opened
+    metadata are checked before it is read, and a non-root plan that cannot read it defers (installer_io.unreadable)."""
     def protected(info):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != installer_io.ROOT_UID
                 or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)):
@@ -249,7 +249,7 @@ def read_protected_cache(path, *, missing_ok=True):
         try:
             protected(os.fstat(fd))
             with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
-                return json.load(stream)
+                return mapping(json.load(stream), "credential cache")
         finally:
             os.close(fd)
     except PermissionError:
@@ -303,19 +303,31 @@ def claimed_irc_accounts(irc, members, medical=None):
 
 def installed_irc_claims(installed):
     """The accounts the installed fleet.json's roles hold on its local IRC server (claimed_irc_accounts), read as the
-    installer wrote it; none if it ran remote IRC or cannot be read that far."""
+    installer wrote it: none when no fleet is installed (installed None) or it runs remote IRC. A shape the installer
+    never wrote is refused."""
+    if installed is None:
+        return set()
     try:
         irc = installed["irc"]
         if irc["mode"] != "local":
             return set()
-        officers = [installed["rearAdmiral"], *installed["captains"]]
-        # A plain-named officer's account is its ID; a prefixed fleet.json names each account.
-        members = [{"account": person.get("account", person["id"])} for person in officers]
+        naming = installed.get("officerNames", "prefixed")
+        members = [{"account": officer_irc_account(person, naming)}
+                   for person in [installed["rearAdmiral"], *installed["captains"]]]
         medical = installed.get("medical") or {}
         return claimed_irc_accounts({**irc, "allowedAccounts": irc.get("allowedAccounts", [])}, members,
                                     medical if medical.get("enabled") else None)
     except (AttributeError, KeyError, TypeError):
-        return set()
+        raise Invalid("The installed fleet.json does not say which local IRC accounts its roles hold.") from None
+
+
+def provisioned_local_accounts(previous):
+    """The add-only record, in the protected cache, of every local IRC account a render has seeded (lower case)."""
+    names = previous.get("provisionedLocalAccounts", [])
+    require(isinstance(names, list) and all(isinstance(name, str) and name and name == name.lower()
+                                            and name.isprintable() and " " not in name for name in names),
+            "Invalid provisioned local IRC accounts in the credential cache.")
+    return set(names)
 
 
 def dedicated_irc_account(value, role, expression, irc, agents, medical=None):
@@ -1464,13 +1476,19 @@ def history_password(irc, private):
     return None
 
 
+def officer_irc_account(person, naming):
+    """An officer's IRC account by the fleet's naming: its ID in a fleet with plain names unless it names one, else
+    the account its fleet.json gives."""
+    return person.get("account", person["id"]) if naming == "plain" else person["account"]
+
+
 def officer_names(officers, naming):
     """Give each officer its IRC account by the fleet's naming: in a fleet with plain names, every officer's
     account is its ID, so its IRC account and nick, its Subspace API agent name and its Stargate registration
     ID are one name; a fleet with fleet-prefixed names keeps the accounts its fleet.json gives."""
     for person in officers:
         if naming == "plain":
-            account = person.setdefault("account", person["id"])
+            account = person.setdefault("account", officer_irc_account(person, naming))
             require(account == person["id"],
                     f"Officer {person['id']} has the IRC account {account}, but in a fleet with plain officer names "
                     "(officerNames plain) an officer's IRC account is its ID, so its IRC account, API name and "
@@ -2354,14 +2372,21 @@ def service_secrets(root, service, paths, *, optional):
 
 
 def extra_snapshot(cfg, directory, previous, prune, installed_claims=frozenset()):
-    """Resolve supplied and cached service credentials. previous is the protected cache, None if a non-root plan
-    cannot read it; installed_claims, the IRC accounts the installed fleet's roles hold (installed_irc_claims)."""
+    """Resolve supplied and cached service credentials. previous is the decoded protected cache, or None when a
+    non-root plan cannot read it (deferred: only supplied files are checked); installed_claims, the IRC accounts the
+    installed fleet's roles hold (installed_irc_claims)."""
     files = extra_sources(cfg, directory, partial=not prune) if directory else {}
-    claimed = claimed_irc_accounts(cfg["irc"], cfg["members"], cfg["medical"])
-    engineer = engineer_credentials.resolve(None if previous is None else previous.get("engineer", {}), cfg,
-                                            files.get(engineer_credentials.IRC_PASSWORD), prune, claimed,
-                                            installed_claims)
-    previous = previous or {}
+    supplied = files.get(engineer_credentials.IRC_PASSWORD)
+    deferred = previous is None
+    previous = {} if deferred else previous
+    provisioned = provisioned_local_accounts(previous)
+    if deferred:
+        engineer_credentials.supplied_password(cfg, supplied)
+        engineer = {}
+    else:
+        claimed = claimed_irc_accounts(cfg["irc"], cfg["members"], cfg["medical"])
+        engineer = engineer_credentials.resolve(previous.get("engineer", {}), cfg, supplied, prune, claimed,
+                                                set(installed_claims) | provisioned)
     tokens = {} if prune else previous.get("tokens", {}).copy()
     # Slack tokens by officer. An upgrade keeps tokens it is not given, as for other credentials; pruning keeps
     # only those of officers whose Slack bot is configured, from the secrets directory.
@@ -2436,7 +2461,10 @@ def extra_snapshot(cfg, directory, previous, prune, installed_claims=frozenset()
     for parts, contents in files.items():
         if len(parts) == 3:
             cloud.setdefault(parts[0], {})[parts[2]] = base64.b64encode(contents).decode("ascii")
-    return {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical, "engineer": engineer}
+    extra = {"cloud": cloud, "tokens": tokens, "slack": slack_tokens, "medical": medical, "engineer": engineer}
+    if provisioned:
+        extra["provisionedLocalAccounts"] = sorted(provisioned)  # Add-only: pruning keeps it too.
+    return extra
 
 
 def directory(path, mode, owner="root", group=None):
@@ -4699,7 +4727,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         # The checkout receipt tracks these writes and allows checkout recovery to retry them.
         tracking = TRACK_INSTALL_CHANGES.set(False)
         try:
-            render(candidate, credential_cache(ETC / "extra-secrets.json", missing_ok=False), install=False)
+            render(candidate, read_protected_cache(ETC / "extra-secrets.json", missing_ok=False), install=False)
         finally:
             TRACK_INSTALL_CHANGES.reset(tracking)
         run(APP / "lib/runtime.py", "check")
@@ -4858,7 +4886,17 @@ def maintain(action):
             raise Invalid("Unknown maintenance task.")
 
 
-def render_irc(cfg, service_passwords):
+def record_provisioned_accounts(extra, names):
+    """Add names to the protected cache's provisionedLocalAccounts, durably, before local IRC seeds them: a later
+    Engineer cannot claim one for the first time (engineer_credentials.resolve). Ergo itself is never read."""
+    provisioned = provisioned_local_accounts(extra)
+    if {name.lower() for name in names} <= provisioned:
+        return
+    extra["provisionedLocalAccounts"] = sorted(provisioned | {name.lower() for name in names})
+    write(ETC / "extra-secrets.json", json_text(extra), 0o600, pending=False, durable=True)
+
+
+def render_irc(cfg, service_passwords, extra):
     local = cfg["irc"]["compose"]
     config_dir = ETC / "irc"
     directory(config_dir, 0o700)
@@ -4873,6 +4911,7 @@ def render_irc(cfg, service_passwords):
         for person in cfg["members"]:
             path = irc_client_pem(person["id"])
             entries.append({"name": person["account"], "fingerprint": irc_fingerprint(path.read_text(), str(path))})
+    record_provisioned_accounts(extra, [entry["name"] for entry in entries])
     write(account_path, json_text(entries), 0o440, ERGO_GID)
     write(operator_path, cfg["operatorPassword"] + "\n", 0o440, ERGO_GID)
     audit = cfg["irc"]["auditChannel"]
@@ -4965,10 +5004,6 @@ def service_irc(cfg, account_name, room, password):
     if "caFile" in cfg["irc"]:
         irc["caFile"] = str(ETC / "irc-ca.pem")
     return {**irc, "account": account_name, "channel": room, "password": password}
-
-
-def credential_cache(path, *, missing_ok=True):
-    return mapping(read_protected_cache(path, missing_ok=missing_ok), "credential cache")
 
 
 def engineer_units(cfg, service_passwords, others):
@@ -5341,7 +5376,6 @@ def service_irc_passwords(cfg, extra):
 
 
 def render_fleet(cfg, extra, prune, *, install):
-    extra = mapping(extra, "credential cache")
     service_passwords = service_irc_passwords(cfg, extra)
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
@@ -5489,7 +5523,7 @@ def render_fleet(cfg, extra, prune, *, install):
     if cfg["irc"]["auth"] == "certificate":
         irc_certificates(cfg)
     if cfg["irc"]["mode"] == "local":
-        local_unit = render_irc(cfg, service_passwords)
+        local_unit = render_irc(cfg, service_passwords, extra)
         units.append(local_unit)
         after.append(local_unit)
         medical_after.append(local_unit)
@@ -5701,7 +5735,7 @@ def commission(prune, existing=False, *, restart_marker=None):
         if new:
             pinned.append(person["id"])
     if pinned:
-        render(cfg, credential_cache(ETC / "extra-secrets.json", missing_ok=False), prune, install=False)
+        render(cfg, read_protected_cache(ETC / "extra-secrets.json", missing_ok=False), prune, install=False)
         if restart_marker is not None:
             restart_marker.touch()
         print(f"Pinned the root session of {', '.join(pinned)}. Fleet services restart to load the new pins.")
@@ -5943,7 +5977,7 @@ def main(args):
             for root in captain_roots(cfg).values():
                 if root["notice"]:
                     print(root["notice"])
-            render(cfg, credential_cache(cache, missing_ok=False), prune)
+            render(cfg, read_protected_cache(cache, missing_ok=False), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         if saved_config and directory is None:
@@ -5953,7 +5987,7 @@ def main(args):
             saved_people = [saved_config["rearAdmiral"], *saved_config["captains"]]
 
         def previous_credentials():
-            previous = credential_cache(cache)
+            previous = read_protected_cache(cache)
             if saved_config and previous and "slack" not in previous:
                 tokens = previous.get("tokens", {})
                 previous["slack"] = {saved_config["rearAdmiral"]["id"]: {
@@ -5967,7 +6001,7 @@ def main(args):
         except installer_io.Deferred as deferred:
             print(deferred)
             previous = None
-        extra = extra_snapshot(cfg, directory, previous, prune, installed_irc_claims(saved_config or {}))
+        extra = extra_snapshot(cfg, directory, previous, prune, installed_irc_claims(saved_config))
         bundles = irc_bundles(cfg, directory)
         # The sites' certificates, keys and tokens, and this host's addresses and ports, before anything changes.
         site_files = web.site_files(cfg["sites"], directory, ETC / web.SECRETS)

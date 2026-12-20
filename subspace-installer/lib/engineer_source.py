@@ -13,7 +13,14 @@ from payload_manifest import parse_manifest
 
 UNPROTECTED = "installer checkout is not a protected root-owned tree"
 NOT_EXECUTABLE = "installer checkout's install.sh is not executable"
-MISMATCH = "installer checkout does not match the installed payload"
+
+
+def mismatch(label="installed payload"):
+    """The one wording of a checkout that differs from label's payload."""
+    return f"installer checkout does not match the {label}"
+
+
+MISMATCH = mismatch()
 
 
 def modes(paths, run):
@@ -52,20 +59,20 @@ def repair_source_problem(tree, manifest, run, *, detail=False, label="installed
     entry = modes((installer / "install.sh",), run)
     if entry is None or not stat.S_ISREG(entry[0][1]) or not entry[0][1] & 0o100:
         return NOT_EXECUTABLE
-    mismatch = f"installer checkout does not match the {label}"
+    differs = mismatch(label)
     listing = run("/usr/bin/cat", "--", manifest, capture=True)
     if listing.returncode:
-        return mismatch
+        return differs
     try:
         _, absent = parse_manifest(listing.stdout or "")
     except ValueError:
-        return mismatch
+        return differs
     for source in sorted(absent):
         if run("/usr/bin/test", "!", "-e", installer / source).returncode:
-            return f"{mismatch}: unexpected {source}" if detail else mismatch
+            return f"{differs}: unexpected {source}" if detail else differs
     result = run("/usr/bin/env", "-C", installer, "/usr/bin/sha256sum", "--check", "--strict",
                  "--quiet" if detail else "--status", "-", timeout=30, capture=detail, input=listing.stdout)
     if not result.returncode:
         return None
     failed = re.search(r"^(.+): FAILED", result.stdout or "", re.M) if detail else None
-    return f"{mismatch}: {failed.group(1)} differs" if failed else mismatch
+    return f"{differs}: {failed.group(1)} differs" if failed else differs

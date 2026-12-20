@@ -166,14 +166,14 @@ class CredentialTests(unittest.TestCase):
 
     def test_unreadable_cache_is_deferred_but_a_supplied_file_is_still_validated(self):
         path = self.secrets.parent / "extra-secrets.json"
-        self.assertEqual(runtime.credential_cache(path), {})
+        self.assertEqual(runtime.read_protected_cache(path), {})
         path.write_text("{}")
         path.chmod(0o600)
         with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
                 patch.object(runtime.os, "geteuid", return_value=1000), \
                 patch.object(runtime.os, "open", side_effect=PermissionError):
             with self.assertRaisesRegex(runtime.installer_io.Deferred, "real run checks: Cannot read the protected"):
-                runtime.credential_cache(path)
+                runtime.read_protected_cache(path)
         # main prints the deferral and passes None: nothing cached is resolved, but a supplied file is still checked.
         self.assertEqual(runtime.extra_snapshot(self.remote, None, None, False)["engineer"], {})
         self.supply("x" * 300)
@@ -210,14 +210,19 @@ class CredentialTests(unittest.TestCase):
 
     def test_a_first_claim_of_a_name_the_installed_fleet_holds_is_refused(self):
         # The medical ship's account, retired in the same upgrade, still holds its password on the local server.
-        installed = {"irc": {**LOCAL_IRC, "compose": {"operator": "ircop", "ref": "0" * 40}},
+        installed = {"irc": {**LOCAL_IRC, "compose": {"operator": "ircop", "ref": "0" * 40}}, "officerNames": "plain",
                      "rearAdmiral": {"id": "atlas", "account": "example-atlas"}, "captains": [{"id": "ouzel"}],
                      "medical": {"enabled": True, "account": "example-medical"}}
         claims = runtime.installed_irc_claims(installed)
         self.assertEqual(claims, {"example-atlas", "ouzel", "example-medical", "ircop",
                                   *(name.lower() for name in LOCAL_IRC["allowedAccounts"])})
         self.assertEqual(runtime.installed_irc_claims({**installed, "irc": self.remote["irc"]}), set())
-        self.assertEqual(runtime.installed_irc_claims({"irc": "broken"}), set())
+        self.assertEqual(runtime.installed_irc_claims(None), set(), "nothing installed")
+        # A shape the installer never writes is refused, never read as no claims: a prefixed officer without an
+        # account, or an irc section that is not one.
+        for broken in ({**installed, "officerNames": "prefixed"}, {"irc": "broken"}):
+            with self.subTest(broken=broken), self.assertRaisesRegex(Invalid, "does not say which local IRC accounts"):
+                runtime.installed_irc_claims(broken)
         medical = enabled(LOCAL_IRC, account="example-medical")
         with self.assertRaisesRegex(Invalid, "already held by another account of this fleet. Choose an unused"):
             self.snapshot(medical, installed=claims)
@@ -227,6 +232,27 @@ class CredentialTests(unittest.TestCase):
         # Remote IRC has its own accounts.
         self.supply("fixture-remote-password")
         self.snapshot(enabled(account="example-medical"), supplied=True, installed=claims)
+
+    def test_a_name_a_render_provisioned_is_never_a_first_claim(self):
+        cfg = enabled(LOCAL_IRC, account="example-retired")
+        with self.assertRaisesRegex(Invalid, "already held by another account of this fleet"):
+            runtime.extra_snapshot(cfg, None, {"engineer": {}, "provisionedLocalAccounts": ["example-retired"]},
+                                   False)
+        held = self.snapshot(cfg)
+        kept = runtime.extra_snapshot(cfg, None, {"engineer": held, "provisionedLocalAccounts": ["example-retired"]},
+                                      True)
+        self.assertEqual((kept["engineer"], kept["provisionedLocalAccounts"]), (held, ["example-retired"]),
+                         "a name the Engineer holds keeps its password, and pruning keeps the record")
+        for bad in ("example", ["Upper"], [7], ["two words"]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Invalid, "Invalid provisioned local IRC accounts"):
+                runtime.extra_snapshot(cfg, None, {"provisionedLocalAccounts": bad}, False)
+
+    def test_a_persisted_null_engineer_entry_is_refused_not_deferred(self):
+        for cfg in (self.local, {**self.local, "engineer": None}):
+            with self.subTest(on=bool(cfg["engineer"])), \
+                    self.assertRaisesRegex(Invalid, "Invalid Chief Engineer credential cache"):
+                runtime.extra_snapshot(cfg, None, {"engineer": None}, False)
+        self.assertEqual(runtime.extra_snapshot(self.local, None, None, False)["engineer"], {}, "a deferral")
 
     def test_a_supplied_local_password_is_refused_with_the_engineer_on_or_off(self):
         self.supply("fixture-local-password")
@@ -244,14 +270,14 @@ class CredentialTests(unittest.TestCase):
                 patch.object(runtime.installer_io, "ROOT_UID", os.getuid()):
             path.chmod(0o644)
             with patch.object(runtime.os, "open") as open_cache, self.assertRaisesRegex(Invalid, "mode 0600 or 0400"):
-                runtime.credential_cache(path)
+                runtime.read_protected_cache(path)
             open_cache.assert_not_called()
             path.chmod(0o600)
             info = path.stat()
             raced = SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
             with patch.object(runtime.os, "fstat", return_value=raced), \
                     patch.object(runtime.json, "load") as parse, self.assertRaisesRegex(Invalid, "root-owned regular"):
-                runtime.credential_cache(path)
+                runtime.read_protected_cache(path)
             parse.assert_not_called()
 
 
@@ -351,14 +377,22 @@ class SettingsTests(unittest.TestCase):
                 patch.object(runtime, "directory", lambda *_args: None):
             saved = runtime.extra_snapshot(cfg, None, {}, False)
             password = EngineerCredentials.load(saved["engineer"]).password(cfg)
-            runtime.render_irc(cfg, {"example-engineer": password})
+            extra = {}
+            runtime.render_irc(cfg, {"example-engineer": password}, extra)
+        # Every seeded name is recorded, add-only, in the protected cache, before Ergo's accounts are written.
+        self.assertEqual(list(written)[:2], ["extra-secrets.json", "accounts.json"])
+        seeded = {entry["name"].lower() for entry in json.loads(written["accounts.json"])}
+        self.assertEqual(set(json.loads(written["extra-secrets.json"])["provisionedLocalAccounts"]), seeded)
+        self.assertEqual(set(extra["provisionedLocalAccounts"]), seeded)
         self.assertIn({"name": "example-engineer", "password": password},
                       json.loads(written["accounts.json"]))
         self.assertIn({"name": "#example-fleet-repairs"}, json.loads(written["channels.json"]))
         cfg["medical"] = {"account": "example-medical", "channel": cfg["engineer"]["channel"]}
         with patch.object(runtime, "write", lambda path, text, *_a, **_k: written.__setitem__(path.name, text)), \
              patch.object(runtime, "directory"):
-            runtime.render_irc(cfg, {"example-engineer": password, "example-medical": "fixture-medical-password"})
+            runtime.render_irc(cfg, {"example-engineer": password, "example-medical": "fixture-medical-password"},
+                               {"provisionedLocalAccounts": ["example-retired"]})
+        self.assertIn("example-retired", json.loads(written["extra-secrets.json"])["provisionedLocalAccounts"])
         names = [entry["name"] for entry in json.loads(written["channels.json"])]
         self.assertEqual(len(names), len(set(names)))
         config["engineer"]["channel"] = cfg["irc"]["auditChannel"]

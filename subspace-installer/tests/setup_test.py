@@ -486,8 +486,8 @@ class GuidedEngineerPreflightTest(unittest.TestCase):
              patch.object(fleet_setup, "say", side_effect=lambda text: waiting.set() if "waiting for the fleet installer" in text else None), \
              patch.object(fleet_setup, "installer", side_effect=installer), \
              patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
-             patch.object(runtime.engineer_install, "IDENTITY_ROOT", root), \
-             patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
+             patch.object(runtime.installer_io, "ROOT_DIRECTORY", root), \
+             patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
              patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()), \
              patch.object(runtime.pwd, "getpwnam", return_value=account) as lookup:
             with lock_path.open("w") as other_installer:
@@ -4477,7 +4477,8 @@ class HostedApiSetupTests(unittest.TestCase):
         drop_ins.mkdir()
         policy = self.root / "sudoers"
         engineer = runtime.engineer_install
-        with patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=drop_ins, ROOT_UID=os.getuid(), POLICY_CHECKS=(),
+        with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
+                patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=drop_ins, POLICY_CHECKS=(),
                             SUDO=(sys.executable,)), \
                 patch.object(fleet_setup, "INSTALLER_LOCK", self.root / "installer.lock"):
             # A policy that does not include the directory: nothing the run would change has happened.
@@ -4531,7 +4532,8 @@ class HostedApiSetupTests(unittest.TestCase):
             self.assertTrue(kwargs["dry_run"])
             raise fleet_setup.SetupError("planned")
 
-        with patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=directory, ROOT_UID=os.getuid(), POLICY_CHECKS=(),
+        with patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
+                patch.multiple(engineer, SUDOERS=policy, SUDOERS_D=directory, POLICY_CHECKS=(),
                             SUDO=(sys.executable,), VISUDO=str(self.root / "missing-visudo")), \
              patch.object(fleet_setup, "INSTALLER_LOCK", lock_path), \
              patch.object(fleet_setup.setup_inputs.Staging, "publish", side_effect=AssertionError("published first")):
@@ -4572,8 +4574,8 @@ class HostedApiSetupTests(unittest.TestCase):
             return SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
 
         with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", drop_ins), \
-             patch.object(runtime.engineer_install, "IDENTITY_ROOT", self.root), \
-             patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()):
+             patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
+             patch.object(runtime.installer_io, "ROOT_UID", os.getuid()):
             error, _ = self.hosted_rerun("--dry-run", installer=installer, pwnam=user)
             self.assertIn("outside this fleet", error)
             self.assertEqual(calls, [True])
@@ -4608,7 +4610,8 @@ class HostedApiSetupTests(unittest.TestCase):
                 raise fleet_setup.SetupError(str(error)) from None
 
         with patch.object(runtime, "STATE", state), patch.object(runtime, "ETC", fleet_setup.FLEET_ETC), \
-             patch.multiple(runtime.engineer_install, IDENTITY_ROOT=self.root, ROOT_UID=os.getuid(), SUDOERS_D=drop_ins), \
+             patch.multiple(runtime.installer_io, ROOT_DIRECTORY=self.root, ROOT_UID=os.getuid()), \
+             patch.object(runtime.engineer_install, "SUDOERS_D", drop_ins), \
              patch.object(runtime, "validate", side_effect=lambda *a, **k: validate(*a, **{**k, "check_files": False})), \
              patch.object(fleet_setup.setup_inputs.Staging, "publish", side_effect=AssertionError("published unsafe inputs")):
             error, order = self.hosted_rerun(installer=installer, pwnam=lambda _: account, preflight=fleet_setup.preflight)
@@ -4662,7 +4665,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     shutil.rmtree(app, ignore_errors=True)
                     unsafe()
                     with patch.object(runtime, "APP", app), patch.object(runtime, "ETC", fleet_setup.FLEET_ETC), \
-                         patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=self.root), \
+                         patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=self.root), \
                          patch.object(runtime, "validate",
                                       side_effect=lambda *a, **k: validate(*a, **{**k, "check_files": False})), \
                          patch.object(fleet_setup.setup_inputs.Staging, "publish",
@@ -4712,8 +4715,8 @@ class HostedApiSetupTests(unittest.TestCase):
                     raise fleet_setup.SetupError("later preflight failure")
 
                 with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
-                     patch.object(runtime.engineer_install, "IDENTITY_ROOT", self.root), \
-                     patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
+                     patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
+                     patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
                      patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()):
                     error, order = self.hosted_rerun(preflight=preflight, pwnam=pwnam)
                 self.assertEqual((error, order), ("later preflight failure", []))
@@ -5327,8 +5330,8 @@ class HostedApiSetupTests(unittest.TestCase):
 
         account = SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
         with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
-             patch.object(runtime.engineer_install, "IDENTITY_ROOT", self.root), \
-             patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
+             patch.object(runtime.installer_io, "ROOT_DIRECTORY", self.root), \
+             patch.object(runtime.installer_io, "ROOT_UID", os.getuid()), \
              patch.object(runtime.pwd, "getpwnam", return_value=account), \
              patch.object(fleet_setup, "installer", side_effect=installer) as plan:
             with self.assertRaisesRegex(runtime.Invalid, "outside this fleet"):

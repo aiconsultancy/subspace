@@ -2261,11 +2261,16 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, *, boot
     run(*args, capture=quiet)
 
 
+def installer_lock():
+    """The fleet installer's lock, saying so while setup waits for it."""
+    return setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer"))
+
+
 def guard_engineer_grant():
     """Under the installer lock, keep a grant only for this fleet's verified Engineer."""
     try:
         # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
-        with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
+        with installer_lock():
             engineer_install.guard_existing(runtime.STATE)
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
@@ -2281,7 +2286,7 @@ def prove_sudo_inclusion(cfg):
         if engineer_install.needs_sudo():
             run(INSTALLER / "install.sh", "prepare-engineer-sudo")
         else:
-            with setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer")):
+            with installer_lock():
                 engineer_install.check_sudo()
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
@@ -4822,6 +4827,13 @@ def installed_plan(answers):
     return plan
 
 
+def staged_bundles(plan, certificate, *, generate):
+    """{officer ID: its new account's staged certificate bundle} for a rename plan, generated only when generate is
+    set (after sudo is proved); none without certificates."""
+    return {person["id"]: staged_bundle(person["id"], new, generate) for person, _, new, *_ in plan
+            if certificate}
+
+
 def staged_bundle(agent_id, account, generate):
     """The new IRC certificate for an officer's new account, made once and kept for re-runs, or None."""
     path = INPUTS / "rename" / agent_id / runtime.IRC_CLIENT_PEM
@@ -4968,8 +4980,7 @@ def rename(args):
                 "administrator may rename: pass --api-admin-token-file with a token of an administrator of that API. "
                 "Nothing was changed.")
         operator = irc_operator(args)
-        staged = {person["id"]: staged_bundle(person["id"], new, False) for person, _, new, *_ in plan
-                  if certificate}
+        staged = staged_bundles(plan, certificate, generate=False)
         # Every new name must be free on the IRC server and in the API, or this fleet's own.
         current = [INPUTS / "fleet.secrets" / person["id"] / runtime.IRC_CLIENT_PEM for person, *_ in plan]
         problems = irc_name_problems(plain, members, None, operator, staged, current)
@@ -5010,8 +5021,8 @@ def rename(args):
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
     prove_sudo_inclusion(cfg)
-    if officers and certificate:
-        staged = {person["id"]: staged_bundle(person["id"], new, True) for person, _, new, *_ in plan}
+    if officers:
+        staged = staged_bundles(plan, certificate, generate=True)
     if crew:
         for key in ("crewNames", "crewIds"):
             answers.setdefault(key, {}).update(crew[key])

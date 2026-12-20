@@ -38,8 +38,8 @@ class SudoTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.drop_ins = self.root / "sudoers.d"
         self.drop_ins.mkdir()
-        self.enterContext(patch.object(engineer_install, "ROOT_UID", os.getuid()))
-        self.enterContext(patch.object(engineer_install, "IDENTITY_ROOT", self.root))
+        self.enterContext(patch.object(engineer_install.installer_io, "ROOT_UID", os.getuid()))
+        self.enterContext(patch.object(engineer_install.installer_io, "ROOT_DIRECTORY", self.root))
         self.enterContext(patch.object(engineer_install, "ROOT_GID", os.getgid()))
         (self.root / "sudoers").write_text(f"Defaults env_reset\n@includedir {self.drop_ins}\n")
         # The fixture policy is this test account's, so visudo checks its syntax alone (test_..._owner_and_mode).
@@ -169,7 +169,8 @@ class SudoTests(unittest.TestCase):
                             (record if kind == "writable" else parent).chmod(0o775)
                     try:
                         self.rule.write_text(RULE)
-                        with patch.object(engineer_install, "ROOT_UID", os.getuid() + (kind == "wrong owner")):
+                        owner = os.getuid() + (kind == "wrong owner")
+                        with patch.object(engineer_install.installer_io, "ROOT_UID", owner):
                             for euid in (0, 1000):
                                 with patch.object(engineer_install.os, "geteuid", return_value=euid), \
                                      self.assertRaisesRegex(Invalid, "unprotected registration") as problem:
@@ -241,7 +242,7 @@ class SudoTests(unittest.TestCase):
 
     def test_uncontrolled_drop_in_directory_cannot_publish_or_keep_a_rule(self):
         for root, mode in ((os.getuid() + 1, 0o755), (os.getuid(), 0o775), (os.getuid(), 0o757)):
-            with self.subTest(root=root, mode=oct(mode)), patch.object(engineer_install, "ROOT_UID", root):
+            with self.subTest(root=root, mode=oct(mode)), patch.object(engineer_install.installer_io, "ROOT_UID", root):
                 self.drop_ins.chmod(mode)
                 self.rule.write_text(RULE)
                 for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write)):

@@ -10,6 +10,7 @@ import tempfile
 
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, RUNUSER, SUDO
 from fleet_validate import COMMIT_SHA, GIT_URL, Invalid, require
+import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
 # One root-equivalent repair account per VM, with its own sudoers drop-in and nothing else.
@@ -19,8 +20,7 @@ DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
-ROOT_UID = ROOT_GID = 0
-IDENTITY_ROOT = Path("/")
+ROOT_GID = 0
 VISUDO = "/usr/sbin/visudo"
 # visudo -c checks a policy's owner (root:root) and mode (0440) as well as its syntax only by default, for
 # /etc/sudoers; -f alone skips them, so they are asked for explicitly, for the policy and every file it includes.
@@ -47,7 +47,7 @@ def check_drop_ins(drop_ins=None):
     except FileNotFoundError:
         raise Invalid(message) from None
     require(stat.S_ISDIR(info.st_mode), message)
-    require(info.st_uid == ROOT_UID and not info.st_mode & 0o022,
+    require(info.st_uid == installer_io.ROOT_UID and not info.st_mode & 0o022,
             f"The Chief Engineer needs {path} to be root-owned and not group- or world-writable.")
 
 
@@ -89,7 +89,7 @@ def check_identity(state):
     except KeyError:
         return False
     try:
-        uid = read_protected_record(state / "identity" / USER, uid=ROOT_UID, root=IDENTITY_ROOT)
+        uid = read_protected_record(state / "identity" / USER, uid=installer_io.ROOT_UID)
     except FileNotFoundError:
         uid = None
     except PermissionError:
@@ -146,7 +146,7 @@ def keep_sudo():
     exact = False
     try:
         check_drop_ins()
-        exact = installed_exactly(path, SUDO_RULE, 0o440, ROOT_UID, ROOT_GID)
+        exact = installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, ROOT_GID)
     finally:
         if not exact:
             revoke_sudo()
@@ -177,7 +177,7 @@ def grant_sudo(write):
 
     check_drop_ins()
     path = rule()
-    if not installed_exactly(path, SUDO_RULE, 0o440, ROOT_UID, ROOT_GID):
+    if not installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, ROOT_GID):
         write(path, SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
 
 
@@ -186,7 +186,7 @@ def inspect_sudo(sudoers, drop_ins):
     check_drop_ins(drop_ins)
     path = rule(drop_ins)
     require(os.path.lexists(path), f"The Chief Engineer sudo rule is missing: {path}.")
-    require(installed_exactly(path, SUDO_RULE, 0o440, ROOT_UID, ROOT_GID),
+    require(installed_exactly(path, SUDO_RULE, 0o440, installer_io.ROOT_UID, ROOT_GID),
             f"{path} differs from the installer's rule. Re-run the installer to restore it.")
     require_included(sudoers, path)
     return f"{path} is the installer's rule, in the policy {sudoers} includes."

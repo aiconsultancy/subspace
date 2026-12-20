@@ -4299,50 +4299,70 @@ class PayloadInstallTests(unittest.TestCase):
     def test_engineer_units_reconcile_after_sudo_even_if_the_fleet_check_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         definition = re.search(r"(?ms)^engineer_units=\([^\n]*\)\n\nstart_engineer\(\) \{\n.*?^\}\n", script).group(0)
-        disable = re.search(r"(?ms)^disable_units\(\) \{\n.*?^\}\n", script).group(0)
-        render = script.index('python3 -B "$app/lib/runtime.py" render ')
-        check = script.index('\npython3 -B "$app/lib/runtime.py" check\n', render)
+        retire = re.search(r"(?ms)^retire_unit_files\(\) \{\n.*?^\}\n", script).group(0)
+        render = script.index('python3 "$app/lib/runtime.py" render ')
+        check = script.index('\npython3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
-        units = ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.timer"]
+        # The real rendered inventory: the service and timer start; the daily check has no [Install].
+        files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
+                                                    Path("/etc/subspace-fleet/engineer.json"),
+                                                    Path("/opt/subspace-fleet"))
+        units = sorted(files, key=["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
+                                   "subspace-fleet-engineer-daily.timer"].index)
+        self.assertEqual(f"engineer_units=({' '.join(units)})", definition.splitlines()[0])
+        started = [unit for unit in units if "[Install]" in files[unit].splitlines()]
+        self.assertEqual(started, ["subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.timer"])
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             systemd = scratch / "systemd"
             program = r'''
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false
 python3() {
-    case $3 in
+    case $2 in
         render) echo render; return "$render_status" ;;
         check) echo fleet-check; return 75 ;;
     esac
 }
-systemctl() { printf '%s\n' "$*"; }
-''' + (disable + definition).replace("/etc/systemd/system", str(systemd)) + activate + '\n'
-            for on, no_systemd, render_status in ((True, False, 0), (True, False, 74), (True, True, 0),
-                                                  (False, False, 0), (False, True, 0)):
-                with self.subTest(on=on, no_systemd=no_systemd, render_status=render_status):
+# Stopping a unit no file defines any more, and that is not loaded, exits 5.
+systemctl() { printf '%s\n' "$*"; if [[ $1 == stop && ! -f $SYSTEMD/$3 ]]; then return 5; fi; }
+''' + (retire + definition).replace("/etc/systemd/system", str(systemd)) + activate + '\n'
+            cases = ((True, False, 0, ()), (True, False, 74, ()), (True, True, 0, ()), (False, False, 0, ()),
+                     (False, True, 0, ()), (False, False, 0, (units[2],)))
+            for on, no_systemd, render_status, gone in cases:
+                with self.subTest(on=on, no_systemd=no_systemd, render_status=render_status, gone=gone):
                     (scratch / "pending").touch()
                     systemd.mkdir(exist_ok=True)
                     for unit in units:
-                        (systemd / unit).write_text("[Install]\n")
+                        (systemd / unit).write_text(files[unit])
+                    for unit in gone:  # Its file already removed by an earlier run that stopped short.
+                        (systemd / unit).unlink()
                     # The rendered inventory: the Engineer's units while it is on; retired once it is off.
                     (scratch / "units").write_text("subspace-fleet-web.service\n" + ("".join(
                         f"{unit}\n" for unit in units) if on else ""))
                     (scratch / "retired-units").write_text("" if on else "".join(f"{unit}\n" for unit in units))
                     result = subprocess.run(["bash", "-euc", program, "activate-test", scratch, str(no_systemd).lower()],
-                                            capture_output=True, text=True, env={**os.environ, "render_status": str(render_status)})
+                                            capture_output=True, text=True,
+                                            env={**os.environ, "render_status": str(render_status),
+                                                 "SYSTEMD": str(systemd)})
                     self.assertEqual(result.returncode, render_status or 75, result.stderr)
                     expected = ["render"]
                     if not render_status:
                         if not no_systemd and on:
-                            expected += ["daemon-reload", f"enable --no-reload {' '.join(units)}",
-                                         f"restart {' '.join(units)}"]
+                            expected += ["daemon-reload", f"enable --no-reload {' '.join(started)}",
+                                         f"restart {' '.join(started)}"]
                         elif not no_systemd:
-                            # Off: stopped, disabled and retired before the later fleet check fails.
-                            expected += [f"disable --now {' '.join(units)}", "daemon-reload"]
+                            # Off: every unit stopped by name, timer first, then disabled and removed while its file
+                            # remains, all before the later fleet check fails.
+                            for unit in (units[2], units[0], units[1]):
+                                expected.append(f"stop -- {unit}")
+                                if unit not in gone:
+                                    expected.append(f"disable --no-reload -- {unit}")
+                            expected.append("daemon-reload")
                         expected.append("fleet-check")
                     self.assertEqual(result.stdout.splitlines(), expected)
                     retired = not on and not no_systemd and not render_status
-                    self.assertEqual([(systemd / unit).exists() for unit in units], [not retired] * 2)
+                    self.assertEqual([(systemd / unit).exists() for unit in units],
+                                     [not retired and unit not in gone for unit in units])
 
     def test_exit_75_is_reserved_for_installer_lock_contention(self):
         import fcntl
@@ -4375,11 +4395,10 @@ systemctl() { printf '%s\n' "$*"; }
             skill = "agent-skills/opencode/subspace-tracker/SKILL.md"
             fixture_python = '''
 python3() {
-    if [[ $3 == --verify-installed ]]; then
-        shift
+    if [[ $2 == --verify-installed ]]; then
         command python3 -B -c 'from pathlib import Path; import os, sys
 sys.path.insert(0, str(Path(sys.argv[1]).parent)); import payload
-payload.ROOT_UID = os.getuid(); payload.ROOT_DIRECTORY = Path(sys.argv[4]).parent
+payload.installer_io.ROOT_UID = os.getuid(); payload.installer_io.ROOT_DIRECTORY = Path(sys.argv[4]).parent
 payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
     else
         command python3 "$@"
@@ -4466,13 +4485,20 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
                     return SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1)
                 return info
 
-            with patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
+            with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
                 payload.verify_installed(stage, app)
                 with patch.object(Path, "lstat", wrong_owner), self.assertRaisesRegex(ValueError, "manifest: fixture"):
                     payload.verify_installed(stage, app)
                 app.chmod(0o775)
                 with self.assertRaisesRegex(ValueError, "Installer payload directory is not protected"):
                     payload.verify_installed(stage, app)
+
+    def test_every_directory_install_sh_makes_under_app_is_one_the_destination_check_covers(self):
+        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        made = {name for line in script.splitlines() if re.search(r"\binstall -d\b", line)
+                for name in re.findall(r'"\$app/([A-Za-z0-9_.-]+)"', line)}
+        self.assertTrue(made)
+        self.assertLessEqual(made, set(payload.INSTALLER_DIRECTORIES))
 
     def test_the_destination_check_defers_only_what_a_dry_run_cannot_read(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -4484,7 +4510,7 @@ payload.verify_installed(Path(sys.argv[3]), Path(sys.argv[4]))' "$@"
             (app / "lib").chmod(0o755)
             (stage / payload.ROWS).write_text("lib/runtime.py lib/runtime.py 0755\n")
             check = ["--check-destination", str(stage), str(app)]
-            with patch.multiple(payload, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
+            with patch.multiple(payload.installer_io, ROOT_UID=os.getuid(), ROOT_DIRECTORY=root):
                 payload.main(check)
                 (app / "lib").chmod(0o775)
                 with self.assertRaisesRegex(SystemExit, "Installer payload directory is not protected: .*/lib"):
@@ -4543,9 +4569,9 @@ install_releases
         dry = script.index("\n        payload_snapshot\n")
         real = script.index("\npayload_snapshot\n")
         self.assertLess(script.index("Install python3 to validate a dry run"), dry)
-        self.assertLess(dry, script.index('python3 -B "$runtime" "${plan[@]}"'))
+        self.assertLess(dry, script.index('python3 "$runtime" "${plan[@]}"'))
         # Both runs check the destination in one place, right after the snapshot.
-        check = 'python3 -B "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
+        check = 'python3 "$here/lib/payload.py" --check-destination "$scratch" "$app"\n'
         self.assertEqual(script.count(check), 2)
         self.assertTrue(script.startswith(f"\n        payload_snapshot\n        {check}", dry))
         self.assertTrue(script.startswith(f"\npayload_snapshot\n{check}", real))
@@ -4658,7 +4684,7 @@ install_releases
 
     def test_payload_entries_read_the_list_as_install_sh_does(self):
         package = Path(__file__).resolve().parents[1]
-        self.assertIn('python3 -B "$here/lib/payload.py" --snapshot "$scratch"', (package / "install.sh").read_text())
+        self.assertIn('python3 "$here/lib/payload.py" --snapshot "$scratch"', (package / "install.sh").read_text())
         text = ("# A comment\n\n    # an indented comment\nlib/payload.list - -\nlib/a.py lib/a.py 0755\ninstall.sh - -\n"
                 "../skill/SKILL.md lib/SKILL.md 0644 optional\n")
         with tempfile.TemporaryDirectory() as folder:

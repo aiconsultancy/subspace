@@ -84,7 +84,7 @@ class PrepareTests(unittest.TestCase):
             preview = ["plan", "--bootstrap-preview", str(preview_tree), *inputs, "--payload-manifest", str(manifest),
                        str(work / "secrets"), "false", "no-systemd"]
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
+                    patch.multiple(engineer_install.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
                     patch.object(runtime, "require_bootstrap", side_effect=require_bootstrap), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
@@ -131,7 +131,7 @@ class PrepareTests(unittest.TestCase):
                 directory = str(work / "secrets") if on else ""
                 sudoers = work / "sudoers"
                 with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
+                    patch.multiple(engineer_install.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
                         patch.object(runtime, "readable_without_credentials", return_value=True), \
                         patch.object(runtime, "require_officer_tool_sources"), \
                         patch.object(engineer_install, "SUDOERS", sudoers), \
@@ -194,7 +194,7 @@ class PrepareTests(unittest.TestCase):
             # Deleted and made again by someone else: same name and home, another UID.
             stranger = SimpleNamespace(pw_uid=1234, pw_dir=str(work / "state/engineer"))
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
+                    patch.multiple(engineer_install.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
                     patch.object(engineer_install, "SUDOERS", work / "sudoers"), \
@@ -243,7 +243,7 @@ class PrepareTests(unittest.TestCase):
                 program.chmod(0o755)
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
                     patch.multiple(engineer_install, SUDO=(str(sudo),), VISUDO=str(visudo)), \
-                    patch.object(engineer_install, "IDENTITY_ROOT", work), patch.object(engineer_install, "ROOT_UID", os.getuid()), \
+                    patch.multiple(engineer_install.installer_io, ROOT_DIRECTORY=work, ROOT_UID=os.getuid()), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
                     patch.object(engineer_install, "SUDOERS", sudoers), \

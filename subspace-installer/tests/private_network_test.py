@@ -589,7 +589,7 @@ nft() {
         if "$kernel"; then
             command nft "$@" || return
         elif [[ $2 != -c ]]; then
-            python3 -B "$state/nft-fixture.py" "$2" "$kernel_rules" "${3:-}" || return
+            python3 "$state/nft-fixture.py" "$2" "$kernel_rules" "${3:-}" || return
         fi
         if "$kernel" && [[ $2 == -f ]]; then
             command nft -nn list table inet subspace_isolation > "$kernel_rules"
@@ -1000,7 +1000,7 @@ case ${0##*/} in
              *) exit 1 ;;
          esac ;;
     id) case "$*" in '-u -- ss-atlas') echo 701 ;; '-u -- ss-ouzel') echo 702 ;; *) exec /usr/bin/id "$@" ;; esac ;;
-    python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 -B "$AUDIT_HELPER" listeners "$4";
+    python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 "$AUDIT_HELPER" listeners "$4";
              elif [[ $2 == */engineer_install.py ]]; then exec "$AUDIT_PYTHON" -B "$AUDIT_ENGINEER_HELPER" "${@:3}";
              elif [[ $3 == metadata-uids ]]; then exec "$AUDIT_PYTHON" "$@";
              else test "$AUDIT_GUARD" = yes; fi ;;
@@ -1064,8 +1064,8 @@ from types import SimpleNamespace
 sys.path.insert(0, {str(lib)!r})
 import engineer_install as engineer
 state = Path({str(state)!r})
-engineer.ROOT_UID, engineer.ROOT_GID = os.getuid(), os.getgid()
-engineer.IDENTITY_ROOT = state.parent
+engineer.installer_io.ROOT_UID, engineer.ROOT_GID = os.getuid(), os.getgid()
+engineer.installer_io.ROOT_DIRECTORY = state.parent
 engineer.pwd.getpwnam = lambda name: SimpleNamespace(pw_uid=990, pw_dir=str(state / "engineer"))
 engineer.parsed_policy = lambda sudoers: {{str(Path(sys.argv[3]) / engineer.USER)}} if {sudo_includes!r} else set()
 engineer.main(sys.argv[1:], state=state)
@@ -1223,7 +1223,7 @@ engineer.main(sys.argv[1:], state=state)
     def test_install_with_engineer_off_revokes_sudo_even_if_the_next_step_fails(self):
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
         revoke = re.search(r"^revoke_engineer_sudo\(\) \{.*?^\}$", script, re.M | re.S).group(0)
-        prepare = script.index('python3 -B "$runtime" prepare ')
+        prepare = script.index('python3 "$runtime" prepare ')
         later = script.index('install -d -m 0755 "$app"', prepare)
         fragment = script[prepare:script.index("\n", later)]
         with tempfile.TemporaryDirectory() as folder:
@@ -1231,7 +1231,7 @@ engineer.main(sys.argv[1:], state=state)
             rule.write_text("fixture rule\n")
             program = "\n".join((revoke.replace("/etc/sudoers.d", folder),
                                  'die() { printf "%s\\n" "$*" >&2; exit 1; }',
-                                 'python3() { [[ $3 == prepare ]]; }',
+                                 'python3() { [[ $2 == prepare ]]; }',
                                  'install() { printf "fixture install failure\\n" >&2; return 71; }',
                                  'runtime=fixture config=fixture secrets=fixture app_secrets= prune_secrets=false',
                                  f'scratch="{folder}" manifest=fixture app=fixture state=fixture', fragment))

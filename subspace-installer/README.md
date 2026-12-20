@@ -3125,7 +3125,10 @@ lost and the newly generated password cannot sign in to the old Ergo account,
 choose a new account. Names kept in the cache remain reserved on local IRC even
 when the Engineer is off. A new `engineer.account` cannot take a name another
 account of the installed fleet holds on local IRC, such as a medical ship's
-retired in the same upgrade: choose an unused name.
+retired in the same upgrade, or any name the installer has seeded on local IRC
+since it began recording them in the credential cache: choose an unused name.
+The installer never reads Ergo's own accounts, so a name seeded before that
+record existed is not caught; choose one no account has used.
 
 On remote IRC, register the account, grant it the channel and supply its password
 in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a distinct remote

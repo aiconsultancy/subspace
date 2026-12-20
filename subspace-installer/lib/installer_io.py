@@ -13,6 +13,8 @@ STATE = Path("/var/lib/subspace-fleet")
 BOOTSTRAP_CHECKOUT = Path("/opt/subspace/bootstrap")
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 ROOT_UID = 0
+# The root of the paths the installer trusts by owner; only tests move it, with ROOT_UID.
+ROOT_DIRECTORY = Path("/")
 ACCOUNT_COLLISION = "Linux user {user} is outside this fleet. Resolve the account collision."
 
 
@@ -41,8 +43,10 @@ def registration_matches(uid, home, current):
     return uid == str(current.pw_uid) and current.pw_dir == str(home)
 
 
-def read_protected_record(path, *, uid, root=Path("/")):
-    """Read a regular record through pinned directories owned and writable only by the expected owner."""
+def read_protected_record(path, *, uid, root=None):
+    """Read a regular record through pinned directories owned and writable only by the expected owner, from root
+    (ROOT_DIRECTORY by default)."""
+    root = ROOT_DIRECTORY if root is None else root
     parts = path.relative_to(root).parts
     if not root.is_absolute() or not parts or ".." in parts:
         raise ValueError(f"Invalid registration path: {path}.")

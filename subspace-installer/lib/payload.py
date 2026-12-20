@@ -1,6 +1,7 @@
 """Read the fleet installer's payload list, snapshot its manifest and check the installed files."""
 
 import hashlib
+import os
 from pathlib import Path
 import stat
 import sys
@@ -11,8 +12,6 @@ from payload_manifest import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
 PAYLOAD_MODES = {"-", "0644", "0755"}
 # The installer's own directory, subspace-installer/, which every source is relative to.
 PACKAGE = Path(__file__).resolve().parents[1]
-ROOT_UID = 0
-ROOT_DIRECTORY = Path("/")
 MANIFEST = "installer-payload.sha256"
 ROWS = "payload.rows"
 # The directories install.sh makes under the application directory beside the payload's own: its tools, its source
@@ -80,7 +79,7 @@ def protected_directory(path, *, missing_ok=False):
     if not path.is_absolute():
         raise ValueError(f"Installer payload directory must be absolute: {path}.")
     for parent in reversed((path, *path.parents)):
-        if not parent.is_relative_to(ROOT_DIRECTORY):
+        if not parent.is_relative_to(installer_io.ROOT_DIRECTORY):
             continue
         try:
             info = parent.lstat()
@@ -88,7 +87,7 @@ def protected_directory(path, *, missing_ok=False):
             if missing_ok:
                 return
             raise
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT_UID or info.st_mode & 0o022:
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != installer_io.ROOT_UID or info.st_mode & 0o022:
             raise ValueError(f"Installer payload directory is not protected: {parent}.")
 
 
@@ -116,7 +115,7 @@ def verify_installed(stage, destination):
     for source, installed, mode in targets(stage, destination):
         protected_directory(installed.parent)
         info = installed.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != ROOT_UID or stat.S_IMODE(info.st_mode) != mode
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != installer_io.ROOT_UID or stat.S_IMODE(info.st_mode) != mode
                 or hashlib.sha256(installed.read_bytes()).hexdigest() != hashes.get(source)):
             path = installed.relative_to(destination)
             raise ValueError(f"Installed payload differs from the candidate manifest: {path}. "
@@ -135,11 +134,11 @@ def main(argv):
                 check_destination(Path(argv[1]), Path(argv[2]))
             except PermissionError as error:
                 # A dry run without root leaves only a path it cannot read to the real run.
-                problem = installer_io.unreadable(f"Cannot check the installer payload destination: cannot read "
-                                                  f"{error.filename}.")
-                if not isinstance(problem, installer_io.Deferred):
-                    raise problem from None
-                print(problem)
+                if os.geteuid() == 0:
+                    raise ValueError(f"Cannot check the installer payload destination: cannot read "
+                                     f"{error.filename}.") from None
+                print(f"The real run checks: Cannot check the installer payload destination: cannot read "
+                      f"{error.filename}.")
         elif len(argv) == 3 and argv[0] == "--verify-installed":
             verify_installed(Path(argv[1]), Path(argv[2]))
         else:
