@@ -1,5 +1,4 @@
-"""The installer's side of the Chief Engineer: its IRC credential, settings, units and sudoers rule. Like web.py,
-it returns what to install and runtime.py makes the account and writes the files."""
+"""Build the Engineer's settings and manage its sudoers rule; runtime.py provisions the account and units."""
 
 import json
 import os
@@ -21,6 +20,7 @@ DEFAULT_MODEL = "claude-proxy/claude-opus-5-5"
 SUDO_RULE = f"{USER} ALL=(ALL:ALL) NOPASSWD: ALL\n"
 SUDOERS = Path("/etc/sudoers")
 SUDOERS_D = Path("/etc/sudoers.d")
+ROOT_UID = ROOT_GID = 0
 VISUDO = "/usr/sbin/visudo"
 RUNUSER = "/usr/sbin/runuser"
 # The harmless command that shows the Engineer can use sudo without a password.
@@ -56,14 +56,14 @@ def rule():
 
 
 def includes_drop_ins(sudoers):
-    """Whether sudoers text includes SUDOERS_D, as vm/audit.sh's engineer_includedir checks for the real path."""
+    """Whether sudoers text includes the configured drop-in directory."""
     return re.search(rf"(?m)^[@#]includedir[ \t]+{re.escape(str(SUDOERS_D))}/?[ \t]*$", sudoers) is not None
 
 
 def check_drop_ins():
     info = SUDOERS_D.lstat() if SUDOERS_D.exists() else None
     require(info is not None and stat.S_ISDIR(info.st_mode), f"The Chief Engineer needs the directory {SUDOERS_D}.")
-    require(info.st_uid == 0 and not info.st_mode & 0o022,
+    require(info.st_uid == ROOT_UID and not info.st_mode & 0o022,
             f"The Chief Engineer needs {SUDOERS_D} to be root-owned and not group- or world-writable.")
 
 
@@ -96,18 +96,36 @@ def check_sudo():
 
 def revoke_sudo():
     """Remove the rule. sudo reads it at each use, so nothing needs a restart."""
-    rule().unlink(missing_ok=True)
+    path = rule()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def installed_exactly(path, content, mode, gid):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == ROOT_UID and info.st_gid == gid
+            and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode())
 
 
 def keep_sudo(installed_exactly):
-    """Keep an unchanged drop-in without granting or repairing sudo during a re-render."""
+    """Only a controlled, byte-exact drop-in survives another mutating operation."""
     path = rule()
     if not (path.exists() or path.is_symlink()):
         return
     exact = False
     try:
         check_drop_ins()
-        exact = installed_exactly(path, SUDO_RULE, 0o440, 0)
+        exact = installed_exactly(path, SUDO_RULE, 0o440, ROOT_GID)
     finally:
         if not exact:
             revoke_sudo()
@@ -123,6 +141,16 @@ def grant_sudo(write):
 
     check_drop_ins()
     write(rule(), SUDO_RULE, 0o440, pending=False, durable=True, check=visudo)
+
+
+def inspect_sudo():
+    """Read-only inspection of the drop-in, independent of sudo's effective policy."""
+    check_sudoers()
+    path = rule()
+    require(path.exists() or path.is_symlink(), f"The Chief Engineer sudo rule is missing: {path}.")
+    require(installed_exactly(path, SUDO_RULE, 0o440, ROOT_GID),
+            f"{path} differs from the installer's rule. Re-run the installer to restore it.")
+    return f"{path} is the installer's rule, in a directory {SUDOERS} includes."
 
 
 def verify_sudo():
@@ -208,3 +236,13 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout):
         "deploymentRepositoryUrl": repository, "components": components, "units": units, "irc": irc,
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "model": engineer["model"],
     }
+
+
+if __name__ == "__main__":
+    try:
+        sudoers, drop_ins, uid, gid = sys.argv[1:]
+        SUDOERS, SUDOERS_D = Path(sudoers), Path(drop_ins)
+        ROOT_UID, ROOT_GID = int(uid), int(gid)
+        print(inspect_sudo())
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

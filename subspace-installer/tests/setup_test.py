@@ -452,6 +452,59 @@ class StagingTests(unittest.TestCase):
             self.assertIsInstance(fleet_setup.setup_lock(), contextlib.nullcontext)
 
 
+class GuidedEngineerPreflightTest(unittest.TestCase):
+    def test_waits_for_the_installer_then_keeps_its_fresh_grant(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "sudoers.d"
+        directory.mkdir(mode=0o755)
+        rule = directory / "ss-fleet-engineer"
+        state = root / "state"
+        identity = state / "identity/ss-fleet-engineer"
+        identity.parent.mkdir(parents=True)
+        identity.write_text("990\n")
+        lock_path = root / "installer.lock"
+        account = SimpleNamespace(pw_uid=999, pw_dir=str(state / "engineer"))
+        waiting, plans, errors = threading.Event(), [], []
+
+        def installer(*args, **kwargs):
+            with lock_path.open("a") as lock:
+                # The read-only plan must not inherit the installer lock.
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                plans.append(kwargs["dry_run"])
+
+        def preflight():
+            try:
+                with setup_inputs.lock(root / "setup.lock", lambda: None):
+                    fleet_setup.preflight({"engineer": {"enabled": True}}, {}, real=True)
+            except BaseException as error:
+                errors.append(error)
+
+        with patch.object(fleet_setup, "INSTALLER_LOCK", lock_path), patch.object(runtime, "STATE", state), \
+             patch.object(fleet_setup, "say", side_effect=lambda text: waiting.set() if "waiting for the fleet installer" in text else None), \
+             patch.object(fleet_setup, "installer", side_effect=installer), \
+             patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
+             patch.object(runtime.engineer_install, "ROOT_UID", os.getuid()), \
+             patch.object(runtime.engineer_install, "ROOT_GID", os.getgid()), \
+             patch.object(runtime.pwd, "getpwnam", return_value=account) as lookup:
+            with lock_path.open("w") as other_installer:
+                fcntl.flock(other_installer, fcntl.LOCK_EX)
+                worker = threading.Thread(target=preflight, daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(waiting.wait(3))
+                    lookup.assert_not_called()
+                    identity.write_text("999\n")
+                    rule.write_text(runtime.engineer_install.SUDO_RULE)
+                    rule.chmod(0o440)
+                finally:
+                    fcntl.flock(other_installer, fcntl.LOCK_UN)
+                    worker.join(3)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(plans, [True])
+        self.assertEqual(rule.read_text(), runtime.engineer_install.SUDO_RULE)
+
+
 class UsageGuardAnswersTests(unittest.TestCase):
     def test_mockup_choices_persist_and_tunnel_restores_the_default_origin(self):
         selected = fleet_setup.parse_args([
@@ -663,7 +716,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                         patch.object(fleet_setup, "local_irc_tls"), \
                         patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                         patch.object(fleet_setup, "preflight",
-                                     side_effect=lambda config, private: planned.append(config)), \
+                                     side_effect=lambda config, private, **_: planned.append(config)), \
                         patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
                         patch.object(fleet_setup, "run"), patch.object(runtime, "provision_accounts"), \
                         self.assertRaisesRegex(fleet_setup.SetupError, "installed" if expected else "names stargate"):
@@ -3030,7 +3083,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
                 side_effect=fleet_setup.runtime.Invalid("unsupported Stargate")), patch.object(
                 fleet_setup, "planned_run_inputs") as plan:
             with self.assertRaisesRegex(fleet_setup.SetupError, "unsupported Stargate"):
-                fleet_setup.check_switch(answers)
+                fleet_setup.check_switch(answers, real=False)
             plan.assert_not_called()
 
     def test_decision_dms_render_without_issue_dispatch_or_a_bearer(self):
@@ -4394,7 +4447,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "local_irc_tls"), \
                 patch.object(fleet_setup, "irc_source", return_value="b" * 40), \
                 patch.object(fleet_setup, "ownership_check"), \
-                patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_: order.append("check"))), \
+                patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_, **__: order.append("check"))), \
                 patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
                 patch.object(runtime, "provision_accounts", side_effect=provision), \
@@ -4439,7 +4492,7 @@ class HostedApiSetupTests(unittest.TestCase):
             self.assertIn("outside this fleet", error)
             self.assertEqual(calls, [True])
             self.assertEqual(rule.read_text(), runtime.engineer_install.SUDO_RULE)
-            error, order = self.hosted_rerun(installer=installer, pwnam=user)
+            error, order = self.hosted_rerun(installer=installer, pwnam=user, preflight=fleet_setup.preflight)
             self.assertIn("outside this fleet", error)
             self.assertFalse(rule.exists())
             self.assertEqual(calls, [True])
@@ -5040,6 +5093,41 @@ class HostedApiSetupTests(unittest.TestCase):
         cfg = validate(config, fleet_setup.read_json(fleet_setup.INPUTS / "fleet.secrets.json"), check_files=False)
         return {person["id"]: [(worker["id"], worker["name"]) for worker in person["crew"]]
                 for person in cfg["members"][1:]}
+
+    def test_only_real_rename_revokes_when_the_engineer_identity_collides(self):
+        api, _, _ = self.installed_crew_fleet()
+        for root in (fleet_setup.INPUTS, fleet_setup.FLEET_ETC):
+            path = root / "fleet.json"
+            config = fleet_setup.read_json(path)
+            config["engineer"] = {"enabled": True, "account": "example-engineer"}
+            fleet_setup.write_json(path, config)
+        state, directory = self.root / "state", self.root / "sudoers.d"
+        identity = state / "identity/ss-fleet-engineer"
+        identity.parent.mkdir(parents=True, exist_ok=True)
+        identity.write_text("990\n")
+        directory.mkdir()
+        rule = directory / "ss-fleet-engineer"
+        rule.write_text(runtime.engineer_install.SUDO_RULE)
+        before = inputs_snapshot(fleet_setup.INPUTS)
+        writes = list(api.writes)
+
+        def installer(*_, **kwargs):
+            self.assertTrue(kwargs["dry_run"])
+            runtime.check_engineer_identity()
+
+        account = SimpleNamespace(pw_uid=1234, pw_dir=str(state / "engineer"))
+        with patch.object(runtime, "STATE", state), patch.object(runtime.engineer_install, "SUDOERS_D", directory), \
+             patch.object(runtime.pwd, "getpwnam", return_value=account), \
+             patch.object(fleet_setup, "installer", side_effect=installer) as plan:
+            with self.assertRaisesRegex(runtime.Invalid, "outside this fleet"):
+                fleet_setup.rename_officers([*self.rename, "--dry-run"])
+            self.assertTrue(rule.exists())
+            with self.assertRaisesRegex(fleet_setup.SetupError, "outside this fleet"):
+                fleet_setup.rename_officers(self.rename)
+            self.assertFalse(rule.exists())
+            plan.assert_called_once()
+        self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
+        self.assertEqual(api.writes, writes)
 
     def test_a_fleet_whose_crew_share_ids_across_ships_is_renamed_with_names_unique_in_the_fleet(self):
         api, output, plans = self.installed_crew_fleet()

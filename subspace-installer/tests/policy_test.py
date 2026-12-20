@@ -4434,7 +4434,8 @@ class PayloadInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             here = Path(folder) / "installer"
             (here / "lib").mkdir(parents=True)
-            (here / "lib/payload.py").write_bytes((package / "lib/payload.py").read_bytes())
+            for name in ("payload.py", "engineer_source.py"):
+                (here / "lib" / name).write_bytes((package / "lib" / name).read_bytes())
             for name in ("lib/a.py", "install.sh"):
                 (here / name).write_text("fixture\n")
             listing = here / "lib/payload.list"

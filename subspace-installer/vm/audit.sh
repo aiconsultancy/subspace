@@ -428,10 +428,7 @@ fi
 # can run one harmless command through sudo without a password. The AUDIT_SUDOERS variables are for tests.
 sudoers=${AUDIT_SUDOERS:-/etc/sudoers}
 sudoers_d=${AUDIT_SUDOERS_D:-/etc/sudoers.d}
-sudoers_owner=${AUDIT_SUDOERS_OWNER:-root:root}
 engineer_sudoers=$sudoers_d/ss-fleet-engineer
-engineer_rule='ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL'
-engineer_includedir="^[@#]includedir[[:blank:]]+$(printf '%s' "$sudoers_d" | sed 's/[][\.^$*+?(){}|]/\\&/g')/?[[:blank:]]*\$"
 engineer_installed=false
 if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
     if unit_file=$(systemctl show --property=FragmentPath --value subspace-fleet-engineer.service) && [[ -f $unit_file ]]; then
@@ -442,15 +439,11 @@ if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2
 fi
 if "$engineer_installed"; then
     pass 'The Chief Engineer has an installed systemd service file.'
-    if [[ ! -e $engineer_sudoers && ! -L $engineer_sudoers ]]; then
-        fail "The Chief Engineer sudo rule is missing: $engineer_sudoers."
-    elif [[ -L $engineer_sudoers || $(stat -c '%U:%G %a' "$engineer_sudoers") != "$sudoers_owner 440" ]] ||
-            ! cmp -s <(printf '%s\n' "$engineer_rule") "$engineer_sudoers"; then
-        fail "$engineer_sudoers differs from the installer's rule. Re-run the installer to restore it."
-    elif ! grep -Eq "$engineer_includedir" "$sudoers"; then
-        fail "$sudoers does not include $sudoers_d, so sudo never reads $engineer_sudoers."
+    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" "$sudoers" "$sudoers_d" \
+            "${AUDIT_SUDOERS_UID:-0}" "${AUDIT_SUDOERS_GID:-0}" 2>&1); then
+        pass "$rule_result"
     else
-        pass "$engineer_sudoers is the installer's rule, in a directory $sudoers includes."
+        fail "$rule_result"
     fi
     if runuser -u ss-fleet-engineer -- sudo -n /bin/true >/dev/null 2>&1; then
         pass 'ss-fleet-engineer runs a command through sudo without a password (sudo -n /bin/true).'

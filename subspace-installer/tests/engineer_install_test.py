@@ -27,6 +27,7 @@ from runtime import Invalid, validate  # noqa: E402
 
 RULE = "ss-fleet-engineer ALL=(ALL:ALL) NOPASSWD: ALL\n"
 HAS_VISUDO = os.access(engineer_install.VISUDO, os.X_OK)
+require_bootstrap = runtime.require_bootstrap
 
 
 def enabled(irc=None, **settings):
@@ -254,14 +255,8 @@ class SudoTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.drop_ins = self.root / "sudoers.d"
         self.drop_ins.mkdir()
-        self.drop_ins_uid = 0
-        lstat = Path.lstat
-
-        def drop_ins_owner(path):
-            info = lstat(path)
-            return (SimpleNamespace(st_mode=info.st_mode, st_uid=self.drop_ins_uid) if path == self.drop_ins else info)
-
-        self.enterContext(patch.object(Path, "lstat", drop_ins_owner))
+        self.enterContext(patch.object(engineer_install, "ROOT_UID", os.getuid()))
+        self.enterContext(patch.object(engineer_install, "ROOT_GID", os.getgid()))
         (self.root / "sudoers").write_text(f"Defaults env_reset\n@includedir {self.drop_ins}\n")
         for name, value in (("SUDOERS", self.root / "sudoers"), ("SUDOERS_D", self.drop_ins),
                             ("SUDO", (sys.executable,)), ("VISUDO", engineer_install.VISUDO if HAS_VISUDO else sys.executable)):
@@ -321,6 +316,8 @@ class SudoTests(unittest.TestCase):
             with patch.object(runtime.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=990, pw_dir=home)), \
                  self.assertRaisesRegex(Invalid, "needs the directory"):
                 runtime.render(cfg, {})
+            self.assertFalse(self.rule.exists())
+            self.rule.write_text(RULE)
             # Deleted and made again by someone else, with another UID: a dry run refuses it and changes nothing; a
             # real run removes the rule first, as it names the account.
             with patch.object(runtime.pwd, "getpwnam", lambda _user: SimpleNamespace(pw_uid=1234, pw_dir=home)):
@@ -389,9 +386,8 @@ class SudoTests(unittest.TestCase):
             grant.assert_not_called()
 
     def test_uncontrolled_drop_in_directory_cannot_publish_or_keep_a_rule(self):
-        for owner, mode in ((1000, 0o755), (0, 0o775), (0, 0o757)):
-            with self.subTest(owner=owner, mode=oct(mode)):
-                self.drop_ins_uid = owner
+        for root, mode in ((os.getuid() + 1, 0o755), (os.getuid(), 0o775), (os.getuid(), 0o757)):
+            with self.subTest(root=root, mode=oct(mode)), patch.object(engineer_install, "ROOT_UID", root):
                 self.drop_ins.chmod(mode)
                 self.rule.write_text(RULE)
                 for step in (engineer_install.check_sudo, lambda: engineer_install.grant_sudo(self.write)):
@@ -405,21 +401,38 @@ class SudoTests(unittest.TestCase):
                 self.assertFalse(self.rule.exists())
 
     def test_grant_replaces_non_exact_rule_bytes_but_leaves_the_exact_rule_alone(self):
-        info = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFREG | 0o440)
-        lstat, stat_path = Path.lstat, Path.stat
         for raw in (RULE.replace("\n", "\r\n").encode(), b"\xff\n", RULE.encode()):
             with self.subTest(raw=raw):
                 self.rule.unlink(missing_ok=True)
                 self.rule.write_bytes(raw)
-                with patch.object(Path, "lstat", lambda path: info if path == self.rule else lstat(path)), \
-                     patch.object(Path, "stat", lambda path, **kwargs: info if path == self.rule else stat_path(path, **kwargs)), \
-                     patch.object(runtime.os, "fchown"), \
-                     patch.object(engineer_install.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as check:
-                    engineer_install.grant_sudo(runtime.write)
+                self.rule.chmod(0o440)
+                with patch.object(engineer_install.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as check:
+                    engineer_install.grant_sudo(self.write)
                 self.assertEqual(self.rule.read_bytes(), RULE.encode())
                 self.assertEqual(check.call_count, int(raw != RULE.encode()))
                 if check.called:
                     self.assertTrue(Path(check.call_args.args[0][-1]).name.startswith(f".{self.rule.name}."))
+
+    def test_prepare_and_install_render_both_revoke_unsafe_existing_rules(self):
+        config, private = self.root / "fleet.json", self.root / "secrets.json"
+        config.write_text("{}")
+        private.write_text("{}")
+        private.chmod(0o600)
+        cfg = enabled()
+        prepare = ["prepare", str(config), str(private), str(self.root / "stage"), "", "false"]
+        for mutation in (lambda: runtime.main(prepare), lambda: runtime.render(cfg, {}, install=True)):
+            for directory_mode, rule_mode in ((0o775, 0o440), (0o755, 0o644)):
+                with self.subTest(mutation=mutation, directory_mode=directory_mode, rule_mode=rule_mode), \
+                     patch.object(runtime, "ETC", self.root / "etc"), patch.object(runtime, "validate", return_value=cfg), \
+                     patch.object(runtime, "check_engineer_identity", return_value=True), \
+                     patch.object(runtime, "render_fleet", side_effect=Invalid("after keep check")), \
+                     patch.object(runtime, "require_bootstrap", side_effect=Invalid("after keep check")):
+                    self.drop_ins.chmod(directory_mode)
+                    self.rule.write_text(RULE)
+                    self.rule.chmod(rule_mode)
+                    with self.assertRaisesRegex(Invalid, "world-writable|after keep check"):
+                        mutation()
+                    self.assertFalse(self.rule.exists())
 
     def test_a_policy_that_overrides_the_rule_fails_the_install_and_keeps_the_rule(self):
         """A later rule that wants a password for the Engineer: sudo still lists ours, but the probe fails. Real sudo
@@ -446,16 +459,9 @@ class SudoTests(unittest.TestCase):
     def test_noninstall_render_keeps_only_an_identical_rule(self):
         cfg = enabled()
         self.rule.write_text(RULE)
-        lstat = Path.lstat
-
-        def root_owned(path):
-            if path != self.rule:
-                return lstat(path)
-            return SimpleNamespace(st_mode=lstat(path).st_mode, st_uid=0, st_gid=0)
-
         self.rule.chmod(0o440)
         with patch.object(runtime, "check_engineer_identity", return_value=True), patch.object(runtime, "render_fleet"), \
-             patch.object(Path, "lstat", root_owned), patch.object(engineer_install, "grant_sudo") as grant:
+             patch.object(engineer_install, "grant_sudo") as grant:
             inode = self.rule.stat().st_ino
             runtime.render(cfg, {}, install=False)
             self.assertEqual(self.rule.stat().st_ino, inode)
@@ -494,8 +500,6 @@ class PrepareTests(unittest.TestCase):
         self.addCleanup(bootstrap.stop)
 
     def test_a_stale_bootstrap_is_reported_and_refused_before_anything_changes(self):
-        self.addCleanup(patch.stopall)
-        patch.stopall()  # the real check, on a copy with the test user standing in for root
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             config = example_config()
@@ -517,11 +521,13 @@ class PrepareTests(unittest.TestCase):
             preview = ["plan", "--bootstrap-preview", str(preview_tree), *inputs, "--payload-manifest", str(manifest),
                        str(work / "secrets"), "false", "no-systemd"]
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+                    patch.object(runtime, "require_bootstrap", side_effect=require_bootstrap), \
                     patch.object(runtime, "readable_without_credentials", return_value=True), \
                     patch.object(runtime, "require_officer_tool_sources"), \
                     patch.object(runtime, "check_engineer_or_revoke", return_value=True), \
                     patch.object(runtime, "check_engineer_identity", return_value=True), \
                     patch.object(engineer_install, "preflight"), \
+                    patch.object(engineer_install, "SUDOERS_D", work / "sudoers.d"), \
                     patch.object(runtime.engineer_model, "BOOTSTRAP_CHECKOUT", bootstrap), \
                     patch.object(runtime.engineer_source, "run", as_root(work)), \
                     contextlib.redirect_stdout(io.StringIO()):

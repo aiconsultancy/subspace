@@ -32,10 +32,10 @@ def area(live):
 
 
 @contextlib.contextmanager
-def lock(path, waiting):
-    """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
+def lock(path, waiting, *, reentrant=True):
+    """Hold path's lock, calling waiting() on contention. A different nested lock must set reentrant=False."""
     global LOCKED
-    if LOCKED:
+    if LOCKED and reentrant:
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
@@ -53,11 +53,11 @@ def lock(path, waiting):
         except BlockingIOError:
             waiting()
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-        LOCKED = True
+        previous, LOCKED = LOCKED, True
         try:
             yield
         finally:
-            LOCKED = False
+            LOCKED = previous
     finally:
         os.close(descriptor)
 

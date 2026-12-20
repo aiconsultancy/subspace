@@ -5,6 +5,8 @@ import hashlib
 from pathlib import Path
 import sys
 
+from engineer_source import ABSENT_PREFIX, MANIFEST_HEADER, parse_manifest
+
 PAYLOAD_MODES = {"-", "0644", "0755"}
 # The installer's own directory, subspace-installer/, which every source is relative to.
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -45,22 +47,19 @@ def payload_entries(text=None, *, optional=True, base=PACKAGE):
 def candidate_manifest(base=PACKAGE):
     text = payload_text(None, base)
     present = {source for source, _, _ in payload_entries(text, base=base)}
-    return "# installer-payload v1\n" + "".join(
+    return MANIFEST_HEADER + "\n" + "".join(
         f"{hashlib.sha256((base / source).read_bytes()).hexdigest()}  {source}\n" if source in present
-        else f"# absent {source}\n" for source, *_ in parse(text))
+        else f"{ABSENT_PREFIX}{source}\n" for source, *_ in parse(text))
 
 
 def verify_installed(manifest, destination, copied, base=PACKAGE):
-    lines = manifest.read_text().splitlines()
-    if not lines or lines[0] != "# installer-payload v1":
-        raise ValueError("Invalid candidate installer manifest.")
-    hashes = {source: digest for digest, source in (line.split("  ", 1) for line in lines[1:] if not line.startswith("#"))}
+    hashes, absent = parse_manifest(manifest.read_text())
     listing = (base / "lib/payload.list").read_bytes()
     if hashes.get("lib/payload.list") != hashlib.sha256(listing).hexdigest():
         raise ValueError("The installer payload list changed during installation.")
     copied_sources = {line.split()[0] for line in copied.splitlines() if line.strip()}
     for source, path, _, optional in parse(listing.decode()):
-        if path == "-" or optional and source not in copied_sources and f"# absent {source}" in lines:
+        if path == "-" or optional and source not in copied_sources and source in absent:
             continue  # This payload did not install the optional file or source-only input.
         installed = destination / path
         if not installed.is_file() or hashlib.sha256(installed.read_bytes()).hexdigest() != hashes.get(source):

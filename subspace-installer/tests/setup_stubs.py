@@ -29,7 +29,8 @@ def install(fleet_setup, *names):
     folder = tempfile.TemporaryDirectory(prefix="subspace-setup-test-")
     unittest.addModuleCleanup(folder.cleanup)
     for attribute, value in (*((name, STUBS[name]) for name in names),
-                             ("SETUP_LOCK", Path(folder.name) / "setup.lock")):
+                             ("SETUP_LOCK", Path(folder.name) / "setup.lock"),
+                             ("INSTALLER_LOCK", Path(folder.name) / "installer.lock")):
         patcher = patch.object(fleet_setup, attribute, value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)

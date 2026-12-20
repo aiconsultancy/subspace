@@ -218,7 +218,10 @@ disable_units() {
 revoke_engineer_sudo() {
     local path=/etc/sudoers.d/ss-fleet-engineer
     [[ -L $path || ! -d $path ]] || die "$path is a directory, not the Chief Engineer's rule."
-    rm -f -- "$path"
+    if [[ -e $path || -L $path ]]; then
+        rm -f -- "$path"
+        sync -f -- "${path%/*}"
+    fi
 }
 
 uninstall() {

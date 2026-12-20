@@ -31,6 +31,7 @@ from agent_files import collect_cloud, private_directory, private_file, provisio
 import agentsview
 import crew_mapping
 import engineer_install
+from engineer_install import installed_exactly
 import engineer_model
 import engineer_source
 import fleet_records
@@ -2184,15 +2185,6 @@ def json_text(data):
 def mark_install_pending():
     if TRACK_INSTALL_CHANGES.get():
         (STATE / "pending").touch()
-
-
-def installed_exactly(path, content, mode, gid):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return False
-    return (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == gid
-            and stat.S_IMODE(info.st_mode) == mode and path.read_bytes() == content.encode())
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
@@ -5280,10 +5272,15 @@ def check_engineer_or_revoke():
 def bootstrap_readable(bootstrap):
     """An unprivileged plan leaves an unreadable bootstrap to the real run."""
     if os.geteuid():
-        errors = []
-        for top, _, files in os.walk(bootstrap, onerror=errors.append):
-            errors += [name for name in files if not os.access(Path(top, name), os.R_OK)]
-        if any(not isinstance(error, FileNotFoundError) for error in errors):
+        unreadable_directory = unreadable_file = False
+
+        def walk_error(error):
+            nonlocal unreadable_directory
+            unreadable_directory |= not isinstance(error, FileNotFoundError)
+
+        for top, _, files in os.walk(bootstrap, onerror=walk_error):
+            unreadable_file |= any(not os.access(Path(top, name), os.R_OK) for name in files)
+        if unreadable_directory or unreadable_file:
             raise engineer_install.Deferred(f"Cannot read {bootstrap} to check it.")
 
 
@@ -5296,15 +5293,18 @@ def require_bootstrap(bootstrap, manifest):
                       "Dispatch omits the optional agent skill.")
 
 
+def keep_engineer_sudo():
+    check_engineer_or_revoke()
+    engineer_install.keep_sudo(installed_exactly)
+
+
 def before_engineer_render(cfg, install):
     if not cfg["engineer"]:
         engineer_install.revoke_sudo()
     else:
-        check_engineer_or_revoke()
+        keep_engineer_sudo()
         if install:
             engineer_install.check_sudo()
-        else:
-            engineer_install.keep_sudo(installed_exactly)
 
 
 def after_engineer_render(cfg, install):
@@ -5887,7 +5887,7 @@ def main(args):
             else:
                 require_bootstrap(bootstrap, manifest)
         if verb == "prepare" and cfg["engineer"]:
-            check_engineer_or_revoke()
+            keep_engineer_sudo()
             engineer_install.preflight()
             require_bootstrap(bootstrap, manifest)
         slug_path = STATE / "slug"
