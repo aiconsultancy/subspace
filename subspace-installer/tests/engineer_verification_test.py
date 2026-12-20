@@ -1,7 +1,5 @@
 """Verification evidence, fresh diagnoses and ladder expiry in the same repair pass."""
 
-from contextlib import redirect_stderr
-from io import StringIO
 import sqlite3
 import subprocess
 import unittest
@@ -47,15 +45,20 @@ class VerificationTests(Fixture):
                              dict.fromkeys((GATEWAY, absent), "stability unverified"))
         run.assert_called_once()
 
-    def test_removal_during_restart_backoff_gives_a_reinstall_a_fresh_restart(self):
+    def test_removal_during_restart_backoff_survives_a_busy_repair_and_gives_a_reinstall_a_fresh_restart(self):
         self.fleet.works[engineer.Action.RESTART] = False
         self.fleet.faults[GATEWAY] = fault()
         self.passes(1000)
         self.assertEqual(self.rows("SELECT action, after FROM retry WHERE target=?", (GATEWAY,)), [("restart", 1060)])
         self.fleet.units.remove(GATEWAY)
         self.fleet.faults.pop(GATEWAY)
+        self.fleet.faults[OTHER] = fault(OTHER)
+        self.fleet.status = engineer.RepairStatus.BUSY
         self.passes(1001)
+        self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], "installer lock held")
         self.assertEqual(self.rows("SELECT action FROM retry WHERE target=?", (GATEWAY,)), [])
+        self.fleet.status = None
+        self.fleet.faults.pop(OTHER)
         self.fleet.units.append(GATEWAY)
         self.fleet.faults[GATEWAY] = fault()
         self.fleet.works[engineer.Action.RESTART] = True
@@ -65,27 +68,18 @@ class VerificationTests(Fixture):
         self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target=?", (GATEWAY,)), [(1,)])
 
     def test_removal_clears_cooldown_in_the_same_transaction_as_settlement(self):
-        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 2, 2000, 'unresolved')", (GATEWAY,))
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 2, 2000, 'unresolved')", (OTHER,))
         run = self.job.journal.begin(fault(), [GATEWAY])
-        self.fleet.units.remove(GATEWAY)
+        self.fleet.units.remove(OTHER)
         scan = self.fleet.scan()
-        self.db.execute("CREATE TRIGGER blocked_delete BEFORE DELETE ON retry BEGIN SELECT raise(ABORT, 'fixture'); END")
+        self.db.execute("CREATE TRIGGER blocked_settle BEFORE UPDATE ON runs BEGIN SELECT raise(ABORT, 'fixture'); END")
         with self.assertRaises(sqlite3.IntegrityError):
             self.job.settle(run, scan)
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
         self.assertEqual(self.rows("SELECT after FROM retry"), [(2000,)])
-        self.db.execute("DROP TRIGGER blocked_delete")
-        self.assertIs(self.job.settle(run, scan), model.Outcome.REMOVED)
-        self.assertEqual(self.rows("SELECT target FROM retry"), [])
-
-    def test_an_unexpected_failure_logs_a_traceback_and_is_not_invalid_input(self):
-        with patch.object(self.fleet, "scan", side_effect=TypeError("fixture bug")), redirect_stderr(StringIO()) as errors:
-            self.passes(1000)
-        self.assertIn("Traceback", errors.getvalue())
-        self.assertIn("TypeError: fixture bug", errors.getvalue())
-        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(model.PASS_CHECK, "observed")])
-        self.assertNotIn("fixture bug", self.inbox.messages[0])
-
+        self.db.execute("DROP TRIGGER blocked_settle")
+        self.assertIs(self.job.settle(run, scan), model.Outcome.RESTORED)
+        self.assertEqual(self.rows("SELECT target FROM retry"), [(GATEWAY,)])
 
 if __name__ == "__main__":
     unittest.main()

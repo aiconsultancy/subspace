@@ -289,12 +289,12 @@ class FleetWideTest(Fixture):
         verification, = self.rows("SELECT verification FROM runs")[0]
         self.assertEqual(json.loads(verification)["repairError"], reapplier.NEVER_SHOWN.reason)
 
-    def test_a_receipt_that_is_not_utf_8_settles_as_interrupted(self):
+    def test_a_receipt_that_is_not_utf_8_is_not_evidence_of_a_start(self):
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
         self.fleet.receipts[unit_of(self.db, run.id)] = b'{"started": true, "exit": 0, "note": "\xff"}'
         self.passes(1000 + reapplier.LAUNCH_GRACE)
-        verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
-        self.assertEqual(json.loads(verification)["repairError"], reapplier.INTERRUPTED.reason)
+        self.assertEqual(self.rows("SELECT outcome FROM runs WHERE action='reapply'"), [("started",)])
+        self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], reapplier.RECEIPT_UNREADABLE)
 
     def test_an_unreadable_inventory_never_ends_the_ladders_its_settlement_kept(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
@@ -455,13 +455,13 @@ class FleetWideTest(Fixture):
         self.assertEqual(self.fleet_backoff(), [("reapply", 1, 1060 + 60)], "the attempt that ran is charged")
 
     def test_receipts_decode_by_their_own_rule(self):
-        failed = engineer.Repair(RepairStatus.FAILED, reapplier.INCOMPLETE_RUN, may_have_changed=True)
         for code, repair in ((0, engineer.Repair(RepairStatus.APPLIED)),
-                             *((code, failed) for code in (1, 2, 75, *model.ERRORS))):
+                             *((code, reapplier.INCOMPLETE) for code in (1, 2, 75, *model.ERRORS))):
             with self.subTest(code=code):
-                self.assertEqual(reapplier.completed(json.dumps({"started": True, "exit": code}).encode()), repair)
-        for data in (b'{"started": true}', b'{"exit": "0"}', b"[]", b"not json"):
-            self.assertIsNone(reapplier.completed(data))
+                self.assertEqual(reapplier.decode_receipt(json.dumps({"started": True, "exit": code}).encode()), repair)
+        self.assertEqual(reapplier.decode_receipt(b'{"started": true}'), reapplier.STARTED)
+        for data in (b'{"exit": "0"}', b"[]", b"not json"):
+            self.assertEqual(reapplier.decode_receipt(data), reapplier.RECEIPT_UNREADABLE)
 
     def test_without_a_receipt_a_finished_reapply_changed_nothing(self):
         """A helper that failed before staging, or was killed (as by the OOM killer) while staging, left no
@@ -528,23 +528,6 @@ class PassWiringTest(Fixture):
         self.passes(1000 + 31 * 60, 1000 + 32 * 60)
         self.assertEqual(len(self.inbox.messages), 1, "the fresh episode is reported, once")
         self.assertIn("held for 31 min", self.inbox.messages[0])
-
-    def test_invalid_input_after_a_free_lock_still_ends_the_held_episode(self):
-        self.db.execute("INSERT INTO status VALUES (?, '500')", (keys.HELD_SINCE,))
-        self.db.commit()
-        with patch.object(self.fleet, "scan", side_effect=engineer_probes.InvalidInput("private detail")):
-            self.passes(1000)
-        self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
-        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer.CONFIG, "observed")])
-
-    def test_invalid_input_while_another_installer_holds_the_lock_shows_the_lock_held(self):
-        self.fleet.busy = True
-        with patch.object(self.job.reapplies, "poll", side_effect=engineer_probes.InvalidInput("private detail")):
-            self.passes(1000)
-        last = self.job.journal.status(keys.LAST_PASS)
-        self.assertEqual((last["installerLock"], last["faults"], last["deferred"]),
-                         ("held", [engineer.CONFIG], "installer lock unavailable"))
-        self.assertIsNone(self.job.journal.status(keys.HELD_SINCE), "no held episode starts")
 
     def test_a_free_lease_between_two_installers_gives_the_second_its_own_episode(self):
         self.fleet.busy = True  # Installer A.
@@ -764,7 +747,7 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.job.check()
         self.assertEqual(self.sleeps, [engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS])
         batch = (engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES, "--", GATEWAY, engineer.PROXY)
-        self.assertEqual(self.vm.commands.count(batch), 1)
+        self.assertEqual(self.vm.commands.count(batch), 2, "one batch before and one after the settle interval")
         (outcome, verification), = self.rows("SELECT outcome, verification FROM runs WHERE action='reapply'")
         verification = json.loads(verification)
         self.assertEqual((outcome, verification["actionSucceeded"], verification["units"]),
@@ -949,8 +932,10 @@ class ReapplyLaunchTest(unittest.TestCase):
     def test_a_stalled_systemctl_costs_the_settle_check_one_timeout_and_leaves_its_units_unverified(self):
         self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
         settled = []
-        self.job.fleet.sleep = lambda seconds: settled.append(len(self.vm.commands))
-        self.vm.show_stalls = True  # The batched show times out, as command() reports it.
+        def sleep(seconds):
+            settled.append(len(self.vm.commands))
+            self.vm.show_stalls = seconds == engineer.SETTLE_SECONDS
+        self.job.fleet.sleep = sleep
         scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
                                      [GATEWAY, engineer.PROXY])
         after = self.vm.commands[settled[-1]:]
@@ -960,15 +945,22 @@ class ReapplyLaunchTest(unittest.TestCase):
                          dict.fromkeys((GATEWAY, engineer.PROXY), "stability unverified"))
         self.assertFalse(scan.restored(GATEWAY) or scan.restored(engineer.PROXY))
 
-    def test_one_unit_missing_from_the_settle_sample_leaves_only_that_unit_unverified(self):
+    def test_one_unit_missing_from_either_batched_sample_leaves_only_that_unit_unverified(self):
         self.vm.gateway_properties, self.vm.gateway_up, self.vm.gateway_setting_broken = None, True, False
-        self.job.fleet.sleep = lambda seconds: None
-        self.vm.show_omits = {engineer.PROXY}  # systemctl exits non-zero and gives no block for it.
-        scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
-                                     [GATEWAY, engineer.PROXY])
-        self.assertEqual(scan.stability_failures[engineer.PROXY].observed, "stability unverified")
-        self.assertNotIn(GATEWAY, scan.stability_failures, "a valid sample counts, whatever systemctl's exit status")
-        self.assertTrue(scan.restored(GATEWAY))
+        for missing_at in (engineer.STARTUP_GRACE, engineer.SETTLE_SECONDS):
+            with self.subTest(missing_at=missing_at):
+                def sleep(seconds):
+                    self.vm.show_omits = {engineer.PROXY} if seconds == missing_at else set()
+                self.job.fleet.sleep = sleep
+                self.vm.commands.clear()
+                scan = self.job.fleet.verify(Action.RELOAD, engineer.Repair(engineer.RepairStatus.APPLIED),
+                                             [GATEWAY, engineer.PROXY])
+                self.assertEqual(scan.stability_failures[engineer.PROXY].observed, "stability unverified")
+                self.assertTrue(scan.restored(GATEWAY), "a valid sample counts, whatever systemctl's exit status")
+                calls = [call for call in self.vm.commands if "show" in call]
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0], (engineer.SYSTEMCTL, "show", "--property=Id," + engineer.PROPERTIES,
+                                             "--", GATEWAY, engineer.PROXY))
         # Blocks are taken by the unit each names, never by their order.
         shown = engineer.Fleet(self.job.fleet.config, run=lambda *args, **kwargs: subprocess.CompletedProcess(
             args, 1, f"Id={engineer.PROXY}\nActiveState=failed\n\nId={GATEWAY}\nActiveState=active\n"))

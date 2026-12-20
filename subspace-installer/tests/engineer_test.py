@@ -1,6 +1,8 @@
 """Exercise the local Engineer without invoking sudo or any fleet service."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
+import errno
+from io import StringIO
 import json
 from pathlib import Path
 import socket
@@ -147,6 +149,69 @@ class FleetIntegrationTest(unittest.TestCase):
                                              engineer.LOCKED_REPAIR, "engineer-unit-repair", engineer.GATEWAY,
                                              engineer.SYSTEMCTL, "restart", "--", engineer.GATEWAY)])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+
+    def test_invalid_input_after_a_free_lock_still_ends_the_held_episode(self):
+        self.job.journal.set_status(keys.HELD_SINCE, 500)
+        self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
+        self.vm.files[self.vm.config["fleetConfig"]] = b'{"rearAdmiral": {}}'
+        self.job.check()
+        self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer.CONFIG, "observed")])
+
+    def test_another_installer_delays_reading_malformed_input_until_its_lock_is_free(self):
+        self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
+        self.vm.files[self.vm.config["fleetConfig"]] = b"malformed JSON"
+        self.vm.installer_locked = engineer.INSTALL_LOCK
+        self.job.check()
+        last = self.last_pass()
+        self.assertEqual((last["installerLock"], last["deferred"]), ("held", "installer lock held"))
+        self.assertEqual(self.rows("SELECT target FROM runs"), [])
+        self.vm.installer_locked = None
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target FROM runs"), [(engineer.CONFIG,)])
+
+    def test_malformed_input_is_reported_once_and_a_good_pass_recovers(self):
+        self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
+        path = self.vm.config["fleetConfig"]
+        self.vm.files[path] = b"{private error text"
+        for self.now in (1000, 1015, 1030):
+            self.job.check()
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer.CONFIG, "observed")])
+        self.assertNotIn("private error text", " ".join(self.inbox.messages))
+        del self.vm.files[path]
+        self.vm.gateway_up = False
+        self.now = 1070
+        self.job.check()
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs ORDER BY id"),
+                         [(engineer.CONFIG, "observed"), (GATEWAY, "restored")])
+        self.assertEqual(self.last_pass()["faults"], [])
+
+    def test_a_parser_bug_on_valid_input_reaches_check_with_a_traceback(self):
+        with patch.object(engineer, "fleet_input", side_effect=ValueError("fixture parser bug")), \
+                redirect_stderr(StringIO()) as errors:
+            self.job.check()
+        self.assertIn("Traceback", errors.getvalue())
+        self.assertIn("ValueError: fixture parser bug", errors.getvalue())
+        self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer_model.PASS_CHECK, "observed")])
+        self.assertNotIn("fixture parser bug", self.inbox.messages[0])
+
+    def test_receipt_io_errors_leave_the_run_pending_until_the_receipt_can_be_read(self):
+        self.vm.gateway_up, self.vm.gateway_setting_broken = True, False
+        run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 unit", "fixture", Action.REAPPLY), [GATEWAY])
+        name = reapplier.unit(run)
+        self.vm.reapplies[name] = reapply_props(1)  # Its normal nonzero exit alone does not prove that install ran.
+        for failure in (OSError(errno.EIO, "fixture I/O failure"), PermissionError(errno.EACCES, "fixture inaccessible")):
+            with self.subTest(error=failure.errno), patch.object(self.job.fleet, "read", side_effect=failure):
+                self.job.check()
+            self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
+            self.assertEqual(self.rows("SELECT * FROM retry"), [])
+            self.assertEqual(self.last_pass()["deferred"], reapplier.RECEIPT_UNREADABLE)
+            self.assertEqual(self.last_pass()["reapplyRun"], run.id)
+            self.assertIn(name, self.vm.reapplies)
+        with patch.object(self.job.fleet, "read", return_value=b'{"started": true, "exit": 0}'):
+            self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+        self.assertNotIn(name, self.vm.reapplies)
 
     def test_proxy_endpoint_fault_is_not_marked_healthy_by_active_unit(self):
         self.vm.gateway_up = True
@@ -564,33 +629,6 @@ class EngineerTest(unittest.TestCase):
         self.inbox.echo_lost = False
         self.job.check()
         self.assertEqual(len(self.inbox.messages), 1)
-
-    def test_a_persistent_error_is_reported_once_then_backs_off_and_a_good_pass_recovers(self):
-        broken = 3
-        scan = self.fleet.scan
-
-        def malformed():
-            if broken:
-                raise engineer.InvalidInput("private error text")
-            return scan()
-
-        def sleep(interval):
-            nonlocal broken
-            self.assertEqual(interval, 15)
-            self.now += interval
-            if not broken:
-                raise StopIteration
-            broken -= 1
-
-        self.fleet.scan = malformed
-        self.fleet.faults[GATEWAY] = fault()
-        with (self.path / "check.lock").open("a") as lock, self.assertRaises(StopIteration):
-            engineer.run_passes(self.job, lock, sleep=sleep)
-        self.assertEqual(self.rows("SELECT target, action, outcome FROM runs"),
-                         [(engineer.CONFIG, "observe", "observed"), (GATEWAY, "restart", "restored")])
-        self.assertEqual(len(self.rows("SELECT * FROM reports")), 2)
-        self.assertNotIn("private error text", " ".join(self.inbox.messages))
-        self.assertEqual(json.loads(self.rows("SELECT value FROM status")[0][0])["faults"], [])
 
     def test_a_lock_held_across_passes_stays_in_status_and_is_reported_once(self):
         self.fleet.faults[GATEWAY] = fault()

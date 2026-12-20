@@ -210,9 +210,13 @@ class Journal:
             "SELECT target, action, after FROM retry ORDER BY target, action")]
 
     def drop(self, rows):
-        with self.db:
-            self.db.executemany("DELETE FROM retry WHERE target=? AND action=?",
-                                [(target, action.value) for target, action in rows])
+        with self.transaction():
+            self.write_drop(rows)
+
+    def write_drop(self, rows):
+        """Delete ladder rows in the caller's transaction."""
+        self.db.executemany("DELETE FROM retry WHERE target=? AND action=?",
+                            [(target, action.value) for target, action in rows])
 
     def status(self, key):
         row = self.db.execute("SELECT value FROM status WHERE key=?", (key,)).fetchone()

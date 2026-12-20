@@ -139,6 +139,15 @@ class ReapplyUnitTest(unittest.TestCase):
     def receipt_record(self):
         return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
 
+    def test_only_explicit_pruning_removes_other_receipts(self):
+        reapply.write_receipt(self.receipt, {"started": True})
+        old = self.receipt.with_name(f"{model.REAPPLY}-2-1000.service.json")
+        old.touch()
+        reapply.write_receipt(self.receipt, {"started": True})
+        self.assertTrue(old.exists())
+        reapply.write_receipt(self.receipt, {"started": True}, prune=True)
+        self.assertFalse(old.exists())
+
     @contextmanager
     def held(self, path):
         with open(path, "w") as other:

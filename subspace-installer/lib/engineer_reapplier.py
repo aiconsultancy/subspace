@@ -13,6 +13,7 @@ from systemd_show import main_exit
 # and D-Bus's (25).
 LAUNCH_GRACE = 60
 INCOMPLETE_RUN = "installer reapply did not complete"
+INCOMPLETE = Repair(RepairStatus.FAILED, INCOMPLETE_RUN, may_have_changed=True)
 # The receipt is the one rule for whether the installer ran: the helper writes it just before install.sh starts. With
 # none, nothing changed: a unit gone after LAUNCH_GRACE was never shown or was lost (UNCONFIRMED), and one that ended
 # stopped before the installer ran. With a receipt but no exit status, the installer ran and was interrupted, as by a
@@ -22,13 +23,14 @@ LOST = Repair(RepairStatus.UNCONFIRMED, "systemd showed the unit, which then wen
 NOT_STARTED = Repair(RepairStatus.FAILED, "stopped before the installer ran")
 INTERRUPTED = Repair(RepairStatus.FAILED, "installer reapply was interrupted", may_have_changed=True)
 # The pending reapply holds the pass while it runs, or is to be settled with this Repair.
-Hold = namedtuple("Hold", "run")
+Hold = namedtuple("Hold", "run reason", defaults=(None,))
 Settle = namedtuple("Settle", "run repair")
 # A reapply unit queued or running; or one systemctl could not show (UNREADABLE): either may still run. One ENDED
 # without a normal exit of its helper, as when it was killed while cleaning up: its receipt may still say how
 # install.sh ended.
 WAITING, UNREADABLE, ENDED = "waiting", "unreadable", "ended"
-MISSING = "missing"  # A run with no receipt: nothing ran.
+MISSING, STARTED = "missing", "started"
+RECEIPT_UNREADABLE = "installer reapply receipt unreadable"
 
 
 def unit(run):
@@ -59,8 +61,8 @@ def exited(code):
         return Repair(RepairStatus.BUSY, BUSY_REASON)
     # The helper reserves ERRORS for refusals before it runs install.sh. Otherwise, even a nonzero exit can have
     # started services, and an abnormal exit without a completed receipt cannot prove the installer did not run.
-    refusal = ERRORS.get(code) if isinstance(code, int) else None
-    return Repair(RepairStatus.FAILED, refusal or INCOMPLETE_RUN, may_have_changed=refusal is None)
+    refusal = ERRORS.get(code)
+    return Repair(RepairStatus.FAILED, refusal) if refusal else INCOMPLETE
 
 
 def unit_state(props, ok):
@@ -87,18 +89,21 @@ def unit_state(props, ok):
     return ENDED
 
 
-def completed(data):
-    """The Repair a completed receipt's bytes record, or None if they hold no whole exit status or cannot be read.
+def decode_receipt(data):
+    """The Repair a completed receipt records, STARTED without an exit, or RECEIPT_UNREADABLE for invalid data.
     This is install.sh's own status, not the helper's: 0 is APPLIED, anything else FAILED, even a reserved code."""
     try:
         receipt = json.loads(data)
-    except ValueError:
-        return None
-    code = receipt.get("exit") if isinstance(receipt, dict) else None
+    except (ValueError, RecursionError):
+        return RECEIPT_UNREADABLE
+    if not isinstance(receipt, dict) or receipt.get("started") is not True:
+        return RECEIPT_UNREADABLE
+    if "exit" not in receipt:
+        return STARTED
+    code = receipt["exit"]
     if type(code) is not int:
-        return None
-    return Repair(RepairStatus.APPLIED) if code == 0 else Repair(RepairStatus.FAILED, INCOMPLETE_RUN,
-                                                                   may_have_changed=True)
+        return RECEIPT_UNREADABLE
+    return Repair(RepairStatus.APPLIED) if code == 0 else INCOMPLETE
 
 
 def decided(repair):
@@ -125,22 +130,22 @@ class Reapplier:
         return run
 
     def receipt(self, name):
-        """The Repair the completed receipt of unit name records; MISSING with none; None if it is incomplete or
-        cannot be read."""
+        """The completed Repair, a recorded STARTED, MISSING, or RECEIPT_UNREADABLE."""
         try:
-            return completed(self.fleet.read(receipt_path(self.state_dir, name)))
+            data = self.fleet.read(receipt_path(self.state_dir, name))
         except FileNotFoundError:
             return MISSING
         except OSError:
-            return None
+            return RECEIPT_UNREADABLE
+        return decode_receipt(data)
 
     def poll(self):
         """None with no reapply pending; Hold while its unit waits or cannot be shown, or is not yet shown within
         LAUNCH_GRACE of its start; else Settle. A unit's APPLIED, BUSY or refusal settles it; anything else goes by the
         receipt, MISSING first: with none, a unit that finished stopped before the installer ran (NOT_STARTED) and one
         gone is LOST if systemd showed it before (recorded against the run), else NEVER_SHOWN. A completed receipt
-        settles it; an incomplete one leaves the unit's failure, INCOMPLETE_RUN for one that ENDED, or INTERRUPTED for
-        one gone."""
+        settles it; a recorded start leaves the unit's failure, INCOMPLETE for one that ENDED, or INTERRUPTED for
+        one gone. An unreadable receipt leaves the run pending for another pass."""
         run = self.journal.pending(Action.REAPPLY)
         if run is None:
             return None
@@ -154,15 +159,17 @@ class Reapplier:
         if state in (WAITING, UNREADABLE) or state is None and self.journal.now() - run.started < LAUNCH_GRACE:
             return Hold(run)
         found = self.receipt(name)
-        if found is MISSING:
+        if found == RECEIPT_UNREADABLE:
+            return Hold(run, RECEIPT_UNREADABLE)
+        if found == MISSING:
             if state is None:
                 return Settle(run, LOST if self.journal.status(REAPPLY_SHOWN) == name else NEVER_SHOWN)
             return Settle(run, NOT_STARTED)
-        if isinstance(found, Repair):
+        if found != STARTED:
             return Settle(run, found)
         if isinstance(state, Repair):
             return Settle(run, state)
-        return Settle(run, exited(None) if state is ENDED else INTERRUPTED)
+        return Settle(run, INCOMPLETE if state is ENDED else INTERRUPTED)
 
     def release(self, name):
         """Unload the finished reapply unit name, whose result was kept only until its run was settled."""

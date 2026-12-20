@@ -330,7 +330,7 @@ class FakeFleet:
             self.repairs.append((Action.REAPPLY, None))
             if self.lost:
                 return
-            self.reapplies[unit], self.receipts[unit] = reapplier.WAITING, {"started": 1}
+            self.reapplies[unit], self.receipts[unit] = reapplier.WAITING, {"started": True}
             return
         repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
         if self.after_reapply:

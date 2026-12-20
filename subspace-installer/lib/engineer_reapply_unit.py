@@ -113,11 +113,12 @@ def matches(installer):
         return False
 
 
-def write_receipt(path, record):
+def write_receipt(path, record, *, prune=False):
     """Write record as the receipt at path, in the receipts directory beside the Engineer's state, made here if
     missing. Refuse linked directories and require the opened receipts directory to be root-owned and not writable
     by group or others. These checks protect the helper's writes, not the authenticity of receipts subsequently
-    read from the Engineer's state directory. A new run prunes the others'. Raises OSError or ValueError."""
+    read from the Engineer's state directory. With prune, remove receipts from earlier runs. Raises OSError or
+    ValueError."""
     if not RECEIPT.fullmatch(path.name):
         raise ValueError("not a reapply receipt")
     state = os.open(path.parent.parent, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW)
@@ -134,7 +135,7 @@ def write_receipt(path, record):
         info = os.fstat(receipts)
         if info.st_uid != ROOT or info.st_mode & 0o022:
             raise ValueError("the receipts directory is not root's alone")
-        if "exit" not in record:
+        if prune:
             for other in os.listdir(receipts):
                 if other != path.name:
                     os.unlink(other, dir_fd=receipts)
@@ -187,7 +188,7 @@ def run_staged(tree, private, install, config, receipt):
     if not matches(staged):
         return MISMATCH
     try:
-        write_receipt(receipt, {"started": True})
+        write_receipt(receipt, {"started": True}, prune=True)
     except (OSError, ValueError):
         return UNRECORDED
     code = run_install([BASH, str(staged / "install.sh"), "upgrade", "--no-wait", "--config", config], install)

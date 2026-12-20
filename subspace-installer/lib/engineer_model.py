@@ -221,12 +221,13 @@ class PassResult:
     scan: ScanResult | None = None
     reapply_run: Run | None = None
     freed: bool = False
+    reapply_error: str | None = None
 
     @property
     def stopped(self):
         """Why the pass stopped before its repairs were done, if it did."""
         if self.reapply_run is not None:
-            return REAPPLY_RUNNING
+            return self.reapply_error or REAPPLY_RUNNING
         return {LockState.HELD: LOCK_HELD, LockState.UNKNOWN: LOCK_UNAVAILABLE}.get(self.lock)
 
     def to_status(self):

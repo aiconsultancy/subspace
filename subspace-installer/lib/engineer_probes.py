@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from engineer_model import (APP, ETC, GATEWAY, GATEWAY_CHECK, OFFICER_CHECK, PROXY, PROXY_CHECK, SELF, Action,
                             Fault, runs)
-from fleet_validate import PROXY_PORT, UNIT, fleet_member_id, irc_account_name, mapping, port, require
+from fleet_validate import PROXY_PORT, UNIT, Invalid, fleet_member_id, irc_account_name, mapping, port, require
 from irc_client import server_socket
 from systemd_show import main_exit
 
@@ -34,7 +34,7 @@ def decode_input(parse, result, label):
     if result.returncode == 0:
         try:
             return parse(result.stdout)
-        except (KeyError, ValueError, TypeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, Invalid):
             pass
     raise InvalidInput(label) from None
 
@@ -126,11 +126,15 @@ def officer_applies(installed):
 
 def web_url(value):
     require(isinstance(value, str) and not any(c.isspace() for c in value))
-    parts = urlsplit(value)
-    require(parts.scheme in {"http", "https"} and parts.hostname and not (
+    try:
+        parts = urlsplit(value)
+        hostname, service_port = parts.hostname, parts.port
+    except ValueError:
+        raise Invalid("Invalid API URL.") from None
+    require(parts.scheme in {"http", "https"} and hostname and not (
         parts.username or parts.password or parts.query or parts.fragment))
-    if parts.port is not None:
-        port(parts.port, "URL port")
+    if service_port is not None:
+        port(service_port, "URL port")
     return value.rstrip("/")
 
 
@@ -156,14 +160,14 @@ class FleetInput:
 def fleet_input(text):
     data = health_input(json.loads(text))
     api = {} if data.get("api") is None else health_input(data["api"])
-    rear = health_input(data["rearAdmiral"])
-    officer = fleet_member_id(rear["id"], "rearAdmiral.id")
+    rear = health_input(data.get("rearAdmiral"))
+    officer = fleet_member_id(rear.get("id"), "rearAdmiral.id")
     officer_account = irc_account_name(rear.get("account", officer), "rearAdmiral.account")
     enrolled = api.get("enrolment", False)
     require(type(enrolled) is bool)
     agent_url = web_url(api["agentUrl"]) if "agentUrl" in api else None
     require(not agent_url or not enrolled and urlsplit(agent_url).hostname in {"localhost", "127.0.0.1", "::1"})
-    return FleetInput(web_url(api["url"]).removesuffix("/api") if api else None,
+    return FleetInput(web_url(api.get("url")).removesuffix("/api") if api else None,
                       agent_url, enrolled, officer, officer_account,
                       port(health_input(data.get("proxy", {})).get("port", PROXY_PORT), "proxy.port"))
 
@@ -178,7 +182,7 @@ def gateway_socket(text):
 
 def proxy_credential(text):
     data = health_input(json.loads(text))
-    keys = health_input(data["access"])["api-keys"]
+    keys = health_input(data.get("access")).get("api-keys")
     require(isinstance(keys, list) and keys and isinstance(keys[0], str) and re.fullmatch(r"[!-~]+", keys[0]))
     return keys[0]
 
