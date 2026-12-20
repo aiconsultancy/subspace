@@ -82,10 +82,6 @@ def describe():
     return {**status, "grant": None if grant is None else {str(uid): name for uid, name in grant.items()}}
 
 
-def tagged(kind, body=None):
-    return {"reply": kind, **(body or {})}
-
-
 def bare(body):
     if body:
         raise ValueError("Invalid Engineer reply")
@@ -214,7 +210,7 @@ def reply(conn, allowed, kind, body=None):
     if kind not in allowed:
         raise ValueError(f"Illegal Engineer reply in this phase: {kind}")
     conn.settimeout(TIMEOUT)
-    conn.sendall(encode_frame(tagged(kind, body)) + b"\n")
+    send(conn, {"reply": kind, **(body or {})})
 
 
 def log(op, reason):

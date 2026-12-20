@@ -21,6 +21,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
+import engineer_admission  # noqa: E402
 import engineer_grant  # noqa: E402
 from engineer_grant import encode as encode_grant  # noqa: E402
 from engineer_install_test import enabled  # noqa: E402
@@ -167,7 +168,7 @@ class RequestsTest(Fixture):
     def test_unauthorised_peer_is_refused_before_body_read(self):
         conn, sent = self.handle(submission(uid=0), OUTSIDER)
         conn.recv.assert_not_called()
-        self.assertEqual(sent, [intake.tagged("not-authorised")])
+        self.assertEqual(sent, [{"reply": "not-authorised"}])
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
 
     def test_a_recycled_uid_under_another_name_is_refused_and_sees_no_earlier_requests(self):
@@ -217,7 +218,7 @@ class RequestsTest(Fixture):
             intake.reply(Mock(), intake.HELLO, intake.Reply.RECEIPT)
         conn = Mock()
         intake.reply(conn, intake.COMMON, intake.Reply.UNAVAILABLE)
-        conn.sendall.assert_called_once_with(intake.encode_frame(intake.tagged(intake.Reply.UNAVAILABLE)) + b"\n")
+        conn.sendall.assert_called_once_with(b'{"reply": "unavailable"}\n')
 
     def test_bad_stored_replay_data_only_makes_that_request_unavailable(self):
         secret = "example-secret-request"
@@ -244,17 +245,17 @@ class RequestsTest(Fixture):
         conn = Mock()
         with passwd({"viewer": OPERATOR}):
             cfg = {**enabled(), "operators": ["viewer"]}
-            humans = people.human_uids(cfg, people.request_uids(cfg["engineer"]))
+            humans = people.human_uids(cfg, engineer_admission.fresh(engineer_admission.policy({"enabled": True})))
             self.assertEqual(humans, people.HumanUids({OPERATOR}, {0: "root"}, set()))
             self.assertFalse(intake.handle(conn, Mock(), self.granted("installed.json", humans.requests),
                                            credentials=lambda _: OPERATOR))
         conn.recv.assert_not_called()
-        self.assertEqual(json.loads(conn.sendall.call_args.args[0]), intake.tagged("not-authorised"))
+        self.assertEqual(json.loads(conn.sendall.call_args.args[0]), {"reply": "not-authorised"})
 
     def test_one_validation_rule_refuses_bad_text_ids_and_numbers(self):
         conn, sent = self.handle(None, raw=b"x" * (intake.MAX_FRAME + 1))
         conn.recv.assert_called_once_with(intake.MAX_FRAME + 1)
-        self.assertEqual(sent[-1], intake.tagged("invalid"))
+        self.assertEqual(sent[-1], {"reply": "invalid"})
         limit = REQUEST_TEXT_LIMIT
         for body in (submission(text="å" * (limit // 2 + 1)), submission(text="   "), submission(text="nul\0"),
                      submission(text=5), submission(requestID="not-a-uuid"), submission(requestID=7),
@@ -263,12 +264,12 @@ class RequestsTest(Fixture):
                      {"op": "delete"}):
             with self.subTest(body=body):
                 _, sent = self.handle(body)
-                self.assertEqual(sent[-1], intake.tagged("invalid"))
+                self.assertEqual(sent[-1], {"reply": "invalid"})
         # A lone surrogate is not UTF-8 text, whether it arrives escaped in JSON or from an undecodable argv.
         escaped = json.dumps(submission(text="lone \ud800 surrogate")).encode() + b"\n"
         self.assertIn(b"\\ud800", escaped)
         _, sent = self.handle(None, raw=escaped)
-        self.assertEqual(sent[-1], intake.tagged("invalid"))
+        self.assertEqual(sent[-1], {"reply": "invalid"})
         self.assertFalse(valid_text("bad \udcff byte", limit))
         self.assertTrue(valid_text("å" * (limit // 2), limit))
         self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
@@ -370,9 +371,9 @@ class RequestsTest(Fixture):
                 patch.object(engineer_journal.Journal, "enqueue_request", flaky), self.assertRaises(Stop):
             intake.serve(self.database, self.grant_file, self.socket, sleep)
         self.assertEqual(sleeps, [2, 4, 8, 16, 2], "only the answered caller resets the backoff")
-        retry = intake.tagged(intake.Reply.RETRY)
+        retry = {"reply": "retry"}
         self.assertEqual([reply for reply in replies if reply["reply"] != "ready"],
-                         [intake.tagged("invalid"), retry, intake.tagged("not-authorised"), retry,
+                         [{"reply": "invalid"}, retry, {"reply": "not-authorised"}, retry,
                           {"reply": "admitted", "id": 1}])
         self.assertIn("listener unavailable after answering a caller failed: DatabaseError", errors.getvalue())
         self.assertNotIn(submission()["text"], errors.getvalue())
@@ -525,7 +526,7 @@ class RequestsTest(Fixture):
                 else:
                     self.grant_file.symlink_to(target)
                 conn, sent = self.handle(submission())
-                self.assertEqual(sent, [intake.tagged("not-authorised")])
+                self.assertEqual(sent, [{"reply": "not-authorised"}])
                 conn.recv.assert_not_called()
                 self.assertIn("unreadable or malformed", intake.describe()["grantError"])
                 if kind == "directory":
@@ -644,10 +645,10 @@ class CommandLineTest(Fixture):
                  (ready, {"reply": "admitted", "id": 1, "error": "mixed"}), (ready, {"id": 1}),
                  (ready, {"error": "Engineer is busy"}), (ready, {"reply": "ready"}),
                  # A refusal from another phase, such as the handshake's after ready and the body, is not final.
-                 (ready, intake.tagged("not-authorised")), (ready, {"reply": "mystery", "error": "No"}),
+                 (ready, {"reply": "not-authorised"}), (ready, {"reply": "mystery", "error": "No"}),
                  ({}, {"reply": "admitted", "id": 1}), ({"ready": True}, {"reply": "admitted", "id": 1}),
                  ({"reply": "ready", "extra": 1}, {"reply": "admitted", "id": 1}),
-                 ({"reply": "admitted", "id": 1}, {}), (intake.tagged(intake.Reply.RETRY), {}),
+                 ({"reply": "admitted", "id": 1}, {}), ({"reply": "retry"}, {}),
                  # A bodyless reply is its tag alone: the server's text never reaches the operator.
                  (ready, {"reply": "reused", "error": "Server text"}), (ready, {"reply": "retry", "retry": True}),
                  # Another request's receipt, or one in a state no job has.
@@ -670,9 +671,9 @@ class CommandLineTest(Fixture):
 
     def test_only_a_refusal_legal_in_its_phase_is_final(self):
         for hello, reply, verb, argv, message in (
-                (intake.tagged("not-authorised"), None, "request", ("Check example-captain",), "Not authorised"),
-                ({"reply": "ready"}, intake.tagged("reused"), "request", ("Check example-captain",), "already used"),
-                ({"reply": "ready"}, intake.tagged("not-found"), "request-status", ("1",), "Request not found")):
+                ({"reply": "not-authorised"}, None, "request", ("Check example-captain",), "Not authorised"),
+                ({"reply": "ready"}, {"reply": "reused"}, "request", ("Check example-captain",), "already used"),
+                ({"reply": "ready"}, {"reply": "not-found"}, "request-status", ("1",), "Request not found")):
             with self.subTest(reply=reply or hello), patch.object(intake.socket, "socket") as socket_factory:
                 conn = socket_factory.return_value.__enter__.return_value
                 conn.recv.side_effect = [json.dumps(frame).encode() + b"\n" for frame in (hello, reply) if frame]

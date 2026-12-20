@@ -69,7 +69,7 @@ if [[ $action == uninstall ]]; then
     [[ -z $config && -z $secrets && -z $app_secrets && $prune_secrets == false ]] || die 'Uninstall uses the installed fleet.'
 else
     config=${config:-$etc/fleet.json}
-    [[ -f $config ]] || die 'Supply a fleet config with --config.'
+    if "$dry_run"; then [[ -f $config ]] || die 'Supply a fleet config with --config.'; fi
     if [[ $(realpath -- "$config") == "$etc/fleet.json" ]]; then
         secrets=${secrets:-$etc/secrets.json}
     else
@@ -83,9 +83,11 @@ else
             app_secrets=${config%.json}.secrets
         fi
     fi
+fi
+check_secrets_directory() {
     [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
     [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
-fi
+}
 # Officers' commands, such as git, run as their own users from this directory, and fail where they cannot reach it:
 # below a private home or /root, or in a cloud agent's work folder. Run from /, with paths made absolute against
 # the physical directory, so a symlink on the way that changes afterwards cannot move them.
@@ -110,6 +112,7 @@ runtime=$here/lib/runtime.py
 payload_rows() { python3 "$here/lib/payload.py"; }
 
 if "$dry_run"; then
+    check_secrets_directory
     command -v python3 >/dev/null || die 'Install python3 to validate a dry run.'
     if [[ $action == uninstall ]]; then
         printf 'Would disable fleet services and remove installed programs and units. Fleet state and system packages are retained.\n'
@@ -145,17 +148,42 @@ acquire_install_lock() {
         exit "$code"
     fi
 }
+fail_closed_request_grant() {
+    local grant=$etc/engineer-requests.json code
+    [[ -e $grant || -L $grant ]] || return 0
+    # A previous installation can still narrow using its own standalone reader. If no reader can run, the
+    # absent grant refuses everyone rather than retaining stale admissions (including any unverified root pair).
+    if command -v python3 >/dev/null && [[ -f $app/lib/engineer_admission.py ]]; then
+        if python3 -B "$app/lib/engineer_admission.py" narrow /dev/null; then return 0
+        else code=$?; [[ $code != 2 ]] || return 0; fi
+    fi
+    rm -f -- "$grant"
+}
 acquire_install_lock /run/lock/subspace-fleet.lock
-# First under the lock, before any bootstrap, payload check or prepare can fail: narrow the local Engineer request
-# grant to the requested policy, read from the engineer section alone. Without python3 no Engineer runs to admit anyone.
-if [[ $action != uninstall ]] && command -v python3 >/dev/null; then
-    python3 "$runtime" narrow-requests "$config"
+scratch=$(mktemp -d) || { fail_closed_request_grant; die 'Could not stage fleet inputs.'; }
+if [[ $action != uninstall ]]; then
+    # Narrow and prepare must see the same policy. Later edits to the source file are for the next install.
+    if [[ ! -f $config ]] || ! install -m 0600 -- "$config" "$scratch/input-fleet.json"; then
+        fail_closed_request_grant
+        die 'Could not snapshot the fleet config; supply a regular file with --config.'
+    fi
+    config=$scratch/input-fleet.json
+    if command -v python3 >/dev/null; then
+        if python3 -B "$here/lib/engineer_admission.py" narrow "$config"; then :
+        else
+            code=$?
+            [[ $code == 2 ]] || fail_closed_request_grant
+            exit "$code"
+        fi
+    elif [[ -e $etc/engineer-requests.json || -L $etc/engineer-requests.json ]]; then
+        fail_closed_request_grant
+        die 'Install Python 3 to check the local Engineer request grant.'
+    fi
+    check_secrets_directory
 fi
 if ! "$no_systemd"; then
     [[ $(cat /proc/1/comm) == systemd ]] || die 'Use --no-systemd when PID 1 is not systemd.'
 fi
-
-scratch=$(mktemp -d)
 
 replace_file() {
     install -m "$3" -- "$1" "$2.tmp"

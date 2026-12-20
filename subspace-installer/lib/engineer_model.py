@@ -24,11 +24,6 @@ REQUEST_TEXT_LIMIT = 2000  # operator request text, in UTF-8 bytes, as every int
 ATTEMPT_RECEIPT_BYTES = 4096
 ANSWER_BYTES = (ATTEMPT_RECEIPT_BYTES - len(b'{"status":"verified","answer":""}')) // 2  # Allow for JSON escaping.
 CAUSE_BYTES = 256  # A model job's stored cause, so that any valid receipt fits one local request frame.
-
-
-def clip(text, limit):
-    """text cut to at most limit UTF-8 bytes, never mid-character; None stays None."""
-    return None if text is None else text.encode()[:limit].decode("utf-8", errors="ignore")
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 DAILY_CHECK = "subspace-fleet-engineer-daily.service"
@@ -56,6 +51,11 @@ IRC_CHECK = "IRC"
 REPORTED_CHECKS = (IRC_CHECK, API_CHECK, OFFICER_CHECK)
 # Checks a unit is restored only once they pass, too: its own endpoint, and for the gateway the officers' requests.
 DEPENDENT_CHECKS = {GATEWAY: (GATEWAY_CHECK, OFFICER_CHECK), PROXY: (PROXY_CHECK,)}
+
+
+def clip(text, limit):
+    """text cut to at most limit UTF-8 bytes, never mid-character; None stays None."""
+    return None if text is None else text.encode()[:limit].decode("utf-8", errors="ignore")
 
 
 class Action(str, Enum):

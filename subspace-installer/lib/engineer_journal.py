@@ -289,8 +289,8 @@ class Journal:
             try:
                 if row is None or not row[1] or not valid_request_number(row[0]):
                     raise ValueError("Invalid stored request")
-                id_, _, target, text = row
-                saved = Request(request.caller, request.request_id, text.decode("utf-8"),
+                id_, _, target, saved_text = row
+                saved = Request(request.caller, request.request_id, saved_text.decode("utf-8"),
                                 None if target is None else target.decode("utf-8"))
             except (TypeError, ValueError):
                 raise JournalDataError("Invalid stored Engineer request") from None

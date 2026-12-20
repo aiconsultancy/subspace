@@ -432,8 +432,8 @@ class StorageTest(unittest.TestCase):
         # The largest receipt, every byte escaped in JSON, still fits one local request frame.
         worst = Receipt(2**63 - 1, max(JobState, key=lambda state: len(state.value)), 2**63 - 1, 2**63 - 1,
                         "\x01" * ANSWER_BYTES, "\x01" * CAUSE_BYTES)
-        frame = engineer_requests.encode_frame(engineer_requests.tagged(engineer_requests.Reply.RECEIPT,
-                                                                        engineer_requests.receipt_body(worst)))
+        frame = engineer_requests.encode_frame({"reply": engineer_requests.Reply.RECEIPT,
+                                                **engineer_requests.receipt_body(worst)})
         self.assertLessEqual(len(frame), engineer_requests.MAX_FRAME)
 
     def test_recent_limits_and_orders_runs_for_a_unit_or_no_target(self):

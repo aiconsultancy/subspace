@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agent_files import collect_cloud, private_directory, private_file, provision_cloud, write_private
 import agentsview
 import crew_mapping
+import engineer_admission
 import engineer_grant
 import engineer_install
 import engineer_model
@@ -1378,9 +1379,10 @@ def engineer_options(value):
     """Validate the Engineer's local admission policy without consulting the host."""
     allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers"
     value = fields(value, "engineer", allowed)
-    if not boolean(value.get("enabled", False)):
+    if (users := engineer_admission.policy(value)) is None:
         return None
-    return {**value, "requestUsers": people.linux_users(value.get("requestUsers", []), "engineer.requestUsers")}
+    require(all(not name.startswith("ss-") for name in users), "engineer.requestUsers cannot name fleet service users.")
+    return {**value, "requestUsers": sorted(users)}
 
 
 def engineer_config(value, irc, agents, medical):
@@ -2223,55 +2225,6 @@ def remove(path):
     except FileNotFoundError:
         return
     sessions.sync_directory(path.parent)
-
-
-def publish_grant(grant):
-    """Atomically publish the local Engineer admissions, or durably revoke them all."""
-    path = ETC / engineer_grant.FILENAME
-    if grant:
-        write(path, engineer_grant.encode(grant), 0o644, pending=False, durable=True)
-    else:
-        remove(path)
-
-
-def read_grant():
-    """The current local admissions. Nothing can be retained from an invalid grant."""
-    try:
-        return engineer_grant.load(ETC / engineer_grant.FILENAME) or {}
-    except ValueError:
-        return {}
-
-
-def configured_grant(users):
-    """The existing grant filtered by the request policy alone: root's pair and those of users while the Engineer is
-    on (users, the requestUsers names), nothing while it is off (None)."""
-    return {} if users is None else engineer_grant.narrowed(read_grant(), users)
-
-
-def request_policy(config):
-    """The request policy of a fleet.json, read from its engineer section alone: None while the Engineer is off, else
-    the requestUsers names, each checked against LINUX_USER and nothing else, so no other typo can stop a
-    revocation; full validation refuses the rest later."""
-    require(isinstance(config, dict), "fleet must be an object.")
-    engineer = config.get("engineer", {})
-    require(isinstance(engineer, dict), "engineer must be an object.")
-    if not boolean(engineer.get("enabled", False)):
-        return None
-    users = engineer.get("requestUsers", [])
-    require(isinstance(users, list), "engineer.requestUsers must be an array.")
-    return {checked_name(user, LINUX_USER, "engineer.requestUsers Linux username") for user in users}
-
-
-def narrow_requests(tail):
-    """narrow-requests CONFIG: install.sh's first step under the installer lock. Narrow the grant to the request policy
-    before anything else can fail; a policy that cannot be read keeps root alone, and stops the install."""
-    require(len(tail) == 1, "narrow-requests takes CONFIG")
-    try:
-        users = request_policy(read_json(tail[0]))
-    except Invalid:
-        publish_grant(configured_grant(set()))
-        raise
-    publish_grant(configured_grant(users))
 
 
 def write(path, content, mode=0o600, group="root", *, pending=True, durable=False, check=None):
@@ -4147,12 +4100,12 @@ def agent_egress(values):
     return list(dict.fromkeys(entries))
 
 
-def render_firewall(cfg, engines, humans, collector_uid=None):
-    """The fleet's firewall; humans are the people it uses, resolved once by render (firewall_uids), model proxies
+def render_firewall(cfg, engines, firewall: people.FirewallPeople, collector_uid=None):
+    """The fleet's firewall; its people are resolved once by render (firewall_uids), model proxies
     included. It reads the service registry again, after provisioning, and checks only what a first install's new
     service accounts can change: that none of them is a person's UID."""
-    admins, services, proxies = humans.operators, people.fleet_service_uids(STATE, strict=True), humans.proxies
-    people.check_people(humans, services)
+    admins, services, proxies = firewall.operators, people.fleet_service_uids(STATE, strict=True), firewall.proxies
+    people.check_service_uids(admins, services | proxies)
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
     gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
     clients = {*officers.values(), gateway_uid}
@@ -4217,7 +4170,7 @@ def render_firewall(cfg, engines, humans, collector_uid=None):
             service_clients.setdefault(service, set()).add(web_uid)
     gateway_rules = None
     if local_gateway := cfg.get("loopbackGateway"):
-        protected = people.gateway_protected(humans, services) | clients | proxy_clients | {web_uid}
+        protected = people.gateway_protected(firewall, services) | clients | proxy_clients | {web_uid}
         local_gateway_uid = web.gateway_uid(local_gateway, cfg["sites"], protected)
         targets = {ports[service] for service in local_gateway["services"]}
         for service in local_gateway["services"]:
@@ -4345,8 +4298,7 @@ def verify_toolchains():
     (a tool that merely runs is not enough; one the system already provides, such as Python, passes when its
     version meets the request); then the repository's own check, if fleet.json gives one. Reports pass or fail
     per repository and never fails the install."""
-    cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                   check_files=False)
+    cfg = checked_config(ETC)
     captains = [person for person in cfg["members"] if person["role"] == "captain"]
     build_health(cfg, "verify")
     if not cfg["repositories"] or not captains:
@@ -4387,8 +4339,7 @@ def install_screenshots(cfg):
 def check_screenshots():
     """Verify page screenshots and Mermaid rendering as a captain with crew (else any captain, else the rear
     admiral) with its tool environment. Reports pass or fail and never fails the install."""
-    cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                   check_files=False)
+    cfg = checked_config(ETC)
     if not cfg["screenshots"]:
         print("Screenshot check: screenshots are off (\"screenshots\": false in fleet.json).")
         return
@@ -5365,19 +5316,19 @@ def render(cfg, extra, prune=False, *, install=True):
         engineer_install.revoke_sudo()
     else:
         check_engineer_identity(real=True)
-    humans = None
-    if install:
-        humans = people.firewall_uids(cfg)
-        people.check_people(humans, people.fleet_service_uids(STATE, strict=True))
+    firewall = people.firewall_uids(cfg) if install else None
+    if firewall is not None:
+        people.check_service_uids(firewall.operators, people.fleet_service_uids(STATE, strict=True) | firewall.proxies)
     if engineer:
         engineer_install.check_sudo()
-    render_fleet(cfg, extra, prune, install=install, humans=humans)
+    render_fleet(cfg, extra, prune, firewall=firewall)
     if engineer:
         engineer_install.grant_sudo(write)
 
 
-def render_fleet(cfg, extra, prune, *, install, humans):
-    """humans: the firewall's people (firewall_uids) on an install, None for maintenance, which resolves none."""
+def render_fleet(cfg, extra, prune, *, firewall: people.FirewallPeople | None):
+    """Install the firewall with resolved people, or render for maintenance without resolving them."""
+    install = firewall is not None
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -5668,7 +5619,7 @@ def render_fleet(cfg, extra, prune, *, install, humans):
         units.append(web_unit)
     # Checkout changes keep the installed listeners and network policy.
     if install:
-        units.insert(0, render_firewall(cfg, ports, humans, collector_uid))
+        units.insert(0, render_firewall(cfg, ports, firewall, collector_uid))
     else:
         units.insert(0, f"{PREFIX}firewall.service")
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
@@ -5911,7 +5862,7 @@ def check_hosts(cfg, requests, *, strict):
     services = people.fleet_service_uids(STATE, strict=strict)
     people.check_people(humans, services, web.overlay_uids(cfg["sites"]))
     if local_gateway := cfg["loopbackGateway"]:
-        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services))
+        web.gateway_uid(local_gateway, cfg["sites"], people.gateway_protected(humans, services, humans.requests))
     try:
         engineer_grant.encode(humans.requests)  # The checked encoder, without publishing (grant_requests).
     except ValueError:
@@ -5931,20 +5882,20 @@ def grant_requests(tail):
     """At the install's success boundary, before it clears pending: publish the local request grant from the
     installed fleet.json, checked again (check_hosts). Uninstall revokes; a repair can only retain admissions."""
     require(tail in ([], ["--reapply"], ["--revoke"]), "grant-requests takes only --reapply or --revoke.")
-    if tail == ["--revoke"]:
-        publish_grant({})
-        return
-    cfg = checked_config(ETC)
-    publish_grant(check_hosts(cfg, configured_requests(cfg, reapply=tail == ["--reapply"]), strict=True).requests)
+    grant = {}
+    if tail != ["--revoke"]:
+        cfg = checked_config(ETC)
+        grant = check_hosts(cfg, configured_requests(cfg, reapply=tail == ["--reapply"]), strict=True).requests
+    engineer_admission.publish(grant, lambda path, text: write(path, text, 0o644, pending=False, durable=True),
+                               path=ETC / engineer_grant.FILENAME)
 
 
 def configured_requests(cfg, *, reapply):
     """The local requesters an install checks and publishes: on reapply, only the still-current pairs of the grant in
     effect, narrowed by policy (a repair never adds one); else the policy resolved afresh."""
-    if reapply:
-        users = set(people.request_users(cfg["engineer"])) if cfg["engineer"] else None
-        return people.retained_request_uids(configured_grant(users))
-    return people.request_uids(cfg["engineer"])
+    users = frozenset(cfg["engineer"]["requestUsers"]) if cfg["engineer"] else None
+    return (engineer_admission.retained(users, path=ETC / engineer_grant.FILENAME) if reapply
+            else engineer_admission.fresh(users))
 
 
 def usage_guard_summary(tail):
@@ -6012,7 +5963,7 @@ def check_inputs(config, private, saved_config, prior, *, mode):
     return cfg
 
 
-COMMANDS = {"narrow-requests": narrow_requests, "grant-requests": grant_requests,
+COMMANDS = {"grant-requests": grant_requests,
             "usage-guard-summary": usage_guard_summary, "render": render_command}
 
 
@@ -6026,7 +5977,7 @@ def main(args):
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan"}:
-        # install.sh has already narrowed the grant (narrow-requests), its first step under the lock.
+        # Real installs have already narrowed the grant against this config snapshot under the installer lock.
         mode = InputMode.PREPARE if verb == "prepare" else InputMode.PLAN
         strict = mode is InputMode.PREPARE  # A real run: unreadable host state stops it, never defers.
         tail, reapply = reapply_args(tail) if strict else (tail, False)
@@ -6224,8 +6175,7 @@ def main(args):
     elif verb == "maintenance":
         maintain(tail[0])
     elif verb == "prepare-builds":
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
+        cfg = checked_config(ETC)
         require(not build_health(cfg, "prepare"), "Some accounts need build preparation.")
     elif verb == "verify-toolchains":
         verify_toolchains()
@@ -6233,8 +6183,7 @@ def main(args):
         check_screenshots()
     elif verb == "swap":
         # Make sure the VM has swap (lib/memory.py). Never fails the install: a problem is reported.
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
+        cfg = checked_config(ETC)
         for line in memory.apply_swap(cfg["memory"]["swap"], memory.swap_state(), memory.total_memory()):
             print(line)
     elif verb == "preview-publisher":
@@ -6252,8 +6201,7 @@ def main(args):
                                lambda: subprocess.run(["systemctl", "start", unit], check=False))
     elif verb == "memory-summary":
         # The install summary: each engine's limits and why, limits set by hand, and the VM's swap.
-        cfg = validate(read_json(ETC / "fleet.json", private=True), read_json(ETC / "secrets.json", private=True),
-                       check_files=False)
+        cfg = checked_config(ETC)
         for line in memory_lines(cfg, installed=True, managed="no-systemd" not in tail):
             print(line)
     elif verb == "share-database":

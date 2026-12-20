@@ -5,14 +5,14 @@ written. Root's, mode 0644: UIDs and names are not secret."""
 
 import json
 import os
+from pathlib import Path
 import re
 import stat
 
-from engineer_model import ETC
 from fleet_validate import LINUX_USER
 
 FILENAME = "engineer-requests.json"
-PATH = ETC / FILENAME
+PATH = Path("/etc/subspace-fleet") / FILENAME
 LIMIT = 64 * 1024  # bytes
 OWNER = 0
 
@@ -69,8 +69,3 @@ def load(path):
     if len(raw) > LIMIT:
         raise ValueError("The local request grant is too large")
     return decode(raw.decode("utf-8"))
-
-
-def narrowed(grant, keep):
-    """Keep root's grant (UID 0) and those to names in keep. No account lookup, and no new UID or name."""
-    return {uid: name for uid, name in grant.items() if uid == 0 or name in keep}
