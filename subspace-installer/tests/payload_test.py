@@ -393,7 +393,7 @@ exec python3 -c 'import argparse; parser = argparse.ArgumentParser(); parser.add
     @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
     def test_powershell_timeout_reaps_ssh_after_stopping_surviving_children(self):
         source = (Path(__file__).resolve().parents[2] / "install.ps1").read_text()
-        wrapper = source[source.index("function Read-Vm("):source.index("function Get-VmOutput(")]
+        wrapper = source[source.index("function Stop-FreshSsh("):source.index("function Get-VmOutput(")]
         mock = r'''
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
@@ -404,10 +404,13 @@ class FixtureProcess {
     [int]$ExitCode = 0
     [bool]$HasExited = $false
     [string]$Output
-    [bool]WaitForExit([int]$Limit) { return $Limit -lt 10000 }
-    [void]WaitForExit() {
-        if (-not [IO.File]::Exists($this.Output)) { throw 'Output was removed before reaping' }
-        [IO.File]::AppendAllText($env:TRACE, 'reap;')
+    [bool]WaitForExit([int]$Limit) {
+        if ($Limit -ge 10000) { return $false }
+        if ($this.Output) {
+            if (-not [IO.File]::Exists($this.Output)) { throw 'Output was removed before reaping' }
+            [IO.File]::AppendAllText($env:TRACE, 'reap;')
+        }
+        return $true
     }
     [void]Kill() { $this.HasExited = $true; [IO.File]::AppendAllText($env:TRACE, 'kill;') }
     [void]Dispose() { }
@@ -433,6 +436,52 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                                 env={**os.environ, "TRACE": str(trace)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(trace.read_text(), "kill;children;/T /F /PID 456;reap;")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "requires PowerShell")
+    def test_powershell_result_timeout_terminates_a_stalled_child_after_ssh_exits(self):
+        source = (Path(__file__).resolve().parents[2] / "install.ps1").read_text()
+        fresh = source[source.index("function Format-Arguments("):source.index("function Read-Vm(")]
+        receive = source[source.index("function Receive-SetupResults("):source.index("function Expand-SetupResults(")]
+        fake = self.tools / "ssh.exe"
+        fake.write_text("""#!/usr/bin/env python3
+import os, subprocess
+from pathlib import Path
+child = subprocess.Popen(['sleep', '48'], stderr=subprocess.DEVNULL)
+Path(os.environ['PIDS']).write_text(f'{os.getpid()} {child.pid}')
+""")
+        fake.chmod(0o755)
+        kill = self.tools / "taskkill.exe"
+        kill.write_text('''#!/bin/sh
+printf '%s\n' "$*" > "$KILL_TRACE"
+[ "$1 $2 $3" = '/T /F /PID' ] && kill -KILL "$4"
+''')
+        kill.chmod(0o755)
+        script = self.work / "result-child.ps1"
+        script.write_text(r'''
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+$State = $PSScriptRoot
+function Die($Message) { [Console]::Error.WriteLine($Message); exit 1 }
+function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
+    $parent, $child = [IO.File]::ReadAllText($env:PIDS).Split(' ')
+    if ($Filter -ne "ParentProcessId = $parent") { throw 'Wrong parent' }
+    if (Get-Process -Id $parent -ErrorAction SilentlyContinue) { throw 'SSH leader still running' }
+    return [pscustomobject]@{ ProcessId = [int]$child }
+}
+''' + fresh + receive + "\nReceive-SetupResults '/root/fixture-upload'\n")
+        pids, trace = self.work / "child.pids", self.work / "kill.trace"
+        try:
+            result = subprocess.run(["pwsh", "-NoProfile", "-File", script], capture_output=True, timeout=41, text=True,
+                                    env={**os.environ, "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
+                                         "PIDS": str(pids), "KILL_TRACE": str(trace)})
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("did not arrive within 35 seconds", result.stderr)
+            _, child = pids.read_text().split()
+            self.assertEqual(trace.read_text(), f"/T /F /PID {child}\n")
+        finally:
+            if pids.exists():
+                with suppress(ProcessLookupError):
+                    os.kill(int(pids.read_text().split()[1]), signal.SIGKILL)
 
     def test_a_receipt_lost_with_the_connection_keeps_the_upload(self):
         for powershell in (False, True):
@@ -1068,6 +1117,39 @@ function Start-Process($FilePath, $ArgumentList, [switch]$NoNewWindow, [switch]$
                              capture_output=True, text=True, timeout=30)
         self.assertNotEqual(run.returncode, 0)
         self.assertEqual(port.read_text(), old)
+
+    def test_unresponsive_demo_receipt_keeps_the_port_and_upload_without_more_ssh(self):
+        command, env, state, _ = self.local_demo_command()
+        log = self.work / "demo-timeout.ssh"
+        env.update(FIXTURE_SSH_LOG=str(log), FIXTURE_SETUP_EXIT="1", FIXTURE_LOCKDOWN_RECEIPT="none",
+                   FIXTURE_DEMO_RECEIPT_STALL="1")
+        run = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=45)
+        output = run.stdout + run.stderr
+        self.assertNotEqual(run.returncode, 0, output)
+        self.assertIn("receipt could not be read", output)
+        self.assertIn("Kept /root/subspace-setup-run.", output)
+        self.assertTrue((state / "local-demo-port").is_file())
+        self.assertEqual(len(list((self.vm / "root").glob("subspace-setup-run.*"))), 1)
+        calls = log.read_text()
+        self.assertIn("/demo-network-started", calls)
+        self.assertNotIn("sudo -n test ! -e", calls)
+        self.assertNotIn("rm -rf", calls)
+
+    def test_a_preexisting_nonregular_demo_port_is_never_removed(self):
+        command, env, state, _ = self.local_demo_command()
+        port = state / "local-demo-port"
+        for kind in ("symlink", "fifo"):
+            with self.subTest(kind=kind):
+                if kind == "symlink":
+                    port.symlink_to("missing-port")
+                else:
+                    os.mkfifo(port)
+                before = port.lstat()
+                run = subprocess.run(command, cwd=self.work, env=env, capture_output=True, text=True, timeout=20)
+                self.assertNotEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn("Could not choose a port", run.stderr)
+                self.assertEqual((port.lstat().st_ino, port.lstat().st_mode), (before.st_ino, before.st_mode))
+                port.unlink()
 
     def test_local_demo_runs_the_host_path_and_finishes_from_this_runs_summary(self):
         # The network options go to setup; the desktop profile comes from this run's results.
