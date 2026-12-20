@@ -488,13 +488,16 @@ class SudoTests(unittest.TestCase):
         self.rule.write_text(RULE)
         (self.drop_ins / "zz-override").write_text("ss-fleet-engineer ALL=(ALL) PASSWD: ALL\n")
         with patch.object(engineer_install, "RUNUSER", str(probe)), \
-             patch.object(engineer_install, "VISUDO", "/bin/true"), \
+             patch.object(engineer_install, "parsed_policy", return_value={str(self.rule)}), \
              self.assertRaisesRegex(Invalid, "cannot run sudo -n /bin/true: a later sudoers rule may require"):
             engineer_install.verify_sudo()
         self.assertEqual(self.rule.read_text(), RULE)
         probe.write_text("#!/bin/sh\n[ \"$*\" = \"-u ss-fleet-engineer -- $SUDO /bin/true\" ]\n")
         with patch.object(engineer_install, "RUNUSER", str(probe)), patch.dict(os.environ, SUDO=sys.executable):
-            with patch.object(engineer_install, "VISUDO", "/bin/true"):
+            with patch.object(engineer_install, "parsed_policy", return_value={str(self.rule)}):
+                engineer_install.verify_sudo()
+            with patch.object(engineer_install, "parsed_policy", return_value=set()), \
+                 self.assertRaisesRegex(Invalid, "needs .* to include"):
                 engineer_install.verify_sudo()
             with patch.object(engineer_install, "VISUDO", "/bin/false"), \
                  self.assertRaisesRegex(Invalid, "visudo -c refused the sudo policy"):

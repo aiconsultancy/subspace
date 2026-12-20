@@ -223,9 +223,10 @@ def verify_sudo():
         except (OSError, subprocess.TimeoutExpired):
             return False
 
-    require(ran(VISUDO, "-c", "-q", "-f", str(SUDOERS)),
-            f"visudo -c refused the sudo policy in {SUDOERS} with the Chief Engineer's rule in place, which stays. "
-            "Fix the policy, then re-run the installer.")
+    try:
+        require_included(SUDOERS, rule())
+    except Invalid as error:
+        raise Invalid(f"{error} The Chief Engineer's rule stays. Fix the policy, then re-run the installer.") from None
     require(ran(RUNUSER, "-u", USER, "--", *SUDO, PROBE),
             f"{USER} cannot run sudo -n {PROBE}: a later sudoers rule may require a password. Its rule stays. Fix the "
             "policy, then re-run the installer.")
