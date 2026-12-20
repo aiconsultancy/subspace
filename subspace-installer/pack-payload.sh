@@ -1,34 +1,36 @@
 #!/bin/sh
-# pack-payload.sh OUT PATH...: write the installer payload as OUT/payload.tgz and its source record as
-# OUT/source.json, from the current directory. Both host installers run it: install.sh directly, install.ps1 through
-# Git's own sh. POSIX sh, Git and tar only.
+# pack-payload.sh OUT: write the installer payload, the directories subspace-installer/payload/roots lists, as
+# OUT/payload.tgz and its source record as OUT/source.json, from the current directory. Both host installers run it:
+# install.sh directly, install.ps1 through Git's own sh. POSIX sh, Git and tar only.
 #
-# In a Git checkout the payload is a snapshot of exactly the entries Git selects (tracked, plus untracked files that
-# are not ignored), as they are on disk. Each file is hashed as `git add` would hash it, with the checkout's own
-# line-ending conversion (core.autocrlf, .gitattributes), into a scratch repository, and the archive is written from
-# the tree staged there with no output conversion: the VM gets the committed bytes, and a pristine checkout,
-# Windows' CRLF one included, records localChanges false, as `git status` would. Normalising every file to LF
-# instead would misreport files committed with CRLF and text Git takes for binary. The checkout's own index and
-# objects are never written. Each file is read once by Git, after it was checked: the checkout belongs to the
-# operator running the installer, so a change between the check and the read is theirs, not a boundary. Without a
-# checkout, as in a release archive, the paths are archived as they are, and the record is all null.
+# A Git checkout is snapshotted by Git itself, as `git add -A` would stage it, in a disposable index seeded from the
+# checkout's own (stage 0, without assume-unchanged or skip-worktree flags), with new objects only in a scratch
+# repository that borrows the checkout's objects read-only. Git applies the checkout's own line-ending rules, so a
+# pristine checkout, Windows' CRLF one or a legacy CRLF blob included, records localChanges false as `git status`
+# would, and the VM gets the committed bytes; the archive is written from that tree with no output conversion. The
+# checkout's own index and objects are never written. The checkout belongs to the operator running the installer, so
+# a change while Git reads it is theirs, not a boundary. A checkout Git cannot read is refused, never sent as a
+# release with its ignored files. Only a tree without .git, as a release archive, is archived as it is, with an
+# all-null record.
 set -eu
 
 out=$1
-shift
 die() { printf 'subspace-fleet: %s\n' "$*" >&2; exit 1; }
+refuse() {
+    die "$1 Fix that, install full Git (on Windows, Git for Windows, which includes sh), or install from a clean" \
+        'release archive.'
+}
 json() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export LC_ALL=C
-nl='
-'
-cr=$(printf '\r')
+# The scratch repository, and Git run in the checkout on the scratch index and objects.
 snap() { git --git-dir="$out/git" "$@"; }
-# Git run in the checkout, with its config and attributes, writing objects only into the scratch repository.
-into_snapshot() { GIT_OBJECT_DIRECTORY="$out/git/objects" git "$@"; }
-# The paths in file $1 that `find PATH -prune EXPRESSION` prints, for the expression in $2, in batches.
-matching() { [ ! -s "$1" ] || tr '\012' '\000' < "$1" | xargs -0 sh -c "find \"\$@\" -prune $2 -print" sh; }
-config_is() { [ "$(git config --type=bool "$1" 2>/dev/null || echo true)" = "$2" ]; }
+scratch() { GIT_INDEX_FILE="$out/index" GIT_OBJECT_DIRECTORY="$out/git/objects" git -c core.fsmonitor=false "$@"; }
+
+# OUT/NAME: the lines of subspace-installer/payload/NAME, without comments, blank lines or carriage returns.
+listed() {
+    sed 's/\r$//; /^#/d; /^$/d' "subspace-installer/payload/$1" > "$out/$1" || die "Could not read the payload $1 list."
+}
 
 # The first declared origin, judged on its bytes: no control character or DEL anywhere (a line break becomes \001
 # here), and only visible ASCII before any query or fragment, which are dropped with any user information.
@@ -41,88 +43,49 @@ origin() {
     printf '%s\n' "$url" | sed -E 's#^https://([^/]*@)?#https://#'
 }
 
-# OUT/paths: the entries Git selects that are on disk, one per line. A symbolic link is a leaf: tracked entries
-# under a directory that is now a link are deletions, never followed.
-select_entries() {
-    git ls-files -z --cached --others --exclude-standard -- "$@" > "$out/listed" ||
-        die 'Could not list the installer payload.'
-    [ "$(tr -cd '\012' < "$out/listed" | wc -c)" -eq 0 ] || die 'An installer payload file name contains a line break.'
-    tr '\000' '\012' < "$out/listed" > "$out/all"
-    ! grep -q -e "$cr" -e '^"' "$out/all" ||
-        die 'An installer payload file name contains a carriage return or starts with a quote; rename it.'
-    awk -F / '{ p = ""
-               for (i = 1; i < NF; i++) { p = (i > 1 ? p "/" : "") $i; if (!(p in seen)) { seen[p]; print p } } }' \
-        "$out/all" | present > "$out/parents"
-    matching "$out/parents" '-type l' > "$out/linked" || die 'Could not inspect the installer payload.'
-    awk -v linked="$out/linked" 'FILENAME == linked { link[$0]; next }
-        { p = ""; n = split($0, part, "/")
-          for (i = 1; i < n; i++) { p = (i > 1 ? p "/" : "") part[i]; if (p in link) next }
-          print }' "$out/linked" "$out/all" | present > "$out/paths"
-}
-present() { while IFS= read -r path; do if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\n' "$path"; fi; done; }
-
-# OUT/links, OUT/files and OUT/executable from OUT/paths; a tracked file replaced by a directory is left out (Git lists
-# the files in it too), and anything else is refused. On POSIX every file must be world-readable.
-classify() {
-    for kind in 'l links' 'f files' 'd dirs' 'f -perm -u+x executable'; do
-        matching "$out/paths" "-type ${kind% *}" > "$out/${kind##* }" || die 'Could not inspect the installer payload.'
-    done
-    other=$(cat "$out/links" "$out/files" "$out/dirs" |
-        awk 'NR == FNR { known[$0]; next } !($0 in known)' - "$out/paths")
-    [ -z "$other" ] || die "Unsupported installer payload entry: ${other%%"$nl"*}"
-    [ -s "$out/files" ] || [ -s "$out/links" ] || die 'The installer payload is empty.'
-    case $(uname -s) in MINGW*|MSYS*|CYGWIN*) return ;; esac
-    matching "$out/files" '-type f ! -perm -004' > "$out/private" || die 'Could not check the installer payload modes.'
-    [ ! -s "$out/private" ] || die "Installer payload file is not world-readable: $(head -n 1 "$out/private")"
+# The scratch repository, borrowing the checkout's objects through an alternate, with an attributes file that stops
+# git archive converting, filtering or leaving out anything.
+start_snapshot() {
+    message=$(git rev-parse --show-prefix 2>&1) || refuse "Git cannot read this checkout: $message."
+    [ -z "$message" ] || refuse 'The .git here is not a checkout Git can use.'
+    format=$(git rev-parse --show-object-format) || refuse 'Git cannot read this checkout.'
+    case $format in
+        sha1|sha256) set -- --object-format="$format" ;;
+        *) set -- ;; # a Git that predates SHA-256 repeats the option back
+    esac
+    git init -q --bare --template= "$@" "$out/git" || die 'Could not start the snapshot.'
+    objects=$(git rev-parse --path-format=absolute --git-path objects 2>/dev/null | tail -n 1)
+    case $objects in
+        /*|[A-Za-z]:/*) ;;
+        *) objects=$(cd "$objects" 2>/dev/null && pwd -P) || refuse "Git cannot find this checkout's objects." ;;
+    esac
+    mkdir -p "$out/git/objects/info" "$out/git/info"
+    printf '%s\n' "$objects" > "$out/git/objects/info/alternates"
+    echo '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' > "$out/git/info/attributes"
 }
 
-# OUT/modes, one per OUT/files line. Without executable bits on disk (core.fileMode false), a tracked file keeps its
-# index mode and a new one is executable only if vm/executables lists it; without symbolic links on disk
-# (core.symlinks false), a tracked link checked out as a file keeps mode 120000. OUT/raw marks the lines whose
-# bytes are a link target, hashed without conversion.
-modes() {
-    git ls-files -s -z -- "$@" | tr '\000' '\012' > "$out/staged"
-    filemode=1 symlinks=1
-    if config_is core.fileMode false; then filemode=0; fi
-    if config_is core.symlinks false; then symlinks=0; fi
-    awk -F '\t' -v staged="$out/staged" -v listed=subspace-installer/vm/executables -v exe="$out/executable" \
-        -v filemode="$filemode" -v symlinks="$symlinks" '
-        FILENAME == staged { split($1, entry, " "); mode[$2] = entry[1]; next }
-        FILENAME == listed { sub(/\r$/, ""); listed_exe[$0]; next }
-        FILENAME == exe { on_disk[$0]; next }
-        { m = ($0 in on_disk) ? "100755" : "100644"
-          if (!filemode) m = ($0 in mode) ? mode[$0] : ($0 in listed_exe) ? "100755" : "100644"
-          if (mode[$0] == "120000" && !symlinks) m = "120000"
-          else if (m == "120000") m = "100644"
-          print m }' "$out/staged" subspace-installer/vm/executables "$out/executable" "$out/files" > "$out/modes"
-}
-
-# The scratch index, from OUT/modes, OUT/files and OUT/links; prints the tree written from it.
-stage() {
-    : > "$out/hashes"
-    paste -d '\t' "$out/modes" "$out/files" | while IFS='	' read -r mode path; do
-        if [ "$mode" = 120000 ]; then into_snapshot hash-object -w --no-filters -- "$path"
-        else printf '%s\n' "$path" >&3; echo -; fi
-    done 3> "$out/converted" > "$out/raw" || die 'Could not read the installer payload.'
-    into_snapshot hash-object -w --stdin-paths < "$out/converted" > "$out/hashes" ||
-        die 'Could not read the installer payload.'
-    # OUT/raw holds a hash for each link checked out as a file and - for each other file, in OUT/files' order: fill
-    # the dashes from OUT/hashes, the converted files' hashes in the same order.
-    awk -v hashes="$out/hashes" '$0 == "-" { getline $0 < hashes } { print }' "$out/raw" > "$out/blobs"
-    {
-        # The modes, blobs and paths files hold one entry per line, in the same order: paste joins them into
-        # update-index records.
-        paste -d ' \t' "$out/modes" "$out/blobs" "$out/files" | tr '\012' '\000'
+# The snapshot's tree, staged in the checkout as `git add -A` would, from its own index's stage-0 entries.
+stage_snapshot() {
+    git ls-files -s -z -- "$@" > "$out/staged" || refuse "Git cannot read this checkout's index."
+    scratch update-index -z --index-info < "$out/staged" || die 'Could not seed the payload snapshot.'
+    scratch add -A -- "$@" || die 'Git could not snapshot the installer payload.'
+    # Without executable bits on disk, a new file the VM runs directly is staged executable.
+    if [ "$(git config --type=bool core.fileMode || echo true)" = false ]; then
+        listed executables
         while IFS= read -r path; do
-            # The link's target, byte for byte: readlink's own status is checked, and the x keeps a trailing newline.
-            target=$(readlink -- "$path" && echo x) || die "Could not read the installer payload link: $path"
-            target=${target%x}
-            hash=$(printf '%s' "${target%"$nl"}" | into_snapshot hash-object -w --no-filters --stdin) ||
-                die "Could not read the installer payload link: $path"
-            printf '120000 %s\t%s\000' "$hash" "$path"
-        done < "$out/links"
-    } | GIT_INDEX_FILE="$out/index" snap update-index -z --index-info || die 'Could not stage the installer payload.'
-    GIT_INDEX_FILE="$out/index" snap write-tree || die 'Could not snapshot the installer payload.'
+            if [ -f "$path" ] && [ -z "$(git ls-files -- ":(literal)$path")" ]; then
+                scratch update-index --chmod=+x -- "$path" || die "Could not mark $path executable."
+            fi
+        done < "$out/executables"
+    fi
+    # On POSIX every staged file must be world-readable, as the VM keeps modes.
+    case $(uname -s) in MINGW*|MSYS*|CYGWIN*) ;; *)
+        scratch ls-files -z -- "$@" > "$out/files" || die 'Could not list the installer payload.'
+        xargs -0 sh -c 'find "$@" -prune -type f ! -perm -004 -print' sh < "$out/files" > "$out/private" ||
+            die 'Could not check the installer payload modes.'
+        [ ! -s "$out/private" ] || die "Installer payload file is not world-readable: $(head -n 1 "$out/private")"
+    esac
+    scratch write-tree || die 'Could not snapshot the installer payload.'
 }
 
 record_checkout() {
@@ -135,41 +98,24 @@ record_checkout() {
 }
 
 pack_checkout() {
-    [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || die 'Could not read the installer Git checkout.'
-    # The object format of the checkout, passed explicitly; a Git too old to name it knows only SHA-1.
-    format=$(git rev-parse --show-object-format 2>/dev/null) || format=--show-object-format
-    if [ "$format" = --show-object-format ]; then
-        git init -q --bare --template= "$out/git"
-    else
-        git init -q --bare --template= --object-format="$format" "$out/git"
-    fi || die 'Could not start the snapshot.'
-    # The archive holds the staged blobs as they are: no attribute converts, filters or leaves out a file.
-    mkdir -p "$out/git/info"
-    echo '* -text -crlf -filter -ident -working-tree-encoding -export-ignore -export-subst' > "$out/git/info/attributes"
-    select_entries "$@"
-    classify
-    modes "$@"
-    tree=$(stage)
+    command -v git >/dev/null || refuse 'This is a Git checkout, and Git is not installed.'
+    start_snapshot
+    tree=$(stage_snapshot "$@")
     snap archive --format=tar.gz -o "$out/payload.tgz" "$tree" || die 'Could not package the installer.'
     record_checkout "$@"
 }
 
 pack_release() {
-    # The exclusions are data, shared with install.ps1's release path.
-    excludes=$(sed 's/\r$//; /^#/d; /^$/d' subspace-installer/payload-excludes)
-    for pattern in $excludes; do set -- --exclude "$pattern" "$@"; done
+    listed excludes
+    while IFS= read -r pattern; do set -- --exclude "$pattern" "$@"; done < "$out/excludes"
     if tar --help 2>&1 | grep -q -- '--no-xattrs'; then set -- --no-xattrs "$@"; fi
     if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then set -- --no-mac-metadata "$@"; fi
     COPYFILE_DISABLE=1 tar -czf "$out/payload.tgz" "$@" || die 'Could not package the installer.'
 }
 
+listed roots
+set --
+while IFS= read -r root; do set -- "$@" "$root"; done < "$out/roots"
 repo=null commit=null dirty=null
-if [ -e .git ] && command -v git >/dev/null; then
-    pack_checkout "$@"
-else
-    if [ -e .git ]; then
-        echo 'subspace-fleet: Git is not installed, so the checkout is sent as a release, with an unknown source.' >&2
-    fi
-    pack_release "$@"
-fi
+if [ -e .git ]; then pack_checkout "$@"; else pack_release "$@"; fi
 printf '{"repo":%s,"commit":%s,"localChanges":%s}\n' "$repo" "$commit" "$dirty" > "$out/source.json"

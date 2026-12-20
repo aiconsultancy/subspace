@@ -1,5 +1,0 @@
-# Paths left out of a release archive the host installers send (pack-payload.sh, install.ps1).
-node_modules
-.data
-.env
-subspace-web/dist

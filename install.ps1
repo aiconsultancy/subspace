@@ -459,6 +459,25 @@ function Connect-Target {
 
 # Payload, desktop and tunnel ------------------------------------------------
 
+function Read-PayloadList([string]$Name) {
+    # The lines of subspace-installer/payload/<Name>, as pack-payload.sh reads them.
+    Get-Content -LiteralPath "subspace-installer/payload/$Name" | ForEach-Object { $_.TrimEnd("`r") } |
+        Where-Object { $_ -and -not $_.StartsWith('#') }
+}
+
+function New-ReleasePayload([string]$Scratch) {
+    # A tree without .git, as a release archive: tar.exe keeps no executable bits, so the files the VM runs directly
+    # are added again with their mode from an mtree manifest; the later entry wins when the VM unpacks.
+    $manifest = Join-Path $Scratch 'executables.mtree'
+    $lines = @('#mtree') + @(Read-PayloadList 'executables' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
+    [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
+    $excludes = @(Read-PayloadList 'excludes' | ForEach-Object { '--exclude'; $_ })
+    & tar.exe -czf (Join-Path $Scratch 'payload.tgz') @excludes @(Read-PayloadList 'roots') "@$manifest"
+    if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
+    [IO.File]::WriteAllText((Join-Path $Scratch 'source.json'), "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
+}
+
 function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     # The installer goes to /opt/subspace/bootstrap, or a dry run's own directory.
     Say "Copying the installer to $PayloadDir on the VM."
@@ -469,32 +488,22 @@ function Send-Payload([string]$PayloadDir = $script:PayloadDir) {
     try {
         Push-Location $Root
         try {
-            $roots = @('subspace-installer', 'subspace-api', 'subspace-web', 'subspace-irc', 'scripts/local-stack', 'agent-skills')
-            # A checkout is snapshotted by pack-payload.sh, which needs Git for Windows' sh (MinGit has none).
-            $gitShell = (Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue) -and
-                ((Invoke-Quiet { & git -c 'alias.subspace-probe=!sh -c true' subspace-probe; $LASTEXITCODE }) -contains 0)
-            if ((Test-Path -LiteralPath '.git') -and -not $gitShell) {
-                Write-Warning 'Git for Windows with its sh is needed to snapshot this checkout; sending it as a release, with an unknown source.'
-            }
-            if ($gitShell) {
-                $out = $scratch -replace '\\', '/'
-                & git -c 'alias.subspace-pack=!sh' subspace-pack subspace-installer/pack-payload.sh $out @roots
-                if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
+            if (-not (Test-Path -LiteralPath '.git')) {
+                New-ReleasePayload $scratch
             } else {
-                # A release archive: tar.exe keeps no executable bits, so the files the VM runs directly are added
-                # again with their mode from an mtree manifest; the later entry wins when the VM unpacks.
-                $manifest = Join-Path $scratch 'executables.mtree'
-                $data = { param($Path) Get-Content -LiteralPath $Path | ForEach-Object { $_.TrimEnd("`r") } |
-                    Where-Object { $_ -and -not $_.StartsWith('#') } }
-                $lines = @('#mtree') + @(& $data 'subspace-installer/vm/executables' |
-                    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-                    ForEach-Object { "$_ type=file mode=0755 uid=0 gid=0 contents=$_" })
-                [IO.File]::WriteAllText($manifest, ($lines -join "`n") + "`n")
-                # The same exclusions as pack-payload.sh's release path, from the shared list.
-                $excludes = @(& $data 'subspace-installer/payload-excludes' | ForEach-Object { '--exclude'; $_ })
-                & tar.exe -czf $tarball @excludes @roots "@$manifest"
+                # A checkout is snapshotted by pack-payload.sh, run by Git's own sh, which MinGit lacks.
+                $help = 'Install full Git for Windows, which includes sh, or install from a clean release archive.'
+                if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Die "This is a Git checkout, and Git is not installed. $help" }
+                # Git's own message, which Windows PowerShell 5.1 would otherwise raise as a terminating error.
+                $previous = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $probe = @(& git -c 'alias.subspace-probe=!sh -c true' subspace-probe 2>&1 | ForEach-Object { "$_" })
+                    $probed = $LASTEXITCODE
+                } finally { $ErrorActionPreference = $previous }
+                if ($probed -ne 0) { Die "Git cannot run sh to snapshot this checkout: $($probe -join ' ') $help" }
+                & git -c 'alias.subspace-pack=!sh' subspace-pack subspace-installer/pack-payload.sh ($scratch -replace '\\', '/')
                 if ($LASTEXITCODE -ne 0) { Die 'Could not package the installer.' }
-                [IO.File]::WriteAllText($record, "{`"repo`":null,`"commit`":null,`"localChanges`":null}`n")
             }
         } finally { Pop-Location }
         $receiverFile = 'subspace-installer/vm/receive-payload.sh'

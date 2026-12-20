@@ -52,22 +52,23 @@ chmod 644 "$stage/source.json"
 chown -hR root:root "$stage"
 chmod -R go-w "$stage"
 chmod 755 "$stage"
-if [[ -e $dest || -L $dest ]] && ! command -v python3 >/dev/null; then
-    [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
-    old=$dest.old.$$
-    mv -T -- "$dest" "$old" || die "python3 is not installed yet, and $dest could not be moved aside."
-    if ! mv -T -- "$stage" "$dest"; then
-        mv -T -- "$old" "$dest"
-        die "python3 is not installed yet, and the payload could not be moved to $dest; the previous one is back."
-    fi
-    rm -rf -- "$old"
-elif [[ -e $dest || -L $dest ]]; then
-    [[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
+if [[ ! -e $dest && ! -L $dest ]]; then
+    mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
+    exit 0
+fi
+[[ -d $dest && ! -L $dest ]] || die "$dest is not a directory."
+if command -v python3 >/dev/null; then
     # Afterwards the staging path holds the old tree, which the exit trap removes.
     python3 -c 'import ctypes, os, sys
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.renameat2(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 2):
     sys.exit(f"renameat2: {os.strerror(ctypes.get_errno())}")' "$stage" "$dest" || die "could not exchange $dest."
-else
-    mv -T -- "$stage" "$dest" || die "could not move the payload to $dest."
+    exit 0
 fi
+old=$dest.old.$$
+mv -T -- "$dest" "$old" || die "python3 is not installed yet, and $dest could not be moved aside."
+if ! mv -T -- "$stage" "$dest"; then
+    mv -T -- "$old" "$dest"
+    die "python3 is not installed yet, and the payload could not be moved to $dest; the previous one is back."
+fi
+rm -rf -- "$old"

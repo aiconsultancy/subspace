@@ -1,4 +1,5 @@
-# Payload files the VM runs directly by path. Hosts that lose executable bits (Windows) restore them from here.
+# Payload files the VM runs directly by path: pack-payload.sh marks new ones executable where Git keeps no executable
+# bits (core.fileMode false), and install.ps1 restores them in a release archive, as Windows tar.exe loses them.
 subspace-installer/install.sh
 subspace-installer/vm/setup.sh
 subspace-installer/vm/lockdown.sh

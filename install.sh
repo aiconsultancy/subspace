@@ -531,7 +531,6 @@ remote_connect() {
 send_payload() {
     # send_payload [DIR]: the installer goes to /opt/subspace/bootstrap, or DIR for a dry run.
     local destination=${1:-$payload_dir}
-    local -a paths=(subspace-installer subspace-api subspace-web subspace-irc scripts/local-stack agent-skills)
     say "Copying the installer to $destination on the VM."
     (
         local scratch receiver source_b64
@@ -540,7 +539,7 @@ send_payload() {
         trap "rm -rf -- '$scratch'" EXIT
         cd "$root"
         # The archive and source record are built in full before anything reaches the VM (pack-payload.sh).
-        sh subspace-installer/pack-payload.sh "$scratch" "${paths[@]}" || exit 1
+        sh subspace-installer/pack-payload.sh "$scratch" || exit 1
         receiver=$(tar -xOzf "$scratch/payload.tgz" subspace-installer/vm/receive-payload.sh | base64 | tr -d '\n') ||
             die 'The installer archive has no payload receiver.'
         source_b64=$(base64 < "$scratch/source.json" | tr -d '\n')

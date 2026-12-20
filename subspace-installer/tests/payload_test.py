@@ -46,8 +46,8 @@ ORIGINS = (
 )
 RECEIVER = (REPO / "subspace-installer/vm/receive-payload.sh").read_text()
 PACKER = REPO / "subspace-installer/pack-payload.sh"
-EXECUTABLES = REPO / "subspace-installer/vm/executables"
-EXCLUDES = REPO / "subspace-installer/payload-excludes"
+LISTS = REPO / "subspace-installer/payload"
+EXECUTABLES = LISTS / "executables"
 
 
 def supports(command, text):
@@ -151,8 +151,7 @@ else:
         shutil.copyfile(REPO / "install.sh", self.root / "install.sh")
         (self.root / "subspace-installer/vm/receive-payload.sh").write_text(RECEIVER)
         shutil.copyfile(PACKER, self.root / "subspace-installer/pack-payload.sh")
-        shutil.copyfile(EXECUTABLES, self.root / "subspace-installer/vm/executables")
-        shutil.copyfile(EXCLUDES, self.root / "subspace-installer/payload-excludes")
+        shutil.copytree(LISTS, self.root / "subspace-installer/payload", copy_function=shutil.copyfile)
 
     def git(self, *args, root=None):
         result = subprocess.run(["git", "-C", root or self.root, "-c", "user.name=Fixture",
@@ -319,28 +318,34 @@ exec {git} "$@"
         self.git("commit", "-qm", "Snapshot fixtures")
         if shim_git:
             self.assert_archive_is_the_snapshot(archive)
-        for change, expected in (("clean", False), ("forced", True), ("CRLF", True), ("mode", True), ("delete", True)):
+        # Each change from the committed state, undone afterwards. CRLF on disk is no change under eol=lf, as for
+        # `git status`.
+        changes = {
+            "clean": (False, lambda: None, lambda: None),
+            "forced": (True, lambda: self.git("add", "-f", str(forced)),
+                       lambda: self.git("rm", "-q", "--cached", str(forced))),
+            "CRLF": (False, lambda: self.tracked.write_bytes(b"payload\r\n"),
+                     lambda: self.tracked.write_bytes(b"payload\n")),
+            "mode": (True, lambda: self.tracked.chmod(0o755), lambda: self.tracked.chmod(0o644)),
+            "delete": (True, lambda: self.git("rm", "-q", "--", str(spaced)),
+                       lambda: self.git("checkout", "-q", "HEAD", "--", str(spaced))),
+        }
+        for change, (expected, apply, undo) in changes.items():
             with self.subTest(change=change):
-                if change == "forced":
-                    self.git("add", "-f", str(forced))
-                elif change == "CRLF":
-                    self.tracked.write_bytes(b"payload\r\n")
-                elif change == "mode":
-                    self.tracked.write_bytes(b"payload\n")
-                    self.tracked.chmod(0o755)
-                elif change == "delete":
-                    self.tracked.chmod(0o644)
-                    self.git("rm", "--", str(spaced))
+                apply()
                 index = (self.root / ".git/index").read_bytes()
                 objects = set((self.root / ".git/objects").rglob("*"))
-                data = archive()
-                self.assertIs(self.metadata(data)["localChanges"], expected)
-                self.assertEqual((self.root / ".git/index").read_bytes(), index)
-                self.assertEqual(set((self.root / ".git/objects").rglob("*")), objects)
+                try:
+                    data = archive()
+                    self.assertIs(self.metadata(data)["localChanges"], expected)
+                    self.assertEqual((self.root / ".git/index").read_bytes(), index)
+                    self.assertEqual(set((self.root / ".git/objects").rglob("*")), objects)
+                finally:
+                    undo()
                 with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
                     self.assertEqual(payload.getmember(f"{PATHS[0]}/{link.name}").linkname, self.tracked.name)
                     self.assertNotIn(f"{PATHS[0]}/{excluded.name}", payload.getnames())
-                    self.assertEqual(f"{PATHS[0]}/{forced.name}" in payload.getnames(), change != "clean")
+                    self.assertEqual(f"{PATHS[0]}/{forced.name}" in payload.getnames(), change == "forced")
                     self.assertEqual(f"{PATHS[0]}/{spaced.name}" in payload.getnames(), change != "delete")
                     item = payload.getmember(f"{PATHS[0]}/{self.tracked.name}")
                     self.assertEqual(bool(item.mode & 0o111), change == "mode")
@@ -694,10 +699,8 @@ exit $LASTEXITCODE
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
             self.assertTrue(payload.getmember(f"{PATHS[0]}/fixture.txt").isdir())
             self.assertEqual(payload.extractfile(f"{PATHS[0]}/fixture.txt/inside.txt").read(), b"in the new directory\n")
-        self.assertEqual(self.metadata_without_fixture(), {"repo": None, "commit": commit, "localChanges": True})
-
-    def metadata_without_fixture(self):
-        return json.loads(self.sent_record.read_bytes())
+        self.assertEqual(json.loads(self.sent_record.read_bytes()), {"repo": None, "commit": commit,
+                                                                     "localChanges": True})
 
     def test_the_executables_list_names_files_git_keeps_executable(self):
         listed = [line for line in EXECUTABLES.read_text().splitlines() if line and not line.startswith("#")]
@@ -705,8 +708,6 @@ exit $LASTEXITCODE
                                check=True).stdout.splitlines()
         self.assertEqual(sorted(line.split("\t")[1] for line in modes if line.startswith("100755 ")), sorted(listed))
         self.assertIn("subspace-installer/vm/setup.sh", listed)
-        self.assertIn("*.sh text eol=lf", (REPO / "subspace-installer/.gitattributes").read_text())
-
 
     def test_a_pristine_crlf_checkout_records_no_local_changes_and_ships_lf(self):
         """Git for Windows checks text out with CRLF (core.autocrlf true): hashed as `git status` would, it is the
@@ -740,14 +741,51 @@ exit $LASTEXITCODE
             member = payload.getmember(f"{PATHS[0]}/lib")
             self.assertEqual((member.issym(), member.linkname), (True, str(target)))
             self.assertFalse([name for name in payload.getnames() if name.startswith(f"{PATHS[0]}/lib/")])
-        self.assertEqual(self.metadata_without_fixture(), {"repo": None, "commit": commit, "localChanges": True})
+        self.assertEqual(json.loads(self.sent_record.read_bytes()), {"repo": None, "commit": commit,
+                                                                     "localChanges": True})
 
-    def test_names_git_could_not_read_back_are_refused(self):
+    def test_any_name_git_can_stage_is_sent(self):
         self.init()
-        # Every path starts with a payload directory's name, so none can start with the quote Git would unquote.
-        odd = self.tracked.parent / "carriage\rreturn.txt"
-        odd.write_text("odd\n")
-        self.assertIn("contains a carriage return", self.archive(fails=True))
+        names = ("carriage\rreturn.txt", "tab\tname.txt", '"quoted.txt', "new\nline.txt")
+        for name in names:
+            (self.tracked.parent / name).write_text("odd\n")
+        with tarfile.open(fileobj=io.BytesIO(self.archive()), mode="r:gz") as payload:
+            for name in names:
+                self.assertEqual(payload.extractfile(f"{PATHS[0]}/{name}").read(), b"odd\n")
+
+    def test_a_legacy_crlf_blob_is_unchanged_and_ships_as_committed(self):
+        """A file committed with CRLF before any line-ending rule: Git keeps its CRLF under core.autocrlf, so a
+        pristine checkout is no change, and the VM gets the committed bytes."""
+        self.tracked.write_bytes(b"payload\r\n")
+        commit = self.init()
+        self.git("config", "core.autocrlf", "true")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        data = self.archive()
+        self.assertEqual(self.metadata(data), {"repo": None, "commit": commit, "localChanges": False})
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as payload:
+            self.assertEqual(payload.extractfile(f"{PATHS[0]}/{self.tracked.name}").read(), b"payload\r\n")
+
+    def test_an_entry_git_cannot_read_sends_nothing(self):
+        """Git failing to stage a link (injected) or a file it cannot open stops the install before SSH."""
+        self.init()
+        link = self.tracked.parent / "link"
+        link.symlink_to("target")
+        shim = self.tools / "git"
+        shim.write_text(f"""#!/bin/sh
+for arg do
+    if [ "$arg" = add ]; then echo "error: readlink({PATHS[0]}/link): Input/output error" >&2; exit 128; fi
+done
+exec {shlex.quote(shutil.which("git"))} "$@"
+""")
+        shim.chmod(0o755)
+        self.assertIn("Git could not snapshot the installer payload", self.archive(fails=True))
+        self.assertFalse(self.capture.exists(), "nothing reaches the VM")
+        shim.unlink()
+        if os.geteuid() != 0:
+            self.tracked.chmod(0)
+            self.addCleanup(self.tracked.chmod, 0o644)
+            self.assertIn("Git could not snapshot the installer payload", self.archive(fails=True))
+            self.assertFalse(self.capture.exists(), "nothing reaches the VM")
 
     def test_a_symlink_target_is_kept_byte_for_byte(self):
         self.init()
@@ -756,21 +794,33 @@ exit $LASTEXITCODE
         with tarfile.open(fileobj=io.BytesIO(self.archive()), mode="r:gz") as payload:
             self.assertEqual(payload.getmember(f"{PATHS[0]}/{link.name}").linkname, "target\n")
 
-    def test_a_checkout_without_git_is_sent_as_a_release(self):
+    def test_a_checkout_git_cannot_snapshot_is_refused_never_sent_as_a_release(self):
         self.init()
+        (self.tracked.parent / ".env").write_text("FIXTURE=ignored, never sent\n")
         tools = self.work / "no-git"
         tools.mkdir()
-        for name in ("sh", "tar", "gzip", "sed", "grep", "cat", "tr", "head", "awk", "xargs", "find", "wc", "uname"):
+        for name in ("sh", "tar", "gzip", "sed", "grep", "cat", "tr", "head", "xargs", "find", "uname"):
             if shutil.which(name):
                 (tools / name).symlink_to(shutil.which(name))
         out = self.work / "packed"
         out.mkdir()
-        result = subprocess.run([shutil.which("sh"), str(PACKER), str(out), *PATHS], cwd=self.root, capture_output=True,
-                                text=True, env={**os.environ, "PATH": str(tools)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Git is not installed, so the checkout is sent as a release", result.stderr)
-        self.assertEqual(json.loads((out / "source.json").read_text()),
-                         {"repo": None, "commit": None, "localChanges": None})
+
+        def pack(path):
+            return subprocess.run([shutil.which("sh"), str(PACKER), str(out)], cwd=self.root, capture_output=True,
+                                  text=True, env={**os.environ, "PATH": path})
+
+        result = pack(str(tools))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("This is a Git checkout, and Git is not installed. Fix that, install full Git", result.stderr)
+        self.assertIn("or install from a clean release archive", result.stderr)
+        # A .git Git refuses: Git's own message, then the same instructions.
+        (self.root / ".git").rename(self.work / "saved.git")
+        (self.root / ".git").write_text(f"gitdir: {self.work / 'missing'}\n")
+        result = pack(os.environ["PATH"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Git cannot read this checkout: fatal: not a git repository", result.stderr)
+        self.assertEqual(sorted(path.name for path in out.iterdir() if path.name != "roots"), [],
+                         "no archive or record is written")
 
     @receiver_tools
     def test_a_retry_before_setup_installs_python3_swaps_by_two_renames(self):
