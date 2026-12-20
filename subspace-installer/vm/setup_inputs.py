@@ -9,8 +9,8 @@ from pathlib import Path
 import shutil
 import stat
 
-# Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
-LOCKED = False
+# A run inside another (rename-officers' switch) can re-enter locks it already holds.
+HELD = set()
 
 
 class Refused(Exception):
@@ -33,31 +33,31 @@ def area(live):
 
 @contextlib.contextmanager
 def lock(path, waiting):
-    """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
-    global LOCKED
-    if LOCKED:
+    """Hold path's lock, calling waiting() on contention."""
+    path = Path(path)
+    if path in HELD:
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as error:
-        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
+        raise Refused(f"Could not take lock {path} ({error.strerror}): run as root (sudo).") \
             from None
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
-            raise Refused(f"subspace-setup's lock {path} belongs to another account: remove it, then run setup again.")
+            raise Refused(f"The lock {path} belongs to another account: remove it, then run setup again.")
         os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             waiting()
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-        LOCKED = True
+        HELD.add(path)
         try:
             yield
         finally:
-            LOCKED = False
+            HELD.remove(path)
     finally:
         os.close(descriptor)
 

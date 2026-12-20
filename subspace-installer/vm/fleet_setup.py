@@ -60,7 +60,12 @@ PAYLOAD = HERE.parents[1]
 INSTALLER = PAYLOAD / "subspace-installer"
 # The standard fleet channels are defined once, beside the fleet installer that enforces them.
 sys.path.insert(0, str(HERE.parent / "lib"))
+import engineer_install  # noqa: E402
+from fleet_validate import ERGO_SERVICE_NAMES  # noqa: E402
+from installer_io import INSTALL_LOCK as INSTALLER_LOCK, Deferred  # noqa: E402
 import fleet_records  # noqa: E402
+import fleet_sections  # noqa: E402
+import fleet_validate  # noqa: E402
 import irc_accounts  # noqa: E402
 import memory  # noqa: E402
 import mockups  # noqa: E402
@@ -88,7 +93,7 @@ API_IRC_HOOK_SETTINGS = {"IRC_AUTH_ORGANISATION", "IRC_AUTH_SERVERS", "IRC_AUTH_
 # sign-in or administrator route, so unlike API_PORT the agents' Linux users may reach it.
 AGENT_API_PORT = runtime.SUBSPACE_AGENT_API_PORT
 SIGNED_LOCAL_API = "# subspace-setup: signed local officer access selected"
-STARGATE_API_PORT = runtime.STARGATE_API_PORT
+STARGATE_API_PORT = fleet_sections.STARGATE_API_PORT
 OUTBOUND_TIMEOUT = 8
 LOOPBACK = "127.0.0.1"
 IRC_PLAIN = 6667
@@ -96,8 +101,7 @@ IRC_TLS = 6697
 DASHBOARD = 8070
 AGENTSVIEW = 8080
 OPERATOR_ACCOUNT = "ircop"
-RESERVED = {"nickserv", "chanserv", "hostserv", "histserv", "operserv", "memoserv", "global", "ergo",
-            "root", "admin", "operator", "ircop", "server", "services"}
+RESERVED = ERGO_SERVICE_NAMES | {"root", "admin", "operator", "ircop"}
 NAME_ID = re.compile(r"[a-z][a-z0-9-]{0,15}")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 ACCOUNT = re.compile(r"[a-z][a-z0-9-]{0,23}")
@@ -284,7 +288,10 @@ def deferred_interrupts():
     try:
         yield interrupts
     finally:
-        signal.signal(signal.SIGINT, previous)
+        try:
+            signal.signal(signal.SIGINT, previous)
+        except KeyboardInterrupt:
+            interrupts.append(True)  # The restored handler ran before we reached the apply boundary.
 
 
 # Answers ---------------------------------------------------------------------
@@ -1087,7 +1094,7 @@ def check_answers(answers):
             "Your IRC account must differ from the agents' names and accounts.")
     for agent in ids:
         # With plain names an officer's ID is its IRC account and API username, which these may not be.
-        require(not plain or agent not in RESERVED | {"botserv", "guest"} and not agent.startswith("guest-"),
+        require(not plain or agent not in RESERVED | {"guest"} and not agent.startswith("guest-"),
                 f"{agent} is a name the IRC server, the Subspace API or the installer keeps for itself. Choose "
                 "another name for that officer.")
         require(len(officer_account(answers, agent)) <= standard_channels.MAX_ACCOUNT,
@@ -1429,7 +1436,7 @@ def usage_guard_answers(args, answers):
     try:
         installed = read_json(INPUTS / "fleet.json", {}) or {}
         saved = installed.get("usageGuard", answers.get("usageGuard", {}))
-        guard = dict(runtime.fields(saved, "usageGuard", "enabled claude codex"))
+        guard = dict(fleet_validate.fields(saved, "usageGuard", "enabled claude codex"))
         if args.usage_guard is not None:
             guard["enabled"] = args.usage_guard
         for key in ("warning", "cutoff"):
@@ -1440,7 +1447,7 @@ def usage_guard_answers(args, answers):
                 require((not provider or provider in runtime.PROVIDERS) and re.fullmatch(r"[0-9]{1,2}", number),
                         f"--usage-guard-{key} expects [claude=|codex=]PERCENT from 0 to 99.")
                 for name in (provider,) if provider else runtime.PROVIDERS:
-                    provider_limits = runtime.fields(guard.get(name, {}), f"usageGuard.{name}", "warning cutoff")
+                    provider_limits = fleet_validate.fields(guard.get(name, {}), f"usageGuard.{name}", "warning cutoff")
                     guard[name] = {**provider_limits, key: int(number)}
         return runtime.usage_guard_config(guard)
     except runtime.Invalid as error:
@@ -1516,7 +1523,7 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
         if model:
             crew["model"] = model
     # Keep anything the operator added by hand, such as private repositories, GitHub Apps or stakeholders.
-    for key in ("harness", "stakeholders", "usage", "medical", "maintenance",
+    for key in ("harness", "stakeholders", "usage", "medical", "engineer", "maintenance",
                 "githubPolicy", "dashboard", "proxy", "agentsview", "screenshots", "memory", "officerCode",
                 "sites", "fleetCheckout", "sharedBuildCapacity"):
         if key in previous:
@@ -2226,11 +2233,42 @@ class Preflight:
     api_mode: "ApiMode | None"  # The API on this VM's mode, decided once (select), which api_up writes.
 
 
+def guard_engineer_grant():
+    """Under the installer lock, keep a grant only for this fleet's verified Engineer."""
+    try:
+        # Setup already holds its own lock. Exclude renders between identity lookup and any revoke.
+        with installer_lock():
+            engineer_install.guard_existing(runtime.STATE)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
+def prove_sudo_inclusion(cfg):
+    """For an enabled Engineer, prove under the installer lock that sudo's policy includes its drop-in directory,
+    with the installed rule or a comment-only probe, before a real run publishes inputs, applies isolation or
+    migrates the API. The installer takes that lock itself when it supplies missing tools."""
+    if not engineer_install.enabled(cfg.get("engineer") or {}):
+        return
+    try:
+        if engineer_install.needs_sudo():
+            run(INSTALLER / "install.sh", "prepare-engineer-sudo")
+        else:
+            with installer_lock():
+                engineer_install.check_sudo()
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+
+
+
+def installer_lock():
+    return setup_inputs.lock(INSTALLER_LOCK, lambda: say("waiting for the fleet installer"))
+
+
 def installer_plan(config, secrets, staged, *, secrets_dir=None, audit=None, quiet=False):
     with tempfile.TemporaryDirectory(prefix="subspace-plan-result-") as temporary:
         result = Path(temporary) / "plan.json"
         args = ["--dry-run", "--config", config, "--secrets", secrets, "--stargate-checkout", staged.path,
-                "--plan-result", result]
+                "--plan-result", result, "--bootstrap-preview", PAYLOAD]
         if secrets_dir:
             args += ["--secrets-dir", secrets_dir]
         if audit:
@@ -2279,50 +2317,52 @@ def installer_apply(prepared, late, cutover):
             code = run_to_completion(INSTALLER / "install.sh", *args, pass_fds=(cutover.fd,),
                                      env={**os.environ, "SUBSPACE_INSTALL_LOCK_FD": str(cutover.fd)})
         except SetupError as error:
-            cutover.restore_revocations = type(error) is SetupError
-            raise  # The tests' stand-in installer (setup_stubs) reports its failure so; the real one by its status.
+            outcome = ApplyOutcome(error, not isinstance(error, (PostActivationError, CleanupIncompleteError)))
         except BaseException as error:
             # Without the installer's own status, its cleanup's outcome is unknown: nothing is restored.
-            outcome = CleanupIncompleteError(
+            failure = CleanupIncompleteError(
                 f"install.sh apply-prepared could not be followed to its end ({type(error).__name__}), so its "
                 "cleanup is unconfirmed and the metadata revocations stay in place. Check the fleet's gateway units "
                 "with systemctl, then run setup again.")
-            outcome.__cause__ = error
+            failure.__cause__ = error
+            outcome = ApplyOutcome(failure)
         else:
-            outcome = apply_outcome(code, interrupted=bool(interrupts))
-            cutover.restore_revocations = type(outcome) is SetupError
-        if interrupts:
+            outcome = apply_outcome(code)
+        cutover.restore_revocations = outcome.restores_revocations
+    if interrupts:
+        with contextlib.suppress(KeyboardInterrupt):
             say("interrupted: setup acts on it now that the fleet installer has finished and its outcome is known")
-    if outcome is None and interrupts:
-        # A SIGINT delivered to the deferring handler just before it was restored still stops a successful run.
-        outcome = apply_outcome(0, interrupted=True)
-    if outcome is not None:
-        raise outcome
+        if outcome.error is None:
+            raise PostActivationError("Interrupted once the new Stargate gateway was active: setup stops here and "
+                                      "nothing was rolled back. Run setup again to finish.")
+    if outcome.error is not None:
+        raise outcome.error
 
 
-def apply_outcome(code, *, interrupted=False):
-    """The error install.sh apply-prepared's exit status code means, or None for success: 76 is post-activation; 77
-    is a cleanup that could not confirm every candidate stopped; a negative status (the installer killed) leaves the
-    outcome unknown; any other failure is a pre-activation failure whose cleanup is complete, the only one after
-    which the metadata revocations are restored. A success interrupted meanwhile stops setup as post-activation."""
+@dataclass(frozen=True)
+class ApplyOutcome:
+    error: SetupError | None = None
+    restores_revocations: bool = False
+
+
+def apply_outcome(code):
+    """Classify the installer's status. Only a confirmed pre-activation failure restores revocations."""
     if code == runtime.POST_ACTIVATION_EXIT:
-        return PostActivationError("The new Stargate gateway is active, but a later step of the fleet installer "
-                                   "failed (see above). Run setup again to finish; nothing was rolled back.")
+        return ApplyOutcome(PostActivationError("The new Stargate gateway is active, but a later step of the fleet "
+                                                "installer failed (see above). Run setup again to finish; nothing "
+                                                "was rolled back."))
     if code == runtime.CLEANUP_INCOMPLETE_EXIT:
-        return CleanupIncompleteError(
+        return ApplyOutcome(CleanupIncompleteError(
             "install.sh apply-prepared failed and its cleanup could not be completed: the candidate gateways are not "
             "all confirmed stopped, so the metadata revocations stay in place. Stop them with systemctl, then run "
-            "setup again.")
+            "setup again."))
     if isinstance(code, int) and code < 0:
-        return CleanupIncompleteError(
+        return ApplyOutcome(CleanupIncompleteError(
             f"install.sh apply-prepared was killed (status {code}), so its outcome is unknown and the metadata "
-            "revocations stay in place. Check the fleet's gateway units, then run setup again.")
+            "revocations stay in place. Check the fleet's gateway units, then run setup again."))
     if code:
-        return SetupError(f"install.sh apply-prepared failed with exit code {code}.")
-    if interrupted:
-        return PostActivationError("Interrupted once the new Stargate gateway was active: setup stops here and "
-                                   "nothing was rolled back. Run setup again to finish.")
-    return None
+        return ApplyOutcome(SetupError(f"install.sh apply-prepared failed with exit code {code}."), True)
+    return ApplyOutcome()
 
 
 @contextlib.contextmanager
@@ -3017,7 +3057,7 @@ def database_url(path):
     except ValueError:
         raise SetupError(f"The database URL in {path} is not a valid URL.") from None
     require(parts.scheme in ("postgres", "postgresql"), f"The database URL in {path} must start with postgresql://.")
-    require(hosts and not {host.lower() for host in hosts} & runtime.LOOPBACK_HOSTS,
+    require(hosts and not {host.lower() for host in hosts} & fleet_validate.LOOPBACK_HOSTS,
             f"The database URL in {path} must name the PostgreSQL server's host. Loopback is the API container "
             "itself, not this VM.")
     require(parts.path.strip("/") or parse_qs(parts.query).get("dbname"),
@@ -4008,7 +4048,7 @@ def register_fleet(registration):
             fields["fleetApiUrl"] = fleet_records.fleet_api_url(registration["fleetApiUrl"])
         except fleet_records.Refused as error:
             raise SetupError(f"The registration has an invalid fleetApiUrl. {error}") from None
-        require(urlsplit(fields["fleetApiUrl"]).hostname not in runtime.LOOPBACK_HOSTS,
+        require(urlsplit(fields["fleetApiUrl"]).hostname not in fleet_validate.LOOPBACK_HOSTS,
                 "A further fleet's Fleet API address cannot be on the desktop's loopback, which the first fleet's "
                 "SSH tunnel uses. Give that fleet an HTTPS address with --fleet-api-url, or 'tunnel' to leave it out.")
     elif "fleetApiUrl" in registration:
@@ -4346,6 +4386,8 @@ def staged_configure(args, *, checked=None, installer=None, baseline=None, post_
     global INPUTS, GUARD
     live = INPUTS
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as folder:
+        if not args.dry_run and installer is None:
+            guard_engineer_grant()
         scratch = Scratch(folder)
         if not args.dry_run and installer is None:  # A rename captured its own before reading anything.
             scratch.capture_installed()
@@ -4397,7 +4439,7 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
     for path in (FLEET_ETC / "fleet.json", INPUTS / "fleet.json"):
         api = read_json(path, {}).get("api") or {}
-        if urlsplit(api.get("url", "")).hostname in runtime.LOOPBACK_HOSTS:
+        if urlsplit(api.get("url", "")).hostname in fleet_validate.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
                       "tools, signed enrolment and dispatch) until setup supports SSO fleet registration.")
             require(accept_officer_tracker_access_loss,
@@ -4500,6 +4542,8 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None, ins
     check_teams_metadata_user(answers, teams_user)
     if not args.dry_run:
         answers["stargate"] = checked.prepared.source.pin()  # The resolved pin is saved; the request was this run's.
+        if installer is None:
+            prove_sudo_inclusion(checked.config)
         # The installer lock, from here until the apply has finished: a rename hands over the one it acquired.
         cutover = InstallerCutover(checked.prepared).acquire() if installer is None else installer
         try:
@@ -5017,6 +5061,8 @@ def rename_officers(argv):
     INPUTS = Path(args.inputs)
     require(args.dry_run or os.geteuid() == 0, "Run subspace-setup as root (sudo).")
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-rename-source-") as folder:
+        if not args.dry_run:
+            guard_engineer_grant()
         scratch = Scratch(folder)
         if not args.dry_run:
             scratch.capture_installed()
@@ -5155,6 +5201,7 @@ def rename(args, scratch):
         else:
             say("dry run: the real run runs setup again with the new names. Nothing on this VM changed.")
         return
+    prove_sudo_inclusion(checked.config)
     cutover = InstallerCutover(checked.prepared).acquire()
     try:
         # The inputs as the rename read them before its prepare, checked under the installer lock before its first

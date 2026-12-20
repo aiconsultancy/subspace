@@ -3,6 +3,7 @@ generations and their features, and the case the source, prepared-install and se
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -54,6 +55,9 @@ def installer_copy(root, etc):
     shutil.copytree(Path(__file__).resolve().parents[1], copied, ignore=shutil.ignore_patterns("__pycache__"))
     entry = copied / "lib/runtime.py"
     entry.rename(entry.with_name("runtime_impl.py"))
+    listing = copied / "lib/payload.list"
+    with listing.open("a") as stream:
+        stream.write("lib/runtime_impl.py lib/runtime_impl.py 0644\n")
     entry.write_text(f'''import sys
 from pathlib import Path
 import runtime_impl as runtime
@@ -143,6 +147,7 @@ class SourcePreflightCase(unittest.TestCase):
         self.tag = self.git(self.repo, "rev-parse", "fixture")
         self.enterContext(patch.object(runtime, "APP", self.root / "app"))
         self.enterContext(patch.object(runtime, "ETC", self.etc))
+        self.enterContext(patch.object(runtime.installer_io, "ROOT_UID", os.getuid()))
         self.enterContext(patch.object(setup, "FLEET_ETC", self.etc))
         self.enterContext(patch.object(setup, "INPUTS", self.inputs))
         self.enterContext(patch.object(setup, "SETUP_LOCK", self.root / "setup.lock"))

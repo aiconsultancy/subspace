@@ -307,7 +307,8 @@ class SetupCutoverTest(SourcePreflightCase):
         script = (setup.INSTALLER / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("finish_install", "start_services", "prepare_services", "submit_services",
-                                         "disable_units"))
+                                         "contains", "validate_unit_names", "activate_units", "prepare_fleet_cutover",
+                                         "unit_enablement_links", "reload_pending_units", "reload_unit_files"))
         etc, state, systemd = self.root / "etc", self.root / "state", self.root / "systemd"
         for directory in (etc / "staged-proxy", state, systemd):
             directory.mkdir(parents=True, exist_ok=True)
@@ -320,7 +321,7 @@ class SetupCutoverTest(SourcePreflightCase):
         return (f"app={self.root} etc={etc} state={state} scratch= impeccable_stage= installer_lock_busy=false "
                 f"invocations={self.root / 'invocations.json'} services_submitted=false activated=false "
                 "cleanup_incomplete=false no_systemd=false\n"
-                "service_units=() service_publisher=\n"
+                "service_units=() service_publisher= after_cutover=() engineer_unit_names=() unit_files_reloaded=false\n"
                 f"python3() {{ echo \"python3 $*\" >> {calls}; [[ \"$*\" != *\"{failing}\"* ]]; }}\n"
                 f"systemctl() {{ echo \"systemctl $*\" >> {calls}; [[ \"$*\" != *\"{failing}\"* ]]; }}\n"
                 f"grep() {{ command grep \"${{@:1:2}}\" {systemd}/\"${{3##*/}}\"; }}\n"
@@ -331,7 +332,7 @@ class SetupCutoverTest(SourcePreflightCase):
         # asks runtime.py to stop only the gateways whose invocation changed since render (an automatic restart runs
         # the candidate's settings); from the submission on, every recorded gateway counts (--all).
         invocations = self.root / "invocations.json"
-        for failing, every in (("activate-proxy", False), ("enable", False), ("start subspace-fleet-gateway", True)):
+        for failing, every in (("activate-proxy", False), ("enable", False), ("start -- subspace-fleet-gateway", True)):
             with self.subTest(failing=failing):
                 result = subprocess.run(["bash", "-euc", self.services_program(failing=failing)],
                                         capture_output=True, text=True)
@@ -400,7 +401,10 @@ class SetupCutoverTest(SourcePreflightCase):
         prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
         handler = signal.getsignal(signal.SIGINT)
         real_signal = signal.signal
-        for status, at_restore, restored in ((0, True, False), (130, True, True), (0, False, False)):
+        for status, at_restore, restored, expected in (
+                (0, True, False, setup.PostActivationError), (76, True, False, setup.PostActivationError),
+                (77, True, False, setup.CleanupIncompleteError), (130, True, True, setup.SetupError),
+                (0, False, False, KeyboardInterrupt)):
             with self.subTest(status=status, at_restore=at_restore):
                 cutover = SimpleNamespace(fd=7, restore_revocations=True)
                 commands = []
@@ -414,7 +418,7 @@ class SetupCutoverTest(SourcePreflightCase):
                 with patch.object(setup, "run_to_completion", return_value=status), \
                         patch.object(signal, "signal", side_effect=restore_handler), \
                         patch.object(setup, "run", side_effect=lambda *args: commands.append(args)), \
-                        self.assertRaises(KeyboardInterrupt):
+                        self.assertRaises(expected):
                     with setup.gateway_cutover(cutover, self.root / "revocations.nft"):
                         setup.installer_apply(prepared, {}, cutover)
                         signal.raise_signal(signal.SIGINT)
@@ -448,8 +452,7 @@ class SetupCutoverTest(SourcePreflightCase):
         invocations = self.root / "invocations.json"
         runtime.write_private(invocations, json.dumps({primary: "before", secondary: "before"}).encode())
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
-            [{"user": "ss-fleet-gateway", "settings": str(self.etc / (unit.removeprefix(runtime.PREFIX).removesuffix(".service") + ".json")),
-              "unit": unit, "primary": unit == primary}
+            [["ss-fleet-gateway", str(self.etc / (unit.removeprefix(runtime.PREFIX).removesuffix(".service") + ".json"))]
              for unit in (primary, secondary)]).encode())
 
         def show(command, **_):
@@ -479,18 +482,16 @@ class SetupCutoverTest(SourcePreflightCase):
                 patch.object(runtime, "stop_units", side_effect=lambda units: stopped.append(units) or True), \
                 contextlib.redirect_stdout(io.StringIO()):
             record.unlink(missing_ok=True)
-            self.assertEqual(runtime.recorded_gateway_units(), [], "a fresh install has none")
+            self.assertIsNone(runtime.gateway_record())
             runtime.write_private(record, json.dumps(old).encode())
-            self.assertEqual(runtime.recorded_gateway_units(), [primary, ouzel])
+            self.assertEqual([check.unit for check in runtime.gateway_record()], [primary, ouzel])
             runtime.record_invocations(invocations)
             self.assertEqual(runtime.read_json(invocations, private=True), live)
             runtime.stop_gateways(invocations)  # Render failed before writing its record.
             # Render wrote this installer's record, with a new secondary that never ran, then a step failed.
             new = f"{runtime.PREFIX}gateway-opencode.service"
             runtime.write_private(record, json.dumps(
-                [{"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway.json"), "unit": primary, "primary": True},
-                 {"user": "ss-ouzel", "settings": str(self.etc / "gateway-agent-ouzel.json"), "unit": ouzel, "primary": False},
-                 {"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway-opencode.json"), "unit": new, "primary": False}]).encode())
+                [*old, ["ss-fleet-gateway", str(self.etc / "gateway-opencode.json")]]).encode())
             runtime.stop_gateways(invocations)
             # Only a truly corrupt record leaves the candidates unknown (exit 77).
             runtime.write_private(record, b'[["only one field"]]')
@@ -500,6 +501,20 @@ class SetupCutoverTest(SourcePreflightCase):
             with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
                 runtime.stop_gateways(invocations)
         self.assertEqual(stopped, [[primary], [primary]], "only the corrupt rosters stop unchanged live gateways")
+
+    def test_a_missing_installed_roster_blocks_render_and_an_empty_or_missing_candidate_is_unknown(self):
+        record = self.etc / "gateway-checks.json"
+        invocations = self.root / "invocations.json"
+        runtime.write_private(invocations, b"{}")
+        with (patch.object(runtime, "ETC", self.etc), patch.object(runtime, "first_gateway_install", return_value=False),
+              patch.object(runtime, "stop_units", return_value=True)):
+            with self.assertRaisesRegex(runtime.Invalid, "missing; refusing to render"):
+                runtime.record_invocations(invocations)
+            with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
+                runtime.stop_gateways(invocations, every=True)
+            runtime.write_private(record, b"[]")
+            with self.assertRaisesRegex(runtime.Invalid, "candidate gateways are unknown"):
+                runtime.stop_gateways(invocations, every=True)
 
     def test_cleanup_confirms_every_candidate_stopped_before_revocations_are_restored(self):
         # install.sh: with no invocations recorded (a failure before render), nothing is stopped. After, the
@@ -525,8 +540,7 @@ class SetupCutoverTest(SourcePreflightCase):
         # each counts.
         primary, healthy, new = (f"{runtime.PREFIX}gateway{suffix}.service"
                                  for suffix in ("", "-opencode", "-agent-ouzel"))
-        checks = [{"user": user, "settings": str(self.etc / (unit.removeprefix(runtime.PREFIX).removesuffix(".service") + ".json")),
-                   "unit": unit, "primary": unit == primary}
+        checks = [[user, str(self.etc / (unit.removeprefix(runtime.PREFIX).removesuffix(".service") + ".json"))]
                   for user, unit in (("ss-fleet-gateway", primary), ("ss-fleet-gateway", healthy), ("ss-ouzel", new))]
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
         runtime.write_private(invocations, json.dumps({primary: "before", healthy: "live"}).encode())

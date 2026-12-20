@@ -1,0 +1,267 @@
+"""Locked Git source cache and anonymous-only proof for incorporatedUpstream.
+
+Authenticated private forks need the follow-up Engineer credential wiring.
+Git requests a tree filter for pin proof and a blob filter for ancestry. GitHub supports these filters; filtering
+is best effort on other HTTPS servers, where Git can fall back to an unfiltered fetch. The Git runner's 120-second
+deadline bounds each fetch, not the amount of data it may receive.
+All cache Git commands run grouped. Helpers are stopped and the whole group's exit checked before cleanup.
+A group whose exit cannot be confirmed quarantines the cache and keeps any temporary proof repository.
+No fetch starts Git's automatic maintenance, which would detach and outlive the lock: the cache is compacted, when
+Git's thresholds call for it, in the foreground under the lock, after its fetches.
+"""
+
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import tempfile
+import threading
+
+from engineer_git import GroupUncertain, Terminated, git, group_exists, untrusted_objects
+from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
+from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
+from git_source import display_url, proof_key
+
+OSS_REF = "refs/engineer/oss"
+PIN_REF = "refs/engineer/pin"
+
+
+class FetchError(RuntimeError):
+    """The selected source or its upstream history could not be verified."""
+
+
+class SourceCache:
+    """Bare repositories under root, one per OSS remote. Only tests allow schemes other than HTTPS."""
+
+    def __init__(self, root, runner, schemes=("https",)):
+        self.root, self.runner = root, runner
+        self.schemes = tuple(schemes)
+        self.proven = set()  # (proof_key(remote), commit) pairs a fetch has proved in this run
+        self.config = [("protocol.allow", "never"),
+                       *((f"protocol.{scheme}.allow", "always") for scheme in self.schemes)]
+
+    def check_remote(self, url):
+        scheme = url.partition(":")[0] if isinstance(url, str) else ""
+        if scheme not in self.schemes or (scheme == "https" and not HTTPS_GIT_URL.fullmatch(url)):
+            raise FetchError("not an allowed remote: use an https:// Git URL")
+
+    def git(self, directory, *args, config=(), **kwargs):
+        """Git on the cache with its transport allow-list and config, the caller's extra (key, value) pairs after it.
+        Set the child mask only; the Engineer's process may be serving other requests."""
+        return git(self.runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
+
+    def fetch(self, directory, *args):
+        """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
+        automatic maintenance, which would detach and outlive the caller's lock."""
+        return self.git(directory, "fetch", "--no-auto-maintenance", *args)
+
+    def init(self, directory):
+        return self.git(directory, "init", "--quiet", "--bare", "--template=")
+
+    def compact(self, dest):
+        """Git's automatic compaction of the cache, when its thresholds call for it: in the foreground and its own
+        group, under the caller's lock. Raises FetchError."""
+        compacted = self.git(dest, "gc", "--auto", "--quiet",
+                             config=(("gc.autoDetach", "false"), ("maintenance.autoDetach", "false")))
+        if not compacted.ok:
+            raise FetchError(f"could not compact the cache: Git exit {compacted.returncode}")
+
+    def merge_base(self, repo, commit, oss):
+        """The unique merge base with oss's default branch, or None if they share no history, once
+        repo itself has proved it serves commit. Under the cache's lock for oss, taken first so that a busy cache
+        fetches nothing, it proves the pin and requests the history of the commit and the OSS default branch with a
+        blob filter, then asks Git for their merge base. Raises FetchError."""
+        if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+            raise FetchError("the commit is not a full 40-character commit SHA")
+        if not isinstance(repo, str) or not repo.strip():
+            raise FetchError(f"no remote is configured for commit {commit[:12]}")
+        self.check_remote(repo)
+        self.check_remote(oss)
+        try:
+            with self.locked(oss) as dest:
+                self._verify_remote_pin(repo, commit)
+                flags = ("--filter=blob:none", "--refmap=")
+                pin = self._fetch_commit(dest, repo, commit, PIN_REF,
+                                         f"history for {commit[:12]} from {display_url(repo)}", *flags)
+                upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
+                shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
+                if not shallow.ok:
+                    raise FetchError(f"could not check the cache's history: Git exit {shallow.returncode}")
+                if shallow.stdout.strip() != "false":
+                    raise FetchError("the cache history is shallow or its completeness is unknown")
+                self.compact(dest)
+                base = self.git(dest, "merge-base", "--all", pin, upstream)
+        except GroupUncertain as error:
+            raise FetchError(str(error)) from None
+        except OSError as error:
+            raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
+        if base.returncode == 1:
+            return None
+        candidates = base.stdout.splitlines()
+        if not base.ok or not candidates or not all(COMMIT_SHA.fullmatch(item) for item in candidates):
+            raise FetchError(f"could not read the merge base: Git exit {base.returncode}")
+        if len(candidates) != 1:
+            raise FetchError("the upstream merge base is ambiguous")
+        return candidates[0]
+
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags):
+        """A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
+        cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
+        if not cleared.ok:
+            raise FetchError(f"could not clear the old ref for {what}: Git exit {cleared.returncode}")
+        fetched = self.fetch(dest, "--quiet", "--no-tags", *flags, "--", url, f"+{wanted}:{ref}")
+        if not fetched.ok:
+            raise FetchError(f"could not fetch {what}: Git exit {fetched.returncode}")
+        resolved = self.git(dest, "rev-parse", "--verify", f"{ref}^{{commit}}")
+        sha = resolved.stdout.strip()
+        if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (wanted != "HEAD" and sha != wanted):
+            reason = f"the fetch did not supply the expected commit for {what}"
+            raise FetchError(reason if resolved.ok else f"{reason}: Git exit {resolved.returncode}")
+        return sha
+
+    @contextmanager
+    def locked(self, oss):
+        """The cache's repository for this OSS remote under an exclusive lock, or FetchError if busy. Make it if
+        missing, check it before every use and rebuild it once if it fails the check, as private() sets out.
+
+        Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
+        the lock released, then raised as Terminated. A grouped Git command still stops at once on its own."""
+        dest = self.root / (hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24] + ".git")
+        handled = threading.current_thread() is threading.main_thread()
+        pending = []
+        previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
+        try:
+            handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise FetchError(f"the source cache for {display_url(oss)} is busy") from None
+                self.check_quarantine(handle)
+                try:
+                    yield self.prepare_repository(dest)
+                except GroupUncertain as error:
+                    pending += [error.pending_signal] if error.pending_signal is not None else []
+                    # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
+                    stamp = f"{error.pgid} {error.scratch}\n".encode("ascii")
+                    if os.pwrite(handle, stamp, 0) != len(stamp):
+                        raise FetchError("could not record the source cache quarantine") from None
+                    os.fsync(handle)
+                    raise
+            finally:
+                os.close(handle)
+        finally:
+            if handled:
+                signal.signal(signal.SIGTERM, previous)
+            if pending:
+                raise Terminated(128 + pending[0]) from None
+
+    def check_quarantine(self, handle):
+        value = os.pread(handle, 256, 0)
+        if not value:
+            return
+        record = re.fullmatch(rb"([1-9][0-9]{0,9}) ((?:pin-proof-[a-zA-Z0-9_]+)?)\n", value)
+        if not record or int(record[1]) >= 2**31 or group_exists(int(record[1])):
+            raise FetchError("the source cache is quarantined: a previous Git group's exit is unknown")
+        if record[2]:
+            try:
+                shutil.rmtree(self.root / record[2].decode("ascii"))
+            except FileNotFoundError:
+                pass
+        os.ftruncate(handle, 0)
+
+    def prepare_repository(self, dest):
+        """Repair the private cache before its first Git read, then rebuild an unusable store once."""
+        for attempt in (1, 2):
+            if not os.path.lexists(dest):
+                made = self.init(dest)
+                if not made.ok:
+                    raise FetchError(f"could not create {dest}: Git exit {made.returncode}")
+                dest.chmod(0o700)
+            refused = private(dest)
+            if not refused:
+                try:
+                    clear_git_locks(dest)
+                except OSError:
+                    refused = "could not clear abandoned Git locks"
+                else:
+                    probe = self.git(dest, "rev-parse", "--is-bare-repository")
+                    if probe.ok and probe.stdout.strip() == "true":
+                        return dest
+                    refused = f"not a readable bare repository (Git exit {probe.returncode})"
+            if attempt == 2 or os.path.islink(dest) or os.lstat(dest).st_uid != os.geteuid():
+                raise FetchError(f"refused the cache {dest}: {refused}")
+            shutil.rmtree(dest)  # This account's own cache, which something could change: start again.
+
+    def _verify_remote_pin(self, repo, commit):
+        """Ask for a shallow, tree-filtered fetch in an empty repository: cached history is not proof repo serves it. A
+        commit proved at a remote once is not fetched again in this run: at the same URL, or for GitHub the same
+        repository (proof_key)."""
+        if (proof_key(repo), commit) in self.proven:
+            return
+        scratch = Path(tempfile.mkdtemp(prefix="pin-proof-", dir=self.root))
+        uncertain = False
+        try:
+            made = self.init(scratch)
+            if not made.ok:
+                raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
+            self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
+                               "--depth=1", "--filter=tree:0")
+        except GroupUncertain as error:
+            uncertain = True
+            error.scratch = scratch.name
+            raise
+        finally:
+            if not uncertain:
+                shutil.rmtree(scratch)
+        self.proven.add((proof_key(repo), commit))
+
+
+def clear_git_locks(dest):
+    """Remove only Git's abandoned mutation locks, under the exclusive outer lock on the private repository."""
+    def refuse(error):
+        raise error
+
+    for folder, dirs, files in os.walk(dest / "refs", onerror=refuse, followlinks=False):
+        if any(name.endswith(".lock") for name in dirs):
+            raise OSError("a ref lock is a directory")
+        for name in files:
+            if name.endswith(".lock"):
+                (Path(folder) / name).unlink()
+    for name in ("packed-refs.lock", "shallow.lock", "index.lock", "gc.pid.lock"):
+        (dest / name).unlink(missing_ok=True)
+
+
+def private(dest):
+    """Why the cache repository dest is not this account's alone, or None: it must be a directory with mode 0700, and
+    its config, HEAD, objects and refs changeable by trusted accounts only, with no alternates naming other stores."""
+    info = os.lstat(dest)
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700:
+        return f"{dest} is not a directory with mode 0700"
+    trusted = trusted_uids()
+    return (untrusted_path(dest, trusted) or untrusted_path(dest / "config", trusted, FILE)
+            or untrusted_path(dest / "HEAD", trusted, FILE) or untrusted_objects(dest / "objects", trusted)
+            or untrusted_directory(dest / "refs", trusted, lambda entry: 32)
+            or (f"{dest / 'objects/info/alternates'} names other object stores"
+                if os.path.lexists(dest / "objects/info/alternates") else None))
+
+
+def source_cache(root, runner, schemes=("https",)):
+    """(The SourceCache at root, or None; why it is refused, or None). root's parent, the state directory, is
+    checked before root is made in it."""
+    refused = untrusted_path(root.parent, trusted_uids())
+    if refused:
+        return None, f"fetch cache refused: {refused}; incorporated upstream unknown"
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as error:
+        return None, f"fetch cache refused: {error.strerror or type(error).__name__}; incorporated upstream unknown"
+    refused = untrusted_path(root, trusted_uids())
+    if refused:
+        return None, f"fetch cache refused: {refused}; incorporated upstream unknown"
+    return SourceCache(root, runner, schemes), None

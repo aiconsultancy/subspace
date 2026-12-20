@@ -6,7 +6,6 @@ Run with Python 3.10 or later: python3 -B subspace-installer/tests/memory_test.p
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -17,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import memory  # noqa: E402
 from memory import GIB, OFF  # noqa: E402
+from policy_test import copy_installer_payload  # noqa: E402
 import runtime  # noqa: E402
 import setup_stubs  # noqa: E402
 import fixture  # noqa: E402
@@ -358,11 +358,12 @@ class ReportTests(setup_stubs.OfflineStargateTest):
         self.addCleanup(work.cleanup)
         root = Path(work.name)
         installer = root / "subspace-installer"
-        (installer / "lib").mkdir(parents=True)
+        # A dry run still validates the complete required payload before reaching the runtime stub.
+        copy_installer_payload(installer)
         # install.sh as it is, on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
         release = root / "os-release"
         release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        script = (installer / "install.sh").read_text()
         for old, new in (("/etc/os-release", str(release)), ("$(dpkg --print-architecture)", "amd64")):
             self.assertEqual(script.count(old), 1, old)
             script = script.replace(old, new)

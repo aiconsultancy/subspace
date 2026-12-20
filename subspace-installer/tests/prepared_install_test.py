@@ -75,7 +75,7 @@ class PreparedInstallTest(SourcePreflightCase):
                 patch.object(runtime, "SESSIONS", self.root / "sessions"), \
                 patch.object(runtime, "unreadable_repositories", return_value=[]), \
                 patch.object(runtime, "proxy_accounts", return_value=set()), \
-                patch.object(runtime, "unserved_officers", return_value=[]):
+                patch.object(runtime, "unserved_models", return_value=[]):
             for ref in (self.commit, newer):
                 stage = self.root / ref
                 stage.mkdir()
@@ -385,8 +385,7 @@ class PreparedInstallTest(SourcePreflightCase):
                 thread.start()
                 shown = SimpleNamespace(stdout=f"MainPID={main_pid}\nActiveState=active\n")
                 started = time.monotonic()
-                checks = [{"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway.json"), "unit": runtime.PRIMARY_GATEWAY,
-                           "primary": True}]
+                checks = [["ss-fleet-gateway", str(self.etc / "gateway.json")]]
                 runtime.write_private(self.etc / "gateway-checks.json", json.dumps(checks).encode())
                 with patch.object(runtime.subprocess, "run", return_value=shown), \
                         patch.object(runtime.os.path, "samefile", return_value=same_bun):
@@ -403,8 +402,8 @@ class PreparedInstallTest(SourcePreflightCase):
         generation = self.root / "generation"
         primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-agent-ouzel.service"
         runtime.write_private(self.etc / "gateway-checks.json", json.dumps(
-            [{"user": "ss-fleet-gateway", "settings": str(self.etc / "gateway.json"), "unit": primary, "primary": True},
-             {"user": "ss-ouzel", "settings": str(self.etc / "gateway-agent-ouzel.json"), "unit": secondary, "primary": False}]
+            [["ss-fleet-gateway", str(self.etc / "gateway.json")],
+             ["ss-ouzel", str(self.etc / "gateway-agent-ouzel.json")]]
         ).encode())
         states = {secondary: "ActiveState=failed\nMainPID=0\n"}
         asked = []
@@ -531,14 +530,32 @@ class PreparedInstallTest(SourcePreflightCase):
         (state / "pending").unlink()
         self.assertEqual(publish(ref).returncode, 0)
         self.assertFalse((state / "pending").exists(), "an installed revision is kept as it is")
-        # At the same revision, a tree whose files differ from the stage's is replaced by the staged tree.
+        # A divergent same-revision checkout stays live, even when a publish would fail.
         compose = runtime.APP / "src" / f"irc-{ref}" / "subspace-irc/compose.yaml"
-        staged = (checkout / "subspace-irc/compose.yaml").read_bytes()
-        for damage in (lambda: compose.write_text("services: {}\n"), compose.unlink):
-            damage()
-            self.assertEqual(publish(ref).returncode, 0)
-            self.assertEqual((compose.read_bytes(), (state / "pending").exists()), (staged, True))
-            (state / "pending").unlink()
+        compose.write_text("services: {}\n")
+        previous = compose.read_bytes()
+        failed = publish(ref)
+        self.assertIn("Refusing to replace", failed.stderr)
+        self.assertEqual(compose.read_bytes(), previous)
+        self.assertFalse((state / "pending").exists())
+        # Failure injecting the final rename of a new tree must not erase a saved live tree.
+        destination = compose.parents[1]
+        saved = destination.with_name(f".irc-{ref}.old")
+        destination.rename(saved)
+        self.assertNotEqual(publish(ref).returncode, 0)
+        self.assertEqual((saved / "subspace-irc/compose.yaml").read_bytes(), previous)
+        saved.rename(destination)
+        program = program.replace('publish_staged_source irc', 'mv() { echo attempted >&2; return 49; }\npublish_staged_source irc')
+        failed = publish(ref)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("attempted", failed.stderr, "even a failing rename cannot reach a live tree")
+        self.assertEqual(compose.read_bytes(), previous)
+        fresh = destination.with_name("fixture-saved")
+        destination.rename(fresh)
+        failed = publish(ref)
+        self.assertEqual(failed.returncode, 49)
+        self.assertFalse(destination.exists(), "a failed first publication does not leave a partial tree")
+        self.assertEqual((fresh / "subspace-irc/compose.yaml").read_bytes(), previous)
         # The apply child inherits the installer lock; only its holder releases it.
         cutover, events = SimpleNamespace(fd=7, release=lambda: events.append("released")), []
         prepared = SimpleNamespace(directory=self.root / "stage", late_path=self.root / "stage/late.json")
@@ -691,7 +708,7 @@ class PreparedInstallTest(SourcePreflightCase):
         command = functions + '''
 fetch_release_archive() { echo 'unexpected network fetch' >&2; return 91; }
 install_file() { install -m "$3" -- "$1" "$2"; }
-here=$1 scratch=$2 state=$3 app=$4 arch=amd64
+here=$1 scratch=$2 state=$3 app=$4 arch=amd64 installer_lib=$1/lib
 install_releases "$scratch"
 '''
         for version, binary in (("1.0.0", BUN_BINARY), ("1.0.1", b"upgraded fixture Bun\n")):
@@ -780,25 +797,23 @@ install_releases "$scratch"
     def test_a_stale_gateway_record_is_not_readiness(self):
         primary, secondary = f"{runtime.PREFIX}gateway.service", f"{runtime.PREFIX}gateway-opencode.service"
 
-        def row(unit, is_primary):
+        def row(unit):
             stem = unit.removeprefix(runtime.PREFIX).removesuffix(".service")
-            return {"user": "ss-fleet-gateway", "settings": str(self.etc / f"{stem}.json"), "unit": unit, "primary": is_primary}
+            return ["ss-fleet-gateway", str(self.etc / f"{stem}.json")]
 
         with patch.object(runtime, "ETC", self.etc):
-            for rows, valid in (([row(primary, True), row(secondary, False)], True),
-                                ([row(primary, True), row(secondary, True)], False),  # Two primaries.
-                                ([row(primary, False), row(secondary, False)], False),  # None.
-                                ([row(primary, True), row(primary, False)], False),  # A unit twice.
-                                ([row(primary, True), {**row(secondary, False),
-                                                       "settings": str(self.etc / "gateway-agent-ouzel.json")}], False),
+            for rows, valid in (([row(primary), row(secondary)], True),
+                                ([row(secondary)], False),  # No primary.
+                                ([row(primary), row(primary)], False),  # A unit twice.
+                                ([row(primary), ["ss-fleet-gateway", str(self.etc / "engine-ouzel.json")]], False),
                                 ([], False)):
                 with self.subTest(rows=rows):
                     runtime.write_private(self.etc / "gateway-checks.json", json.dumps(rows).encode())
                     if valid:
-                        self.assertEqual([check.unit for check in runtime.gateway_checks()], [primary, secondary])
+                        self.assertEqual([check.unit for check in runtime.gateway_record()], [primary, secondary])
                     else:
-                        with self.assertRaisesRegex(runtime.Invalid, "an older installer's: run the installer again"):
-                            runtime.gateway_checks()
+                        with self.assertRaisesRegex(runtime.Invalid, "gateway"):
+                            runtime.gateway_record()
 
     def test_prepared_render_files_are_snapshotted_then_rebased_only_for_install(self):
         stage = self.root / "prepared"

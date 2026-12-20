@@ -127,7 +127,7 @@ def staged_checkout(files=()):
 
 
 def is_installer(fleet_setup, command):
-    return bool(command) and Path(command[0]) == fleet_setup.INSTALLER / "install.sh"
+    return bool(command) and Path(command[0]) == fleet_setup.INSTALLER / "install.sh" and command[1:2] != ("prepare-engineer-sudo",)
 
 
 def effective_uid(fleet_setup, uid):
@@ -183,7 +183,8 @@ def fake_install(fleet_setup, args, capture, inspect):
         stage.mkdir(mode=0o700, exist_ok=True)
     audit = args[args.index("--audit-identity") + 1] if "--audit-identity" in args else None
     inspect(path, stargate=source, dry_run=stage is None, secrets_dir=secrets_dir, quiet=capture,
-            prepare=stage, result=result, audit=audit)
+            prepare=stage, result=result, audit=audit,
+            **({"bootstrap_preview": option("--bootstrap-preview")} if "--bootstrap-preview" in args else {}))
     if stage is not None:
         try:
             runtime.snapshot_file_inputs(stage, config)
@@ -264,6 +265,7 @@ def install(fleet_setup, *names):
                                      (runtime, "stargate_features", fixture_features),
                                      *((fleet_setup, name, STUBS[name]) for name in names),
                                      (fleet_setup, "SETUP_LOCK", Path(folder.name) / "setup.lock"),
+                                     (fleet_setup, "INSTALLER_LOCK", Path(folder.name) / "installer.lock"),
                                      (runtime, "INSTALL_LOCK", Path(folder.name) / "installer.lock"),
                                      (runtime, "ETC", Path(folder.name) / "installed"),
                                      (runtime, "STATE", Path(folder.name) / "state"),
@@ -273,3 +275,6 @@ def install(fleet_setup, *names):
         patcher = patch.object(module, attribute, value)
         patcher.start()
         unittest.addModuleCleanup(patcher.stop)
+    patcher = patch.object(fleet_setup.runtime.engineer_install, "SUDOERS_D", Path(folder.name) / "sudoers.d")
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
