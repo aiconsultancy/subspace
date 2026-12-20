@@ -9,7 +9,7 @@ import os
 from pathlib import PurePosixPath
 import re
 
-from engineer_git import Result, commit_file
+from engineer_git import Result, commit_file, tree_entries
 from fleet_validate import COMMIT_SHA
 from stargate_source import CONTRACT, feature_pattern
 
@@ -131,24 +131,18 @@ def bounded_rows(raw, what):
     return rows
 
 
-def tree_entries(objects, commit, paths):
-    """{path: "mode oid"} at commit for each of paths it holds."""
-    if not paths:
-        return {}
-    raw = checked(objects, "ls-tree", "-z", "--full-tree", commit, "--", *(f":(literal){path}" for path in sorted(paths)),
-                  binary=True)
-    found = {}
-    for entry in raw.split(b"\0")[:-1]:
-        meta, _, name = entry.partition(b"\t")
-        mode, _, oid = meta.decode("ascii").split(" ")
-        found[os.fsdecode(name)] = f"{mode} {oid}"
-    return found
+def entries_at(objects, commit, paths):
+    """{path: (mode, oid)} at commit for each of paths it holds, as engineer_git lists them."""
+    entries, why = tree_entries(objects, commit, paths)
+    if why is not None:
+        raise ComparisonError(why)
+    return {entry.path: (entry.mode, entry.oid) for entry in entries}
 
 
 def in_candidate(objects, commit, candidate, paths):
     """Whether candidate holds commit's result for every path commit touched. A patch-ID match is only provisional:
     upstream may have reverted or changed the change since, leaving the fork's commit live."""
-    return tree_entries(objects, commit, paths) == tree_entries(objects, candidate, paths)
+    return entries_at(objects, commit, paths) == entries_at(objects, candidate, paths)
 
 
 def commit_paths(objects, commit):
@@ -186,7 +180,7 @@ def local_patches(objects, base, candidate, fork, upstream_paths):
     # from candidate, is a live local change even when no commit or merge above accounts for it.
     incorporated = checked(objects, "merge-base", candidate, fork).strip()
     net = {path for change in changes(objects, incorporated, fork) for path in change.paths()} - explained
-    ours, theirs = tree_entries(objects, fork, net), tree_entries(objects, candidate, net)
+    ours, theirs = entries_at(objects, fork, net), entries_at(objects, candidate, net)
     unexplained = {path for path in net if ours.get(path) != theirs.get(path)}
     if unexplained:
         found.append((None, "fork tree changes no reported patch explains", unexplained, False))
@@ -336,18 +330,14 @@ def migration_risk(objects, candidate, change):
     return UNFLAGGED, []
 
 
-def tree_file(objects, commit, path):
-    return checked(objects, "ls-tree", "-z", "--full-tree", commit, "--", f":(literal){path}", binary=True)
-
-
 def template_drift(change, deployment):
     paths = sorted(path.removeprefix(TEMPLATE) for path in change.paths() if path.startswith(TEMPLATE))
     if deployment is None:
         return {path: "scaffold baseline unavailable" for path in paths}
     decisions = {}
     for path in paths:
-        before = tree_file(deployment.objects, deployment.scaffold, path)
-        now = tree_file(deployment.objects, deployment.current, path)
+        before = entries_at(deployment.objects, deployment.scaffold, [path])
+        now = entries_at(deployment.objects, deployment.current, [path])
         decisions[path] = ("locally modified" if before != now else "scaffold match" if before else "not scaffolded")
     return decisions
 
