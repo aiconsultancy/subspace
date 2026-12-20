@@ -20,16 +20,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal as keys  # noqa: E402
 import engineer_model as model  # noqa: E402
+import engineer_probes  # noqa: E402
 import engineer_reapplier as reapplier  # noqa: E402
 import engineer_reapply as reapply  # noqa: E402
 import irc_client  # noqa: E402
 from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, finished, reapply_props,  # noqa: E402
-                            reapply_unit, unit_of)
+                            reapply_unit, unit_of, waiting)
 from irc_client import IrcSettings  # noqa: E402
 
 Action, Outcome = engineer.Action, engineer.Outcome
 INSTALLER = Path(__file__).resolve().parents[1]
 OTHER = "example-other.service"
+
+
+def kind(name, props, timer_job=False):
+    """What classify makes of a unit's properties at monotonic time 1000."""
+    return engineer.classify(name, props, 1000, engineer_probes.is_timer_job(props, timer_job))
 
 
 class Fixture(unittest.TestCase):
@@ -137,7 +143,7 @@ class FleetWideTest(Fixture):
         self.db.commit()
         self.passes(1000)
         unit = unit_of(self.db, 1)
-        self.assertEqual(self.fleet.reapplies, {unit: engineer.ReapplyUnit(engineer.UnitState.RUNNING)})
+        self.assertEqual(self.fleet.reapplies, {unit: waiting()})
         self.inbox.up = True
         self.passes(1060)
         self.assertEqual(self.inbox.messages, ["Engineer #99: a report queued while IRC was down"])
@@ -241,11 +247,11 @@ class FleetWideTest(Fixture):
     def test_a_failed_timer_job_run_is_observed_once_and_never_repaired(self):
         job = "example-medical.service"
         props = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot", "TriggeredBy": TIMER}
-        item = engineer.classify(job, props, now=1000)[0]
+        item = kind(job, props)
         self.assertEqual((item.observed, item.action), ("failed", Action.WATCH))
-        self.assertIs(engineer.classify(job, {**props, "NeedDaemonReload": "yes"}, now=1000)[0].action, Action.WATCH)
-        self.assertIsNone(engineer.classify(job, {**props, "ActiveState": "active", "NeedDaemonReload": "yes"}, 1000)[0])
-        self.assertEqual(engineer.classify(job, {**props, "TriggeredBy": ""}, now=1000)[0].action, Action.RESTART)
+        self.assertIs(kind(job, {**props, "NeedDaemonReload": "yes"}).action, Action.WATCH)
+        self.assertIsNone(kind(job, {**props, "ActiveState": "active", "NeedDaemonReload": "yes"}))
+        self.assertEqual(kind(job, {**props, "TriggeredBy": ""}).action, Action.RESTART)
         self.fleet.units.append(job)
         self.fleet.faults[job] = item
         self.passes(1000, 1060, 1200, 5000)
@@ -267,6 +273,33 @@ class FleetWideTest(Fixture):
         units, verification = self.rows("SELECT units, verification FROM runs WHERE action='reapply'")[0]
         self.assertEqual(json.loads(units), [OTHER, GATEWAY])
         self.assertEqual(json.loads(verification)["units"], {OTHER: "restored", GATEWAY: "restored"})
+
+    def test_an_unresolved_participant_escalates_at_once_whatever_its_restart_cooldown(self):
+        self.db.execute("INSERT INTO retry VALUES (?, 'restart', 1, 5000, 'unresolved')", (GATEWAY,))
+        self.db.commit()
+        self.fleet.faults[GATEWAY], self.fleet.faults[OTHER] = fault(), fault(OTHER, Action.REAPPLY)
+        self.fleet.crashes.add(GATEWAY)  # The reapply leaves it unresolved, its restart still backing off.
+        self.passes(1000, 1000)
+        verification, = self.rows("SELECT verification FROM runs WHERE action='reapply'")[0]
+        self.assertEqual(json.loads(verification)["units"], {OTHER: "restored", GATEWAY: "unresolved"})
+        self.assertEqual([(item.key, item.action) for item in self.novel], [(GATEWAY, Action.ESCALATE)])
+        self.passes(1060, 1200)
+        self.assertEqual(self.rows("SELECT count(*) FROM runs WHERE action='escalate'"), [(1,)], "once per ladder")
+
+    def test_a_launch_shown_then_lost_is_told_from_one_never_shown_and_neither_is_charged(self):
+        for shown, reason in ((True, reapplier.LOST.reason), (False, reapplier.NEVER_SHOWN.reason)):
+            with self.subTest(shown=shown):
+                self.db.execute("DELETE FROM runs")
+                self.db.commit()
+                run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1", "fixture", Action.REAPPLY), [GATEWAY])
+                if shown:
+                    self.fleet.reapplies[unit_of(self.db, run.id)] = waiting()
+                    self.passes(self.now)
+                    self.fleet.reapplies.clear()  # Lost before engineer_reapply.py wrote its receipt.
+                self.passes(run.started + reapplier.LAUNCH_GRACE)
+                verification, = self.db.execute("SELECT verification FROM runs WHERE id=?", (run.id,)).fetchone()
+                self.assertEqual(json.loads(verification)["repairError"], reason)
+                self.assertEqual(self.rows("SELECT attempts FROM retry WHERE target='fleet'"), [(0,)])
 
     def test_a_gone_unit_is_settled_from_its_receipt(self):
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
@@ -319,13 +352,21 @@ class PassWiringTest(Fixture):
         self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
         self.assertEqual(self.rows("SELECT target, outcome FROM runs"), [(engineer.CONFIG, "observed")])
 
+    def test_invalid_input_while_another_installer_holds_the_lock_shows_the_lock_held(self):
+        self.fleet.busy = True
+        with patch.object(self.job.reapplies, "poll", side_effect=ValueError("private detail")):
+            self.passes(1000)
+        last = self.job.journal.status(keys.LAST_PASS)
+        self.assertEqual((last["installerLock"], last["faults"]), ("held", [engineer.CONFIG]))
+        self.assertIsNone(self.job.journal.status(keys.HELD_SINCE), "no held episode starts")
+
     def test_an_unavailable_lease_stops_the_settlement_without_counting_as_held(self):
         self.fleet.faults[GATEWAY] = fault(action=Action.REAPPLY)
         self.passes(1000)
         self.fleet.lease_unavailable = True
         self.passes(1060)
         last = self.job.journal.status(keys.LAST_PASS)
-        self.assertEqual((last["deferred"], last["installerLock"]), ("installer lock unavailable", "unknown"))
+        self.assertEqual((last["deferred"], last["installerLock"]), ("installer lock unavailable", "free"))
         self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
         self.fleet.lease_unavailable = False
@@ -358,7 +399,7 @@ class PassWiringTest(Fixture):
         self.db.execute("INSERT INTO status VALUES (?, '500')", (keys.HELD_SINCE,))
         self.db.commit()
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
-        self.fleet.reapplies[unit_of(self.db, run.id)] = engineer.ReapplyUnit(engineer.UnitState.UNREADABLE)
+        self.fleet.reapplies[unit_of(self.db, run.id)] = waiting()
         self.passes(1000)
         self.assertIsNone(self.job.journal.status(keys.HELD_SINCE))
         self.assertEqual(self.job.journal.status(keys.LAST_PASS)["deferred"], "installer reapply running")
@@ -380,7 +421,7 @@ class PassWiringTest(Fixture):
     def test_the_sweep_unloads_finished_units_but_never_the_pending_runs(self):
         earlier = reapply_unit(1, 500)  # The same run ID from an earlier journal, with another start.
         self.fleet.reapplies = {earlier: finished(engineer.Repair(engineer.RepairStatus.APPLIED)),
-                                reapply_unit(9, 900): engineer.ReapplyUnit(engineer.UnitState.RUNNING)}
+                                reapply_unit(9, 900): waiting()}
         self.passes(1000)
         self.assertEqual(list(self.fleet.reapplies), [reapply_unit(9, 900)])
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, "1 units", "fixture", Action.REAPPLY), [GATEWAY])
@@ -398,11 +439,11 @@ class PassWiringTest(Fixture):
                                 ({"LoadState": "bad-setting", "ActiveState": "failed", "NeedDaemonReload": "yes"},
                                  ("failed", Action.RELOAD))):
             with self.subTest(props=props):
-                item = engineer.classify(job, props, now=1000, timer_job=True)[0]
+                item = kind(job, props, True)
                 self.assertEqual((item.observed, item.action), expected)
         failed = {"LoadState": "loaded", "ActiveState": "failed", "Type": "oneshot"}
-        self.assertIs(engineer.classify(job, failed, now=1000, timer_job=True)[0].action, Action.WATCH)
-        self.assertIsNone(engineer.classify(job, {**failed, "ActiveState": "active"}, now=1000, timer_job=True)[0])
+        self.assertIs(kind(job, failed, True).action, Action.WATCH)
+        self.assertIsNone(kind(job, {**failed, "ActiveState": "active"}, True))
 
 
 class ReapplyLaunchTest(unittest.TestCase):
@@ -461,7 +502,7 @@ class ReapplyLaunchTest(unittest.TestCase):
     def test_a_crash_between_settlement_and_unload_leaves_one_settlement_and_no_blocked_launch(self):
         self.vm.repair_works = False
         self.job.check()
-        with patch.object(self.job.fleet, "release", side_effect=KeyboardInterrupt), \
+        with patch.object(self.job.reapplies, "release", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
             self.job.check()
         self.assertEqual(list(self.vm.reapplies), [unit_of(self.db, 1)], "settled, still loaded")
@@ -511,6 +552,16 @@ class ReapplyLaunchTest(unittest.TestCase):
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
         holders[0].terminate.assert_called_once_with()
         holders[0].kill.assert_called_once_with()
+        self.job.check()  # Supervision goes on.
+
+    def test_a_lease_child_that_cannot_be_signalled_is_left_and_the_pass_stops(self):
+        self.job.check()
+        self.vm.lease_unsignalled = True
+        self.job.check()
+        self.assertEqual(self.rows("SELECT outcome FROM runs"), [("restored",)])
+        last = self.job.journal.status("lastPass")
+        self.assertEqual((last["deferred"], last["installerLock"]), ("installer lock unavailable", "free"))
+        self.vm.lease_unsignalled = False
         self.job.check()  # Supervision goes on.
 
     def test_a_restored_timer_job_definition_is_verified_from_its_load_state(self):
@@ -629,8 +680,8 @@ class RejectedReportTest(Fixture):
         self.queue(1)
         with patch.object(self.inbox, "announce", side_effect=irc_client.IrcRejected("IRC rejected the command.")):
             self.job.flush()
-        self.inbox.up, self.now = False, 1000 + engineer.REFUSAL_WINDOW
-        self.job.flush()
+        self.inbox.up = False
+        self.passes(1000 + engineer.REFUSAL_WINDOW)  # A pass that sees IRC down sends nothing, but expires it.
         self.assertEqual(self.rows("SELECT state FROM reports"), [("rejected",)])
         self.inbox.up, self.now = True, self.now + 60
         self.job.flush()
@@ -711,6 +762,16 @@ class ReapplyUnitTest(unittest.TestCase):
         (self.installer / "install.sh").symlink_to(self.path / "install.sh")
         with self.assertRaises(reapply.Untrusted):
             reapply.stage(self.installer, self.path / "linked")
+
+    def test_a_fifo_or_missing_file_is_refused_without_blocking(self):
+        (self.installer / "install.sh").unlink()
+        os.mkfifo(self.installer / "install.sh")  # No writer: a blocking open would wait for ever.
+        with self.assertRaises(reapply.Untrusted):
+            reapply.stage(self.installer, self.path / "fifo")
+        self.assertEqual(self.main(), model.UNPROTECTED)
+        (self.installer / "install.sh").unlink()
+        self.assertEqual(self.main(), model.UNSTAGED, "a missing file is not a mismatch")
+        self.assertIsNone(self.receipt_record())
 
     def test_the_payload_must_match_file_for_file_including_optional_files(self):
         self.assertTrue(reapply.matches(self.installer))

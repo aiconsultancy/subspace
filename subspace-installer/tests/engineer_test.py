@@ -15,12 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer  # noqa: E402
 import engineer_journal  # noqa: E402
 import engineer_model  # noqa: E402
+import engineer_reapplier as reapplier  # noqa: E402
 import engineer_report  # noqa: E402
 import fleet_validate  # noqa: E402
 from fleet_validate import Invalid  # noqa: E402
 from irc_client import IrcSettings  # noqa: E402
 from engineer_fakes import (GATEWAY, TIMER, FakeFleet, FleetVM, Inbox, fault, reapply_props, reapply_unit,  # noqa: E402
-                            unit_of)
+                            unit_of, waiting)
 
 Action, RepairStatus = engineer.Action, engineer.RepairStatus
 
@@ -194,28 +195,25 @@ class FleetIntegrationTest(unittest.TestCase):
 
     def test_repairs_report_their_status_from_the_command_results(self):
         unit = reapply_unit(7, 1000)
-        UnitState, Repair, Unit = engineer.UnitState, engineer.Repair, engineer.ReapplyUnit
-        incomplete = Unit(UnitState.FINISHED, Repair(RepairStatus.FAILED, engineer_model.INCOMPLETE))
+        Repair, WAITING = engineer.Repair, reapplier.WAITING
+        incomplete = Repair(RepairStatus.FAILED, engineer_model.INCOMPLETE)
         # Result decides: an exit status is read only for a normal exit with an exit-code result.
         killed = "LoadState=loaded\nActiveState=failed\nResult=signal\nExecMainCode=1\nExecMainStatus=75\n"
         disagree = "LoadState=loaded\nActiveState=failed\nResult=exit-code\nExecMainCode=2\nExecMainStatus=4\n"
         named = disagree.replace("ExecMainCode=2", "ExecMainCode=exited")  # systemctl show gives the number.
 
-        def done(*repair):
-            return Unit(UnitState.FINISHED, Repair(*repair))
-        for props, expected in ((None, Unit(UnitState.ABSENT)), ("queued", Unit(UnitState.QUEUED)),
-                                ("running", Unit(UnitState.RUNNING)), (0, done(RepairStatus.APPLIED)),
-                                (75, done(RepairStatus.BUSY, "installer busy")),
-                                (4, done(RepairStatus.FAILED, engineer_model.ERRORS[4])), (killed, incomplete),
+        for props, expected in ((None, None), ("queued", WAITING), ("running", WAITING),
+                                (0, Repair(RepairStatus.APPLIED)), (75, Repair(RepairStatus.BUSY, "installer busy")),
+                                (4, Repair(RepairStatus.FAILED, engineer_model.ERRORS[4])), (killed, incomplete),
                                 (disagree, incomplete), (named, incomplete)):
             with self.subTest(props=props):
                 self.vm.reapplies = {} if props is None else {
                     unit: props if isinstance(props, str) and "=" in props else reapply_props(props)}
-                self.assertEqual(self.job.fleet.reapply_state(unit), expected)
+                self.assertEqual(self.job.reapplies.state(unit), expected)
         self.vm.reapplies, self.vm.reapply_show_rc = {}, 1
-        self.assertEqual(self.job.fleet.reapply_state(unit).state, UnitState.ABSENT, "said outright, whatever the rc")
+        self.assertIsNone(self.job.reapplies.state(unit), "said outright, whatever the rc")
         self.vm.reapply_show_silent = True
-        self.assertEqual(self.job.fleet.reapply_state(unit).state, UnitState.UNREADABLE, "no answer stays fail-closed")
+        self.assertIs(self.job.reapplies.state(unit), WAITING, "no answer stays fail-closed")
         self.assertEqual(self.job.fleet.repair(fault(action=Action.RELOAD)).status,
                          engineer.RepairStatus.APPLIED)
         # Python alone knows which actions take a unit: a reload resets none, a restart resets its own.
@@ -420,8 +418,8 @@ class EngineerTest(unittest.TestCase):
         self.job.check()
         self.fleet.busy = False
         run = self.job.journal.begin(engineer.Fault(engineer.FLEET, TIMER, "fixture cause", Action.REAPPLY), [TIMER])
-        for state in (engineer.UnitState.QUEUED, engineer.UnitState.RUNNING, engineer.UnitState.UNREADABLE):
-            self.fleet.reapplies[unit_of(self.db, run.id)] = engineer.ReapplyUnit(state)
+        for _ in range(3):
+            self.fleet.reapplies[unit_of(self.db, run.id)] = waiting()
             self.job.check()
         self.assertEqual(self.fleet.repairs, [])
         self.assertEqual(self.rows("SELECT outcome FROM runs"), [("started",)])
@@ -628,7 +626,7 @@ class ClassifyTest(unittest.TestCase):
         ]
         for name, props, expected in cases:
             with self.subTest(name=name, props=props):
-                result = engineer.classify(name, props, now=1000)[0]
+                result = engineer.classify(name, props, 1000, False)
                 if isinstance(expected, tuple):
                     self.assertEqual((result.key, result.observed, result.action), (name, *expected))
                 else:

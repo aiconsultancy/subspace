@@ -24,7 +24,8 @@ import stat
 import sys
 import tempfile
 
-from engineer_model import BUSY, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH, REAPPLY, SETUP_LOCK, UNPROTECTED, UNRECORDED
+from engineer_model import (BUSY, ERRORS, INSTALL_LOCK, MANIFEST, MISMATCH, REAPPLY, SETUP_LOCK, UNPROTECTED,
+                            UNRECORDED, UNSTAGED)
 from payload import payload_entries  # The installed copy, beside this file: never the tree's.
 
 LOCK_FD = 9  # install.sh keeps an installer lock it finds already open on this descriptor.
@@ -33,6 +34,7 @@ BASH = "/bin/bash"  # As lib/dispatch.py runs install.sh: nothing is executed fr
 STAGING = Path("/run/subspace-fleet-reapply")  # Root's alone, not a shared temporary directory.
 RECEIPT = re.compile(rf"{REAPPLY}-[0-9]+-[0-9]+\.service\.json")  # As engineer_reapplier.py names a run's receipt.
 NOFOLLOW = os.O_NOFOLLOW | os.O_CLOEXEC
+LIST = "lib/payload.list"
 
 
 @contextmanager
@@ -63,27 +65,34 @@ class Untrusted(ValueError):
     """A file the payload list names is not a root-owned regular file."""
 
 
+def read_checked(path):
+    """The bytes of path, opened without following a link or blocking (a FIFO is never waited on), and read only if
+    the open descriptor is a root-owned regular file. Raises Untrusted or OSError."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | NOFOLLOW)
+    except OSError as error:
+        if error.errno == errno.ELOOP:  # a link
+            raise Untrusted(path) from None
+        raise
+    with open(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if info.st_uid != ROOT or not stat.S_ISREG(info.st_mode):
+            raise Untrusted(path)
+        return stream.read()
+
+
 def stage(installer, private):
-    """Copy each file installer's payload list names into private, keeping their layout, from a descriptor opened
-    without following a link and only for a root-owned regular file, and return the copy's subspace-installer
-    directory. Raises Untrusted, ValueError or OSError."""
+    """Copy the payload list of installer, and each file it names, into private, keeping their layout, each read
+    with read_checked, and return the copy's subspace-installer directory. Raises Untrusted, ValueError for a list
+    that does not parse or a source that leaves the checkout, or OSError."""
     staged = private / "subspace-installer"
-    for source, _, _ in payload_entries(base=installer):
+    listed = read_checked(installer / LIST)
+    for source, _, _ in payload_entries(listed.decode(), base=installer):
         target = Path(os.path.normpath(staged / source))
         if not target.is_relative_to(private):
             raise ValueError("A payload source leaves the checkout")
         target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            descriptor = os.open(installer / source, os.O_RDONLY | NOFOLLOW)
-        except OSError as error:
-            if error.errno == errno.ELOOP:  # a link
-                raise Untrusted(source) from None
-            raise
-        with open(descriptor, "rb") as copied:
-            info = os.fstat(copied.fileno())
-            if info.st_uid != ROOT or not stat.S_ISREG(info.st_mode):
-                raise Untrusted(source)
-            target.write_bytes(copied.read())
+        target.write_bytes(listed if source == LIST else read_checked(installer / source))
     return staged
 
 
@@ -110,6 +119,7 @@ def write_receipt(path, record):
     try:
         try:
             os.mkdir(path.parent.name, 0o755, dir_fd=state)
+            os.fsync(state)  # The new directory's entry is on disk before anything is recorded in it.
         except FileExistsError:
             pass
         receipts = os.open(path.parent.name, os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW, dir_fd=state)
@@ -126,7 +136,10 @@ def write_receipt(path, record):
         with open(os.open(path.name + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW, 0o644,
                           dir_fd=receipts), "w") as stream:
             json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())  # Its contents, then the rename, are on disk before install.sh starts.
         os.replace(path.name + ".new", path.name, src_dir_fd=receipts, dst_dir_fd=receipts)
+        os.fsync(receipts)
     finally:
         os.close(receipts)
 
@@ -148,8 +161,10 @@ def reapply(tree, install, config, receipt):
             staged = stage(tree / "subspace-installer", Path(private))
         except Untrusted:
             return UNPROTECTED
-        except (OSError, ValueError):
+        except ValueError:
             return MISMATCH
+        except OSError:  # a missing file, or no space to copy it
+            return UNSTAGED
         if not matches(staged):
             return MISMATCH
         try:

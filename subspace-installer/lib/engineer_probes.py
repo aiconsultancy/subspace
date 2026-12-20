@@ -49,16 +49,10 @@ def is_timer_job(props, timer_job):
         unit.endswith(".timer") for unit in props.get("TriggeredBy", "").split())
 
 
-def classify(name, props, now, timer_job=False):
-    """(what a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy; whether it is a timer's
-    job). now is the monotonic clock in seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty
-    props mean systemd did not answer. timer_job says an installed timer starts the unit (timer_jobs); TriggeredBy is
-    only runtime evidence of it, absent once the timer is disabled or unloaded."""
-    job = is_timer_job(props, timer_job)
-    return unit_state(name, props, now, job), job
-
-
-def unit_state(name, props, now, job):
+def classify(name, props, now, job):
+    """What a unit's systemd properties mean: SKIP, a Fault, or None when it is healthy. now is the monotonic clock in
+    seconds; systemd gives StateChangeTimestampMonotonic in microseconds. Empty props mean systemd did not answer.
+    job says it is a timer's job (is_timer_job)."""
     load, state = props.get("LoadState"), props.get("ActiveState")
     oneshot = props.get("Type") == "oneshot"
     loaded = load == "loaded"

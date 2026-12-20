@@ -12,6 +12,7 @@ from pathlib import Path
 
 ETC = Path("/etc/subspace-fleet")
 APP = Path("/opt/subspace-fleet")
+SYSTEMCTL = "/usr/bin/systemctl"
 GATEWAY = "subspace-fleet-gateway.service"
 PROXY = "subspace-fleet-proxy.service"
 # Each reapply runs in its own transient unit, named for its run (engineer_reapplier.py), so a leftover never blocks
@@ -25,11 +26,13 @@ SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py S
 INSTALL_LOCK = "/run/lock/subspace-fleet.lock"
 # The exit status of install.sh --no-wait, flock -E and the reapply unit when another installer holds a lock.
 BUSY = 75
+BUSY_REASON = "installer busy"
 # The reapply unit's other refusals (engineer_reapply.py), by exit status, as reports name them.
-UNPROTECTED, MISMATCH, UNRECORDED = 3, 4, 5
+UNPROTECTED, MISMATCH, UNRECORDED, UNSTAGED = 3, 4, 5, 6
 ERRORS = {UNPROTECTED: "installer checkout file is not a root-owned regular file",
           MISMATCH: "installer checkout does not match the installed payload",
-          UNRECORDED: "installer reapply could not record its run"}
+          UNRECORDED: "installer reapply could not record its run",
+          UNSTAGED: "installer reapply could not copy the checkout"}
 INCOMPLETE = "installer reapply did not complete"  # A reapply that ended any other way.
 MANIFEST = APP / "lib/installer-payload.sha256"  # install.sh's list of the installed payload, as sha256sum writes it
 # The names of a pass's checks, as the journal, status and reports show them.
@@ -107,30 +110,6 @@ REPORT_NEXT_STEP = {Outcome.STARTED: "wait for the run to settle", Outcome.RESTO
                     Outcome.DEFERRED: "retry after installer exits"}
 
 
-
-
-class UnitState(Enum):
-    """What systemd says of a reapply unit."""
-    ABSENT = "absent"  # Not loaded: never started, or already unloaded.
-    QUEUED = "queued"  # Its start job waits.
-    RUNNING = "running"
-    UNREADABLE = "unreadable"  # systemctl did not answer: assume it may still run.
-    FINISHED = "finished"  # Done, with the Repair it made.
-
-
-# The states in which the Engineer leaves a reapply to run.
-WAITING = {UnitState.QUEUED, UnitState.RUNNING, UnitState.UNREADABLE}
-
-
-class Turn(Enum):
-    """How a pass goes on after a step: on, held off by another installer, held by the Engineer's own reapply, or
-    stopped without repairing anything (the lock could not be checked, or the input was invalid)."""
-    CONTINUE = "continue"
-    DEFER = "defer"
-    HOLD = "hold"
-    STOP = "stop"
-
-
 class RepairStatus(Enum):
     APPLIED = "applied"
     FAILED = "failed"
@@ -149,10 +128,6 @@ class LockState(Enum):
 class Repair:
     status: RepairStatus
     reason: str | None = None
-
-
-# A reapply unit's state, with the Repair it made once FINISHED.
-ReapplyUnit = namedtuple("ReapplyUnit", "state repair", defaults=(None,))
 
 
 @dataclass(frozen=True)
@@ -182,23 +157,22 @@ class ScanResult:
 
 @dataclass(frozen=True)
 class PassResult:
-    """How a pass ended (turn), the installer lock it last confirmed (HELD only for another installer), what it
-    scanned, the reapply holding it, and the lock its first check saw (checked), which the pass's record sets."""
-    turn: Turn
+    """How a pass ended: the lock its first check saw (checked), the lock it last confirmed (HELD only for another
+    installer), which alone moves the held time, what it scanned, and the reapply holding it."""
+    checked: LockState
     lock: LockState
     scan: ScanResult | None = None
     reapply_run: Run | None = None
-    checked: LockState | None = None
 
     def to_status(self):
         """The pass as status shows it, but for when it was recorded and how long the lock has been held."""
-        status = {"installerLock": self.lock.value}
+        status = {"installerLock": self.checked.value}
         if self.scan is not None:
             status.update(checks=self.scan.checks(), faults=list(self.scan.faults))
         if self.reapply_run is not None:
             status.update(deferred="installer reapply running", reapplyRun=self.reapply_run.id)
-        elif self.turn is Turn.DEFER:
+        elif self.lock is LockState.HELD:
             status["deferred"] = "installer lock held"
-        elif self.turn is Turn.STOP and self.lock is LockState.UNKNOWN:
+        elif self.checked is LockState.UNKNOWN or self.lock is LockState.UNKNOWN and self.scan is None:
             status["deferred"] = "installer lock unavailable"
         return status

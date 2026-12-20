@@ -54,12 +54,12 @@ class FleetVM:
         self.restarts_after = {}  # unit: properties systemctl show gives once it has been shown this many times
         self.commands = []
         self.leased = False  # Whether the Engineer's lease child holds both installer locks.
-        self.lease_silent = self.lease_stuck = False
+        self.lease_silent = self.lease_stuck = self.lease_unsignalled = False
 
     def spawn(self, args, **kwargs):
         """The lease's root child (Fleet.lease) on a real pipe: it holds both locks, if free, until its input
-        closes; otherwise it exits as flock does. lease_silent keeps it from saying anything, and lease_stuck from
-        exiting when its input closes."""
+        closes; otherwise it exits as flock does. lease_silent keeps it from saying anything, lease_stuck from
+        exiting when its input closes, and lease_unsignalled from being signalled too (root's, through sudo)."""
         assert args == [*engineer.SUDO, *engineer.INSTALLER_LOCKS, "/bin/sh", "-c", engineer.LEASE], args
         self.leased = self.installer_locked is None and self.lock_check_rc is None and not self.lease_silent
         read, write = os.pipe()
@@ -70,6 +70,9 @@ class FleetVM:
         holder.wait.return_value = 75 if self.installer_locked else 1 if self.lock_check_rc else 0
         if self.lease_stuck:
             holder.wait.side_effect = [subprocess.TimeoutExpired(args, 1)] * 2 + [-9]
+        if self.lease_unsignalled:
+            holder.wait.side_effect = subprocess.TimeoutExpired(args, 1)
+            holder.terminate.side_effect = holder.kill.side_effect = PermissionError("not permitted")
         holder.stdin.close.side_effect = lambda: setattr(self, "leased", False)
         return holder
 
@@ -105,7 +108,7 @@ class FleetVM:
             rc, output = (1, "") if path not in files else (0, files[path])
         elif exe == "systemctl":
             if args[1] == "show":
-                if args[-1].startswith(engineer.REAPPLY):
+                if args[-1].startswith(engineer_model.REAPPLY):
                     properties = "--property=LoadState,ActiveState,Job,Result,ExecMainCode,ExecMainStatus"
                     assert args[2:4] == (properties, "--")
                     output = self.reapplies.get(args[-1], "LoadState=not-found\nActiveState=inactive\n")
@@ -132,9 +135,9 @@ class FleetVM:
                     self.gateway_up, self.gateway_setting_broken = True, False
                     self.gateway_properties = None
             elif args[1] == "list-units":
-                assert args[-1] == engineer.REAPPLY + "-*.service"
+                assert args[-1] == engineer_model.REAPPLY + "-*.service"
                 output = "".join(f"{unit} loaded active exited Fixture\n" for unit in self.reapplies)
-            elif args[1] in ("stop", "reset-failed") and args[-1].startswith(engineer.REAPPLY):
+            elif args[1] in ("stop", "reset-failed") and args[-1].startswith(engineer_model.REAPPLY):
                 self.assert_root(root)
                 self.reapplies.pop(args[-1], None)
             elif args[1] in ("restart", "start", "reset-failed"):
@@ -153,11 +156,11 @@ class FleetVM:
             self.assert_root(root)
             unit = args[3].removeprefix("--unit=")
             assert args[1:3] == ("--quiet", "--no-block")
-            assert re.fullmatch(engineer.REAPPLY + r"-\d+-\d+\.service", unit)
+            assert re.fullmatch(engineer_model.REAPPLY + r"-\d+-\d+\.service", unit)
             assert args[4:8] == ("--service-type=oneshot", "--property=RemainAfterExit=yes",
                                  "--property=LogNamespace=subspace-fleet", "--property=StandardOutput=journal")
             receipt = self.path / "reapply" / f"{unit}.json"
-            assert args[9:] == ("/usr/bin/python3", "-B", str(engineer.APP / "lib/engineer_reapply.py"),
+            assert args[9:] == ("/usr/bin/python3", "-B", str(engineer_model.APP / "lib/engineer_reapply.py"),
                                 str(self.tree()), self.config["fleetConfig"], str(receipt)), args
             # Queued without waiting: the unit finishes on its own and a later pass reads its result.
             assert kwargs["timeout"] == 30 and unit not in self.reapplies
@@ -253,7 +256,8 @@ class FakeFleet:
         self.works = dict.fromkeys(Action, True)
         self.status = None  # Every repair returns this status instead, for example BUSY.
         self.busy, self.repairs = False, []
-        self.reapplies, self.hung = {}, False  # Loaded reapply units' ReapplyUnit, as Fleet gives them.
+        self.reapplies, self.hung = {}, False  # Loaded reapply units' WAITING or Repair, as show() says.
+        self.abandoned = False  # Whether the lease child is left unreaped after each lease.
         self.leased, self.lease_refused, self.lease_unavailable, self.verified_leased = False, False, False, []
         self.lost = False  # Whether systemd silently drops each reapply launch.
         self.receipts = {}  # engineer_reapply.py's receipts, by unit.
@@ -269,7 +273,7 @@ class FakeFleet:
         if self.status:
             return engineer.Repair(self.status, "installer busy" if self.status is RepairStatus.BUSY else None)
         if not self.works[action]:
-            return engineer.Repair(RepairStatus.FAILED, "fixture failure" if action is Action.REAPPLY else None)
+            return engineer.Repair(RepairStatus.FAILED, engineer_model.INCOMPLETE if action is Action.REAPPLY else None)
         for target in targets:
             self.faults.pop(target, None)
         return engineer.Repair(RepairStatus.APPLIED)
@@ -279,13 +283,20 @@ class FakeFleet:
         reloads = [key for key, item in self.faults.items() if item.action is Action.RELOAD]
         return self.apply(fault.action, reloads if fault.action is Action.RELOAD else [fault.key])
 
+    def root(self, *args, timeout=None):
+        """systemd-run, which queues a reapply, or systemctl stop and reset-failed, which unload one."""
+        if args[0] == "/usr/bin/systemd-run":
+            self.launch_reapply(args[3].removeprefix("--unit="))
+        elif args[1:2] in (("stop",), ("reset-failed",)):
+            self.reapplies.pop(args[-1], None)
+
     def launch_reapply(self, unit):
         """Queue the reapply, which finishes on its own (unless hung): one reinstall restores every installed unit."""
         if self.hung or self.lost:
             self.repairs.append((Action.REAPPLY, None))
             if self.lost:
                 return
-            self.reapplies[unit], self.receipts[unit] = engineer.ReapplyUnit(engineer.UnitState.RUNNING), {"started": 1}
+            self.reapplies[unit], self.receipts[unit] = waiting(), {"started": 1}
             return
         repair = self.apply(Action.REAPPLY, [unit for unit in self.faults if unit in self.units])
         if self.after_reapply:
@@ -293,14 +304,26 @@ class FakeFleet:
         self.reapplies[unit] = finished(repair)
         self.receipts[unit] = {"started": True, "exit": int(repair.status is not RepairStatus.APPLIED)}
 
-    def reapply_state(self, unit):
-        return self.reapplies.get(unit, engineer.ReapplyUnit(engineer.UnitState.ABSENT))
+    def show(self, unit, properties):
+        """What systemctl show says of a reapply unit in the state self.reapplies gives it."""
+        repair = self.reapplies.get(unit)
+        if repair is None:
+            return {"LoadState": "not-found", "ActiveState": "inactive"}, True
+        if repair is reapplier.WAITING:
+            return {"LoadState": "loaded", "ActiveState": "activating", "Job": "42"}, True
+        code = {RepairStatus.APPLIED: 0, RepairStatus.BUSY: 75}.get(repair.status, next(
+            (code for code, reason in engineer_model.ERRORS.items() if reason == repair.reason), 1))
+        return {"LoadState": "loaded", "ActiveState": "active" if code == 0 else "failed", "Job": "",
+                "Result": "success" if code == 0 else "exit-code", "ExecMainCode": "1",
+                "ExecMainStatus": str(code)}, True
 
-    def reapply_receipt(self, unit):
-        return self.receipts.get(unit)
-
-    def loaded_reapplies(self):
+    def list_units(self, pattern):
         return list(self.reapplies)
+
+    def read(self, path):
+        if (receipt := self.receipts.get(Path(path).name.removesuffix(".json"))) is None:
+            raise FileNotFoundError(path)
+        return json.dumps(receipt)
 
     @contextmanager
     def lease(self):
@@ -310,9 +333,6 @@ class FakeFleet:
                    else engineer.LockState.HELD)
         finally:
             self.leased = False
-
-    def release(self, unit):
-        self.reapplies.pop(unit, None)
 
     def verify(self, fault, repair, units):
         self.verified_leased.append(self.leased)
@@ -338,7 +358,11 @@ def unit_of(db, run_id):
 
 
 def finished(repair):
-    return engineer.ReapplyUnit(engineer.UnitState.FINISHED, repair)
+    return repair
+
+
+def waiting():
+    return reapplier.WAITING
 
 
 def fault(key=GATEWAY, action=Action.RESTART, observed="failed"):
