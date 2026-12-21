@@ -47,17 +47,19 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - UNCOVERED: the target selects the deployment repository or any settings, which a §3 result has no evidence for (a
   gap, not a pass). It is decided from the target's keys after the stored-object and digest checks above, and
   before the admission's classification (write_set) reads those values.
-- SCOPE: the frozen write set and its entry decode, and the write set is exactly what the admission rules give the
-  receipt under config (an unclassified component gives none). Shared classification is the admission's own
-  (engineer_deploys.settings, write_set), inherited as is and not normalized again here.
+- SCOPE: the admission rules give the receipt a write set under config (an unclassified component gives none), the
+  frozen one has its sizes (checked by length before it is decoded), and decoded with its entry it is exactly that.
+  Shared classification is the admission's own (engineer_deploys.settings, write_set), inherited as is and not
+  normalized again here.
 - REQUEST: found is a row whose request is exactly this one.
 - REUSED: requested is not strictly after the receipt's done time and after drift: a check asked before the deploy
   completed, or before the drift, cannot answer it, settled or still pending (check_now coalesces onto a pending
   check). This is a re-proof after done only; the deploy's own verification in the receipt is neither used nor
   changed.
 - PENDING: it has no result yet.
-- INVALID or STALE: the result fails engineer_deploy_check's rules for this request, or its at is not found's
-  (an exact integer).
+- INVALID or STALE: the result's shape is past any stored result's (bounded(), by counts and raw lengths before
+  anything is copied or encoded), it fails engineer_deploy_check.checked's exact rules for this request, or its at is
+  not found's (an exact integer). A result over RESULT_LIMIT is INVALID; one the verifier cut down is UNKNOWN.
 - UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
 - PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
 - EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, an expected check or pin has no gather
@@ -82,18 +84,18 @@ Not delivered here, for wiring, each needing an agreed source before this can be
 - proof for the deployment repository and settings (UNCOVERED).
 """
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple
 
 from engineer_config import check_inventory
-from engineer_deploy_check import Outcome, checked, require_expected, stamp
-from engineer_deploy_executor import DIGEST, frozen, plain, write_set
+from engineer_deploy_check import BASELINE, CHECKS, RESULT_KEYS, Outcome, checked, require_expected, stamp
+from engineer_deploy_executor import DIGEST, WriteSet, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 import engineer_deploys as deploys
 from engineer_plan_model import PlanState
 from engineer_plans import Plan, stored_digest
+from engineer_verify import OBSERVED, RESULT_LIMIT
 
 
 class Reason(str, Enum):
@@ -151,6 +153,40 @@ class Proof:
     pins: tuple  # ((component, commit), ...), sorted
 
 
+# Shape bounds of a stored §3 result, checked by counts and raw lengths before checked() copies or encodes it. A
+# revision takes at least '"a":"<40 hex>",' of RESULT_LIMIT; checked() keeps at most CHECKS site checks besides the
+# baseline and one "site:*"; names and commits are at most 64 characters (COMPONENT_NAME, COMMIT), a check name 69
+# ("site:" and 64, CHECK_NAME), and observed text OBSERVED bytes, so as many characters.
+REVISIONS = RESULT_LIMIT // len('"a":"' + "0" * 40 + '",')
+ENTRIES = CHECKS + len(BASELINE) + 1
+NAME, CHECK = 64, len("site:") + 64
+
+
+def bounded(result):
+    """Whether result is within the shape any stored result has, by counts and raw lengths only (no copy, no
+    encoding); checked() still judges its exact bytes and meaning."""
+    if type(result) is not dict or len(result) > len(RESULT_KEYS) + 1:
+        return False
+    revisions, checks = result.get("revisions"), result.get("checks")
+    if (type(revisions) is not dict or len(revisions) > REVISIONS or type(checks) is not list
+            or len(checks) > ENTRIES):
+        return False
+    if not all(type(name) is str and len(name) <= NAME and type(commit) is str and len(commit) <= NAME
+               for name, commit in revisions.items()):
+        return False
+    return all(type(entry) is dict and len(entry) <= 4 and type(entry.get("name")) is str
+               and len(entry["name"]) <= CHECK and type(entry.get("observed")) is str
+               and len(entry["observed"]) <= OBSERVED for entry in checks)
+
+
+def sized(inputs, admitted):
+    """Whether phase_inputs holds a write set of the admitted one's size, by lengths only, before frozen() copies it."""
+    raw = inputs.get("writes") if type(inputs) is dict else None
+    return (type(raw) is dict and len(raw) == len(WriteSet._fields)
+            and type(raw.get("components")) is list and len(raw["components"]) == len(admitted.components)
+            and type(raw.get("settings")) is list and len(raw["settings"]) == len(admitted.settings))
+
+
 def identity(value):
     """Whether value is a Request of exact non-negative integers."""
     return type(value) is Request and all(stamp(field) is not None for field in value)
@@ -171,10 +207,10 @@ def prove(*, receipt, held, plan, config, request, found, expected, gathered, dr
         raise ValueError("request must be a Request of the check, its run and its requested time")
     if found is not None and type(found) is not Row or gathered is not None and type(gathered) is not Gathered:
         raise ValueError("found must be a Row or None, and gathered a Gathered or None")
-    if (not isinstance(receipt, Mapping) or receipt.get("state") != DeployState.DONE.value
+    if (type(receipt) is not dict or receipt.get("state") != DeployState.DONE.value
             or receipt.get("scope") != "fleet" or stamp(receipt.get("id")) is None
             or not plain(receipt.get("key"), DIGEST) or stamp(receipt.get("plan")) != held.plan
-            or stored_digest(receipt.get("target")) != held.digest or not isinstance(receipt.get("phase"), Mapping)
+            or stored_digest(receipt.get("target")) != held.digest or type(receipt.get("phase")) is not dict
             or stamp(receipt["phase"].get("done")) is None):
         return Reason.RECEIPT
     if (plan is None or stamp(plan.id) != held.plan or plan.state is not PlanState.READY
@@ -182,16 +218,21 @@ def prove(*, receipt, held, plan, config, request, found, expected, gathered, dr
         return Reason.PLAN
     if "deployment" in receipt["target"] or receipt["target"].get("settings", {}) != {}:
         return Reason.UNCOVERED  # Refused unread: write_set is never handed values this proof cannot cover.
-    entry, writes = frozen(receipt.get("phase_inputs"))
-    if entry is None or writes is None or writes != write_set(receipt, config):
+    admitted = write_set(receipt, config)
+    if admitted is None or not sized(receipt.get("phase_inputs"), admitted):
+        return Reason.SCOPE
+    entry, writes = frozen(receipt["phase_inputs"])
+    if entry is None or writes != admitted:
         return Reason.SCOPE  # A deployment or settings flag frozen for a component-only target included.
     pins = {name: receipt["target"]["components"][name]["commit"] for name in writes.components}
-    if found is None or found.request != request or not identity(found.request):
+    if found is None or not identity(found.request) or found.request != request:
         return Reason.REQUEST
     if not request.requested > receipt["phase"]["done"] or drift is not None and not request.requested > drift:
         return Reason.REUSED  # Pending or not: a check coalesced onto an earlier request never answers this one.
     if found.verification is None:
         return Reason.PENDING
+    if not bounded(found.verification):
+        return Reason.INVALID  # More than any stored result can hold: refused before checked() reads it.
     record = checked(found.verification, request.requested, now, expected)
     if isinstance(record, Outcome):
         return Reason.STALE if record is Outcome.STALE else Reason.INVALID
@@ -206,7 +247,7 @@ def prove(*, receipt, held, plan, config, request, found, expected, gathered, dr
             return Reason.PIN_MISSING
         if record["revisions"][name] != commit:
             return Reason.PIN_MISMATCH
-    if gathered is None or gathered.request != request or not identity(gathered.request):
+    if gathered is None or not identity(gathered.request) or gathered.request != request:
         return Reason.EVIDENCE_MISSING
     used = {entry["name"]: entry["at"] for entry in record["checks"]}  # Complete: every expected check is there.
     for times, limits in ((gathered.checks, {name: used[name] for name in expected}),

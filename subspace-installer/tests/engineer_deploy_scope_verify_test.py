@@ -354,6 +354,51 @@ class Prove(unittest.TestCase):
         proof = self.prove(gathered=self.gathered(later, AT + 20), **arguments)
         self.assertEqual((proof.check, proof.run, proof.requested, proof.at), (2, 10, AT, AT + 30))
 
+    def test_a_result_past_any_stored_shape_is_refused_before_checked_reads_it(self):
+        good = self.verification()
+        entry = good["checks"][0]
+        oversized = [{**good, "revisions": {**good["revisions"], **{f"c{index:03d}": A for index in range(100)}}},
+                     {**good, "checks": good["checks"] + [entry] * 80},
+                     {**good, "checks": [{**entry, "observed": "o" * 141}] + good["checks"][1:]},
+                     {**good, "checks": [{**entry, "extra": 1}] + good["checks"][1:]},
+                     {**good, "revisions": {"n" * 65: A}}, {**good, "revisions": {"subspace": "a" * 65}},
+                     {**good, "checks": [{**entry, "name": "site:" + "s" * 65}] + good["checks"][1:]},
+                     {**good, "extra": 1, "more": 2}]
+        for verification in oversized:
+            with self.subTest(verification=str(verification)[:60]), \
+                    mock.patch.object(scope_verify, "checked", wraps=scope_verify.checked) as judged:
+                self.assertIs(self.prove(verification), Reason.INVALID)
+                judged.assert_not_called()
+        # Within the shape bounds yet past RESULT_LIMIT, not cut down by the producer: checked() refuses it.
+        heavy = {**good, "revisions": {**good["revisions"],
+                                       **{f"component-{index:02d}-" + "n" * 50: A for index in range(80)}}}
+        with mock.patch.object(scope_verify, "checked", wraps=scope_verify.checked) as judged:
+            self.assertIs(self.prove(heavy), Reason.INVALID)
+            judged.assert_called_once()
+
+    def test_a_frozen_write_set_of_another_size_is_refused_before_it_is_decoded(self):
+        writes = inputs(["subspace"])["writes"]
+        for phase_inputs in ({**inputs([]), "writes": {**writes, "components": ["subspace"] * 1000}},
+                             {**inputs([]), "writes": {**writes, "settings": ["subspace.mode"]}},
+                             {**inputs([]), "writes": {**writes, "extra": []}}):
+            with self.subTest(phase_inputs=str(phase_inputs)[:60]), \
+                    mock.patch.object(scope_verify, "frozen", wraps=scope_verify.frozen) as decoded:
+                self.assertIs(self.prove(receipt={**self.receipt, "phase_inputs": phase_inputs}), Reason.SCOPE)
+                decoded.assert_not_called()
+
+    def test_stored_records_are_plain_and_identities_are_checked_before_compared(self):
+        self.assertIs(self.prove(receipt=MappingProxyType(self.receipt)), Reason.RECEIPT)
+        self.assertIs(self.prove(receipt={**self.receipt, "phase": MappingProxyType(self.receipt["phase"])}),
+                      Reason.RECEIPT)
+
+        class Unequal:  # an identity that is not a Request is never compared
+            def __eq__(self, other):
+                raise AssertionError("compared")
+            __hash__ = None
+        verification = self.verification()
+        self.assertIs(self.prove(found=Row(request=Unequal(), at=AT, verification=verification)), Reason.REQUEST)
+        self.assertIs(self.prove(gathered=Gathered(request=Unequal(), checks={}, pins={})), Reason.EVIDENCE_MISSING)
+
     def test_the_callers_own_inputs_raise_when_malformed(self):
         cases = [{"max_age": None}, {"now": 1.5}, {"drift": -1}, {"expected": {"api"}},
                  {"expected": EXPECTED | {"Site Check"}}, {"expected": EXPECTED | {1}},
