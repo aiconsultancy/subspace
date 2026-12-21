@@ -52,6 +52,7 @@ import engineer_source
 import installer_io
 import fleet_records
 import fleet_checkout
+import fleet_job
 import irc_accounts
 from github_policy import github_repository, github_repository_key, officer_github_repositories
 import memory
@@ -2981,6 +2982,9 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     if crew_mapping.enabled(cfg, person):
         commands.extend({"action": "shell", "resource": command, "effect": "allow"}
                         for command in (crew_mapping.COMMAND, f"{crew_mapping.COMMAND} *"))
+    if person["role"] == "rear_admiral":
+        # The read-only status verb only: the rear admiral cannot read processes or other officers' files.
+        commands.extend({"action": "shell", "resource": command, "effect": "allow"} for command in FLEET_JOB_STATUS)
     if operations := github_officer_operations(cfg, person, pr_close=source.has("pr_close")):
         commands.append({"action": "shell", "resource": "subspace-github-officer --help", "effect": "allow"})
         commands.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
@@ -3431,12 +3435,13 @@ def render_engine(cfg, source, person, home, workspace, engine_port, seed, docum
     unit = serve_unit(
         f"engine-{agent_id}", f"OpenCode engine {agent_id}",
         f"{APP}/lib/runtime.py engine {settings}", user, [f"{PREFIX}proxy.service"],
-        user_paths=[home, database_dir] + ([officer_file_exports(person)]
+        user_paths=[home, database_dir, jobs_directory() / agent_id] + ([officer_file_exports(person)]
                    if "subspace_publish" in engine.get("mcp", {}).get("servers", {}) else []),
         post_start=f"{APP}/lib/runtime.py share-database {settings}",
         toolchain=False,
-        # The officer's memory and task limits (lib/memory.py); its crew run in this engine, within them.
-        service_options=memory.unit_options(limits) if limits else (),
+        # The officer's memory and task limits (lib/memory.py); its crew run in this engine, within them. The
+        # job ledger's group lets it read every officer's jobs.
+        service_options=[JOB_LEDGER_READER, *(memory.unit_options(limits) if limits else ())],
     )
     return unit, backend, {auth_var: header}, database_dir
 
@@ -5385,6 +5390,42 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
     return [service_unit, socket_unit]
 
 
+# The fleet's job ledger (lib/fleet_job.py): one directory per officer that only it writes and every officer reads
+# through fleet_job.GROUP, which each engine joins (render_engine). The group has no static members.
+FLEET_JOB_STATUS = ("fleet-job status", "fleet-job status *")
+# Each officer's unit joins the ledger's group: an OpenCode engine, or a Claude Agent SDK officer's own gateway.
+JOB_LEDGER_READER = f"SupplementaryGroups={fleet_job.GROUP}"
+
+
+def jobs_directory():
+    return STATE / "jobs"
+
+
+def job_ledger_group():
+    try:
+        return grp.getgrnam(fleet_job.GROUP).gr_gid
+    except KeyError:
+        run("groupadd", "--system", "--", fleet_job.GROUP)
+        return grp.getgrnam(fleet_job.GROUP).gr_gid
+
+
+def fleet_job_script(cfg):
+    """The fleet-job command: the installed policy decides whether a busy lock waits; the test overrides never reach it."""
+    policy = cfg.get("sharedBuildCapacity", "coordinated")
+    return ("#!/bin/sh\nexec /usr/bin/env -u FLEET_JOB_STATE -u FLEET_JOB_OFFICER -u FLEET_JOB_FLEET_LOCK "
+            f'FLEET_JOB_POLICY={policy} /usr/bin/python3 {APP}/lib/fleet_job.py "$@"\n')
+
+
+def job_ledger(cfg, owners):
+    """The ledger's directories, owned by each officer in the shared group (directories 0750, setgid so new files
+    keep the group), and the fleet-job command."""
+    group, jobs = job_ledger_group(), jobs_directory()
+    directory(jobs, 0o750, "root", group)
+    for person in cfg["members"]:
+        directory(jobs / person["id"], 0o2750, owners.officer(person["id"]), group)
+    write(APP / "bin" / fleet_job.COMMAND, fleet_job_script(cfg), 0o755)
+
+
 def crew_mapping_units(cfg):
     rear = cfg["members"][0]
     command = APP / "bin" / crew_mapping.COMMAND
@@ -5643,6 +5684,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
                 input=json_text(files), text=True, check=True,
             )
     units.extend(crew_mapping_units(cfg))
+    job_ledger(cfg, owners)
     if enrolled(cfg):
         # The socket directories are owned by groups created with the officer accounts above.
         sockets = agent_socket_directories(cfg, owners)
@@ -5703,11 +5745,13 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         if native:
             # A Claude Agent SDK officer's gateway runs its tools, as its own user, as an engine does.
             opts["environment"].update(officer_tool_environment(cfg, person, home))
+            opts["writable"].append(jobs_directory() / agent_id)
             if enrolled(cfg) or subspace_mcp_url(cfg):
                 opts["writable"].append(officer_file_exports(person))
         # A Claude Agent SDK officer's own gateway runs its tools, so it takes the officer's limits, as an engine
         # does; the shared gateway has no cap (memory.SHARED_OPTIONS).
-        opts["service"] = memory.unit_options(limits[agent_id]) if native else memory.SHARED_OPTIONS
+        opts["service"] = [JOB_LEDGER_READER, *memory.unit_options(limits[agent_id])] if native \
+            else memory.SHARED_OPTIONS
         entry = irc_officer(cfg, source, person, registrations[agent_id])
         check_sign_in(entry, entry["server"])
         if control := controls[agent_id]:

@@ -762,6 +762,10 @@ any command runs, chained, piped or in a subshell, except
   listing option that deletes, renames, copies or sets an upstream
   (`git branch -r -d`, `-rd`, `-a -m`, `-u`) is refused again, and so is a
   name after `git branch -v`, which creates that branch;
+- `fleet-job push`, which runs `git push` for its caller, as the command,
+  its script `fleet_job.py` or its module `fleet_job`, after anything before
+  it; `fleet-job run` and `status` still run, but a `fleet-job run` whose
+  command line contains a refused Git command is refused like that command;
 - the in-place editors `sed -i` and `perl -i`.
 
 Each Git rule covers `git` itself, Git's global options before the
@@ -4374,6 +4378,64 @@ the timer stopped, and rerun the installer. Existing Git checkouts and
 worktrees need separate manual removal. Stop the checkout timer and remove
 the `fleetCheckout` block before reverting to an older installer.
 
+## Fleet jobs
+
+The installer adds `fleet-job` to `/opt/subspace-fleet/bin`. It runs a heavy
+check, build or push under the fleet lock, the same `flock` on
+`/opt/subspace-fleet` as `flock -n -E 75 --close /opt/subspace-fleet`, and
+records it in a job ledger:
+
+- `fleet-job run --label check:desktop [--ship-lock NAME] [--wait | --no-wait]
+  [--timeout SECONDS] [--detach] -- COMMAND…` takes the ship lock, if named,
+  then the fleet lock, so a job never holds the fleet lock while it waits for
+  its ship. A job that times out or stops before it starts releases every lock
+  it took. A busy lock waits under `sharedBuildCapacity` `flock` and exits 75
+  under `coordinated`, unless `--wait` or `--no-wait` says otherwise.
+- `fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME]` skips a
+  head that already landed, refuses a remote that has moved elsewhere, and
+  pushes exactly that SHA with the normal hooks from a clean checkout of the
+  branch at that head. It needs the remote's single push URL, after URL
+  rewriting and the caller's own Git configuration, and refuses one that
+  rewriting would change again or that is also a remote's name. The push goes
+  by the remote's name, so the hooks receive that name and the checked URL
+  (`PRE_COMMIT_REMOTE_NAME` and `PRE_COMMIT_REMOTE_URL` under prek), through a
+  pre-push hook that refuses any other URL and then runs the checkout's own.
+  The push reads the checkout once before it starts: the branch, HEAD, the
+  index, tracked changes and untracked files. That snapshot must be clean and
+  at the head, and if the checkout differs from it when the push ends, the
+  push is recorded `failed` (`checkout-changed-during-push`) with the remote
+  SHA it read back, as its hooks did not check that commit; run them again.
+  The push sends that one ref and nothing else, whatever the configuration
+  says: no following tags, submodules, signed push, push options, mirror,
+  configured `receivepack` command or remote helper, and only over HTTPS, SSH
+  or local paths (`GIT_ALLOW_PROTOCOL`, whatever `protocol.*` says), following
+  no HTTP redirect; the checkout's own pre-push hook runs with the caller's
+  `GIT_ALLOW_PROTOCOL`, or none. The URL check reads the URL, not the network:
+  the officer's SSH configuration (`Host` mappings, `core.sshCommand`,
+  `GIT_SSH_COMMAND`) is trusted, and where SSH really connects is not checked.
+  Do not change a checkout while a push from it runs. The checkout's lock,
+  taken before the others, only keeps a second `fleet-job push` from that
+  checkout waiting (or exiting 75 with `--no-wait`); it does not stop edits,
+  commits or other Git commands there. `--signed` is refused for now:
+  Stargate's signed adapter publishes the checkout's HEAD, not an expected
+  head, so use `subspace-github-officer push` directly until it takes one.
+- `fleet-job status [--json]` shows the running job, then the waiting jobs in
+  the order they joined the queue, then jobs that left the queue, were refused
+  or were interrupted. The rear admiral may run only this verb.
+
+A detached supervisor runs each job, so the job finishes if the shell that
+started it ends. When the job ends or is stopped, the supervisor stops the
+job's whole process group and waits for it before it releases its locks; a
+process that left the group with `setsid`, or a job whose supervisor was
+killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
+can report its current step by appending a step name to the file
+`FLEET_JOB_EVENTS` names. Each officer writes its own directory under
+`/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
+that every officer's engine, or Claude Agent SDK gateway, joins: directories
+0750, files 0640. The ledger records labels, repository keys, branches,
+heads, steps, exit statuses and times, never command lines, environment or
+output.
+
 ## Verification
 
 On a fleet with the Stargate Fleet API enabled, an OpenCode rear admiral can
@@ -4401,6 +4463,8 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_push_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,

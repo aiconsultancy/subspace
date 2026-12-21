@@ -1,0 +1,128 @@
+"""What the fleet-job test modules share: two officers' ledgers and a fleet lock in a temporary directory
+(Fleet), waiting helpers, and the cleanup that stops a test's own fleet-job processes and checks that none outlives
+the suite."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+SCRIPT = Path(__file__).resolve().parents[1] / "lib" / "fleet_job.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import fleet_job  # noqa: E402,F401 (for the test modules)
+OFFICERS = ("alpha", "beta")
+
+
+def wait_for(condition, timeout=30, message="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := condition():
+            return result
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {message}")
+
+
+def flock_holder(path):
+    """The PID /proc/locks names for an flock on path: here the supervisor, our own process."""
+    inode = os.stat(path).st_ino
+    for line in Path("/proc/locks").read_text().splitlines():
+        fields = line.split()
+        if "->" not in line and "FLOCK" in fields and fields[5].endswith(f":{inode}"):
+            return int(fields[4])
+    return None
+
+
+def fleet_processes(root=None):
+    """The PIDs of this suite's fleet-job processes, launchers, supervisors and their jobs: every process whose
+    environment names a test ledger (FLEET_JOB_STATE, under root if given) and that runs this checkout's script,
+    or whose parent chain does."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            environ = (entry / "environ").read_bytes().split(b"\0")
+            cmdline = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        state = next((item[len(b"FLEET_JOB_STATE="):] for item in environ if item.startswith(b"FLEET_JOB_STATE=")),
+                     None)
+        if state is None or (root is not None and state != os.fsencode(str(root))):
+            continue
+        if root is not None or os.fsencode(str(SCRIPT)) in cmdline:
+            found.append(int(entry.name))
+    return found
+
+
+def stop_fleet_processes(root):
+    """tearDown: SIGTERM the supervisors left under root (each stops its job's group), then SIGKILL the rest."""
+    for signum, grace in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+        for pid in fleet_processes(root):
+            try:
+                os.kill(pid, signum)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + grace
+        while fleet_processes(root) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not fleet_processes(root):
+            return
+
+
+def no_leftover_processes():
+    """Each test module's tearDownModule: no fleet_job.py process of the suite outlives it."""
+    deadline = time.monotonic() + 15
+    while (left := fleet_processes()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if left:
+        raise AssertionError(f"fleet_job.py processes outlived the tests: {left}")
+
+
+class Fleet:
+    def __init__(self, base):
+        self.base = Path(base)
+        self.root = self.base / "jobs"
+        self.root.mkdir(mode=0o750)
+        for officer in OFFICERS:
+            (self.root / officer).mkdir(mode=0o750)
+            (self.base / f"home-{officer}").mkdir()
+        self.fleet_lock = self.base / "fleet"
+        self.fleet_lock.mkdir()
+        self.held = None
+
+    def env(self, officer, policy="flock", extra=None):
+        return {**os.environ, "FLEET_JOB_STATE": str(self.root), "FLEET_JOB_OFFICER": officer,
+                "FLEET_JOB_FLEET_LOCK": str(self.fleet_lock), "HOME": str(self.base / f"home-{officer}"),
+                "FLEET_JOB_POLICY": policy, **(extra or {})}
+
+    def run(self, officer, *args, policy="flock", cwd=None, timeout=60, extra=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env(officer, policy, extra),
+                              cwd=cwd or self.base, capture_output=True, text=True, timeout=timeout)
+
+    def start(self, officer, *args, policy="flock", cwd=None, extra=None):
+        return subprocess.Popen([sys.executable, str(SCRIPT), *args], env=self.env(officer, policy, extra),
+                                cwd=cwd or self.base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def records(self, officer):
+        return [json.loads(path.read_text()) for path in sorted((self.root / officer).glob("*.json"))]
+
+    def record(self, officer, state=None):
+        records = [record for record in self.records(officer) if state is None or record["state"] == state]
+        return records[-1] if records else None
+
+    def status(self, officer="beta"):
+        completed = self.run(officer, "status", "--json")
+        assert completed.returncode == 0, completed.stderr
+        return json.loads(completed.stdout)
+
+    def hold(self):
+        self.held = os.open(self.fleet_lock, os.O_RDONLY)
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+
+    def release(self):
+        os.close(self.held)
+        self.held = None
