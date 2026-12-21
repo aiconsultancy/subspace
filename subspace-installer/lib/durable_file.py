@@ -26,11 +26,16 @@ def sync_directory(path):
         os.close(fd)
 
 
-def write_durable(path, text, mode):
+def write_durable(path, text, mode, prepare=None):
+    """Replace path with text: a temporary file beside it with mode, written whole, synced and renamed over it,
+    then the directory synced; the temporary file is removed if anything fails. prepare, if given, is called with
+    the temporary file's descriptor once its mode is set and before anything is written."""
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
         temporary = Path(stream.name)
         try:
             os.fchmod(stream.fileno(), mode)
+            if prepare is not None:
+                prepare(stream.fileno())
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())

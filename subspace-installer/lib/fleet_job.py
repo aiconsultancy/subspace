@@ -42,6 +42,7 @@ accepts one.
 """
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -56,6 +57,8 @@ import signal
 import subprocess
 import sys
 import time
+
+import durable_file
 
 COMMAND = "fleet-job"
 GROUP = "ss-fleet-jobs"
@@ -155,23 +158,10 @@ def share(fd, directory):
 
 
 def write_record(directory, record):
-    """Rewrite <job>.json atomically, shared with the fleet's officers: the whole record into a temporary file,
-    synced to disk, then renamed over the record."""
-    target = directory / f"{record['job']}.json"
-    temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
-    try:
-        share(fd, directory)
-        data = memoryview((json.dumps(record, sort_keys=True) + "\n").encode())
-        while data:
-            written = os.write(fd, data)
-            if written <= 0:
-                raise OSError(f"writing {temporary} made no progress")
-            data = data[written:]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(temporary, target)
+    """Replace <job>.json durably (durable_file.write_durable: written whole, synced, renamed over the old one, the
+    directory synced, no temporary file left if it fails), shared with the fleet's officers."""
+    durable_file.write_durable(directory / f"{record['job']}.json", json.dumps(record, sort_keys=True) + "\n",
+                               0o640, prepare=lambda fd: share(fd, directory))
 
 
 def lock_free(path):
@@ -281,7 +271,7 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
-        self.attempted_event = None  # The events file's line of the last step tried, saved or not.
+        self.attempted_event = None  # The (line, text) of the last step event tried, saved or not.
         self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
@@ -516,10 +506,14 @@ class Supervisor:
                 "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
+        """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
+        (SystemExit), so a stop that lands in a step's save is never taken for that save failing."""
         if self.child is not None:
             terminate(self.child)
-        self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
-        sys.exit(128 + signum)
+        try:
+            self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
+        finally:
+            sys.exit(128 + signum)
 
     def run(self):
         """The job, then whatever is left of its process group stopped before the supervisor exits, which is
@@ -609,30 +603,28 @@ class Supervisor:
         return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
 
     def follow_step(self, events):
-        """Record the last step the job reported: the last whole line of the events file that is a step name.
-        A step only informs: one the ledger cannot take (a full disk) is noted in the job's own log and tried once,
-        the record keeps its last step and the job runs on; the next step reported, the same name again
-        included, is tried. Every other save still ends the job if it fails."""
+        """Record the last step the job reported: the last whole line (ending in a line feed) of the events file
+        that is a step name. The job appends to that file and never rewrites it. A step only informs: an event is
+        tried once, by its line and text, so the same name reported again is tried again; one the ledger cannot
+        take (a full disk) is noted in the supervisor's own log, the record keeps its last step and the job runs
+        on. Every other save still ends the job if it fails."""
         try:
             data = events.read_bytes()
         except OSError:
             return
-        lines = data[:data.rfind(b"\n") + 1].decode(errors="replace").splitlines()  # Whole lines only.
-        event = next((number for number in range(len(lines) - 1, -1, -1) if STEP.fullmatch(lines[number].strip())),
-                     None)
-        if event is None or event == self.attempted_event:
+        lines = data[:data.rfind(b"\n") + 1].decode(errors="replace").split("\n")[:-1]  # Whole lines only.
+        number = next((number for number in range(len(lines) - 1, -1, -1) if STEP.fullmatch(lines[number].strip())),
+                      None)
+        if number is None or (number, lines[number]) == self.attempted_event:
             return
-        self.attempted_event, step = event, lines[event].strip()
+        self.attempted_event, step = (number, lines[number]), lines[number].strip()
         if step == self.record.get("step"):
             return
         try:
             self.save(step=step)
-        except OSError as error:
-            try:
-                with open(self.record["log"], "a") as log:
-                    log.write(f"{COMMAND}: the step {step} was not recorded: {error}\n")
-            except Exception:
-                pass
+        except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
+            with contextlib.suppress(OSError):
+                self.say(f"the step {step} was not recorded: {error}")
 
 
 def transport(url):
@@ -731,9 +723,9 @@ def job_spec(args, config, env):
 
 def private_directory(path):
     """Make the log directory exactly 0700, whatever umask, inherited setgid or group bits it has, through a
-    descriptor: the events file in it is the job's alone (scripts/check-push.py writes only there). A symbolic link
-    (ELOOP), a directory of another user's, or any error leaves it as it is and the launch goes on; the hook
-    then warns once."""
+    descriptor, as the job's log and events files in it are the officer's alone (the README's private log). A
+    symbolic link (ELOOP), a directory of another user's, or any error leaves it as it is and the launch goes
+    on."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
