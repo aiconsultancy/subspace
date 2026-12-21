@@ -381,8 +381,9 @@ class DecisionTests(PlannerTestCase):
         return done({"question": QUESTION})
 
     def test_ac3b_one_question_one_report_and_the_answer_resumes_the_same_plan(self):
-        api = self.enterContext(FakeDecisionsAPI())
-        decisions = Decisions(DecisionsClient(api.base_url, lambda: "fixture-agent-jwt"), PROJECT, ADMIN,
+        token = "fixture-agent-jwt"
+        api = self.enterContext(FakeDecisionsAPI(token=token))
+        decisions = Decisions(DecisionsClient(api.base_url, lambda: token), PROJECT, ADMIN,
                               ("Chief Engineer", "example-model"), lambda: "2026-12-21")
         first = self.check(decisions=decisions)
         self.assertEqual(first["state"], "deciding")
