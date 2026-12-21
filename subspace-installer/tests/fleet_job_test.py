@@ -16,6 +16,8 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "lib" / "fleet_job.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import fleet_job  # noqa: E402
 OFFICERS = ("alpha", "beta")
 
 
@@ -50,17 +52,17 @@ class Fleet:
         self.fleet_lock.mkdir()
         self.held = None
 
-    def env(self, officer, policy="flock"):
+    def env(self, officer, policy="flock", extra=None):
         return {**os.environ, "FLEET_JOB_STATE": str(self.root), "FLEET_JOB_OFFICER": officer,
                 "FLEET_JOB_FLEET_LOCK": str(self.fleet_lock), "HOME": str(self.base / f"home-{officer}"),
-                "FLEET_JOB_POLICY": policy}
+                "FLEET_JOB_POLICY": policy, **(extra or {})}
 
-    def run(self, officer, *args, policy="flock", cwd=None, timeout=60):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env(officer, policy), cwd=cwd or self.base,
-                              capture_output=True, text=True, timeout=timeout)
+    def run(self, officer, *args, policy="flock", cwd=None, timeout=60, extra=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env(officer, policy, extra),
+                              cwd=cwd or self.base, capture_output=True, text=True, timeout=timeout)
 
-    def start(self, officer, *args, policy="flock", cwd=None):
-        return subprocess.Popen([sys.executable, str(SCRIPT), *args], env=self.env(officer, policy),
+    def start(self, officer, *args, policy="flock", cwd=None, extra=None):
+        return subprocess.Popen([sys.executable, str(SCRIPT), *args], env=self.env(officer, policy, extra),
                                 cwd=cwd or self.base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def records(self, officer):
@@ -272,6 +274,57 @@ class FleetJobTests(unittest.TestCase):
         stopped = wait_for(lambda: self.fleet.record("alpha", "left-queue"), message="the recorded ending")
         self.assertEqual((stopped["reason"], stopped["exitStatus"]), ("stopped", 75))
 
+    def test_a_reader_never_overwrites_an_ending_recorded_after_its_first_look(self):
+        directory = self.fleet.root / "alpha"
+        job = "20261221T150000Z-0123abcd"
+        (directory / f"{job}.lock").touch(mode=0o640)
+        started = {"version": 1, "job": job, "officer": "alpha", "state": "started", "queuedAt": "2026-12-21T15:00:00Z",
+                   "startedAt": "2026-12-21T15:00:01Z", "step": "lint"}
+        finished = {**started, "state": "finished", "exitStatus": 0, "endedAt": "2026-12-21T15:00:09Z"}
+        fleet_job.write_record(directory, finished)
+        config = fleet_job.settings(self.fleet.env("alpha"))
+        # The reader saw the job running with its lock free; the job recorded its end before the write.
+        stale = [(fleet_job.derive(started, directory), directory)]
+        original = fleet_job.read_records
+        fleet_job.read_records = lambda *_: stale
+        try:
+            fleet_job.persist_derived(config)
+        finally:
+            fleet_job.read_records = original
+        self.assertEqual(self.fleet.record("alpha"), finished)
+        # With the record still active, the same call writes the derived ending down.
+        fleet_job.write_record(directory, started)
+        fleet_job.persist_derived(config)
+        self.assertEqual((self.fleet.record("alpha")["state"], self.fleet.record("alpha")["step"]),
+                         ("interrupted", "lint"))
+
+    def test_a_reader_leaves_a_job_whose_supervisor_holds_its_lock(self):
+        directory = self.fleet.root / "alpha"
+        job = "20261221T150000Z-4567cdef"
+        lock = os.open(directory / f"{job}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        record = {"version": 1, "job": job, "officer": "alpha", "state": "started",
+                  "queuedAt": "2026-12-21T15:00:00Z", "startedAt": "2026-12-21T15:00:01Z"}
+        fleet_job.write_record(directory, record)
+        fleet_job.settle(directory, job)
+        self.assertEqual(self.fleet.record("alpha"), record)
+
+    def test_a_nested_fleet_job_is_refused_at_once_and_the_outer_job_finishes(self):
+        job = f'"{sys.executable}" "{SCRIPT}"'
+        inner = (f'{job} run --label check:inner -- true; echo $? > "{self.base}/inner-status"; '
+                 f'{job} push --repo demo --branch b --head {"a" * 40} 2> "{self.base}/inner-push"; '
+                 f'echo $? >> "{self.base}/inner-status"')
+        started = time.monotonic()
+        completed = self.fleet.run("alpha", "run", "--label", "check:outer", "--", "sh", "-c", inner, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((self.base / "inner-status").read_text().split(), ["2", "2"])
+        self.assertIn("refused inside fleet job", completed.stdout)
+        self.assertIn("refused inside fleet job", (self.base / "inner-push").read_text())
+        [record] = self.fleet.records("alpha")
+        self.assertEqual((record["label"], record["state"]), ("check:outer", "finished"))
+
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
             completed = self.fleet.run("alpha", "run", "--label", label, "--", "true")
@@ -302,11 +355,11 @@ class FleetJobPushTests(unittest.TestCase):
         self.git(self.base, "clone", "--quiet", str(self.remote), str(self.work))
         self.git(self.work, "switch", "--quiet", "-c", "feature")
 
-    def git(self, cwd, *args):
+    def git(self, cwd, *args, check=True):
         env = {**os.environ, "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.com",
                "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.com",
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True,
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=check, capture_output=True,
                                text=True).stdout.strip()
 
     def commit(self, message):
@@ -316,9 +369,141 @@ class FleetJobPushTests(unittest.TestCase):
     def remote_head(self):
         return self.git(self.base, "ls-remote", str(self.remote), "refs/heads/feature").split("\t")[0] or None
 
-    def push(self, head):
-        return self.fleet.run("alpha", "push", "--repo", "demo", "--branch", "feature", "--head", head,
-                              cwd=self.work)
+    def push(self, head, *options, extra=None):
+        return self.fleet.run("alpha", "push", "--repo", "demo", "--branch", "feature", "--head", head, *options,
+                              cwd=self.work, extra=extra)
+
+    def bare(self, name):
+        path = self.base / f"{name}.git"
+        self.git(self.base, "init", "--quiet", "--bare", "--initial-branch=main", str(path))
+        return path
+
+    def head_of(self, remote):
+        return self.git(self.base, "ls-remote", str(remote), "refs/heads/feature").split("\t")[0] or None
+
+    def test_the_branch_moving_while_the_push_waits_refuses_the_push(self):
+        head = self.commit("checked")
+        self.fleet.hold()
+        self.addCleanup(lambda: self.fleet.held is not None and self.fleet.release())
+        pusher = self.fleet.start("alpha", "push", "--repo", "demo", "--branch", "feature", "--head", head,
+                                  cwd=self.work)
+        self.addCleanup(lambda: pusher.stdout.close())
+        wait_for(lambda: (r := self.fleet.record("alpha", "queued")) and r.get("waitingOn"), message="the queued push")
+        moved = self.commit("moved meanwhile")
+        self.fleet.release()
+        self.assertEqual(pusher.wait(timeout=60), 1)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"]), ("refused", "checkout-mismatch"))
+        self.assertNotIn(self.remote_head(), (head, moved))
+
+    def test_the_skip_check_push_and_check_after_use_the_push_url(self):
+        head = self.commit("one")
+        for setting in ("pushurl", "pushInsteadOf"):
+            with self.subTest(setting=setting):
+                fetch, push = self.bare(f"fetch-{setting}"), self.bare(f"push-{setting}")
+                self.git(self.work, "push", "--quiet", str(fetch), "feature")  # Already there: no skip from it.
+                self.git(self.work, "remote", "set-url", "origin", str(fetch))
+                if setting == "pushurl":
+                    self.git(self.work, "config", "remote.origin.pushurl", str(push))
+                else:
+                    self.git(self.work, "config", f"url.{push}.pushInsteadOf", str(fetch))
+                completed = self.push(head)
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                record = self.fleet.record("alpha")
+                self.assertEqual((record["state"], record["remoteSha"]), ("finished", head))
+                self.assertEqual(self.head_of(push), head)
+                if setting == "pushurl":
+                    self.git(self.work, "config", "--unset-all", "remote.origin.pushurl")
+                else:
+                    self.git(self.work, "config", "--unset-all", f"url.{push}.pushInsteadOf")
+
+    def test_several_push_urls_are_refused(self):
+        head = self.commit("one")
+        first, second = self.bare("first"), self.bare("second")
+        self.git(self.work, "config", "remote.origin.pushurl", str(first))
+        self.git(self.work, "config", "--add", "remote.origin.pushurl", str(second))
+        completed = self.push(head)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"]), ("refused", "push-destination-ambiguous"))
+        self.assertEqual((self.head_of(first), self.head_of(second), self.remote_head()), (None, None, None))
+
+    def signed(self, owner_name, head, *, start=False):
+        """A signed push through stub git and adapter: git reaches https://github.com/example/demo.git at the local
+        bare remote, and the adapter records its arguments and pushes the branch from the directory it is given."""
+        stubs = self.base / "stubs"
+        stubs.mkdir(exist_ok=True)
+        (stubs / "git").write_text(f"""#!{sys.executable}
+import os, sys
+url = "https://github.com/example/demo.git"
+os.execv("/usr/bin/git", ["git", *({str(self.remote)!r} if arg == url else arg for arg in sys.argv[1:])])
+""")
+        (stubs / "subspace-github-officer").write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > "{self.base}/adapter-args"
+exec /usr/bin/git -C "$5" push --quiet "{self.remote}" "refs/heads/$7:refs/heads/$7"
+""")
+        for stub in stubs.iterdir():
+            stub.chmod(0o755)
+        config = self.base / "officer-github.json"
+        user = fleet_job.pwd.getpwuid(os.getuid()).pw_name
+        owner, name = owner_name.split("/")
+        config.write_text(json.dumps({user: {"repos": {"demo": {"owner": owner, "name": name}}}}))
+        self.git(self.work, "remote", "set-url", "origin", "https://github.com/example/demo.git")
+        extra = {"PATH": f"{stubs}:{os.environ['PATH']}", "FLEET_JOB_GITHUB_CONFIG": str(config)}
+        if start:
+            return self.fleet.start("alpha", "push", "--repo", "demo", "--branch", "feature", "--head", head,
+                                    "--signed", cwd=self.work, extra=extra)
+        return self.push(head, "--signed", extra=extra)
+
+    def test_a_signed_push_goes_to_the_repository_the_push_url_names(self):
+        head = self.commit("one")
+        completed = self.signed("Example/Demo", head)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual((self.base / "adapter-args").read_text().split(),
+                         ["push", "--repo", "demo", "--directory", str(self.work), "--branch", "feature"])
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["remoteSha"]), ("finished", head))
+
+    def test_a_signed_push_whose_branch_moved_while_it_waited_is_refused_before_the_adapter_runs(self):
+        head = self.commit("checked")
+        self.fleet.hold()
+        self.addCleanup(lambda: self.fleet.held is not None and self.fleet.release())
+        pusher = self.signed("example/demo", head, start=True)
+        self.addCleanup(lambda: pusher.stdout.close())
+        wait_for(lambda: (r := self.fleet.record("alpha", "queued")) and r.get("waitingOn"), message="the queued push")
+        self.commit("moved meanwhile")
+        self.fleet.release()
+        self.assertEqual(pusher.wait(timeout=60), 1)
+        self.assertEqual(self.fleet.record("alpha")["reason"], "checkout-mismatch")
+        self.assertFalse((self.base / "adapter-args").exists())
+        self.assertIsNone(self.remote_head())
+
+    def test_git_pushes_the_checked_sha_itself(self):
+        head = "a" * 40
+        supervisor = fleet_job.Supervisor({
+            "root": str(self.fleet.root), "timeout": None, "signed": False, "remote": "origin", "cwd": str(self.work),
+            "record": {"officer": "alpha", "branch": "feature", "head": head, "repository": "demo"}})
+        self.assertEqual(supervisor.push_command(),
+                         ["git", "push", "--end-of-options", "origin", f"{head}:refs/heads/feature"])
+
+    def test_an_option_like_remote_is_refused(self):
+        head = self.commit("one")
+        for remote in ("--upload-pack=touch pwned", "-x", "origin;id", ""):
+            with self.subTest(remote=remote):
+                completed = self.push(head, f"--remote={remote}")
+                self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
+                self.assertIn("invalid remote name", completed.stderr)
+        self.assertEqual(self.fleet.records("alpha"), [])
+        self.assertFalse((self.work / "pwned").exists())
+
+    def test_a_signed_push_to_another_repository_is_refused(self):
+        head = self.commit("one")
+        completed = self.signed("example/other", head)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"]), ("refused", "repository-mismatch"))
+        self.assertFalse((self.base / "adapter-args").exists())
+        self.assertIsNone(self.remote_head())
 
     def test_a_push_lands_and_records_the_remote_sha(self):
         head = self.commit("one")
@@ -350,7 +535,8 @@ class FleetJobPushTests(unittest.TestCase):
         completed = self.push(head)
         self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
         record = self.fleet.record("alpha")
-        self.assertEqual((record["state"], record["reason"], record["remoteSha"]), ("refused", "remote-diverged", moved))
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]),
+                         ("refused", "remote-diverged", moved))
         self.assertEqual(self.remote_head(), moved)
 
     def test_a_push_needs_the_branch_checked_out_at_its_head(self):
