@@ -178,7 +178,7 @@ class IntegrationWorker:
         if record_path.is_file():
             record = read_record(record_path)
         else:
-            step = next((step for step in self.plans.steps(plan_id) if step.name == name), None)
+            step = self.plans.step(plan_id, name)
             if step is None:
                 return None
             claim = self.plans.start_step(plan_id, name, step.input_digest)
@@ -188,7 +188,7 @@ class IntegrationWorker:
             private.mkdir(mode=0o700, exist_ok=True)
             sync_directory(self.state_dir)
             sync_directory(parent)
-            record = {"claim": claim, "digest": step.input_digest}
+            record = {"claim": claim.token, "digest": step.input_digest}
             replace_record(record_path, record)  # Durable before staging or asking systemd to start.
             allocate(attempt, self.root)
             record["status"] = self.launch(attempt, self.state_dir, prepare(attempt), self.root,
