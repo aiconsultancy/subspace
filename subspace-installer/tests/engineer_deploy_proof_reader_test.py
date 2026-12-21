@@ -73,6 +73,48 @@ class Read(unittest.TestCase):
         self.assertEqual(self.read(check=2).check, Check(id=2, run=10, requested=1160, at=None, verification=None))
         self.assertIs(self.read(check=3).check, Refusal.MALFORMED)
 
+    def test_only_sql_null_is_absent_and_a_pending_check_has_neither_time_nor_result(self):
+        self.db.execute("UPDATE deploys SET phase_inputs=NULL WHERE id=3")
+        self.db.execute("UPDATE update_plans SET selected=NULL WHERE id=7")
+        self.db.commit()
+        snapshot = self.read()
+        self.assertEqual((snapshot.deploy.phase_inputs, snapshot.plan.selected), (None, None), "SQL NULL")
+        cases = [("UPDATE deploys SET phase_inputs='null' WHERE id=3", "deploy"),
+                 ("UPDATE deploys SET target='\"fleet\"' WHERE id=3", "deploy"),
+                 ("UPDATE update_plans SET selected='null' WHERE id=7", "plan"),
+                 ("UPDATE update_plans SET selected='[]' WHERE id=7", "plan"),
+                 ("UPDATE deploy_checks SET verification='null' WHERE id=1", "check"),  # at kept: no pending check
+                 ("UPDATE deploy_checks SET verification='null', at=NULL WHERE id=1", "check"),
+                 ("UPDATE deploy_checks SET at=NULL WHERE id=1", "check"),  # a result without its time
+                 ("UPDATE deploy_checks SET verification=NULL WHERE id=1", "check")]  # a time without a result
+        for statement, part in cases:
+            with self.subTest(statement=statement):
+                self.setUp()
+                self.db.execute(statement)
+                self.db.commit()
+                self.assertIs(getattr(self.read(), part), Refusal.MALFORMED)
+
+    def test_ids_and_stored_times_are_non_negative_sqlite_integers(self):
+        largest = 2 ** 63 - 1
+        self.assertEqual(self.read(deploy=largest, plan=0, check=largest), Snapshot(*[Refusal.MISSING] * 3))
+        for ids in ({"deploy": largest + 1}, {"check": 2 ** 64}, {"plan": -1}):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                self.read(**ids)
+        for statement, part in (("UPDATE deploy_checks SET run=-1 WHERE id=1", "check"),
+                                ("UPDATE deploy_checks SET requested=-5 WHERE id=1", "check"),
+                                ("UPDATE deploys SET plan=-7 WHERE id=3", "deploy")):
+            with self.subTest(statement=statement):
+                self.setUp()
+                self.db.execute(statement)
+                self.db.commit()
+                self.assertIs(getattr(self.read(), part), Refusal.MALFORMED)
+
+    def test_the_connections_factories_play_no_part_and_stay_as_they_were(self):
+        expected = self.read()
+        self.db.text_factory, self.db.row_factory = bytes, sqlite3.Row
+        self.assertEqual(self.read(), expected)
+        self.assertEqual((self.db.text_factory, self.db.row_factory), (bytes, sqlite3.Row))
+
     def test_a_missing_or_older_journal_is_unavailable(self):
         empty = sqlite3.connect(self.path.with_name("empty.sqlite3"))
         self.addCleanup(empty.close)
