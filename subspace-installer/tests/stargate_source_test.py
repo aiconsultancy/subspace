@@ -215,9 +215,20 @@ class SourceTest(SourcePreflightCase):
         self.assertFalse((stage / "bun").exists())
         self.assertEqual(sorted(path.name for path in cache.iterdir()), [f"{row.checksum}-{row.asset}"])
 
-    @unittest.skipUnless(shutil.which("bun"), "needs Bun to exercise a binary lockfile")
     def test_only_a_binary_lockfile_is_supported_through_the_frozen_install_and_publish(self):
-        bun = Path(shutil.which("bun")).resolve()
+        # Publication copies this executable, so a mise shim does not qualify as Bun. Find the standalone input
+        # even when the runner's PATH puts a shim first, without asking mise to activate or install anything.
+        for directory in os.get_exec_path():
+            if candidate := shutil.which("bun", path=directory or os.curdir):
+                bun = Path(candidate).resolve()
+                if bun.name != "mise":
+                    break
+        else:
+            self.fail("Put the standalone Bun from lib/releases.tsv on PATH to test binary lockfile publication.")
+        home, cache = self.root / "bun-home", self.root / "bun-cache"
+        home.mkdir()
+        self.enterContext(patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
+                                     XDG_CACHE_HOME=str(home / "cache"), BUN_INSTALL_CACHE_DIR=str(cache)))
         self.git(self.repo, "rm", "bun.lock")
         dep = self.repo / "dep"
         dep.mkdir()
@@ -225,15 +236,16 @@ class SourceTest(SourcePreflightCase):
         (self.repo / "package.json").write_text('{"name":"fixture","dependencies":{"fixture-dep":"file:./dep"}}\n')
         config = self.root / "bunfig.toml"
         config.write_text("[install]\nsaveTextLockfile = false\n")
-        subprocess.run([bun, "install", "--lockfile-only", "--ignore-scripts", "--offline", f"--config={config}",
-                        "--no-env-file"], cwd=self.repo, check=True, capture_output=True)
+        result = subprocess.run([bun, "install", "--lockfile-only", "--ignore-scripts", "--offline", f"--config={config}",
+                                 "--no-env-file"], cwd=self.repo, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.git(self.repo, "add", "--", "dep", "package.json", "bun.lockb")
         self.git(self.repo, "commit", "--quiet", "-m", "Use Bun's binary lockfile")
         fork_ref = self.git(self.repo, "rev-parse", "HEAD")
         self.remotes[FORK] = self.repo
         source = stage_stargate(FORK, fork_ref, self.root / "fork")
         digest = source_tools.file_digest(bun)
-        prepared = source_tools.build_candidate(bun, source, self.root / "cache", digest, BUN_ASSET)
+        prepared = source_tools.build_candidate(bun, source, cache, digest, BUN_ASSET)
         self.assertEqual(prepared.lock_name, "bun.lockb")
         generation = self.publish(prepared)
         self.assertFalse((generation / "bun.lock").exists())
