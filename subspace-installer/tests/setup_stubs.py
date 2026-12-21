@@ -237,8 +237,14 @@ def patch_installer(fleet_setup, observer=None, *, side_effect=None):
             return fake_install(fleet_setup, command[1:], kwargs.get("capture", False), inspect)
         return original(*command, **kwargs)
 
+    ready = runtime.stargate_source_tools.check_publication_ready
+
+    def fixture_ready(app):  # The gate locks a fixture's installed sources for real, never this host's.
+        return None if app == runtime.installer_io.APP else ready(app)
+
     with patch.object(fleet_setup, "run", side_effect=run), \
-            patch.object(runtime, "check_prepared", side_effect=lambda handoff, **_: real_check_prepared(handoff)):
+            patch.object(runtime, "check_prepared", side_effect=lambda handoff, **_: real_check_prepared(handoff)), \
+            patch.object(runtime.stargate_source_tools, "check_publication_ready", side_effect=fixture_ready):
         yield inspect
 
 

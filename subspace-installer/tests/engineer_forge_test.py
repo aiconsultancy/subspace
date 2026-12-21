@@ -253,8 +253,9 @@ class ForgeTests(unittest.TestCase):
             plan = plans.create("example", {"upstream": SHA}, {"fork": base})
             inputs = digest({"pull": row.number, "head": tested})
             plans.evaluate(plan.id, {"merged": inputs})
-            self.assertTrue(plans.start_step(plan.id, "merged", inputs))
-            self.assertTrue(plans.finish_step(plan.id, "merged", inputs, StepState.DONE, result=record))
+            claim = plans.start_step(plan.id, "merged", inputs)
+            self.assertIsNotNone(claim)
+            self.assertTrue(plans.finish_step(plan.id, "merged", inputs, StepState.DONE, result=record, claim=claim))
             self.assertEqual(plans.steps(plan.id)[0].result, record)
 
 

@@ -6974,25 +6974,25 @@ class HostInstallerTests(unittest.TestCase):
         # 103 usable socket bytes: $home/cm, "/", %C's 40 and ssh's 17-byte suffix. Counted in bytes, not characters.
         script = (Path(fleet_setup.HERE).parents[1] / "install.sh").read_text()
         function = re.search(r"^remote_connect\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
-        with tempfile.TemporaryDirectory(dir="/tmp") as temp:
-            spare = 45 - len(os.fsencode(temp)) - len("/") - len("/cm")
-            self.assertGreater(spare, 2, "the temporary directory leaves room for a home")
+        with tempfile.TemporaryDirectory() as temp:
+            # Use relative home names so the byte boundary does not depend on TMPDIR's length.
+            spare = 45 - len("/cm")
             paths = []
             for name, multiplexed in (("h" * spare, True), ("i" * spare, True), ("h" * (spare + 1), False),
                                       ("i" * (spare + 1), False), ("é" + "h" * (spare - 1), False)):
                 with self.subTest(name=name):
-                    home = Path(temp) / name
+                    home = Path(name)
                     state = home / "targets/example"
-                    state.mkdir(parents=True)
-                    (state / "known_hosts").write_text("vm.example.com ssh-ed25519 AAAA\n")
+                    (Path(temp) / state).mkdir(parents=True)
+                    (Path(temp) / state / "known_hosts").write_text("vm.example.com ssh-ed25519 AAAA\n")
                     program = (f"set -euo pipefail\nhome={shlex.quote(str(home))} state={shlex.quote(str(state))}\n"
                                "remote=ops@vm.example.com identity= ssh_proxy= ssh_port=22 host_key=\n"
                                "die() { echo \"$*\" >&2; exit 1; }; say() { :; }; note() { :; }\n"
                                "ssh() { :; }; ssh-keygen() { return 1; }; load_target() { :; }; vm() { :; }\n"
                                f"{function}remote_connect\n")
-                    subprocess.run(["bash", "-c", program], check=True, capture_output=True, text=True,
+                    subprocess.run(["bash", "-c", program], cwd=temp, check=True, capture_output=True, text=True,
                                    env={**os.environ, "LC_ALL": "C.UTF-8"})
-                    config = (state / "ssh_config").read_text()
+                    config = (Path(temp) / state / "ssh_config").read_text()
                     if multiplexed:
                         self.assertIn(f'ControlMaster auto\n  ControlPath "{home}/cm/%C"', config)
                         paths.append(re.search(r'ControlPath "(.*)"', config).group(1))
