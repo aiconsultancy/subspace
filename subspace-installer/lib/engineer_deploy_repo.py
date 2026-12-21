@@ -12,6 +12,7 @@ request is found again, never made twice.
 """
 
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 import json
@@ -19,12 +20,14 @@ import os
 from pathlib import Path
 import re
 import stat
+from types import MappingProxyType
 from typing import NamedTuple
 
 from engineer_checks import Check, CheckReceipt, read_checks
-from engineer_compare import TEMPLATE, still_scaffolded
+from engineer_compare import TEMPLATE
 from engineer_git import (MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_output, object_id,
                           read_entry, require_commit)
+from engineer_paths import Absent, Obstructed, check_regular_tree, create_new, open_existing, remove
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA
 
@@ -34,6 +37,7 @@ FLEET_INPUTS = "fleet/fleet.json"
 SCRIPT_SECONDS = 300
 # OWNER/NAME, where NAME gives update-pins.py's variable name (pins_url_variable): no dots.
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)")
+NO_SETTINGS = MappingProxyType({})
 
 
 class DeployRepoError(RuntimeError):
@@ -80,18 +84,28 @@ class Move:
 
 @dataclass(frozen=True)
 class Prepared:
-    """What prepare() made: the Engineer branch and its head commit (None when nothing changed), the paths changed
-    since the base, the template files left for review and why, the settings made explicit, each receipt (scripts,
-    then checks), and the pull request's title and body."""
+    """What prepare() made: the Engineer branch and its head commit, the paths changed since the base, the template
+    files left for review and why, the settings made explicit, each receipt (scripts, then checks), and the pull
+    request's title and body."""
     branch: str
     base: str
-    commit: str | None
-    changed: tuple[str, ...] = ()
+    commit: str
+    changed: tuple[str, ...]
+    kept: Mapping[str, str]
+    settings: tuple[str, ...]
+    receipts: tuple[CheckReceipt, ...]  # wire() at the output edge
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
+class Unchanged:
+    """What prepare() found when the update changes nothing: no commit, and so no branch is made. The template files
+    left for review and the scripts' receipts."""
+    branch: str
+    base: str
     kept: Mapping[str, str] = field(default_factory=dict)
-    settings: tuple[str, ...] = ()
-    receipts: tuple[CheckReceipt, ...] = ()  # wire() at the output edge
-    title: str = ""
-    body: str = ""
+    receipts: tuple[CheckReceipt, ...] = ()
 
 
 class Keep(NamedTuple):
@@ -106,10 +120,6 @@ class Write(NamedTuple):
 
 class Delete(NamedTuple):
     """Remove the deployment's file: the new template no longer has it."""
-
-
-class Absent(NamedTuple):
-    """Nothing is at the path yet: the path or a directory above it is missing."""
 
 
 class Present(NamedTuple):
@@ -159,115 +169,64 @@ def read_pins(text):
     return {name: Pinned(repository, Pin.of(commit, release)) for name, (repository, commit, release) in found.items()}
 
 
-def open_under(root, relative, flags, *, create=None):
-    """Walk relative under root holding a directory descriptor from step to step, never by name from root and never
-    through a link: the final entry opened with flags (a regular file only), Absent when it or a directory above it
-    is missing, or Blocked. With create (a file mode), missing directories are made and the file must be new. A
-    link anywhere, a special file such as a pipe, or a path leaving root refuses the update before anything opens
-    it for reading or writing."""
-    parts = Path(relative).parts
-    if not parts or Path(relative).is_absolute() or ".." in parts:
-        raise DeployRepoError(f"{relative} is not a path inside the deployment repository")
-    *parents, name = parts
-    pinned = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+@contextmanager
+def safely(relative):
+    """Report a path engineer_paths refuses, or any other OS error on it, as a DeployRepoError."""
     try:
-        directory = os.open(root, pinned | os.O_DIRECTORY)
-    except OSError:
-        raise DeployRepoError(f"{relative} passes through a link in the deployment repository") from None
-    try:
-        for depth, part in enumerate(parents, 1):
-            try:
-                following = os.open(part, pinned, dir_fd=directory)
-            except FileNotFoundError:
-                if create is None:
-                    return Absent()
-                os.mkdir(part, 0o755, dir_fd=directory)
-                following = os.open(part, pinned, dir_fd=directory)
-            os.close(directory)
-            directory, mode = following, os.fstat(following).st_mode
-            if stat.S_ISLNK(mode):
-                raise DeployRepoError(f"{relative} passes through a link in the deployment repository")
-            if not stat.S_ISDIR(mode):
-                return Blocked(f"{Path(*parts[:depth])} is a file where the template needs a directory")
-        if create is not None:
-            try:
-                return os.open(name, flags | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                               create, dir_fd=directory)
-            except OSError:
-                raise DeployRepoError(f"{relative} cannot be created as a new file") from None
-        try:
-            entry = os.open(name, pinned, dir_fd=directory)
-        except FileNotFoundError:
-            return Absent()
-        try:
-            mode = os.fstat(entry).st_mode
-            if stat.S_ISLNK(mode):
-                raise DeployRepoError(f"{relative} passes through a link in the deployment repository")
-            if stat.S_ISDIR(mode):
-                return Blocked("a directory is where the template file goes")
-            if not stat.S_ISREG(mode):
-                raise DeployRepoError(f"{relative} is not a regular file")
-            # Reopen the pinned inode, not the name, which could now be something else.
-            return os.open(f"/proc/self/fd/{entry}", flags | os.O_NONBLOCK | os.O_CLOEXEC)
-        finally:
-            os.close(entry)
-    finally:
-        os.close(directory)
+        yield
+    except OSError as error:
+        raise DeployRepoError(str(error) if error.strerror is None else f"{relative} cannot be used safely") from None
 
 
-def read_opened(fd, relative, limit=MAX_BLOB):
-    """The bytes of the regular file open at fd, at most limit, and its mode; fd is closed."""
+def blocked(relative, found):
+    """The Blocked reason for an Obstructed path."""
+    if found.where == relative:
+        return Blocked("a directory is where the template file goes")
+    return Blocked(f"{found.where} is a file where the template needs a directory")
+
+
+def read_opened(fd, limit=MAX_BLOB):
+    """The bytes of the regular file open at fd (open_existing), refused above limit, and its mode; fd is closed."""
     with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise DeployRepoError(f"{relative} is not a regular file")
+        executable = os.fstat(stream.fileno()).st_mode & stat.S_IXUSR
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise DeployRepoError(f"{relative} is larger than {limit} bytes")
-    return data, "100755" if info.st_mode & stat.S_IXUSR else "100644"
+        raise DeployRepoError(f"a file is larger than {limit} bytes")
+    return data, "100755" if executable else "100644"
 
 
 def deployed(root, relative):
-    """What the deployment holds at relative (open_under): Absent, Blocked or Present(mode, oid)."""
-    opened = open_under(root, relative, os.O_RDONLY)
-    if isinstance(opened, (Absent, Blocked)):
-        return opened
-    data, mode = read_opened(opened, relative)
+    """What the deployment holds at relative: Absent, Blocked or Present(mode, oid) (engineer_paths.open_existing)."""
+    with safely(relative):
+        found = open_existing(root, relative, os.O_RDONLY)
+    if isinstance(found, Absent):
+        return found
+    if isinstance(found, Obstructed):
+        return blocked(relative, found)
+    data, mode = read_opened(found)
     return Present(mode, object_id("blob", data))
 
 
 def read_regular(root, relative, limit=MAX_BLOB):
-    """The bytes of the regular file at relative (open_under), or None when it is absent."""
-    opened = open_under(root, relative, os.O_RDONLY)
-    if isinstance(opened, Blocked):
+    """The bytes of the regular file at relative, or None when it is absent (engineer_paths.open_existing)."""
+    with safely(relative):
+        found = open_existing(root, relative, os.O_RDONLY)
+    if isinstance(found, Obstructed):
         raise DeployRepoError(f"{relative} is not a regular file")
-    return None if isinstance(opened, Absent) else read_opened(opened, relative, limit)[0]
+    return None if isinstance(found, Absent) else read_opened(found, limit)[0]
 
 
 def write_regular(root, relative, data, mode, *, create):
-    """Write data to the regular file at relative (open_under): a new file when create, else the existing one."""
-    opened = open_under(root, relative, os.O_WRONLY, create=mode if create else None)
-    if not isinstance(opened, int):
+    """Write data to the regular file at relative: a new one when create (engineer_paths.create_new), else the
+    existing one, which must have no other hard link (engineer_paths.open_existing)."""
+    with safely(relative):
+        fd = create_new(root, relative, mode) if create else open_existing(root, relative, os.O_WRONLY)
+    if not isinstance(fd, int):
         raise DeployRepoError(f"{relative} cannot be written: it is not an existing regular file")
-    with os.fdopen(opened, "wb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise DeployRepoError(f"{relative} is not a regular file")
+    with os.fdopen(fd, "wb") as stream:
         stream.truncate()
         stream.write(data)
         os.fchmod(stream.fileno(), mode)
-
-
-def check_files(tree):
-    """Refuse anything in the scratch copy but directories and regular files, and any file with another hard link,
-    which a script could have linked in from outside the copy: only what is left is imported."""
-    for folder, directories, files in os.walk(tree):
-        for name in (*directories, *files):
-            info = os.lstat(os.path.join(folder, name))
-            relative = os.path.relpath(os.path.join(folder, name), tree)
-            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                raise DeployRepoError(f"{relative} is not a regular file")
-            if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                raise DeployRepoError(f"{relative} has another hard link, which could be outside the scratch copy")
 
 
 def sorted_keys(value):
@@ -300,14 +259,13 @@ def json_like(text, data):
     return json.dumps(data, indent=indent, ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
 
 
-def require_pins(tree, pins, by, receipts=None):
-    """Refuse a scratch copy whose pins.json does not record exactly pins ({name: Pin}) after by ran; the error
-    carries the receipt (receipts, by name) of a pin found wrong, when there is one."""
+def require_pins(tree, expected, by, receipt=None):
+    """Refuse a scratch copy whose pins.json does not record exactly expected ({name: Pin}, some or all of the pins)
+    after by ran; the error carries by's receipt, when there is one."""
     moved = read_pins(read_regular(tree, PINS) or b"")
-    wrong = [name for name in PINNED if moved[name].pin != pins[name]]
+    wrong = [name for name, pin in expected.items() if moved[name].pin != pin]
     if wrong:
-        raise DeployRepoError(f"{PINS} does not record the requested pins for {', '.join(wrong)} after {by}",
-                              (receipts or {}).get(wrong[0]))
+        raise DeployRepoError(f"{PINS} does not record the requested pins for {', '.join(wrong)} after {by}", receipt)
 
 
 def template_source(objects, commit, path):
@@ -326,12 +284,9 @@ def template_source(objects, commit, path):
 def template_action(old, new, current):
     """What the refresh does with one changed template file: Keep(reason), Write or Delete, every reason decided
     here. old and new are the template sources at the two Subspace pins (template_source) and current what the
-    deployment holds (deployed). A file still as scaffolded (engineer_compare.still_scaffolded) follows the
-    template; anything else is kept for review.
-
-    The scaffolded file is old, the template's own file: the Engineer writes only files without placeholders, which
-    scaffolding copies as they are, and it judges the scratch copy, which the deployment's scripts have run on. The
-    comparison's template rows judge the deployment's commits instead (engineer_compare.template_rows)."""
+    deployment holds (deployed). A file still as scaffolded follows the template; anything else is kept for review.
+    The scaffolded file is the template's own file at the old pin: the Engineer writes only files without
+    placeholders, which scaffolding copies as they are."""
     for source in (old, new):
         if isinstance(source, Unusable):
             return Keep(source.reason)
@@ -340,7 +295,7 @@ def template_action(old, new, current):
     if isinstance(new, Text) and "@@" in new.text:
         return Keep("the template file has placeholders to fill")
     scaffolded = (old.mode, old.oid) if isinstance(old, Text) else None
-    if not still_scaffolded(scaffolded, (current.mode, current.oid) if isinstance(current, Present) else None):
+    if scaffolded != ((current.mode, current.oid) if isinstance(current, Present) else None):
         return Keep("locally modified since it was scaffolded")
     if isinstance(new, Missing):
         return Delete()
@@ -412,7 +367,7 @@ class DeploymentStore:
     def branch_for(self, base, move, settings):
         """The deterministic Engineer branch for an update of base: the same inputs always name the same branch. The
         template baseline comes from the base's pins.json, so base binds it."""
-        explicit = sorted([list(path), value] for path, value in (settings or {}).items())
+        explicit = sorted([list(path), value] for path, value in settings.items())
         pins = {name: list(pin) for name, pin in move.pins.items()}
         return f"engineer/pins-{digest([base, pins, explicit, list(self.identity)])[:12]}"
 
@@ -443,12 +398,13 @@ class DeploymentStore:
         """Run update-pins.py once per pin, each in its own environment: a tagged pin by its tag, against its own
         mirror (mirrors), so pins.json keeps the release label; an untagged one by its commit. Then check pins.json
         records exactly the move."""
-        receipts = {}
+        receipts, moved = [], {}
         for name, pin in move.pins.items():
-            receipts[name] = self.script(copy, f"update-pins-{name}", "deployment/scripts/update-pins.py",
-                                         f"--{name}", pin.release or pin.commit, env=mirrors.get(name, ()))
-        require_pins(copy.tree, move.pins, "update-pins.py", receipts)
-        return list(receipts.values())
+            receipts.append(self.script(copy, f"update-pins-{name}", "deployment/scripts/update-pins.py",
+                                        f"--{name}", pin.release or pin.commit, env=mirrors.get(name, ())))
+            moved[name] = pin
+            require_pins(copy.tree, moved, f"update-pins.py --{name}", receipts[-1])
+        return receipts
 
     def refresh_templates(self, previous, move, tree):
         """Bring each template file that changed between the Subspace pins up to date where the deployment still
@@ -465,8 +421,8 @@ class DeploymentStore:
                 case Keep(reason):
                     kept[relative] = reason
                 case Delete():
-                    # deployed() has just walked this path: no link on it, and no script has run since.
-                    os.unlink(tree / relative)
+                    with safely(relative):
+                        remove(tree, relative)
                 case Write(data, executable):
                     write_regular(tree, relative, data, 0o755 if executable else 0o644,
                                   create=isinstance(current, Absent))
@@ -523,7 +479,8 @@ class DeploymentStore:
     def commit_tree(self, copy, parent, title, body):
         """Stage copy's files and commit them on parent, or None when the tree is parent's. Only regular files are
         staged, never a link or a nested repository. parent's date and the identity make the commit reproducible."""
-        check_files(copy.tree)
+        with safely(copy.tree.name):
+            check_regular_tree(copy.tree)
         objects = self.objects(work_tree=copy.tree, index=copy.index)
         checked_git(objects, "add", "--all", "--", ".", what="stage the update")
         listed = checked_git(objects, "ls-files", "--stage", "-z", what="list the staged files")
@@ -582,10 +539,10 @@ class DeploymentStore:
                        message=f"the base's {PINS} pins Subspace to a commit the Subspace store does not hold")
         return pins
 
-    def prepare(self, base, move, workdir, *, settings=None):
+    def prepare(self, base, move, workdir, *, settings=NO_SETTINGS):
         """Prepare the update of the deployment repository from base. workdir is the scratch area (see the class);
         the deployment's scripts run there. The head is published in the store as refs/heads/<branch>, ready for
-        engineer_forge.Forge.push."""
+        engineer_forge.Forge.push; Unchanged when the update changes nothing."""
         branch = self.branch_for(base, move, settings)
         pins = self.baseline(base)
         for name, pin in move.pins.items():
@@ -600,22 +557,21 @@ class DeploymentStore:
         kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy.tree)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):
             receipts.append(self.sync_kit(copy, source))
-            require_pins(copy.tree, move.pins, "agent-kit.py", {"subspace": receipts[-1], "stargate": receipts[-1]})
+            require_pins(copy.tree, move.pins, "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
         title, body = message(move, kept, added)
         commit = self.commit_tree(copy, base, title, body)
         if commit is None:
-            return Prepared(branch, base, None, kept=kept, receipts=tuple(receipts))
+            return Unchanged(branch, base, kept, tuple(receipts))
         head = self.advance(branch, commit)
         receipts += self.checks(head, workdir)
-        return Prepared(branch, base, head, self.changed(base, head), kept, added, tuple(receipts), title, body)
+        return Prepared(branch=branch, base=base, commit=head, changed=self.changed(base, head), kept=kept,
+                        settings=added, receipts=tuple(receipts), title=title, body=body)
 
     def add_fix(self, prepared, workdir, change, summary):
         """Add a commit on top of the prepared branch, made by change(tree) in a fresh copy of its head, and run the
         checks again: a failed check is repaired forward, never by rewriting the branch. Returns the Prepared for the
         new head, or the same one when change altered nothing."""
-        if prepared.commit is None:
-            raise DeployRepoError("nothing was prepared to fix")
         copy = self.export(prepared.commit, workdir, "fix")
         pins = read_pins(read_regular(copy.tree, PINS) or b"")
         change(copy.tree)
@@ -626,18 +582,3 @@ class DeploymentStore:
         head = self.advance(prepared.branch, commit)
         return replace(prepared, commit=head, changed=self.changed(prepared.base, head),
                        receipts=self.checks(head, workdir))
-
-    def publish(self, forge, prepared, base_branch, *, previous=None):
-        """Push the prepared branch and find or create its one pull request against base_branch (engineer_forge).
-        previous is the head an earlier publish pushed (its Pull's commit), when the branch is published already
-        and add_fix has moved it on: Forge.push then moves the published branch by a verified fast-forward from
-        exactly that head. Without it, Forge.push only creates the branch. Forge.push also checks that the branch
-        still names the prepared commit and is neither the base nor the default branch."""
-        if prepared.commit is None:
-            raise DeployRepoError("nothing was prepared to publish")
-        if previous is not None and (not isinstance(previous, str) or not COMMIT_SHA.fullmatch(previous)
-                                     or not self.descends(previous, prepared.commit)):
-            raise DeployRepoError(f"{prepared.branch} does not descend from the head published before")
-        forge.push(self.store, self.runner, prepared.branch, prepared.commit, base=base_branch, previous=previous)
-        return forge.publication(prepared.branch, base_branch).find_or_create(prepared.commit, prepared.title,
-                                                                              prepared.body)

@@ -51,20 +51,10 @@ class DeploymentBaseline:
     current: str
 
 
-def checked(objects, *args, binary=False):
-    """engineer_git.git_output for the comparison's reads."""
-    return git_output(objects, *args, binary=binary, error=ComparisonError, what=f"read the comparison (git {args[0]})")
+checked = partial(git_output, error=ComparisonError, what="read the comparison")
 
 
 INPUTS = "comparison inputs must be full verified commit SHAs"
-
-
-def still_scaffolded(scaffolded, current):
-    """Whether a deployment still holds a template file as scaffolded: current, its (mode, object ID) or None when
-    absent, is exactly scaffolded's. Both template_rows and the deployment update
-    (engineer_deploy_repo.template_action) decide it here; what each takes as scaffolded and current differs, as
-    their docstrings say."""
-    return scaffolded == current
 
 
 def changes(objects, before, after):
@@ -419,16 +409,12 @@ def migration_risk(objects, candidate, change):
 
 
 def template_rows(deployment, span, change):
-    """Whether the deployment still holds each changed template file as scaffolded (still_scaffolded), judged on the
-    deployment's own commits: the scaffold commit, with its placeholders filled, against the current one. The
-    reviewer sees every file, placeholders and all, before any script runs; the deployment update judges only the
-    files it may write, after the deployment's scripts, against the template's own file
-    (engineer_deploy_repo.template_action)."""
+    """Whether the deployment still holds each changed template file as scaffolded."""
     rows = []
     for path in sorted(path.removeprefix(TEMPLATE) for path in change.paths() if path.startswith(TEMPLATE)):
-        before, now = (entries_at(deployment.objects, commit, [path]).get(path)
-                       for commit in (deployment.scaffold, deployment.current))
-        rows.append({"path": path, "state": "locally modified" if not still_scaffolded(before, now)
+        before = entries_at(deployment.objects, deployment.scaffold, [path])
+        now = entries_at(deployment.objects, deployment.current, [path])
+        rows.append({"path": path, "state": "locally modified" if before != now
                      else "scaffold match" if before else "not scaffolded"})
     return rows
 

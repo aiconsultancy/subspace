@@ -26,6 +26,7 @@ import threading
 import time
 from types import MappingProxyType
 
+from engineer_paths import PINNED, Parent, parent
 from engineer_trust import (DIRECTORY, FILE, MAX_JSON, MAX_LINE_FILE, read_trusted, refusal, untrusted_directory,
                             untrusted_path)
 from fleet_validate import COMMIT_SHA
@@ -384,7 +385,7 @@ def git_output(objects, *args, error, what, **options):
     """The output of Git run through an objects reader, or error naming what it could not do."""
     result = objects(*args, **options)
     if not result.ok:
-        raise error(f"could not {what}: Git exit {result.returncode}")
+        raise error(f"could not {what}: git {args[0]} exit {result.returncode}")
     return result.stdout
 
 
@@ -564,25 +565,14 @@ def worktree_blob(tree, path, mode, trusted, certify, *, expected_size=None):
         if why:
             raise Uncertified(why)
 
-    *parents, name = path.split("/")
-    where = Path(tree)
-    flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
-    directory = os.open(tree, flags | os.O_DIRECTORY)
-    try:
-        check(where, os.fstat(directory))
-        for part in parents:
-            try:
-                following = os.open(part, flags, dir_fd=directory)
-            except FileNotFoundError:
-                return WorktreeBlob()
-            os.close(directory)
-            directory, where = following, where / part
-            info = os.fstat(directory)
-            check(where, info)
-            if not stat.S_ISDIR(info.st_mode):
-                return WorktreeBlob()
+    found = parent(tree, path, check=check)
+    if not isinstance(found, Parent):
+        return WorktreeBlob()
+    where = Path(tree, *path.split("/")[:-1])
+    with found:
+        directory, name = found
         try:
-            entry = os.open(name, flags, dir_fd=directory)
+            entry = os.open(name, PINNED, dir_fd=directory)
         except FileNotFoundError:
             return WorktreeBlob()
         try:
@@ -616,5 +606,3 @@ def worktree_blob(tree, path, mode, trusted, certify, *, expected_size=None):
             return WorktreeBlob(actual, digest.hexdigest())
         finally:
             os.close(entry)
-    finally:
-        os.close(directory)
