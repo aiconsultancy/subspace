@@ -172,11 +172,82 @@ class Projected(unittest.TestCase):
         rollout = {**ROLLOUT, "targets": [{"target": f"fleet-{index:02}", "state": "pending"} for index in range(64)]}
         first, second = project(snapshot, rollout=rollout), project(snapshot, rollout=rollout)
         self.assertEqual(first, second, "cutting is deterministic")
-        self.assertLessEqual(len(json.dumps(first, separators=(",", ":")).encode()), publish.DOCUMENT_LIMIT)
+        self.assertLessEqual(len(publish.encoded(first)), publish.DOCUMENT_LIMIT)
         self.assertTrue(first["truncated"])
         self.assertEqual(first["components"], SNAPSHOT["components"])
         self.assertEqual((len(first["pendingDecisions"]), len(first["rollout"]["targets"])), (64, 64),
                          "the small collections are left whole")
+
+    def test_punycode_hostnames_are_dropped_bare_or_with_a_port_in_any_case(self):
+        kept = ["site:docs", "shared:irc", "fleet-a"]
+        refused = ["example.xn--p1ai", "EXAMPLE.XN--P1AI", "db.Example.Xn--80akhbyknj4f:5432",
+                   "shared:mirror.example.xn--fiqs8s"]
+        document = project({**SNAPSHOT, "pendingDecisions": kept + refused})
+        self.assertEqual(document["pendingDecisions"], kept)
+        self.assertEqual(document["redacted"], len(refused))
+
+    def test_omitted_fields_and_nulls_where_null_is_allowed_are_not_counted(self):
+        snapshot = {"fleet": None, "activeRun": {"id": 2, "key": KEY, "state": "queued", "since": None},
+                    "lastRun": {"id": 1, "key": KEY, "state": "done", "failure": None, "at": None}, "paused": None,
+                    "health": {"at": None, "ok": None, "failing": []}, "window": {"open": True, "next": None},
+                    "components": {"subspace": {"running": None, "desired": None, "proposed": None}}}
+        document = publish.projected(snapshot, now=NOW, rollout=None, next_update=None, reports=None)
+        self.assertEqual(document["redacted"], 0)
+        self.assertEqual(document["components"]["subspace"]["drift"], "unknown")
+        self.assertEqual(publish.projected({}, now=NOW)["redacted"], 0)
+
+    def test_each_malformed_value_or_required_null_is_counted_once(self):
+        def redacted(snapshot=None, **inputs):
+            return publish.projected({**SNAPSHOT, **(snapshot or {})}, now=NOW, **inputs)["redacted"]
+
+        cases = [
+            ({field: None for field in ("components", "health", "recent", "releaseHolds", "window",
+                                        "pendingDecisions")}, {}, 6),
+            ({"health": {"at": NOW - 60, "ok": True, "failing": None}}, {}, 1),
+            ({"health": {"at": NOW - 60, "ok": True, "failing": [None, "api", 7]}}, {}, 2),
+            ({"components": {"subspace": None}}, {}, 1),
+            ({"components": {"subspace": {"drift": None, "running": None}}}, {}, 1),
+            ({"components": {"subspace": {"drift": ["drift"]}}}, {}, 1),
+            ({"recent": [None, "run", {"id": 1, "key": KEY, "state": "done"},
+                         {"id": None, "key": KEY, "state": "done"}, {"key": KEY, "state": "done"},
+                         {"id": "1", "key": "short", "state": "done"}]}, {}, 6),
+            ({"lastRun": {**SNAPSHOT["lastRun"], "failure": "boom"}}, {}, 1),
+            ({"releaseHolds": [{"targetDigest": TARGET, "failures": 0, "nextAllowed": None}]}, {}, 1),
+            ({"window": {"open": None, "next": None}}, {}, 1),
+            ({"paused": {"by": None, "until": None}}, {}, 1),
+            ({"paused": {"until": 1}}, {}, 1),
+            ({}, {"rollout": {**ROLLOUT, "targets": [None, {"target": "fleet-a"},
+                                                     {"target": "fleet-b", "state": None}]}}, 3),
+            ({}, {"rollout": {"key": KEY}}, 1),
+            ({}, {"rollout": {**ROLLOUT, "targets": None}}, 1),
+            ({}, {"reports": {"queued": 1}}, 1),
+            ({}, {"reports": {"queued": None, "uncertain": 0}}, 1),
+            ({}, {"next_update": {"plan": 1, "state": None}}, 1),
+        ]
+        for index, (snapshot, inputs, expected) in enumerate(cases):
+            with self.subTest(case=index):
+                self.assertEqual(redacted(snapshot, **inputs), expected)
+        self.assertIsNone(publish.projected(SNAPSHOT, now=NOW, reports={"queued": 1})["reports"], "never a guessed 0")
+
+    def test_one_compact_utf8_serialisation_sets_the_size_and_round_trips(self):
+        document = project()
+        data = publish.encoded(document)
+        self.assertEqual(json.loads(data.decode("utf-8")), document)
+        self.assertEqual(publish.size(document), len(data))
+        self.assertNotIn(b": ", data)
+        exact = len(data)
+        with patch.object(publish, "DOCUMENT_LIMIT", exact):
+            self.assertFalse(project()["truncated"], "a document exactly at the limit is kept whole")
+        with patch.object(publish, "DOCUMENT_LIMIT", exact - 1):
+            cut = project()
+            self.assertTrue(cut["truncated"])
+            self.assertLessEqual(len(publish.encoded(cut)), exact - 1)
+        history = {**SNAPSHOT, "recent": [{"id": index, "key": KEY, "state": "done", "at": NOW - index}
+                                          for index in range(64)]}
+        with patch.object(publish, "DOCUMENT_LIMIT", len(publish.encoded(project(history))) - 1):
+            cut = project(history)
+            self.assertEqual((cut["truncated"], len(cut["recent"]), cut["components"]),
+                             (True, 63, SNAPSHOT["components"]), "a long history goes before the sole component")
 
     def test_the_trusted_health_age_can_be_given(self):
         snapshot = {**SNAPSHOT, "health": {**SNAPSHOT["health"], "at": NOW - 120}}
@@ -221,7 +292,7 @@ class Projected(unittest.TestCase):
         targets = [{"target": f"fleet-{index:03}", "state": "pending"} for index in range(200)]
         document = project({**SNAPSHOT, "components": components, "pendingDecisions": decisions},
                            rollout={**ROLLOUT, "targets": targets})
-        self.assertLessEqual(len(json.dumps(document, separators=(",", ":")).encode()), publish.DOCUMENT_LIMIT)
+        self.assertLessEqual(len(publish.encoded(document)), publish.DOCUMENT_LIMIT)
         self.assertTrue(document["truncated"])
         self.assertEqual(document["rollout"]["key"], KEY, "only lists are cut")
         self.assertLessEqual(len(json.dumps(document).encode()), publish.DOCUMENT_LIMIT + 2048)
