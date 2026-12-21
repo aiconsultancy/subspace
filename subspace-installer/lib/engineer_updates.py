@@ -1,0 +1,368 @@
+#!/usr/bin/python3
+"""The Chief Engineer's update planner (SUB-174 design §1–§7): one check finds the newest candidate for a scope, keeps
+one plan for it in the plan store, and moves that plan step by step to READY, with exact build inputs, or to the
+state that says what it waits on. It never deploys: SUB-175 deploys a READY plan.
+
+    check(db, steps, scope=…, base=…, state_dir=…, decisions=None)   one run, under updates.lock
+    show(db, plan_id)                                                the plan, its steps and decisions
+    status(db)                                                       the plans in flight and the latest ready ones
+    target_digest(selected)                                          what a rollout pins a READY plan by
+
+Steps, in the plan store's stage order: resolve (the target), compare, effective (settings kept or a question),
+integrate:<component> for a fork, decide:<key> for a question, deploy-repo for a deployment repository, and
+pair-test. Each is a callable seam (Steps) returning an Outcome; integrate and deploy-repo are those of PRs 8 and 9,
+and stay None until they land. A step is re-run only when what it reads changes (PlanStore.evaluate), started and
+settled under a claim, so a step interrupted by a restart is requeued once (recover_running) and never settled twice.
+
+selected, a READY plan's exact build inputs:
+    {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}}
+
+Nothing renders a unit or registers a request for this yet (SUB-174 PR 13). Standard library only."""
+
+import argparse
+from collections.abc import Callable
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+import fcntl
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import time
+
+from engineer_compare import bounded_record, compare
+from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
+                                question_record)
+from engineer_journal import Journal
+from engineer_model import Action, Fault, observed_settlement
+from engineer_plan_model import FINAL, UNFINISHED_SQL, PlanState, StepState
+from engineer_plans import PlanStore, digest
+from engineer_releases import recommended_pair, release_candidates
+from engineer_update_policy import Reason, preserve_defaults
+
+LOCK = "updates.lock"
+BACKOFF = (3600, 6 * 3600)  # after a failed step; then it waits until what it reads changes
+HELD = 2 ** 62
+LINE_LIMIT = 300
+WAITS = {StepState.WAITING: PlanState.WAITING, StepState.BLOCKED: PlanState.BLOCKED,
+         StepState.FAILED: PlanState.FAILED}
+NEXT = {PlanState.READY: "deploy it", PlanState.WAITING: "wait for its pull request or checks",
+        PlanState.DECIDING: "answer its decision", PlanState.BLOCKED: "see engineer_updates.py show",
+        PlanState.FAILED: "see engineer_updates.py show", PlanState.PREPARING: "none"}
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What a step found. result is bounded JSON: its "selected" part ({"components": …}, {"deployment": …} or
+    {"settings": …}) joins the plan's build inputs, and effective's "question" asks a person."""
+    state: StepState
+    result: dict | None = None
+    external: dict | None = None
+
+
+def done(result=None, external=None):
+    return Outcome(StepState.DONE, result, external)
+
+
+@dataclass(frozen=True)
+class Steps:
+    """The planner's seams, each with typed inputs: base and target are the plan's, answers {key: option}."""
+    resolve: Callable[[dict], dict | None]  # base -> target {component: {repository, tag, commit}}, or None
+    compare: Callable[[dict, dict], dict]  # (base, target) -> the bounded comparison
+    effective: Callable[[dict, dict, dict], Outcome]  # (base, target, answers) -> settings kept, or a question
+    pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
+    integrate: Callable[[object, str], Outcome] | None = None  # (plan, component): PR 8's fork integration
+    deploy_repo: Callable[[object, dict], Outcome] | None = None  # (plan, selected): PR 9's deployment update
+
+
+@dataclass(frozen=True)
+class Decisions:
+    """Where the planner asks: the Decisions client, the installation's project and admin, and who asks."""
+    client: object
+    project_id: str
+    assignee_id: str
+    agent: tuple
+    today: Callable[[], str]
+
+
+def target_digest(selected):
+    """The SHA-256 of selected's canonical JSON (sorted keys, no whitespace): a rollout pins a READY plan by it."""
+    return digest(selected)
+
+
+@contextmanager
+def updates_lock(state_dir):
+    """True while this run holds updates.lock, False if another run does. The repair loop never takes it."""
+    with open(Path(state_dir) / LOCK, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def question_from(record):
+    return Question(Reason(record["reason"]), record["installation"], record["current"], record["proposed"],
+                    tuple(Option(**option) for option in record["options"]), record["recommended"],
+                    record["deferral"], tuple(map(tuple, record["paths"])))
+
+
+def question_json(question):
+    return {**asdict(question), "reason": Reason(question.reason).value}
+
+
+class Planner:
+    def __init__(self, db, steps, decisions=None, clock=time.time):
+        self.store, self.journal = PlanStore(db, clock), Journal(db, clock)
+        self.steps, self.decisions, self.clock = steps, decisions, clock
+
+    def check(self, scope, base):
+        """Plan the scope's newest candidate and advance its plan in flight: {"plan", "state"}, or no plan."""
+        target = self.steps.resolve(base)
+        installed = {name: entry["commit"] for name, entry in base["components"].items()}
+        if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
+            self.store.create(scope, target, base)  # Queued behind a plan in flight: never retargets it.
+        plan = self.store.active(scope) or self.store.promote(scope)
+        if plan is None:
+            return {"plan": None, "state": None}
+        self.store.recover_running(plan.id)
+        state, selected = self.advance(self.store.get(plan.id))
+        plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
+        if state is not plan.state:
+            self.store.transition(plan, state, selected, report=lambda db: self.report(plan, state))
+            plan = self.store.get(plan.id)
+        if plan.state in FINAL:
+            self.store.promote(scope)
+        return {"plan": plan.id, "state": plan.state.value}
+
+    def report(self, plan, state):
+        """In the transition's transaction: a runs row and its queued IRC line, sent once through outages."""
+        hint = NEXT.get(state, "none")
+        run = self.journal.insert_run(Fault(f"update {plan.scope}", state.value, f"plan {plan.id}", Action.OBSERVE), [])
+        line = f"Engineer #{run.id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
+        clean = "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
+        self.journal.write_settlement(run.id, observed_settlement(run, state.value, {}, clean))
+
+    def advance(self, plan):
+        """Run due steps in order until one is not done: (the plan's state, its selected inputs when READY)."""
+        while True:
+            wanted = self.wanted(plan, {step.name: step for step in self.store.steps(plan.id)})
+            self.store.evaluate(plan.id, wanted)
+            steps = {step.name: step for step in self.store.steps(plan.id)}
+            pending = next((name for name in wanted if steps[name].state is not StepState.DONE), None)
+            if pending is None:
+                return PlanState.READY, self.selected(plan, steps)
+            outcome = self.run(plan, pending, wanted[pending], steps)
+            if outcome is None:  # Not due: still backing off, or settled by a concurrent run.
+                return self.waiting(pending, steps[pending].state), None
+            if outcome.state is not StepState.DONE:
+                return self.waiting(pending, outcome.state), None
+
+    def answers(self, plan):
+        """{question key: option} for each of the plan's answered decisions."""
+        return {decision.key: decision.answer for decision in self.store.decisions("WHERE plan=?", plan.id)
+                if decision.answer is not None}
+
+    @staticmethod
+    def waiting(name, state):
+        if state is StepState.WAITING and name.startswith("decide:"):
+            return PlanState.DECIDING
+        return WAITS.get(state, PlanState.PREPARING)
+
+    def wanted(self, plan, steps):
+        """{step: digest of what it reads}, in order, for each step whose earlier steps are done."""
+        def ok(name):
+            return name in steps and steps[name].state is StepState.DONE
+
+        wanted = {"resolve": digest(plan.target)}
+        if not ok("resolve"):
+            return wanted
+        wanted["compare"] = digest([plan.base, plan.target])
+        if not ok("compare"):
+            return wanted
+        wanted["effective"] = digest([plan.base, plan.target, self.answers(plan)])
+        if not ok("effective"):
+            return wanted
+        later = []
+        if self.steps.integrate is not None:
+            later += [f"integrate:{name}" for name in sorted(plan.base.get("forks", {})) if name in plan.target]
+        question = (steps["effective"].result or {}).get("question")
+        if question is not None:
+            later.append(decide_step(question_from(question).key))
+        for name in later:
+            wanted[name] = digest([plan.base, plan.target, question if name.startswith("decide:") else name])
+            if not ok(name):
+                return wanted
+        partial = self.selected(plan, steps)
+        if self.steps.deploy_repo is not None and plan.base.get("deployment"):
+            wanted["deploy-repo"] = digest(partial)
+            if not ok("deploy-repo"):
+                return wanted
+            partial = self.selected(plan, steps)
+        wanted["pair-test"] = digest(partial)
+        return wanted
+
+    def selected(self, plan, steps):
+        """The build inputs the plan's steps give: each target component's commit, overridden by an integrated fork
+        commit, with the deployment repository's merged commit and the explicit settings when there are any."""
+        selected = {"components": {name: {"repository": entry["repository"], "commit": entry["commit"]}
+                                   for name, entry in sorted(plan.target.items())}}
+        for step in steps.values():
+            if step.state is not StepState.DONE or step.name.startswith("pair-test"):
+                continue
+            part = (step.result or {}).get("selected") or {}
+            selected["components"].update(part.get("components", {}))
+            selected.update({key: value for key, value in part.items() if key in ("deployment", "settings") and value})
+        return selected
+
+    def run(self, plan, name, inputs, steps):
+        """Claim the step, perform it and settle it for exactly those inputs; None if it was not startable."""
+        claim = self.store.start_step(plan.id, name, inputs)
+        if claim is None:
+            return None
+        try:
+            outcome = self.perform(plan, name, steps)
+        except DecisionsUnavailable as error:
+            outcome = Outcome(StepState.WAITING, {"error": str(error)})
+        except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
+            outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
+        attempts = next(step.attempts for step in self.store.steps(plan.id) if step.name == name)
+        due = 0
+        if outcome.state is StepState.FAILED:
+            due = int(self.clock()) + BACKOFF[attempts - 1] if attempts <= len(BACKOFF) else HELD
+        self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
+                               claim=claim)
+        return outcome
+
+    def perform(self, plan, name, steps):
+        stage, _, qualifier = name.partition(":")
+        if stage == "resolve":
+            return done({"target": plan.target})
+        if stage == "compare":
+            return done({"comparison": self.steps.compare(plan.base, plan.target)})
+        if stage == "effective":
+            outcome = self.steps.effective(plan.base, plan.target, self.answers(plan))
+            question = (outcome.result or {}).get("question")
+            if isinstance(question, Question):
+                outcome = Outcome(outcome.state, {**outcome.result, "question": question_json(question)},
+                                  outcome.external)
+            return outcome
+        if stage == "integrate":
+            return self.steps.integrate(plan, qualifier)
+        if stage == "decide":
+            return self.decide(plan, question_from(steps["effective"].result["question"]))
+        if stage == "deploy-repo":
+            return self.steps.deploy_repo(plan, self.selected(plan, steps))
+        return self.steps.pair_test(self.selected(plan, steps))
+
+    def decide(self, plan, question):
+        """Ask once, find the answer: a standing answer, a local one, or the Decisions API's."""
+        key = question.key
+        record = {**question_record(question), "key": key}
+        decision = self.store.ask(plan.id, key)
+        standing = self.store.standing_answer(key)
+        if decision.answer is None and standing is not None and standing.answer in record["options"]:
+            self.store.answer(plan.id, key, standing.answer)
+            decision = self.store.decision(plan.id, key)
+        if decision.answer is not None:
+            return done({**record, "answer": decision.answer})
+        if self.decisions is None:
+            return Outcome(StepState.BLOCKED, {**record, "action": "give the Engineer a Subspace Decisions identity"})
+        if decision.decision_id is None:
+            body = decision_body(question, project_id=self.decisions.project_id,
+                                 assignee_id=self.decisions.assignee_id, agent=self.decisions.agent,
+                                 decided_on=self.decisions.today())
+            found = ensure(self.decisions.client, question, body)
+            self.store.attach(plan.id, key, found["id"], found.get("identifier"))
+            decision = self.store.decision(plan.id, key)
+        external = {"decision": decision.decision_id, "identifier": decision.identifier}
+        answer = poll(self.decisions.client, decision.decision_id, record["options"])
+        if answer is None:
+            return Outcome(StepState.WAITING, record, external)
+        if answer.option is None:
+            return Outcome(StepState.BLOCKED, {**record, "action": "the decision was rejected; ask again"}, external)
+        self.store.answer(plan.id, key, answer.option)
+        return done({**record, "answer": answer.option}, external)
+
+
+def check(db, steps, *, scope, base, state_dir, decisions=None, clock=time.time):
+    """One planner run under updates.lock: {"busy": True} if another run holds it."""
+    with updates_lock(state_dir) as held:
+        if not held:
+            return {"busy": True}
+        return Planner(db, steps, decisions, clock).check(scope, base)
+
+
+def show(db, plan_id):
+    """The plan, its steps and decisions, and the digest a rollout would pin: None for an unknown plan."""
+    store = PlanStore(db)
+    plan = store.get(plan_id)
+    if plan is None:
+        return None
+    return {"id": plan.id, "scope": plan.scope, "state": plan.state.value, "target": plan.target, "base": plan.base,
+            "selected": plan.selected,
+            "targetDigest": target_digest(plan.selected) if plan.selected is not None else None,
+            "steps": [{"name": step.name, "state": step.state.value, "attempts": step.attempts, "result": step.result,
+                       "external": step.external} for step in store.steps(plan.id)],
+            "decisions": [{"key": item.key, "decision": item.decision_id, "identifier": item.identifier,
+                           "answer": item.answer} for item in store.decisions("WHERE plan=?", plan.id)]}
+
+
+def status(db):
+    """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
+    store = PlanStore(db)
+    unfinished = store.plans(f"WHERE {UNFINISHED_SQL} ORDER BY id")
+    ready = store.plans("WHERE id IN (SELECT max(id) FROM update_plans WHERE state=? GROUP BY scope) ORDER BY id",
+                        PlanState.READY.value)
+    return {"updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
+                        for plan in (*unfinished, *ready)]}
+
+
+def release_target(cache, stream, stargate_repo, *, today):
+    """The resolve seam for an OSS install: the stream's newest Subspace release and the Stargate its installer
+    recommends, each proved at its remote, as {component: {repository, tag, commit}}; None without a release."""
+    newest = next(release_candidates(cache, stream), None)
+    if newest is None:
+        return None
+    pair = recommended_pair(cache, newest, stargate_repo, today=today)
+    return {name: {"repository": release.repo, "tag": release.tag, "commit": release.commit}
+            for name, release in (("subspace", pair.subspace), ("stargate", pair.stargate))}
+
+
+def compared(cache, save_detail):
+    """The compare seam: each moved component's range, compared in its locked work store and bounded."""
+    def run(base, target):
+        result = {}
+        for name, entry in sorted(target.items()):
+            before = base["components"][name]["commit"]
+            if before == entry["commit"]:
+                continue
+            with cache.work_store(entry["repository"]) as store:
+                result[name] = bounded_record(compare(store.objects, before, entry["commit"]), save_detail)
+        return result
+    return run
+
+
+def kept_defaults(before, candidate, inputs, validate_candidate):
+    """The effective outcome when no option needs a person: each changed default kept by setting its old value
+    explicitly (preserve_defaults), and what still differs."""
+    preserved, remaining = preserve_defaults(before, candidate, inputs, validate_candidate)
+    settings = {".".join(path): value for path, value in preserved.items()}
+    return done({"selected": {"settings": settings}, "remaining": sorted(".".join(path) for path in remaining)})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Show the Chief Engineer's update plans.")
+    parser.add_argument("journal", type=Path)
+    parser.add_argument("plan", type=int, nargs="?", help="a plan to show; all plans' states without one")
+    args = parser.parse_args(argv)
+    with closing(sqlite3.connect(args.journal.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        shown = show(db, args.plan) if args.plan is not None else status(db)
+    if shown is None:
+        sys.exit("No such plan")
+    print(json.dumps(shown, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

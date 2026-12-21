@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""The update planner over the update fixture's repositories: real release resolution, comparison and default
+preservation, with the steps of unmerged pull requests (integration, deployment repository) and the pair test faked.
+Local only: file:// remotes, a loopback Decisions API and a temporary journal."""
+
+from contextlib import closing
+from datetime import date
+import fcntl
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engineer_decisions import DecisionsClient, Option, Question  # noqa: E402
+from engineer_git import run as git_run  # noqa: E402
+from engineer_plan_model import PlanState, StepState  # noqa: E402
+from engineer_plans import PlanStore  # noqa: E402
+from engineer_releases import Stream  # noqa: E402
+from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_update_fixture import RUNTIME, TAG_PATTERN, FakeDecisionsAPI, UpdateFixture, load_runtime  # noqa: E402
+from engineer_update_policy import Reason  # noqa: E402
+import engineer_updates as updates  # noqa: E402
+from engineer_updates import Decisions, Outcome, Steps, done  # noqa: E402
+from engineer_inventory_fixture import url  # noqa: E402
+from stargate_pin import release_pattern  # noqa: E402
+
+SCOPE = "subspace+stargate"
+PROJECT, ADMIN = "00000000-0000-4000-8000-0000000000aa", "00000000-0000-4000-8000-0000000000bb"
+TABLES = ("update_plans", "plan_steps", "plan_decisions", "runs", "reports")
+QUESTION = Question(Reason.OLD_BEHAVIOUR_UNAVAILABLE, "Example Fleet", "IRC sign-in uses a password.",
+                    "v1.1.0 accepts certificate sign-in only.",
+                    (Option("certificate", "Use certificate sign-in", "Pair test passed with a staged bundle."),
+                     Option("keep-release", "Keep the current release", "The installed pair keeps running.")),
+                    "certificate", "The fleet stays on v1.0.0.", (("irc", "auth"),))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1_000_000
+
+    def __call__(self):
+        return self.now
+
+
+class PlannerTestCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.fx = UpdateFixture(self.root / "repos")
+        (self.root / "cache").mkdir(mode=0o700)
+        self.cache = SourceCache(self.root / "cache", git_run, schemes=("file",))
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.db = self.enterContext(closing(sqlite3.connect(self.state / "engineer.sqlite3")))
+        self.clock = Clock()
+        self.base = {"components": {"subspace": {"repository": url(self.fx.subspace_oss), "commit": self.fx.base},
+                                    "stargate": {"repository": url(self.fx.stargate_oss), "commit": self.fx.st1}}}
+        self.calls = []
+        self.pair = done({"receipts": [{"name": "installer-plan", "exitCode": 0}]})
+
+    def resolve(self, base):
+        stream = Stream(url(self.fx.subspace_oss), release_pattern(TAG_PATTERN))
+        return updates.release_target(self.cache, stream, url(self.fx.stargate_oss), today=date(2026, 12, 21))
+
+    def effective(self, base, target, answers):
+        """The fixture installers' effective settings for the installed inputs, with changed defaults kept."""
+        self.calls.append(("effective", dict(answers)))
+        inputs = {"irc": {"auth": "password"}}
+        before = load_runtime(self.fx.subspace_oss, base["components"]["subspace"]["commit"])["validate"]
+        after = load_runtime(self.fx.subspace_oss, target["subspace"]["commit"])["validate"]
+
+        def candidate(trial):
+            try:
+                return after(trial, {}, check_files=False)
+            except ValueError:
+                return None
+
+        return updates.kept_defaults(before(inputs, {}, check_files=False), candidate(inputs), inputs, candidate)
+
+    def pair_test(self, selected):
+        self.calls.append(("pair-test", selected))
+        return self.pair
+
+    def steps(self, **overrides):
+        return Steps(**{"resolve": self.resolve, "compare": updates.compared(self.cache, self.save),
+                        "effective": self.effective, "pair_test": self.pair_test, **overrides})
+
+    def save(self, sha256, data):
+        (self.state / sha256).write_bytes(data)
+
+    def check(self, steps=None, decisions=None):
+        return updates.check(self.db, steps or self.steps(), scope=SCOPE, base=self.base, state_dir=self.state,
+                             decisions=decisions, clock=self.clock)
+
+    def counts(self):
+        return {table: self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in TABLES}
+
+    def reports(self):
+        return [row[0] for row in self.db.execute("SELECT message FROM reports ORDER BY run")]
+
+    def step(self, plan, name):
+        return next(step for step in PlanStore(self.db).steps(plan) if step.name == name)
+
+
+class CleanUpdateTests(PlannerTestCase):
+    def test_ac1a_a_clean_oss_update_is_ready_without_a_prompt_and_a_rerun_changes_nothing(self):
+        v110 = self.fx.clean_release()
+        result = self.check()
+        self.assertEqual(result["state"], "ready")
+        shown = updates.show(self.db, result["plan"])
+        self.assertEqual(shown["selected"], {"components": {
+            "stargate": {"repository": url(self.fx.stargate_oss), "commit": self.fx.st2},
+            "subspace": {"repository": url(self.fx.subspace_oss), "commit": v110}}})
+        self.assertEqual(shown["targetDigest"], updates.target_digest(shown["selected"]))
+        comparison = next(step for step in shown["steps"] if step["name"] == "compare")["result"]["comparison"]
+        installer = [path["after"] for path in comparison["subspace"]["paths"] if "installer" in path["classes"]]
+        self.assertEqual(installer, [RUNTIME])
+        self.assertEqual(comparison["subspace"]["overlap"], [])
+        self.assertEqual(shown["decisions"], [])
+        self.assertEqual([step["name"] for step in shown["steps"]], ["resolve", "compare", "effective", "pair-test"])
+        self.assertEqual(len(self.reports()), 1)
+        self.assertIn("is ready; next: deploy it", self.reports()[0])
+        before = self.counts()
+        self.assertEqual(self.check()["state"], None)  # nothing in flight: the ready plan is final
+        self.assertEqual(self.counts(), before)
+
+    def test_a_changed_default_is_kept_as_an_explicit_setting(self):
+        self.fx.default_change_release()
+        result = self.check()
+        self.assertEqual(result["state"], "ready")
+        self.assertEqual(updates.show(self.db, result["plan"])["selected"]["settings"],
+                         {"stargate.exampleTimeout": 30})
+
+    def test_without_a_release_nothing_is_planned(self):
+        self.assertEqual(self.check(), {"plan": None, "state": None})
+        self.assertEqual(self.counts()["update_plans"], 0)
+
+    def test_a_held_lock_makes_the_run_busy(self):
+        with open(self.state / updates.LOCK, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.check(), {"busy": True})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM sqlite_master WHERE name='update_plans'").fetchone(),
+                         (0,))
+
+
+class StepTests(PlannerTestCase):
+    def test_a_newer_release_queues_behind_the_plan_in_flight_and_never_retargets_it(self):
+        v110 = self.fx.clean_release()
+        self.pair = Outcome(StepState.WAITING, {"receipts": []})
+        first = self.check()
+        self.assertEqual(first["state"], "waiting")
+        self.fx.newer_release()
+        self.assertEqual(self.check()["plan"], first["plan"])
+        plans = PlanStore(self.db).plans("ORDER BY id")
+        self.assertEqual([(plan.state, plan.target["subspace"]["commit"]) for plan in plans],
+                         [(PlanState.WAITING, v110), (PlanState.QUEUED, self.fx.releases["1.2.0"])])
+        self.pair = done({"receipts": []})
+        self.assertEqual(self.check()["state"], "ready")
+        self.assertEqual(PlanStore(self.db).get(plans[1].id).state, PlanState.PREPARING)
+        self.assertEqual(self.check(), {"plan": plans[1].id, "state": "ready"})
+
+    def test_a_step_left_running_by_a_restart_is_requeued_once_and_settled_by_its_own_claim(self):
+        self.fx.clean_release()
+        self.pair = Outcome(StepState.WAITING)
+        plan = self.check()["plan"]
+        store = PlanStore(self.db)
+        pair = self.step(plan, "pair-test")
+        stale = store.start_step(plan, "pair-test", pair.input_digest)
+        self.assertIsNotNone(stale)
+        self.pair = done({"receipts": []})
+        self.assertEqual(self.check()["state"], "ready")
+        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale))
+        self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
+
+    def test_a_failed_step_backs_off_then_waits_for_new_inputs(self):
+        self.fx.clean_release()
+        self.pair = Outcome(StepState.FAILED, {"receipts": [{"exitCode": 1}]})
+        plan = self.check()["plan"]
+        self.assertEqual(PlanStore(self.db).get(plan).state, PlanState.FAILED)
+        for advance, attempts in ((0, 1), (3600, 2), (6 * 3600, 3), (10 ** 7, 3)):
+            with self.subTest(advance=advance):
+                self.clock.now += advance
+                self.assertEqual(self.check()["state"], "failed")
+                self.assertEqual(self.step(plan, "pair-test").attempts, attempts)
+        self.assertEqual(len(self.reports()), 1)  # failed once; unchanged since
+
+    def test_fork_and_deployment_seams_give_the_selected_commits(self):
+        v110 = self.fx.clean_release()
+        merged = "f" * 40
+        self.base = {**self.base, "forks": {"subspace": url(self.fx.fork)},
+                     "deployment": {"repository": "example-org/fleet-deployment"}}
+
+        def integrate(plan, component):
+            self.calls.append(("integrate", component))
+            return done({"selected": {"components": {component: {"repository": url(self.fx.fork),
+                                                                 "commit": self.fx.private}}}})
+
+        def deploy_repo(plan, selected):
+            self.calls.append(("deploy-repo", selected))
+            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment",
+                                                     "commit": merged}}})
+
+        result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
+        self.assertEqual(result["state"], "ready")
+        selected = updates.show(self.db, result["plan"])["selected"]
+        self.assertEqual(selected["components"]["subspace"], {"repository": url(self.fx.fork),
+                                                              "commit": self.fx.private})
+        self.assertEqual(selected["deployment"], {"repository": "example-org/fleet-deployment", "commit": merged})
+        self.assertNotEqual(selected["components"]["subspace"]["commit"], v110)
+        self.assertEqual(self.calls[-1], ("pair-test", selected))
+
+
+class DecisionTests(PlannerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fx.incompatible_release()
+
+    def effective(self, base, target, answers):
+        self.calls.append(("effective", dict(answers)))
+        if QUESTION.key in answers:
+            bundle = "/etc/example/irc.pem" if answers[QUESTION.key] == "certificate" else None
+            settings = {"irc.auth": answers[QUESTION.key], "irc.certificateBundle": bundle}
+            return done({"selected": {"settings": settings}})
+        return done({"question": QUESTION})
+
+    def test_ac3b_one_question_one_report_and_the_answer_resumes_the_same_plan(self):
+        api = self.enterContext(FakeDecisionsAPI())
+        decisions = Decisions(DecisionsClient(api.base_url, lambda: "fixture-agent-jwt"), PROJECT, ADMIN,
+                              ("Chief Engineer", "example-model"), lambda: "2026-12-21")
+        first = self.check(decisions=decisions)
+        self.assertEqual(first["state"], "deciding")
+        self.assertEqual(len(api.created()), 1)
+        self.assertEqual(api.created()[0]["body"]["tags"], [QUESTION.tag])
+        self.assertEqual(len(self.reports()), 1)
+        self.assertIn("is deciding; next: answer its decision", self.reports()[0])
+        self.check(decisions=decisions)
+        self.assertEqual((len(api.created()), len(self.reports())), (1, 1))
+        compared = self.step(first["plan"], "compare")
+        called = len(self.calls)
+        api.answer("D-1", "certificate")
+        second = self.check(decisions=decisions)
+        self.assertEqual(second, {"plan": first["plan"], "state": "ready"})
+        shown = updates.show(self.db, first["plan"])
+        self.assertEqual(shown["selected"]["settings"],
+                         {"irc.auth": "certificate", "irc.certificateBundle": "/etc/example/irc.pem"})
+        self.assertEqual(shown["decisions"][0]["answer"], "certificate")
+        # Only the steps after the answer run again; the comparison is not repeated.
+        self.assertEqual([call[0] for call in self.calls[called:]], ["effective", "pair-test"])
+        self.assertEqual(self.step(first["plan"], "compare"), compared)
+        self.assertEqual(len(api.created()), 1)
+
+    def test_without_a_decisions_identity_the_plan_is_blocked_with_its_action(self):
+        result = self.check()
+        self.assertEqual(result["state"], "blocked")
+        decide = next(step for step in updates.show(self.db, result["plan"])["steps"]
+                      if step["name"].startswith("decide:"))
+        self.assertIn("Decisions identity", decide["result"]["action"])
+        PlanStore(self.db).answer(result["plan"], QUESTION.key, "keep-release")  # a local answer
+        self.assertEqual(self.check()["state"], "ready")
+
+
+class ShowTests(PlannerTestCase):
+    def test_status_lists_plans_in_flight_and_the_latest_ready_one(self):
+        self.fx.clean_release()
+        plan = self.check()["plan"]
+        self.assertEqual(updates.status(self.db), {"updates": [{"plan": plan, "scope": SCOPE, "state": "ready"}]})
+        self.assertIsNone(updates.show(self.db, plan + 1))
+        self.assertEqual(updates.target_digest({"b": 1, "a": [2]}),
+                         __import__("hashlib").sha256(b'{"a":[2],"b":1}').hexdigest())
+
+    def test_the_show_command_reads_the_journal_without_changing_it(self):
+        self.fx.clean_release()
+        plan = self.check()["plan"]
+        self.db.commit()
+        from io import StringIO
+        from contextlib import redirect_stdout
+        with redirect_stdout(StringIO()) as output:
+            updates.main([str(self.state / "engineer.sqlite3"), str(plan)])
+        self.assertEqual(json.loads(output.getvalue())["state"], "ready")
+
+
+if __name__ == "__main__":
+    unittest.main()
