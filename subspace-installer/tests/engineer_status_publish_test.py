@@ -142,6 +142,42 @@ class Projected(unittest.TestCase):
                         self.assertEqual((health["state"], health["ok"]),
                                          (state, {"ok": True, "failing": False}.get(state)))
 
+    def test_hosts_addresses_and_ports_are_dropped_from_names_whole_or_by_part(self):
+        kept = ["fleet-a", "site:docs", "shared:irc", "D-00126-SUB", "api.v2"]
+        refused = ["db.example.test:5432", "203.0.113.7:5432", "203.0.113.7", "irc.example.com", "localhost:5432",
+                   "fleet-a:5432", "shared:db.example.test", "LOCALHOST", "2001:db8:0:0:1:2:3:4"]
+        document = project({**SNAPSHOT, "pendingDecisions": kept + refused})
+        self.assertEqual(document["pendingDecisions"], kept)
+        self.assertEqual(document["redacted"], len(refused))
+
+    def test_a_fresh_pass_without_an_explicit_list_of_kept_labels_is_unknown(self):
+        def health(**fields):
+            snapshot = {**SNAPSHOT, "health": {"at": NOW - 60, "ok": True, **fields}}
+            return project(snapshot)["health"]
+
+        self.assertEqual((health(failing=[])["state"], health(failing=[])["ok"]), ("ok", True))
+        for failing in ({}, {"failing": None}, {"failing": "api"}, {"failing": [None]}, {"failing": [7]},
+                        {"failing": [[]]}):
+            with self.subTest(case=sorted(failing)):
+                self.assertEqual((health(**failing)["state"], health(**failing)["ok"]), ("unknown", None))
+        missing = project({**SNAPSHOT, "health": {"at": NOW - 60, "ok": False}})["health"]
+        self.assertEqual((missing["state"], missing["ok"]), ("failing", False), "an explicit false stays failing")
+
+    def test_cutting_starts_with_the_largest_collection_so_the_sole_component_stays(self):
+        snapshot = {**SNAPSHOT,
+                    "recent": [{"id": index, "key": KEY, "state": "done", "at": NOW - index} for index in range(64)],
+                    "releaseHolds": [{"targetDigest": TARGET, "failures": index, "nextAllowed": NOW + index}
+                                     for index in range(64)],
+                    "pendingDecisions": [f"D-{index:05}-SUB" for index in range(64)]}
+        rollout = {**ROLLOUT, "targets": [{"target": f"fleet-{index:02}", "state": "pending"} for index in range(64)]}
+        first, second = project(snapshot, rollout=rollout), project(snapshot, rollout=rollout)
+        self.assertEqual(first, second, "cutting is deterministic")
+        self.assertLessEqual(len(json.dumps(first, separators=(",", ":")).encode()), publish.DOCUMENT_LIMIT)
+        self.assertTrue(first["truncated"])
+        self.assertEqual(first["components"], SNAPSHOT["components"])
+        self.assertEqual((len(first["pendingDecisions"]), len(first["rollout"]["targets"])), (64, 64),
+                         "the small collections are left whole")
+
     def test_the_trusted_health_age_can_be_given(self):
         snapshot = {**SNAPSHOT, "health": {**SNAPSHOT["health"], "at": NOW - 120}}
         self.assertEqual(publish.projected(snapshot, now=NOW, health_max_age=60)["health"]["state"], "stale")

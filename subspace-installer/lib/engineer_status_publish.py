@@ -9,14 +9,15 @@ with fixtures only.
 
 projected rebuilds every field from an allow-list: only short names, commits, digests, states from a fixed set,
 counts and times are kept, so fields the snapshot or a caller adds, and free text in known fields (failure detail,
-output), are dropped. Names that look like URLs, hostnames or IP addresses are dropped too; that is a filter on the
-shapes it knows, not a guarantee about every secret a producer might put in a name. Any JSON-shaped value is
+output), are dropped. Names that look like URLs, hostnames, IP addresses or ports, whole or in any colon-separated
+part (host:port), are dropped too; that is a filter on the shapes it knows, not a guarantee about every secret a producer might put in a name. Any JSON-shaped value is
 accepted: one out of its type or bounds takes its unknown form (null, {} or []) instead of failing the document, and
 the count of values dropped that way is in `redacted`. Maps and lists are read only up to ITEMS entries. The JSON is
-at most DOCUMENT_LIMIT bytes: the longest lists are cut first, and `truncated` says so.
+at most DOCUMENT_LIMIT bytes: entries are cut one at a time from whichever list or map is then largest, so a long
+history goes before the components, and `truncated` says so.
 
-Health is honest about what it does not know (`health.state`): `ok` only for a passing result, with no failing
-check and none dropped, whose time is neither in the future nor older than health_max_age seconds; `failing` when a
+Health is honest about what it does not know (`health.state`): `ok` only for a passing result with an explicit list
+of failing checks that is empty and had nothing dropped, whose time is neither in the future nor older than health_max_age seconds; `failing` when a
 check failed; `stale` when the last pass is older; `unknown` otherwise, including a time in the future and a
 snapshot that could not be read (`error`). `health.ok` repeats that state, never the input's flag: true only for
 `ok`, false only for `failing`, else null. Labels in `failing` never establish success. This is presentation for the
@@ -73,6 +74,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)*")
 NAME_BYTES = 64
 HOSTNAME = re.compile(r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 ADDRESS = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}")  # IPv4 or IPv6
+PORT = re.compile(r"[0-9]+")
+LOCAL_HOST = "localhost"
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 DRIFT = frozenset({"none", "drift", "unknown"})
 DEPLOY_STATES = frozenset(state.value for state in DeployState)
@@ -82,6 +85,13 @@ ROLLOUT_STATES = frozenset(state.value for state in RolloutState)
 ROLES = frozenset(role.value for role in Role)
 TARGET_STATES = frozenset(state.value for state in TargetState)
 PAUSED_BY = frozenset({"control", "window"})
+
+
+def host_like(part):
+    """Whether one colon-separated part of a name is a hostname, an address or a port: so host:port and
+    address:port are refused as a whole, while names such as shared:irc are kept."""
+    return bool(HOSTNAME.fullmatch(part) or ADDRESS.fullmatch(part) or PORT.fullmatch(part)
+                or part.lower() == LOCAL_HOST)
 
 
 class Projection:
@@ -98,7 +108,7 @@ class Projection:
     def name(self, value):
         # NAME is ASCII, so checking that first also refuses a string that cannot be encoded (a lone surrogate).
         ok = (isinstance(value, str) and value.isascii() and len(value) <= NAME_BYTES and NAME.fullmatch(value)
-              and not HOSTNAME.fullmatch(value) and not ADDRESS.fullmatch(value))
+              and not ADDRESS.fullmatch(value) and not any(map(host_like, value.split(":"))))
         return value if ok else self.drop(value)
 
     def digest(self, value):
@@ -148,10 +158,11 @@ class Projection:
         return dict(sorted(found.items()))
 
     def health(self, value, now, max_age):
-        dropped = self.redacted
         value = self.mapping(value)
-        at, ok, failing = self.count(value.get("at")), self.flag(value.get("ok")), self.names(value.get("failing"))
-        dropped = self.redacted != dropped
+        raw = value.get("failing")
+        at, ok, failing = self.count(value.get("at")), self.flag(value.get("ok")), self.names(raw)
+        # A pass is vouched for only with an explicit list of failing checks, every one of them a kept name.
+        dropped = not isinstance(raw, list) or len(failing) != len(raw)
         if at is None or at > now:
             state = "unknown"  # no time, or one from the future: nothing to vouch for
         elif ok is False or failing:
@@ -238,19 +249,25 @@ def size(document):
     return len(json.dumps(document, separators=(",", ":")).encode())
 
 
+def collections(document):
+    """The document's lists and maps that may be cut, in a fixed order that breaks ties."""
+    return (document["recent"], document["releaseHolds"], document["pendingDecisions"],
+            (document["rollout"] or {}).get("targets") or [], document["health"]["failing"], document["components"])
+
+
 def fitted(document):
-    """document, with its longest lists cut until its JSON fits DOCUMENT_LIMIT."""
-    cuts = (lambda d: d["components"], lambda d: d["recent"], lambda d: d["releaseHolds"],
-            lambda d: d["pendingDecisions"], lambda d: (d["rollout"] or {}).get("targets"),
-            lambda d: d["health"]["failing"])
-    for cut in cuts:
-        while size(document) > DOCUMENT_LIMIT and cut(document):
-            document["truncated"] = True
-            part = cut(document)
-            if isinstance(part, dict):
-                part.popitem()
-            else:
-                part.pop()
+    """document, cut until its JSON fits DOCUMENT_LIMIT: one entry at a time from the collection that is largest
+    in bytes then, the earliest in collections() on a tie, so a long history goes before the components."""
+    while size(document) > DOCUMENT_LIMIT:
+        candidates = [part for part in collections(document) if part]
+        if not candidates:
+            break
+        part = max(candidates, key=size)  # max keeps the first of equal sizes
+        document["truncated"] = True
+        if isinstance(part, dict):
+            part.popitem()
+        else:
+            part.pop()
     return document
 
 
