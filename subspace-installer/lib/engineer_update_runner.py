@@ -34,9 +34,10 @@ from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
-from engineer_update_deploy import DeployRepoStep, error_text
+from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, fork_inputs, kept_defaults, release_target, show
+from engineer_updates import (Decisions, Outcome, Steps, check, compared, error_text, fork_inputs, kept_defaults,
+                              release_target, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern

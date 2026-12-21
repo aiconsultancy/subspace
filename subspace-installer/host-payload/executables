@@ -4,11 +4,13 @@ subspace-installer/lib/dashboard.py
 subspace-installer/lib/engineer-shell
 subspace-installer/lib/engineer.py
 subspace-installer/lib/engineer_inventory.py
+subspace-installer/lib/engineer_requests.py
 subspace-installer/lib/fleetctl.py
 subspace-installer/lib/github_app.py
 subspace-installer/lib/medical.py
 subspace-installer/lib/runtime.py
 subspace-installer/pack-payload.sh
+subspace-installer/tests/engineer_acceptance.py
 subspace-installer/tests/smoke.sh
 subspace-installer/vm/fleet_setup.py
 subspace-installer/vm/headscale-router.sh

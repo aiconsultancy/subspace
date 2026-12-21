@@ -49,6 +49,7 @@ WAITS = {StepState.WAITING: PlanState.WAITING, StepState.BLOCKED: PlanState.BLOC
 NEXT = {PlanState.READY: "deploy it", PlanState.WAITING: "wait for its pull request or checks",
         PlanState.DECIDING: "answer its decision", PlanState.BLOCKED: "see engineer_updates.py show",
         PlanState.FAILED: "see engineer_updates.py show", PlanState.PREPARING: "none"}
+ERROR_TEXT = 256  # characters of an error message kept in the step's result
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,11 @@ class Outcome:
     retry_after: int = 0
     selected: dict | None = None
     backoff: bool = False
+
+
+def error_text(error):
+    """An error's message, bounded, as a step's result keeps it."""
+    return str(error)[:ERROR_TEXT]
 
 
 def done(result=None, external=None, *, selected=None):
@@ -352,7 +358,7 @@ class Planner:
                 plan.id, name, inputs, external, claim=claim.token))
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
-            outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
+            outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": error_text(error)})
         except UnprovedRevision as error:
             outcome = Outcome(StepState.BLOCKED, {"action": str(error)}, backoff=True)
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
