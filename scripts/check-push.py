@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path, PurePosixPath
+import stat
 import subprocess
 import sys
 
@@ -176,31 +177,39 @@ def project_checks(paths):
         yield "subspace-web", ("mise", "run", "check")
 
 
-def report_step(project, warned):
-    """Append `check:<project>` to the file FLEET_JOB_EVENTS names, if any: fleet-job made it, so it is opened
-    for appending as it is, never created and never through a symbolic link. The step only informs, so a failure
-    warns once and the check runs all the same. Returns whether it has warned."""
+def report_step(project, failed):
+    """Append `check:<project>` to the file FLEET_JOB_EVENTS names, if any, for fleet-job to show as the push's
+    step. fleet-job creates that file in a private 0700 directory, so the directories above it are trusted; the
+    file itself is opened as it is, never created, never through a symbolic link as its last component and never
+    blocking (a FIFO or socket there fails at once), and written only if it is a regular file with one link, owned
+    by this user. The step only informs: the first failure warns, no later step is tried, and the checks run all
+    the same. Returns whether a step has failed."""
     path = os.environ.get(EVENTS)
-    if not path:
-        return warned
+    if not path or failed:
+        return failed
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                raise OSError("not a regular file of this user's with one link")
             os.write(fd, f"check:{project}\n".encode())
         finally:
             os.close(fd)
-    except OSError as error:
-        if not warned:
+    except Exception as error:  # Whatever went wrong, the checks run.
+        try:
             print(f"check-push: cannot record the step check:{project} in {EVENTS}: {error}", file=sys.stderr,
                   flush=True)
+        except Exception:
+            pass
         return True
-    return warned
+    return False
 
 
 def main():
-    warned = False
+    failed = False
     for project, command in project_checks(changed_paths()):
-        warned = report_step(project, warned)
+        failed = report_step(project, failed)
         print(f"{project}: {' '.join(command)}", flush=True)
         subprocess.run(command, cwd=ROOT / project, check=True)
 

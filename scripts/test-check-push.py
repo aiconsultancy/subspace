@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -115,6 +116,15 @@ class CheckPush(unittest.TestCase):
                 )
 
 
+class Blocked(BaseException):
+    """A step that blocked: not an Exception, so that report_step cannot take it for a failure to write."""
+
+
+class Unwritable(io.StringIO):
+    def write(self, text):
+        raise OSError("standard error is gone")
+
+
 class StepEvents(unittest.TestCase):
     """The steps check-push.py reports to fleet-job through FLEET_JOB_EVENTS."""
 
@@ -125,21 +135,31 @@ class StepEvents(unittest.TestCase):
         self.events = self.base / "job.events"
         self.events.touch(mode=0o600)
 
-    def run_checks(self, events):
-        """main() over two projects' checks, each a command that copies the events file as it is when the
-        command starts; returns the copies and standard error."""
+    def run_checks(self, events, stderr=None):
+        """main() over two projects' checks, each a command that copies the events file, when it is a regular
+        file, as it is when the command starts, all within ten seconds; returns the copies and standard error."""
         seen = self.base / "seen"
-        checks = [(project, ("sh", "-c", f'cat "$FLEET_JOB_EVENTS" >> "{seen}" 2>/dev/null; echo --- >> "{seen}"'))
-                  for project in ("subspace-api", "subspace-api", "subspace-web")]
+        copy = f'[ -f "$FLEET_JOB_EVENTS" ] && cat "$FLEET_JOB_EVENTS" >> "{seen}"; echo --- >> "{seen}"'
+        checks = [(project, ("sh", "-c", copy)) for project in ("subspace-api", "subspace-api", "subspace-web")]
         environment = {key: value for key, value in os.environ.items() if key != HOOK["EVENTS"]}
         if events is not None:
             environment[HOOK["EVENTS"]] = str(events)
-        stderr = io.StringIO()
+        stderr = stderr or io.StringIO()
         routed = {"project_checks": lambda paths: checks, "changed_paths": lambda: []}
-        with patch.dict(HOOK["main"].__globals__, routed), patch.dict(os.environ, environment, clear=True), \
-                redirect_stderr(stderr), redirect_stdout(io.StringIO()):
-            HOOK["main"]()
-        return seen.read_text().split("---\n")[:-1], stderr.getvalue()
+
+        def blocked(*_):
+            raise Blocked()
+
+        previous = signal.signal(signal.SIGALRM, blocked)
+        signal.alarm(10)
+        try:
+            with patch.dict(HOOK["main"].__globals__, routed), patch.dict(os.environ, environment, clear=True), \
+                    redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                HOOK["main"]()
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+        return seen.read_text().split("---\n")[:-1], stderr.getvalue() if isinstance(stderr, io.StringIO) else ""
 
     def test_each_check_is_reported_before_its_command_runs(self):
         seen, stderr = self.run_checks(self.events)
@@ -168,6 +188,35 @@ class StepEvents(unittest.TestCase):
                 self.assertEqual(stderr.count("check-push: cannot record the step"), 1, stderr)
                 (self.base / "seen").unlink()
         self.assertEqual(target.read_text(), "")
+
+    def test_a_fifo_never_blocks_and_is_never_written(self):
+        fifo = self.base / "fifo.events"
+        os.mkfifo(fifo)
+        for reader in (False, True):
+            with self.subTest(reader=reader):
+                read_end = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK) if reader else None
+                try:
+                    seen, stderr = self.run_checks(fifo)
+                    written = os.read(read_end, 4096) if reader else b""
+                except BlockingIOError:
+                    written = b""
+                finally:
+                    if read_end is not None:
+                        os.close(read_end)
+                self.assertEqual((len(seen), stderr.count("check-push: cannot record the step"), written),
+                                 (3, 1, b""), stderr)
+                (self.base / "seen").unlink()
+
+    def test_a_file_with_another_link_is_refused(self):
+        other = self.base / "other"
+        os.link(self.events, other)
+        seen, stderr = self.run_checks(self.events)
+        self.assertEqual((len(seen), stderr.count("check-push: cannot record the step")), (3, 1), stderr)
+        self.assertEqual(other.read_text(), "")
+
+    def test_a_standard_error_that_fails_does_not_stop_the_checks(self):
+        seen, _ = self.run_checks(self.base / "missing" / "job.events", stderr=Unwritable())
+        self.assertEqual(seen, ["", "", ""])
 
 
 class PushHistory(unittest.TestCase):
