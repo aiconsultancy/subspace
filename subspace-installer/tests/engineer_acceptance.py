@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Chief Engineer acceptance on a disposable fleet VM (installer README, "Chief Engineer acceptance").
 
-Run as root on the VM. It uses the Engineer's own installed modules and opens its journal read-only.
+Run as root on the VM. Installed-fleet scenarios use the Engineer's installed modules and open its journal read-only.
+The standalone prepare-update fixture uses a repository checkout and does not touch the installed Engineer.
 Shareable evidence goes to /root/engineer-acceptance/. Raw diagnostics are kept separately.
 
   engineer_acceptance.py break-gateway --yes [--minutes N]
@@ -10,8 +11,9 @@ Shareable evidence goes to /root/engineer-acceptance/. Raw diagnostics are kept 
   engineer_acceptance.py reinstall     --yes
   engineer_acceptance.py queued-report --yes [--minutes N]
   engineer_acceptance.py inventory
+  engineer_acceptance.py prepare-update --yes  (from a checked-out repository on a disposable VM)
 
-Every scenario but inventory changes the VM: it needs --yes and the marker file /etc/subspace-disposable.
+Scenarios that change the VM need --yes and the marker file /etc/subspace-disposable.
 """
 
 import argparse
@@ -36,7 +38,7 @@ from uuid import uuid4
 
 try:
     lib = Path(__file__).resolve().parents[1] / "lib"
-    if __name__ == "__main__":
+    if __name__ == "__main__" and sys.argv[1:2] != ["prepare-update"]:
         lib = Path("/opt/subspace-fleet/lib")
     sys.path.insert(0, str(lib))
     import engineer_model as model
@@ -777,17 +779,26 @@ class Harness:
         self.evidence.write("inventory.json", {"captured": True})
         self.evidence.log("inventory saved")
 
-
 @dataclass(frozen=True)
 class Scenario:
-    run: Callable[[Harness], None]
+    run: Callable
     changes_vm: bool = True
+    standalone: bool = False
+
+
+def prepare_update_fixture(evidence, marker, run):
+    from engineer_acceptance_update import exercise
+
+    summary = exercise(marker, run)
+    evidence.write("update-status.json", summary)
+    print(json.dumps(summary, sort_keys=True))
 
 
 SCENARIOS = {"break-gateway": Scenario(Harness.break_gateway), "after-reboot": Scenario(Harness.after_reboot),
              "boot-baseline": Scenario(Harness.boot_baseline, changes_vm=False),
              "reinstall": Scenario(Harness.reinstall), "queued-report": Scenario(Harness.queued_report),
-             "inventory": Scenario(Harness.inventory, changes_vm=False)}
+             "inventory": Scenario(Harness.inventory, changes_vm=False),
+             "prepare-update": Scenario(prepare_update_fixture, standalone=True)}
 
 
 def command(*args, timeout=8, capture=False, input=None, text=True):
@@ -825,6 +836,13 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
 
     previous = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
+        if SCENARIOS[args.scenario].standalone:
+            from engineer_acceptance_update import require_disposable
+
+            require_disposable(paths.marker)
+            with acceptance_lock(paths.lock), Evidence(paths.out, args.scenario, run, clock) as evidence:
+                SCENARIOS[args.scenario].run(evidence, paths.marker, run)
+            return int(bool(evidence.failures))
         settings = json.loads(model.ENGINEER_CONFIG.read_text())
         config = engineer.load_config(model.ENGINEER_CONFIG)
         locked = SCENARIOS[args.scenario].changes_vm or args.scenario == "boot-baseline"
@@ -841,7 +859,8 @@ def main(argv=None, paths=Paths(), require_root=True, run=command, clock=time.mo
                 derived = settings["components"].get("irc", {}).get("derivedFrom") == "subspace"
                 source = source_evidence(settings, harness.deployment_pins(settings), payload=payload,
                                          private_fixture=args.fixture_cell == "private-pin",
-                                         inventory=survey_inventory(evidence.run, settings) if derived and payload
+                                         inventory=survey_inventory(evidence.run, settings)
+                                         if derived and payload
                                          else None)
                 evidence.write("source.json", source)
                 SCENARIOS[args.scenario].run(harness)
