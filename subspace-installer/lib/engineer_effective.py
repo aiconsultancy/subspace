@@ -31,6 +31,8 @@ def _redact(value, needles, private, path=()):
         # A credential embedded in a key cannot safely be used as a path or a label.
         return {key: _redact(child, needles, private, (*path, key)) for key, child in value.items()
                 if not any(secret in key for secret in needles)}
+    if isinstance(value, frozenset):
+        value = sorted(value)  # Engineer request users are an unordered set of validated Linux names.
     if isinstance(value, (tuple, list)):
         return [_redact(child, needles, private, path) for child in value]
     if isinstance(value, str) and any(secret in value for secret in needles):

@@ -4053,8 +4053,7 @@ def render_web(cfg, ports, seed, tokens, after, *, owners, sites=None):
             routes = officer_code.roster(options, cfg["members"])
             blocks = officer_code.caddyfile(options, routes, ports, lambda officer: engine_password(seed, officer),
                                             web.tls(*(layout.settings / name for name in web.OFFICER_TLS)))
-            officer = web.Officer(blocks, Path(options["tlsCertificate"]).read_text(),
-                                  Path(options["tlsPrivateKey"]).read_text())
+            officer = web.Officer(blocks, *web.officer_tls(options))
             write(officer_sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
             write(officer_network, json_text({"operator_https": {route["url"]: options["address"]
                                                                  for route in routes.values()}}), 0o644)
@@ -7124,6 +7123,11 @@ def prepare_flags(verb, tail):
 
 def main(args):
     verb, *tail = args
+    if verb == "render" and tail and tail[0].partition("=")[0] == "--root":
+        # A preview in its own process (render_root.py): it rebinds the installer's path globals and refuses every
+        # host change, so nothing it does can reach this process or this host.
+        sys.exit(subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render_root.py")), *tail],
+                                check=False).returncode)
     boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
                 if verb in {"render", "commission"} else nullcontext())
     with boundary:
