@@ -198,7 +198,7 @@ def local_patches(objects, base, candidate, fork):
     def changes_in_order():
         yield from unmerged_commits(objects, base, candidate, fork)
         yield from merge_resolutions(objects, candidate, fork)
-        yield from unexplained_tree_changes(objects, candidate, fork, explained)
+        yield from unexplained_tree_changes(objects, candidate, fork, frozenset(explained))
 
     for patch in changes_in_order():
         remaining -= len(patch.paths)
@@ -323,27 +323,28 @@ def dependency_rows(span, change):
 
 
 # Conservative flags, not a SQL parser or a proof that a migration is reversible: each can lose or rewrite data.
-SQL_KEYWORDS = re.compile(r"\b(?:DROP|ALTER|TYPE|TRUNCATE|DELETE\s+FROM|UPDATE|SET|RENAME|REPLACE|MERGE)\b|;", re.I)
+SQL_KEYWORDS = re.compile(r"\b(?:DROP|ALTER|TYPE|TRUNCATE|DELETE\s+FROM|UPDATE|SET|RENAME|REPLACE(?=\s+INTO\b)|MERGE(?=\s+INTO\b))\b|;", re.I)
 
 
 def sql_flags(code):
     """Scan once, keeping the keywords seen in this statement. Avoid rescanning long runs of UPDATE or ALTER."""
-    flags, seen = {}, set()
+    flags, seen = set(), set()
     for match in SQL_KEYWORDS.finditer(code):
         word = match[0].upper()
         if word == ";":
             seen.clear()
         elif word in ("DROP", "TRUNCATE", "RENAME", "REPLACE", "MERGE"):
-            flags[word] = None
+            flags.add(word)
         elif word.startswith("DELETE"):
-            flags["DELETE FROM"] = None
+            flags.add("DELETE FROM")
         elif word == "TYPE" and "ALTER" in seen:
-            flags["ALTER TYPE"] = None
+            flags.add("ALTER TYPE")
         elif word == "SET" and "UPDATE" in seen:
-            flags["UPDATE SET"] = None
+            flags.add("UPDATE SET")
         else:
             seen.add(word)
-    return list(flags)
+    order = ("DROP", "ALTER TYPE", "TRUNCATE", "DELETE FROM", "UPDATE SET", "RENAME", "REPLACE", "MERGE")
+    return [flag for flag in order if flag in flags]
 
 
 # Code whose effect the flags cannot judge: procedural or dynamic SQL.
@@ -352,7 +353,7 @@ FLAGGED, UNFLAGGED, REVIEW = "potentially irreversible", "no flag found", "needs
 SQL_QUOTES = "'\"`"  # string literals, and quoted identifiers in PostgreSQL and SQLite
 
 
-def sql_code(text):
+def sql_code(text, *, sqlite=True):
     """text with every comment blanked, so that no comment between keywords hides a statement from the flags, or None
     for SQL this scanner cannot read safely: an unterminated string, identifier or comment, a nested comment, an
     escape string (E'...', whose backslashes can end it early) or dollar quoting."""
@@ -381,7 +382,7 @@ def sql_code(text):
                 return None
             code.append(text[index:end + 1].replace(";", " "))
             index = end + 1
-        elif char in ("$", "[", "\\"):
+        elif char in ("$", "\\") or (sqlite and char == "["):
             return None
         else:
             code.append(char)
@@ -405,7 +406,7 @@ def migration_risk(objects, candidate, change):
     text, _ = commit_file(objects, candidate, change.after, 8 * MAX_RECORD)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
-    if (code := sql_code(text)) is None:
+    if (code := sql_code(text, sqlite=change.after.startswith("subspace-api/drizzle-sqlite/"))) is None:
         return REVIEW, ["SQL this scanner cannot read safely"]
     if flags := sql_flags(code):
         return FLAGGED, flags

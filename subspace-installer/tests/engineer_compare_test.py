@@ -88,6 +88,8 @@ class CompareTests(unittest.TestCase):
 
     def test_ambiguous_sql_and_row_rewrites(self):
         self.assertEqual(sql_flags(sql_code('UPDATE "t;s" SET i=0')), ["UPDATE SET"])
+        self.assertEqual(sql_flags(sql_code("SELECT ARRAY[1]; DROP TABLE users;", sqlite=False)), ["DROP"])
+        self.assertEqual(sql_flags("CREATE OR REPLACE VIEW v AS SELECT REPLACE(x, 'a', 'b') FROM t"), [])
         self.assertIsNone(sql_code("CREATE TABLE [a--b] (id int); DROP TABLE users;"))
         self.assertIsNone(sql_code(r"SELECT 'a\'; -- '; DROP TABLE users;"))
         self.assertEqual(sql_flags("INSERT OR REPLACE INTO t VALUES (1); MERGE INTO t"), ["REPLACE", "MERGE"])
