@@ -30,10 +30,11 @@ class FakeQuiesce:
     def __init__(self):
         self.paused, self.applied, self.undone = False, 0, 0
         self.during = self.crash = self.on_undo = None  # called during apply; Crash "before" or "after" the effect
-        self.unknown = self.stuck = False  # observe says unknown; undo does not take
+        self.unknown = self.stuck = self.numeric = False  # observe: unknown, or 0/1; undo does not take
 
     def observe(self, deploy):
-        return Observed(None if self.unknown else self.paused, {"paused": self.paused})
+        done = None if self.unknown else int(self.paused) if self.numeric else self.paused
+        return Observed(done, {"paused": self.paused})
 
     def apply(self, deploy):
         if self.crash == "before":
@@ -259,6 +260,43 @@ class Driver(unittest.TestCase):
         self.assertIs(self.advance(deploy_id), Outcome.FAILED)
         self.assertEqual((self.quiesce.applied, self.quiesce.paused, self.capture.applied), (1, False, 0))
         self.assertNotEqual(self.get(deploy_id)["state"], S.APPLYING.value)
+
+    def test_a_reopened_attempt_observes_pending_steps_and_never_replays_an_effect_in_place(self):
+        deploy_id, _ = self.submit()
+        self.capture.during = lambda: setattr(self.quiesce, "paused", False)
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.capture.during = None
+        plan = self.get(deploy_id)["plan"]
+        deploys.submit(self.db, plan, digest(self.plans.get(plan).selected), retry=True, config=CONFIG,
+                       clock=self.clock)
+        self.assertEqual({state for state, _ in self.steps(deploy_id).values()}, {"pending"})
+        self.assertTrue(self.capture.captured)  # The recovery point is still in place, its step pending again.
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertEqual((self.quiesce.applied, self.capture.applied), (2, 1))
+        self.assertEqual(self.get(deploy_id)["recovery"], RECOVERY)
+
+    def test_an_effect_already_in_place_at_a_pending_step_is_recorded_without_running(self):
+        deploy_id, _ = self.submit()
+        self.quiesce.paused = self.capture.captured = True
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertEqual((self.quiesce.applied, self.capture.applied), (0, 0))
+        self.assertEqual({state for state, _ in self.steps(deploy_id).values()}, {"done"})
+
+    def test_an_unknown_or_non_bool_observation_at_a_pending_step_fails_closed_without_acting(self):
+        for setting in ("unknown", "numeric"):
+            with self.subTest(setting):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                setattr(self.quiesce, setting, True)
+                self.quiesce.paused = setting == "numeric"  # observes 1, which is not True
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertEqual((self.quiesce.applied, self.quiesce.undone, self.capture.applied), (0, 0, 0))
+                self.assertEqual(self.get(deploy_id)["failure"], "outside")
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.capture.unknown = True
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertEqual((self.quiesce.applied, self.quiesce.paused, self.capture.applied), (1, False, 0))
 
     def test_unknown_evidence_after_an_interruption_fails_closed(self):
         deploy_id, _ = self.submit()

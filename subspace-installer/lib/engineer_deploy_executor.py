@@ -12,9 +12,10 @@ Each port can observe whether its effect is in place: True, False or None for un
 The rules:
 - No side effects for a deploy that has ended, is held, backs off (deferred with its due to come) or is already past
   capturing. A due, hold or back-off is never changed here: every move is a transition with the expected state.
-- Every step is recorded running before its effect. A step found running or failed after an interruption is observed
-  before anything is repeated: in place, it is recorded done from the observation; not in place, it runs again;
-  unknown, the deploy fails closed.
+- Every step is observed before its effect, whether it is pending (a reopened attempt's steps are pending again), or
+  running or failed after an interruption: in place, it is recorded done from the observation without running; not
+  in place, it is recorded running and its effect runs; unknown, or an observation that is not a bool or None, the
+  deploy fails closed. A port's observe answers for this deploy attempt, which the record it is given names.
 - Each entry into quiescing has its own pair of steps, named by that entry's phase time: a release keeps the steps
   and a done step never moves, so steps left by an entry that a hold ended stay as they were. A done quiesce step
   only says quiesce was once in place, so it is observed in place again before capturing and before applying.
@@ -27,6 +28,8 @@ The rules:
 - Before applying, the quiesce and the recovery point are observed again. Anything unknown, missing or unexpected,
   including evidence that may hold a secret, fails the deploy closed (failure "outside"), after undoing quiesce.
 - Evidence and receipts are small, redacted JSON and paths. Secrets are referenced, never stored.
+- One driver per VM: a running step is a record, not a claim. Wiring this driver into a service needs a lease or lock
+  first, so that no second driver advances the same deploy; until then, nothing calls it outside tests.
 """
 
 from collections.abc import Callable, Mapping
@@ -116,7 +119,7 @@ def safe(value, depth=0):
 
 def checked(seen):
     """seen (an Observed from a port) with its evidence and receipt checked; Unknown otherwise."""
-    if not isinstance(seen, Observed) or seen.done not in (True, False, None):
+    if not isinstance(seen, Observed) or not (seen.done is None or isinstance(seen.done, bool)):  # never 0 or 1
         raise Unknown("the port gave no observation")
     receipt = seen.receipt
     if receipt is not None and (not isinstance(receipt, str) or not RECEIPT.fullmatch(receipt)
@@ -181,26 +184,25 @@ class Driver:
                           receipt=None if seen is None else seen.receipt, clock=self.clock)
 
     def run_step(self, deploy, step, effect: Callable, observe: Callable):
-        """The step's Observed once it is in effect: from its record, its observation after an interruption, or its
-        effect, recorded running first. Unknown when that cannot be shown."""
+        """The step's Observed once it is in effect: from its record, from observing it in place, or from its effect,
+        recorded running first. Unknown when that cannot be shown."""
         name = self.name(deploy, step)
         row = deploys.step(self.db, self.id, name, clock=self.clock)
         state = StepState(row["state"])
         if state is StepState.DONE:
             return Observed(True, row["evidence"] or {}, row["receipt"])
-        if state in (StepState.RUNNING, StepState.FAILED):  # Interrupted: observe before repeating anything.
-            seen = call(observe, deploy)
-            if seen is None or seen.done is None:
-                raise Unknown(f"{step} was interrupted and its effect is unknown")
-            if state is StepState.FAILED:
-                self.mark(name, StepState.RUNNING)
-            if seen.done:
-                self.mark(name, StepState.DONE, seen)
-                return seen
-        elif state is StepState.PENDING:
-            self.mark(name, StepState.RUNNING)
-        else:
+        if state not in (StepState.PENDING, StepState.RUNNING, StepState.FAILED):
             raise Unknown(f"{step} is {state.value}")
+        # Observe before acting, pending included: a reopened attempt's steps are pending again (engineer_deploys
+        # resets them) while their effect may already be in place, and an interrupted one may have run.
+        seen = call(observe, deploy)
+        if seen is None or seen.done is None:
+            raise Unknown(f"{step}'s effect is unknown before it runs")
+        if state is not StepState.RUNNING:
+            self.mark(name, StepState.RUNNING)
+        if seen.done:
+            self.mark(name, StepState.DONE, seen)
+            return seen
         seen = call(effect, deploy)
         if seen is None or seen.done is not True:  # Raised or not shown in effect: look again before deciding.
             seen = call(observe, deploy)
