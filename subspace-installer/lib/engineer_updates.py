@@ -131,7 +131,7 @@ class Planner:
             if self.store.active(scope) is None:
                 raise
             target = None  # The pinned release can still progress through a discovery outage.
-        installed = {name: entry["commit"] for name, entry in base["components"].items()}
+        installed = {name: entry.get("incorporatedUpstream") or entry["commit"] for name, entry in base["components"].items()}
         if target is not None and any(entry["commit"] != installed.get(name) for name, entry in target.items()):
             # An invalidated build remains immutable. Distinguish the replacement from its historical target.
             previous = self.store.find(scope, target)
@@ -142,6 +142,9 @@ class Planner:
         plan = self.store.active(scope) or self.store.promote(scope)
         if plan is None:
             return {"plan": None, "state": None}
+        if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
+            self.store.transition(plan, PlanState.SUPERSEDED, report=lambda db: self.report(plan, PlanState.SUPERSEDED))
+            return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
         if (plan.state is PlanState.FAILED and plan.base == base and self.store.queued(scope)
                 and any(step.state is StepState.FAILED and step.due == HELD for step in self.store.steps(plan.id))):
             self.store.transition(plan, PlanState.SUPERSEDED, report=lambda db: self.report(plan, PlanState.SUPERSEDED))
@@ -382,11 +385,16 @@ def compared(cache, save_detail):
     def run(base, target):
         result = {}
         for name, entry in sorted(target.items()):
-            before = base["components"][name]["commit"]
+            current = base["components"][name]
+            before = current.get("incorporatedUpstream") or current["commit"]
             if before == entry["commit"]:
                 continue
-            with cache.work_store(entry["repository"]) as store:
-                result[name] = bounded_record(compare(store.objects, before, entry["commit"]), save_detail,
+            repo = base.get("forks", {}).get(name, entry["repository"])
+            fork = current["commit"] if repo != entry["repository"] else None
+            pins = [(entry["repository"], entry["commit"])] if fork else []
+            with cache.work_store(repo, pins=pins) as store:
+                # compare verifies ancestry, including on a resumed plan with a newer installed baseline.
+                result[name] = bounded_record(compare(store.objects, before, entry["commit"], fork=fork), save_detail,
                                               limit=(VALUE_LIMIT - 1024) // len(target))
         return result
     return run

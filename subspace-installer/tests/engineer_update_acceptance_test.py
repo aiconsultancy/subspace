@@ -223,6 +223,25 @@ class StepTests(PlannerTestCase):
         self.assertEqual(updates.status(self.db), {"updates": []})
         self.assertIsNone(updates.show(self.db, 1))
 
+    def test_waiting_release_cannot_downgrade_a_newer_installation(self):
+        self.fx.clean_release()
+        self.pair = Outcome(StepState.WAITING, {})
+        plan = self.check()["plan"]
+        self.pair = done({})
+        self.base["components"]["subspace"]["commit"] = self.fx.newer_release()
+        self.base["components"]["stargate"]["commit"] = self.fx.st2
+        self.assertEqual(self.check()["state"], "failed")
+        self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+    def test_installed_private_commit_is_compared_in_the_fork_mirror(self):
+        self.fx.clean_release()
+        self.base["forks"] = {"subspace": url(self.fx.fork)}
+        self.base["components"]["subspace"].update(repository=url(self.fx.fork), commit=self.fx.private,
+                                                      incorporatedUpstream=self.fx.base)
+        target = self.resolve(self.base)
+        comparison = updates.compared(self.cache, self.save)(self.base, target)["subspace"]
+        self.assertEqual((comparison["base"], comparison["fork"]), (self.fx.base, self.fx.private))
+
     def test_configuring_a_fork_withdraws_an_oss_ready_build(self):
         self.fx.clean_release()
         first = self.check()["plan"]
