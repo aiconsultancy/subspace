@@ -28,7 +28,7 @@ from typing import NamedTuple
 from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, check_root, parse_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
-                          object_id, read_entry, require_commit)
+                          object_id, read_entry, require_commit, run)
 from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
                             remove_directory)
 from engineer_plans import digest
@@ -422,6 +422,7 @@ class DeploymentStore:
     identity: tuple[str, str]
     private: Path
     check_group: int
+    plain_runner: Callable[..., Result] = run
 
     def share(self, path, *, writable=False):
         """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files
@@ -450,7 +451,8 @@ class DeploymentStore:
     def objects(self, store=None, *, work_tree=None, index=None):
         """A reader of store's objects (the deployment store by default), as engineer_git's helpers take one."""
         environment = {"GIT_INDEX_FILE": str(index)} if index else {}
-        return lambda *args, env=None, **options: git(self.runner, store or self.store, *args, work_tree=work_tree,
+        runner = self.runner if store is None or store == self.store else self.plain_runner
+        return lambda *args, env=None, **options: git(runner, store or self.store, *args, work_tree=work_tree,
                                                       env={**environment, **(env or {})}, grouped=True, **options)
 
     def export(self, commit, workdir, name):

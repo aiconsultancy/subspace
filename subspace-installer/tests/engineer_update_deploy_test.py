@@ -314,8 +314,10 @@ class ForgeCheckTests(DeployStepTestCase):
         repaired = self.forge.ref(REPO, self.forge.find_number(REPO, number)["head"])
         self.assertNotEqual(repaired, first)
         self.assertEqual({key: self.deploy(plan).external[key] for key in ("head", "intended", "repairs", "pull")},
-                         {"head": repaired, "intended": None, "repairs": 1, "pull": number})
+                         {"head": first, "intended": repaired, "repairs": 1, "pull": number})
         self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
+        recovered = self.deploy(plan).external
+        self.assertEqual((recovered["head"], recovered["intended"]), (repaired, None))
         self.assertEqual(len(self.forge.commits(REPO, number)), 2, "never repaired again")
         self.assertEqual(self.deploy(plan).external["repairs"], 1)
         self.forge.run_ci(REPO, number)

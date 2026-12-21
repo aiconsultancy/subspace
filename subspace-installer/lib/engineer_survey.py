@@ -16,12 +16,13 @@ from engineer_git import run
 import engineer_inventory as inventory
 from engineer_journal import Journal
 from engineer_model import printable
-from engineer_source_cache import CacheBusy, FetchError, credential_config
+from engineer_source_cache import CacheBusy, FetchError, StoreNeedsReconciliation, credential_config
 from fleet_validate import channel
 from irc_client import LINE_LIMIT
 
 STORE = "inventory.json"
 SIGNATURE = "inventorySignature"
+DEFERRALS = "deploymentSurveyDeferrals"
 
 
 def store(directory, result):
@@ -96,15 +97,22 @@ def report_changes(journal, room, found, *, partial=False):
                                        **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
 
 
-def collect_snapshot(config, host, *, plans=None):
+def collect_snapshot(config, host, *, plans=None, sleep=time.sleep):
     failure = None
     if repo := config.get("deploymentRepositoryUrl"):
         config = {**config, "deploymentRepository": str(Path(config["stateDir"]) / "deployment.git")}
         try:
             if host.cache is None:
                 raise FetchError("the deployment repository cache is unavailable")
-            host.cache.refresh_deployment(repo)
-        except CacheBusy:
+            for attempt in range(3):
+                try:
+                    host.cache.refresh_deployment(repo)
+                    break
+                except CacheBusy:
+                    if attempt == 2:
+                        raise
+                    sleep(1)
+        except (CacheBusy, StoreNeedsReconciliation):
             raise  # A concurrent writer is a deferred survey, not a failed fetch.
         except FetchError as error:
             failure = inventory.redact(str(error))
@@ -140,11 +148,23 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
                                               credentials=credential_config() if credentials is None else credentials)
                     result = {**collect(config, host, journal.now), "surveyId": uuid4().hex, "startedAtNs": started}
                     store(directory, result)
+                    journal.set_status(DEFERRALS, None)
                     # Without the deployment pins, what was reported before stays reported, not announced again.
                     report_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]))
                     return result
                 except CacheBusy:
+                    previous = journal.status(DEFERRALS)
+                    count = min((previous if type(previous) is int else 0) + 1, 2)
+                    if count == 2 and previous != 2:
+                        report_changes(journal, room, {DEFERRALS: ("deployment repository", "survey deferred repeatedly",
+                                                                  "its Git store is busy; the last inventory was kept")},
+                                       partial=True)
+                    journal.set_status(DEFERRALS, count)
                     return BUSY  # Keep the last survey and its report signature unchanged.
+                except StoreNeedsReconciliation as error:
+                    report_changes(journal, room, {"deployment repository": ("deployment repository", "quarantined", str(error))},
+                                   partial=True)
+                    return None
                 except Exception as error:
                     with suppress(Exception):
                         report_changes(journal, room, {"inventory": ("inventory", "failed", type(error).__name__)},

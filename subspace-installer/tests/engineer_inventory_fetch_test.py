@@ -301,7 +301,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
                 with SourceCache(root, Runner(), schemes=("file",)).locked(oss):
                     pass  # The lock was released.
 
-    def test_a_failed_quarantine_write_is_reported_even_with_a_sigterm_pending(self):
+    def test_a_failed_quarantine_write_with_pending_sigterm_retains_the_intent_and_terminates(self):
         oss = url(self.fx.subspace_oss)
         root = self.fx.root / "unrecorded"
         root.mkdir(mode=0o700)
@@ -317,10 +317,12 @@ Path(sys.argv[1]).write_text(str(child.pid))
 
         cache = SourceCache(root, stuck, schemes=("file",))
         with patch("engineer_source_cache.os.pwrite", side_effect=full), \
-                self.assertRaisesRegex(inv.FetchError, "could not use the source cache: No space left on device"):
+                self.assertRaises(git_reader.Terminated) as stopped:
             cache.merge_base(oss, self.fx.u2, oss)
+        self.assertEqual(stopped.exception.code, 143)
+        self.assertEqual(stopped.exception.__cause__.errno, errno.ENOSPC)
         self.assertTrue(intent_path(cache.store_path(oss)).exists())
-        with self.assertRaisesRegex(inv.FetchError, "incomplete write intent"), cache.locked(oss):
+        with self.assertRaisesRegex(inv.FetchError, "truncate that lock file"), cache.locked(oss):
             self.fail("an empty quarantine stamp must not admit a new writer")
 
     def test_sigterm_with_an_unconfirmed_group_syncs_quarantine_and_exits_143(self):

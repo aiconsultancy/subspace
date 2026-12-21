@@ -28,7 +28,7 @@ from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
-from engineer_source_cache import StoreBusy
+from engineer_source_cache import StoreBusy, StoreNeedsReconciliation
 from engineer_updates import Outcome, StepContext, fork_inputs
 from git_source import remote_key
 
@@ -212,16 +212,16 @@ class ForgePublication:
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
         self.mirror, self.runner = mirror, runner
-        self.pull = forge.publication(fork.integration_branch, fork.branch)
+        self.pull = forge.publication(fork.integration_branch, fork.branch, new_policy=self.require_new_base)
 
-    def require_new_base(self, default):
-        if self.pull.base != default:
+    @staticmethod
+    def require_new_base(publication, default):
+        if publication.base != default:
             raise BaseBranchUnavailable("Record the current default branch in forkBranches")
-        self.pull.base_head()
+        publication.base_head()
 
     def publish(self, commit, title, body):
-        adopted = self.pull.push(self.mirror.path, self.runner, commit, prerequisite=self.require_new_base)
-        return adopted if adopted is not None else self.pull.find_or_create(commit, title, body)
+        return self.pull.publish(self.mirror.path, self.runner, commit, title, body)
 
     def status(self, number):
         return self.pull.status(number)
@@ -558,7 +558,7 @@ class Integrator:
         uncertain = False
         try:
             return self._prepare_checkout(preparation)
-        except (GroupUncertain, StoreBusy, Terminated):
+        except (GroupUncertain, StoreBusy, StoreNeedsReconciliation, Terminated):
             uncertain = True
             raise  # Recovery will reclaim the checkout; do not launch cleanup Git during a refusal or cancellation.
         finally:

@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Pull, StaleHead, Unconfirmed,  # noqa: E402
+from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Publication, Pull, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
@@ -261,6 +262,17 @@ class ForgeTests(unittest.TestCase):
     def publication(self):
         return self.forge.publication(BRANCH, "main")
 
+    def publish(self, store, runner, commit):
+        # Git transport tests below check the actual ref/lease, independently of GitHub's POST contract.
+        def transport(argv, *args, **kwargs):
+            result = runner(argv, *args, **kwargs)
+            if "push" in argv and result.ok:
+                self.fake.branch_commit = commit  # Expose the successful Git write to the fixture REST endpoint.
+            return result
+
+        with patch.object(Publication, "_create_or_reconcile", return_value=Pull(17, commit, "open", None)):
+            return self.publication().publish(store, transport, commit, "Fixture update", "Fixture body")
+
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
         self.fake.branch_commit = None
         with tempfile.TemporaryDirectory() as temp:
@@ -288,34 +300,35 @@ class ForgeTests(unittest.TestCase):
                 return self.answer(argv)
 
             with self.assertRaisesRegex(ForgeError, "exit 1") as caught:
-                self.publication().push(repo, runner, SHA)
+                self.publish(repo, runner, SHA)
             self.assertNotIn(TOKEN, str(caught.exception))
             self.assertEqual([next(word for word in ("init", "rev-parse", "push") if word in argv)
                               for argv in calls], ["init", "rev-parse", "rev-parse", "push"])
             self.assertIn(f"--git-dir={repo}", calls[1])  # Only the branch's ref is read in the store itself.
             with self.assertRaisesRegex(StaleHead, "local Engineer branch"):
-                self.publication().push(repo, runner, MERGED)
+                self.publish(repo, runner, MERGED)
 
     def test_push_refuses_moved_and_default_heads_and_does_not_repeat_a_write(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
             self.fake.branch_commit = MERGED
             with self.assertRaisesRegex(StaleHead, "remote Engineer branch does not name the expected commit"):
-                self.publication().push(repo, self.no_push, SHA)
+                self.publish(repo, self.no_push, SHA)
             self.fake.branch_commit = SHA
-            self.publication().push(repo, self.no_push, SHA)
+            self.publish(repo, self.no_push, SHA)
             self.fake.default_branch = BRANCH
             with self.assertRaisesRegex(ForgeError, "current default branch"):
-                self.publication().push(repo, self.no_push, SHA)
+                self.publish(repo, self.no_push, SHA)
 
     def test_push_refuses_a_store_that_shares_or_borrows_objects(self):
+        self.fake.branch_commit = None
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
             for name in ("commondir", "objects/info/alternates"):
                 with self.subTest(name=name):
                     (repo / name).write_text(f"{temp}\n")
                     with self.assertRaisesRegex(ForgeError, "work store"):
-                        self.publication().push(repo, self.no_push, SHA)
+                        self.publish(repo, self.no_push, SHA)
                     (repo / name).unlink()
 
     def test_a_deleted_branch_name_bound_to_another_commit_is_not_recreated(self):
@@ -324,7 +337,21 @@ class ForgeTests(unittest.TestCase):
         self.fake.row["head"]["sha"] = MERGED
         with tempfile.TemporaryDirectory() as temp:
             with self.assertRaisesRegex(StaleHead, "the pull request does not name"):
-                self.publication().push(self.store(temp), self.no_push, SHA)
+                self.publish(self.store(temp), self.no_push, SHA)
+
+    def test_absent_head_rechecks_for_a_pr_created_merged_and_deleted_since_find(self):
+        def changed(method, path, **kwargs):
+            if path == BRANCH_REF:
+                self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
+                self.fake.branch_commit = None
+            return request(method, path, **kwargs)
+
+        request = self.forge._request
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
+            adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
+        self.assertEqual(adopted, Pull(17, SHA, "merged", MERGED))
+        self.assertEqual(self.fake.calls[:3], [("GET", "/pulls"), ("GET", BRANCH_REF), ("GET", "/pulls")])
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_a_fast_forward_leases_the_published_tip_and_needs_a_descendant(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -414,10 +441,10 @@ class ForgeTests(unittest.TestCase):
             git("push", "--quiet", str(remote), f"{other}:{ref}", cwd=repo)
             self.fake.branch_commit = None  # The API's absent observation races with creation on the forge.
             with self.assertRaisesRegex(ForgeError, "did not confirm publication"):
-                self.publication().push(store, self.transport(remote), tested)
+                self.publish(store, self.transport(remote), tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), other)
             git("update-ref", "-d", ref, cwd=remote)
-            self.publication().push(store, self.transport(remote), tested)
+            self.publish(store, self.transport(remote), tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
 
     def test_real_git_fast_forwards_only_from_the_leased_tip(self):
@@ -514,7 +541,7 @@ class ForgeTests(unittest.TestCase):
             (store / "info").mkdir(exist_ok=True)
             (store / "info/grafts").write_text(f"{other} {tested}\n")
             self.fake.branch_commit, seen = None, []
-            self.publication().push(store, self.transport(remote, seen), tested)
+            self.publish(store, self.transport(remote, seen), tested)
             self.assertEqual(seen, [URL])
             self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
             self.assertEqual(git("for-each-ref", cwd=decoy), "")

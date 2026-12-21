@@ -30,7 +30,8 @@ from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_se
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import Stream, release_candidates, release_stream
-from engineer_source_cache import FetchError, StoreBusy, StoreUnavailable, credential_config, source_cache
+from engineer_source_cache import (CacheBusy, FetchError, StoreBusy, StoreNeedsReconciliation, StoreUnavailable,
+                                   credential_config, source_cache)
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
@@ -308,6 +309,8 @@ class Production:
                 return step(plan, fork, context)
         except StoreBusy as error:
             return Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
+        except StoreNeedsReconciliation as error:
+            return Outcome(StepState.BLOCKED, {"action": str(error)})
         except FetchError:
             return Outcome(StepState.BLOCKED, {"action": "make the recorded fork and upstream commits readable"})
         except (OSError, StoreUnavailable):
@@ -325,7 +328,7 @@ class Production:
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
             yield DeploymentStore(store.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
-                                  persistent(self.state, "deployment-private"), self.check_group)
+                                  persistent(self.state, "deployment-private"), self.check_group, self.cache.runner)
 
     def deploy(self, plan, selected, context):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.
@@ -446,7 +449,12 @@ def check_installation(config_path):
     credentials = credential_config()
     host = host_for(config, credentials=credentials)
     with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
-        snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
+        try:
+            snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
+        except CacheBusy:
+            return {"state": "waiting", "reason": "the deployment repository is busy; retry the update"}
+        except StoreNeedsReconciliation as error:
+            return {"state": "blocked", "action": str(error)}
     if deployment_failure:
         raise ValueError("No verified deployment repository inventory")
     with scratch.tempdir("engineer-update-") as work:

@@ -5,18 +5,20 @@ import json
 import os
 from pathlib import Path
 import pwd
+from select import select
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import COPY_IN, PRIVATE_COPY, Check, LIMIT, read_checks, run_check  # noqa: E402
 from engineer_model import ENGINEER_CHECK_GROUP, STATE, UPDATE, UPDATE_SCRATCH, check_group_id  # noqa: E402
 from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
-from engineer_scratch import bounded_scratch, run_check_group  # noqa: E402
+from engineer_scratch import Probe, bounded_scratch, run_check_group  # noqa: E402
 
 
 class GuestExportTests(unittest.TestCase):
@@ -44,40 +46,70 @@ class GuestExportTests(unittest.TestCase):
             probe = state / "probe"
             probe.write_text("fixture state\n")
             probe.chmod(0o644)
+            mountinfo = state / "manager-mountinfo"
+            mountinfo.write_bytes(Path("/proc/1/mountinfo").read_bytes())
+            mountinfo.chmod(0o644)
             program = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
                        "from engineer_checks_test import guest_export; "
-                       "guest_export(int(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))")
-            result = subprocess.run(("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                       "guest_export(int(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]), Path(sys.argv[5]))")
+            supervisor = f"subspace-export-fixture-{uuid4().hex}.service"
+            argv = ("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit={supervisor}",
                                      f"--property=User={properties['User']}",
                                      f"--property=SupplementaryGroups={properties['SupplementaryGroups']}",
                                      f"--property=MemorySwapMax={properties['MemorySwapMax']}",
                                      "--property=UMask=0077", f"--property=RequiresMountsFor={UPDATE_SCRATCH}",
                                      "--property=RuntimeMaxSec=90s", "--",
                                      "/usr/bin/python3", "-I", "-B", "-c", program, str(Path(__file__).resolve().parent),
-                                     str(owner), str(group), str(probe)), capture_output=True, text=True, timeout=100)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                                     str(owner), str(group), str(probe), str(mountinfo))
+            # The root test starts exactly one fixed DynamicUser check. The unprivileged exporter supplies a
+            # validated path, never a command. No sudo access or credentials are granted to the fixture user.
+            with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True) as child:
+                try:
+                    self.assertTrue(select([child.stdout], [], [], 30)[0], "the unprivileged export did not arrive")
+                    path = Path(child.stdout.readline(4096).strip())
+                    self.assertTrue(path.is_relative_to(UPDATE_SCRATCH) and path == path.resolve(strict=True))
+                    relative = path.relative_to(UPDATE_SCRATCH).as_posix()
+                    self.assertRegex(relative, r"^engineer-checks-[A-Za-z0-9_]+/checkout$")
+                    for directory in (path.parent, path):
+                        self.assertEqual(directory.stat().st_uid, owner)
+                    receipt = run_check(export_check(owner, group, probe), path, private_copy=True)
+                    self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 0), receipt.tail)
+                    _, errors = child.communicate("done\n", timeout=10)
+                    self.assertEqual(child.returncode, 0, errors)
+                finally:
+                    if child.poll() is None:
+                        subprocess.run(("/usr/bin/systemctl", "stop", "--", supervisor), timeout=15, check=True)
+                        child.kill()
 
 
-def guest_export(owner, group, probe):
-    from engineer_update_runner import check_workspace, privileged, supervisor
-
-    assert os.geteuid() == owner != 0 and group in os.getgroups()
-    assert probe.read_text() == "fixture state\n"
-    scratch = bounded_scratch(UPDATE_SCRATCH, STATE)
+def export_check(owner, group, probe):
     script = ("import os, sys; from pathlib import Path; "
               "assert os.geteuid() not in (0, int(sys.argv[1])); "
               "assert int(sys.argv[2]) in os.getgroups(); "
               "assert Path('fixture').read_text() == 'group fixture\\n'; "
               "assert not os.access(sys.argv[3], os.R_OK)")
-    check = Check("export-group", ("/usr/bin/python3", "-I", "-B", "-c", script,
-                                   str(owner), str(group), str(probe)), 30)
+    return Check("export-group", ("/usr/bin/python3", "-I", "-B", "-c", script, str(owner), str(group), str(probe)), 30)
+
+
+def guest_export(owner, group, probe, mountinfo):
+    from engineer_update_runner import check_workspace
+
+    assert os.geteuid() == owner != 0 and group in os.getgroups()
+    assert probe.read_text() == "fixture state\n"
+    scratch = bounded_scratch(UPDATE_SCRATCH, STATE, Probe(host_mountinfo=mountinfo.read_bytes))
+    check = export_check(owner, group, probe)
 
     def checked(spec, checkout):
         assert stat.S_IMODE(checkout.parent.stat().st_mode) == 0o700
         for path, mode in ((checkout, 0o750), (checkout / "fixture", 0o640)):
             info = path.stat()
             assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (owner, group, mode)
-        return run_check(spec, checkout, private_copy=True, spawn=supervisor, run=privileged)
+        print(checkout, flush=True)
+        assert sys.stdin.readline() == "done\n"
+        from engineer_checks import CheckReceipt
+        from engineer_systemd import Outcome
+        return CheckReceipt.of(spec.name, Outcome("exited", 0, 0))
 
     with scratch.tempdir("export-source-") as source:
         (source / "fixture").write_text("group fixture\n")

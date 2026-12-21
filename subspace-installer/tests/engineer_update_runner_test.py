@@ -384,6 +384,25 @@ def validate(config, *args, **kwargs):
         self.assertIn("Provide a reviewed fork repair", fx.read(result["plan"])["result"]["reason"])
         self.assertEqual((fx.mint, fx.transport.requests, fx.pushes), ([], [], []))
 
+    def test_change_in_fork_default_between_push_and_create_blocks_without_post(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        launch = fx.transport.runner
+
+        def switch_default(argv, *args, **kwargs):
+            result = launch(argv, *args, **kwargs)
+            if "push" in argv:
+                self.assertTrue(result.ok)
+                fx.transport.default_name = "alternate"
+            return result
+
+        with patch.object(fx.transport, "runner", side_effect=switch_default):
+            self.assertEqual(fx.run(101)["state"], "blocked")
+        self.assertIn("current default branch", fx.read(plan)["result"]["action"])
+        self.assertEqual(len(fx.pushes), 1)
+        self.assertNotIn(("POST", "/pulls"), fx.transport.requests)
+
     def test_uncertain_fork_checkout_goes_to_quarantine_before_worktree_cleanup(self):
         self.fixture.clean_release()
         fx = self.fork_publication()

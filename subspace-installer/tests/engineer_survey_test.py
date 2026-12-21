@@ -3,6 +3,7 @@
 from contextlib import closing, redirect_stdout
 import fcntl
 import io
+import errno
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ from engineer_inventory_fixture import InventoryTestCase, Runner, url
 import engineer_install
 from engineer_git import Result
 from engineer_journal import Journal
-from engineer_source_cache import SourceCache, Store, credential_config
+from engineer_source_cache import SourceCache, Store, credential_config, intent_path, sync_directory
 import engineer_survey as survey
 from payload import PACKAGE, parse, read_payload
 from policy_test import example_config, officer_secrets
@@ -85,8 +86,29 @@ class SurveyTests(InventoryTestCase):
         updater = SourceCache(self.state / "sources", Runner(), schemes=("file",))
         with updater.locked(url(self.remote), Store.DEPLOYMENT):
             self.assertEqual(self.check(), survey.BUSY)
+            self.assertEqual(self.reports(), reports)
+            self.assertEqual(self.check(), survey.BUSY)
+            self.assertEqual(self.check(), survey.BUSY)
         self.assertEqual((self.state / survey.STORE).read_bytes(), first)
-        self.assertEqual(self.reports(), reports)
+        self.assertEqual(sum("survey deferred repeatedly" in line for line in self.reports()), 1)
+        self.assertFalse(any("not fetched" in line for line in self.reports()[len(reports):]))
+
+    def test_survey_recovers_after_a_one_shot_failure_arming_deployment_git(self):
+        marker = intent_path(self.state / "deployment.git")
+        failed = []
+
+        def once(path):
+            if marker.exists() and not failed:
+                failed.append(True)
+                raise OSError(errno.EIO, "fixture directory sync failure")
+            sync_directory(path)
+
+        with patch("engineer_source_cache.sync_directory", side_effect=once):
+            result = self.check()
+        self.assertEqual(failed, [True])
+        self.assertIn("fixture directory sync failure", result["deploymentRepositoryFetch"])
+        self.assertFalse(marker.exists())
+        self.assertIsNone(self.check()["deploymentRepositoryFetch"])
 
     def test_same_second_survey_is_fresh_only_if_it_started_after_the_fence(self):
         def capture(epoch_ns):

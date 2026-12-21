@@ -33,7 +33,7 @@ from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRep
 from engineer_forge import Forge, ForgeError, NoAnswer, PublicationPrerequisite, Unconfirmed, require_commit
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_source_cache import StoreBusy
+from engineer_source_cache import StoreBusy, StoreNeedsReconciliation
 from engineer_updates import Outcome, done, error_text
 from fleet_validate import COMMIT_SHA
 
@@ -165,6 +165,8 @@ class DeployRepoStep:
             outcome = run.advance()
         except StoreBusy as error:
             outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+        except StoreNeedsReconciliation as error:
+            outcome = Outcome(StepState.BLOCKED, {"action": str(error)})
         except PublicationPrerequisite as error:
             outcome = Outcome(StepState.BLOCKED, {"action": error.action("deployment")})
         except (NoAnswer, Unconfirmed) as error:
@@ -250,10 +252,9 @@ class Run:
             self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
                                 repairs=repairs))
             checkpoint = self.checkpoint
-            adopted = publication.push(store.store, store.runner, prepared.commit, previous=previous)
-        self.checkpoint = checkpoint = replace(checkpoint, head=prepared.commit, intended=None)
-        pull = adopted if adopted is not None else publication.find_or_create(prepared.commit, prepared.title, prepared.body)
-        self.checkpoint = replace(checkpoint, pull=pull.number)
+            pull = publication.publish(store.store, store.runner, prepared.commit, prepared.title, prepared.body,
+                                       previous=previous)
+        self.checkpoint = replace(checkpoint, head=prepared.commit, intended=None, pull=pull.number)
         return None
 
     def follow(self):
