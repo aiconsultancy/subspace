@@ -3417,6 +3417,11 @@ planner and tears down its fixture afterwards. A non-root supervisor exports
 the checkout; the root harness submits one fixed DynamicUser check and verifies
 it can read the group export but not the Engineer-state probe. This proves the
 export and read boundary, not the live planner transport or its entire sandbox.
+The root harness supplies the manager's mountinfo snapshot because procfs can
+deny the exporter direct access to `/proc/1/mountinfo`. Before activation,
+separately verify the installed update user's direct mountinfo read and the
+production sudo-launched `supervisor` and `privileged` check path. This receipt
+does not exercise either.
 
 Every destructive scenario refuses without both `--yes` and the marker and
 locks out other destructive acceptance runs through cleanup. Recovery

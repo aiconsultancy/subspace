@@ -82,19 +82,37 @@ def report_changes(journal, room, found, *, partial=False):
     """Commit each changed finding and its report together, without charging a repair attempt. A partial set (a
     failed survey's) adds to the findings already reported instead of replacing them, so the next complete survey
     does not announce them again."""
+    with journal.transaction():
+        write_changes(journal, room, found, partial=partial)
+
+
+def write_changes(journal, room, found, *, partial, clear_deferral=False):
+    """Record report changes inside the caller's transaction."""
     suffix = "; next: inspect the stored inventory."
     limit = LINE_LIMIT - len(f"PRIVMSG {room} :\r\n{suffix}".encode())
-    with journal.transaction():
-        previous = journal.status(SIGNATURE) or {}
-        for key, (target, observed, cause) in found.items():
-            if previous.get(key) == [observed, cause]:
-                continue
-            def report(run_id, target=target, observed=observed, cause=cause):
-                return printable(f"Engineer #{run_id}: {target} {observed}; {cause}", limit) + suffix
+    previous = journal.status(SIGNATURE) or {}
+    if clear_deferral:
+        previous.pop(DEFERRALS, None)
+    for key, (target, observed, cause) in found.items():
+        if previous.get(key) == [observed, cause]:
+            continue
 
-            journal.write_observation(target, observed, cause, report)
-        journal.put_status(SIGNATURE, {**(previous if partial else {}),
-                                       **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
+        def report(run_id, target=target, observed=observed, cause=cause):
+            return printable(f"Engineer #{run_id}: {target} {observed}; {cause}", limit) + suffix
+
+        journal.write_observation(target, observed, cause, report)
+    journal.put_status(SIGNATURE, {**(previous if partial else {}),
+                                   **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
+
+
+def defer_survey(journal, room):
+    with journal.transaction():
+        previous = journal.status(DEFERRALS)
+        count = min((previous if type(previous) is int else 0) + 1, 2)
+        if count == 2:
+            write_changes(journal, room, {DEFERRALS: ("deployment repository", "survey deferred repeatedly",
+                                                     "its Git store is busy; the last inventory was kept")}, partial=True)
+        journal.put_status(DEFERRALS, count)
 
 
 def collect_snapshot(config, host, *, plans=None, sleep=time.sleep):
@@ -148,18 +166,14 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
                                               credentials=credential_config() if credentials is None else credentials)
                     result = {**collect(config, host, journal.now), "surveyId": uuid4().hex, "startedAtNs": started}
                     store(directory, result)
-                    journal.set_status(DEFERRALS, None)
                     # Without the deployment pins, what was reported before stays reported, not announced again.
-                    report_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]))
+                    with journal.transaction():
+                        journal.put_status(DEFERRALS, None)
+                        write_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]),
+                                      clear_deferral=True)
                     return result
                 except CacheBusy:
-                    previous = journal.status(DEFERRALS)
-                    count = min((previous if type(previous) is int else 0) + 1, 2)
-                    if count == 2 and previous != 2:
-                        report_changes(journal, room, {DEFERRALS: ("deployment repository", "survey deferred repeatedly",
-                                                                  "its Git store is busy; the last inventory was kept")},
-                                       partial=True)
-                    journal.set_status(DEFERRALS, count)
+                    defer_survey(journal, room)
                     return BUSY  # Keep the last survey and its report signature unchanged.
                 except StoreNeedsReconciliation as error:
                     report_changes(journal, room, {"deployment repository": ("deployment repository", "quarantined", str(error))},

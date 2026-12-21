@@ -11,12 +11,10 @@ Git's thresholds call for it, in the foreground under the lock, after its fetche
 """
 
 from collections.abc import Callable
-from contextlib import contextmanager, suppress
-from copy import copy
+from contextlib import contextmanager
 from enum import Enum
-import fcntl
+from functools import partial
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -27,8 +25,9 @@ import tempfile
 import threading
 from typing import NamedTuple
 
-from durable_file import sync_directory
-from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
+from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, untrusted_objects
+from engineer_repository_lease import (FetchError, RepositoryLease, StoreNeedsReconciliation, check_stop,
+                                       check_quarantine, exclusive_repository)
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -49,10 +48,6 @@ def deployment_source(repo):
     return hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()
 
 
-class FetchError(RuntimeError):
-    """The selected source or its upstream history could not be verified."""
-
-
 class StoreUnavailable(RuntimeError):
     """A persistent destination could not be prepared or refreshed."""
 
@@ -64,175 +59,6 @@ class StoreBusy(RuntimeError):
 class CacheBusy(FetchError):
     """Another process holds the source cache lock."""
 
-
-class StoreNeedsReconciliation(FetchError):
-    """An intent or stamp cannot prove the previous writer stopped."""
-
-    def __init__(self, dest):
-        super().__init__(f"Reconcile {intent_path(dest)}: stop all Git writers, verify their exit, take the flock on "
-                         f"{dest}.lock, verify the repository, truncate that lock file without unlinking it, "
-                         "then remove the intent and retry. See the installer README.")
-
-
-STAMP_BYTES = 256
-BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
-CGROUP_ROOT = Path("/sys/fs/cgroup")
-
-
-def intent_path(dest):
-    return dest.with_name(f"{dest.name}.lock.intent")
-
-
-@contextmanager
-def exclusive_repository(dest, busy):
-    """Use the same lock file for every owner of a repository, regardless of the cache root."""
-    handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise busy from None
-        reconcile_intent(dest, handle)
-        yield handle
-    finally:
-        os.close(handle)
-
-
-def record_quarantine(dest, handle, pgid, scratch=""):
-    stamp = f"{pgid} {scratch}\n".encode("ascii")
-    if os.pwrite(handle, stamp, 0) != len(stamp):
-        raise OSError("could not record the Git quarantine")
-    os.ftruncate(handle, len(stamp))
-    os.fsync(handle)
-    sync_directory(dest.parent)
-
-
-def process_start(pid):
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
-        return None if fields[0] in {"Z", "X"} else int(fields[19])
-    except FileNotFoundError:
-        return None
-
-
-def service_scope():
-    """Capture the non-delegated systemd service cgroup that contains Git and its helpers."""
-    group = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::")), "")
-    path = Path(group)
-    if not path.is_absolute() or ".." in path.parts or not path.name.endswith(".service"):
-        return None
-    member = CGROUP_ROOT / path.relative_to("/")
-    info, root = member.stat(), CGROUP_ROOT.stat()
-    return [group, info.st_dev, info.st_ino, root.st_dev, root.st_ino]
-
-
-def intent_owner():
-    invocation = os.environ.get("INVOCATION_ID", "")
-    invocation = invocation if re.fullmatch(r"[a-f0-9]{32}", invocation) else None
-    pid = os.getpid()
-    scope = None
-    if invocation:
-        with suppress(OSError):
-            scope = service_scope()
-    return {"boot": BOOT_ID.read_text().strip(), "invocation": invocation, "pid": pid, "start": process_start(pid),
-            "scope": scope}
-
-
-def scope_stopped(scope):
-    name, device, inode, root_device, root_inode = scope
-    path = Path(name)
-    if not path.is_absolute() or ".." in path.parts or not path.name.endswith(".service"):
-        return False
-    root = CGROUP_ROOT.stat()
-    if (root.st_dev, root.st_ino) != (root_device, root_inode):
-        return False  # A different mount or cgroup namespace is not proof of absence.
-    member = CGROUP_ROOT / path.relative_to("/")
-    try:
-        info = member.stat()
-    except FileNotFoundError:
-        return True  # A non-delegated service cgroup cannot be removed while it contains tasks.
-    if info.st_dev != device:
-        return False
-    if info.st_ino != inode:
-        return True  # The old cgroup was removed, not merely reused for another process.
-    return "populated 0" in (member / "cgroup.events").read_text().splitlines()
-
-
-def reconcile_intent(dest, handle):
-    path = intent_path(dest)
-    if not os.path.lexists(path):
-        return
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError("invalid intent file")
-            owner = json.loads(os.read(fd, 2048))
-        finally:
-            os.close(fd)
-        boot, current_boot = owner["boot"], BOOT_ID.read_text().strip()
-        pid, start, invocation, scope = (owner[key] for key in ("pid", "start", "invocation", "scope"))
-        boot_id = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
-        if (not re.fullmatch(boot_id, boot) or not re.fullmatch(boot_id, current_boot)
-                or type(pid) is not int or pid < 1 or type(start) is not int or start < 1):
-            raise ValueError("invalid intent owner")
-        abandoned = boot != current_boot or (
-            process_start(pid) != start and re.fullmatch(r"[a-f0-9]{32}", invocation or "")
-            and scope is not None and scope_stopped(scope))
-    except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
-        raise StoreNeedsReconciliation(dest) from error
-    if not abandoned:
-        raise StoreNeedsReconciliation(dest)
-    disarm_intent(dest, handle)
-
-
-def disarm_intent(dest, handle, *, stamped=False):
-    if not stamped:
-        os.ftruncate(handle, 0)  # Also removes reserved bytes or an incomplete stamp after a verified exit.
-        os.fsync(handle)
-    intent_path(dest).unlink()
-    sync_directory(dest.parent)
-
-
-@contextmanager
-def writer_intent(dest, handle):
-    """Reserve a durable refusal before allowing a persistent Git group to start.
-
-    A failed or partial stamp cannot erase this separate marker. An interruption with no durable group ID
-    requires operator reconciliation, not automatic lock cleanup.
-    """
-    path = intent_path(dest)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        owner = json.dumps(intent_owner()).encode("ascii")
-        if os.write(fd, owner) != len(owner):
-            raise OSError("could not write the Git intent owner")
-        os.fsync(fd)
-        os.posix_fallocate(handle, 0, STAMP_BYTES)  # Allocate the quarantine stamp before spawning Git.
-        os.fsync(handle)
-        sync_directory(dest.parent)
-    except BaseException:
-        # No command started. Clean up under the flock, even if the arming sync itself failed.
-        os.ftruncate(handle, 0)
-        path.unlink()
-        with suppress(OSError):
-            sync_directory(dest.parent)
-        raise
-    finally:
-        os.close(fd)
-    state = "armed"
-
-    def stamp(pgid, scratch=""):
-        nonlocal state
-        state = "incomplete"
-        record_quarantine(dest, handle, pgid, scratch)
-        state = "stamped"
-
-    try:
-        yield stamp
-    finally:
-        if state != "incomplete":
-            disarm_intent(dest, handle, stamped=state == "stamped")
 
 
 class Store(Enum):
@@ -278,12 +104,13 @@ def credential_config(directory=None):
 class SourceCache:
     """Bare repositories under root, one per OSS remote. Only tests allow schemes other than HTTPS."""
 
-    def __init__(self, root, runner, schemes=("https",), credentials=()):
+    def __init__(self, root, runner, schemes=("https",), credentials=(), *, temporary=False):
         self.root, self.runner = root, runner
         self.schemes = tuple(schemes)
         self.proven = set()  # (proof_key(remote), commit) pairs a fetch has proved in this run
         self.signals = []
         self._leases = {}
+        self.temporary = temporary
         self._deferring = False
         self.config = [("protocol.allow", "never"),
                        *((f"protocol.{scheme}.allow", "always") for scheme in self.schemes), *credentials]
@@ -297,10 +124,27 @@ class SourceCache:
         """Git on the cache with its transport allow-list and config, the caller's extra (key, value) pairs after it.
         Set the child mask only; the Engineer's process may be serving other requests. Once the transaction has
         recorded a signal, no further command starts: Terminated goes on to the lock's release."""
-        if self.signals:
-            raise Terminated(128 + self.signals[0])
-        runner = self._leases.get(directory, next(reversed(self._leases.values()), self.runner))
+        check_stop(self.signals)
+        runner = self.runner
+        if directory in self._leases:
+            _, bound = self._leases[directory]
+            # Exact repository format probes do not write, spawn a transport or lazily fetch objects.
+            read_only = args in (("rev-parse", "--is-bare-repository"), ("rev-parse", "--is-shallow-repository"))
+            runner = partial(bound, read_only=read_only)
+        elif self._leases:
+            raise FetchError("No Git lease is registered for the requested repository")
         return git(runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
+
+    @contextmanager
+    def alias(self, directory, destination, *, proof=""):
+        lease, runner = self._leases[destination]
+        if directory in self._leases:
+            raise FetchError("A Git lease is already registered for that directory")
+        self._leases[directory] = (lease, partial(runner, proof=proof))
+        try:
+            yield lease
+        finally:
+            del self._leases[directory]
 
     def fetch(self, directory, *args, config=()):
         """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
@@ -336,7 +180,7 @@ class SourceCache:
         self.check_remote(repo)
         self.check_remote(oss)
         with self.fetching(oss) as dest:
-            self._verify_remote_pin(repo, commit)
+            self._verify_remote_pin(dest, repo, commit)
             flags = ("--filter=blob:none", "--refmap=")
             pin = self._fetch_commit(dest, repo, commit, PIN_REF,
                                      f"history for {commit[:12]} from {display_url(repo)}", *flags, expected=commit)
@@ -453,7 +297,7 @@ class SourceCache:
             if not mirrored.ok:
                 raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
             for remote, commit in pins:
-                self._verify_remote_pin(remote, commit)
+                self._verify_remote_pin(dest, remote, commit)
                 self._fetch_commit(dest, remote, commit, f"{INPUT_REFS}{commit}",
                                    f"work store input from {display_url(remote)}", "--refmap=", expected=commit)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
@@ -472,22 +316,37 @@ class SourceCache:
         with self.defer_stop(), exclusive_repository(into, StoreBusy("The persistent Git store is busy")) as handle:
             try:
                 self.check_quarantine(handle)
-            except StoreNeedsReconciliation:
-                raise
             except FetchError as error:
                 raise StoreBusy("The persistent Git store is quarantined: a previous Git group's exit is unknown") from error
-            destination = copy(self)
-            destination._leases = {}
-            destination.runner = self.owned_runner(into, handle, persistent=True)
-            with self.work_store(repo, pins=pins) as fetched:
+            lease = RepositoryLease(into, handle, self.runner, self.signals)
+
+            def run_destination(*args, **kwargs):
                 try:
-                    destination.prepare_destination(into)
-                    if recover_locks:
-                        clear_git_locks(into)
-                    destination.refresh_destination(into, fetched.path)
-                except OSError as error:
-                    raise StoreUnavailable("Could not use the destination Git store") from error
-            yield PersistentWorkStore(into, destination.local_objects(into), destination.runner)
+                    return lease.run(*args, **kwargs)
+                except GroupUncertain as error:
+                    raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown") from error
+
+            destination = self.destination_view(lease, run_destination)
+            try:
+                with self.work_store(repo, pins=pins) as fetched:
+                    try:
+                        destination.prepare_destination(into)
+                        if recover_locks:
+                            clear_git_locks(into)
+                        destination.refresh_destination(into, fetched.path)
+                    except OSError as error:
+                        raise StoreUnavailable("Could not use the destination Git store") from error
+                yield PersistentWorkStore(into, destination.local_objects(into), run_destination)
+            finally:
+                lease.close()
+
+    def destination_view(self, lease, runner):
+        """Use the same transport policy and cancellation, not the source cache's proof or lease registry."""
+        view = SourceCache(self.root, self.runner, self.schemes)
+        view.config = self.config
+        view.signals = self.signals
+        view._leases[lease.destination] = (lease, runner)
+        return view
 
     @contextmanager
     def defer_stop(self):
@@ -500,56 +359,16 @@ class SourceCache:
         try:
             try:
                 yield
-            except BaseException as error:
-                if self.signals and not isinstance(error, Terminated):
-                    raise Terminated(128 + self.signals[0]) from error
+            except Terminated:
                 raise
-            if self.signals:
-                raise Terminated(128 + self.signals[0]) from None
+            except BaseException as error:
+                check_stop(self.signals, error)
+                raise
+            check_stop(self.signals)
         finally:
             signal.signal(signal.SIGTERM, previous)
             self.signals.clear()
             self._deferring = False
-
-    def owned_runner(self, dest, handle, *, persistent):
-        uncertain = False
-
-        def owned(argv, *args, **kwargs):
-            nonlocal uncertain
-            if self.signals:
-                raise Terminated(128 + self.signals[0])
-            if uncertain:
-                raise StoreBusy("The Git store is quarantined: a Git group's exit is unknown")
-            kwargs["grouped"] = True
-            with writer_intent(dest, handle) as stamp:
-                if self.signals:
-                    raise Terminated(128 + self.signals[0])
-                try:
-                    result = self.runner(argv, *args, **kwargs)
-                except GroupUncertain as error:
-                    uncertain = True
-                    scratch = Path(argv[2].removeprefix("--git-dir="))
-                    proof = (scratch.name if not persistent and scratch.parent == self.root
-                             and re.fullmatch(r"pin-proof-[a-zA-Z0-9_]+", scratch.name) else "")
-                    pending = error.pending_signal or (self.signals[0] if self.signals else None)
-                    try:
-                        stamp(error.pgid, proof)
-                    except OSError as failure:
-                        pending = pending or (self.signals[0] if self.signals else None)
-                        if pending is not None:
-                            raise Terminated(128 + pending) from failure
-                        raise StoreNeedsReconciliation(dest) from failure
-                    pending = pending or (self.signals[0] if self.signals else None)
-                    if pending is not None:
-                        raise Terminated(128 + pending) from error
-                    if persistent:
-                        raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown") from error
-                    raise
-            if self.signals:
-                raise Terminated(128 + self.signals[0])
-            return result
-
-        return owned
 
     def prepare_destination(self, into):
         def private_directory(path):
@@ -567,9 +386,10 @@ class SourceCache:
                 shutil.rmtree(staged)  # Only an unpublished init, under the checked destination lock.
             staged.mkdir(mode=0o700)
             staged.chmod(0o700)
-            if not self.init(staged).ok:
-                raise StoreUnavailable("Could not initialise the destination Git store")
-            self.check_destination(staged)
+            with self.alias(staged, into):
+                if not self.init(staged).ok:
+                    raise StoreUnavailable("Could not initialise the destination Git store")
+                self.check_destination(staged)
             staged.rename(into)
         else:
             self.check_destination(into)
@@ -626,27 +446,23 @@ class SourceCache:
         """Hold the source repository lock, with command-scoped intent and deferred cancellation."""
         dest = self.store_path(oss, store)
         busy = CacheBusy(f"the source cache for {display_url(oss)} is busy")
-        with self.defer_stop(), exclusive_repository(dest, busy) as handle:
-            self.check_quarantine(handle)
-            self._leases[dest] = self.owned_runner(dest, handle, persistent=False)
-            try:
-                yield self.prepare_repository(dest)
-            finally:
-                del self._leases[dest]
+        try:
+            with self.defer_stop(), exclusive_repository(dest, busy) as handle:
+                self.check_quarantine(handle)
+                lease = RepositoryLease(dest, handle, self.runner, self.signals)
+                self._leases[dest] = (lease, lease.run)
+                try:
+                    yield self.prepare_repository(dest)
+                finally:
+                    del self._leases[dest]
+                    lease.close()
+        except StoreNeedsReconciliation as error:
+            if self.temporary and error.destination == dest:
+                raise CacheBusy("The temporary source cache was quarantined; retry with a fresh cache") from error
+            raise
 
     def check_quarantine(self, handle):
-        value = os.pread(handle, 256, 0)
-        if not value:
-            return
-        record = re.fullmatch(rb"([1-9][0-9]{0,9}) ((?:pin-proof-[a-zA-Z0-9_]+)?)\n", value)
-        if not record or int(record[1]) >= 2**31 or group_exists(int(record[1])):
-            raise FetchError("the source cache is quarantined: a previous Git group's exit is unknown")
-        if record[2]:
-            try:
-                shutil.rmtree(self.root / record[2].decode("ascii"))
-            except FileNotFoundError:
-                pass
-        os.ftruncate(handle, 0)
+        check_quarantine(handle, self.root)
 
     def prepare_repository(self, dest):
         """Repair the private cache before its first Git read, then rebuild an unusable store once."""
@@ -671,29 +487,21 @@ class SourceCache:
                 raise FetchError(f"refused the cache {dest}: {refused}")
             shutil.rmtree(dest)  # This account's own cache, which something could change: start again.
 
-    def _verify_remote_pin(self, repo, commit):
-        """Ask for a shallow, tree-filtered fetch in an empty repository: cached history is not proof repo serves it. A
-        commit proved at a remote once is not fetched again in this run: at the same URL, or for GitHub the same
-        repository (proof_key)."""
+    def _verify_remote_pin(self, dest, repo, commit):
+        """Prove a remote pin in an explicitly leased scratch repository, once per remote and input."""
         if (proof_key(repo), commit) in self.proven:
             return
         scratch = Path(tempfile.mkdtemp(prefix="pin-proof-", dir=self.root))
-        uncertain = False
-        try:
-            made = self.init(scratch)
-            if not made.ok:
-                raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
-            self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
-                               "--depth=1", "--filter=tree:0", expected=commit)
-        except (GroupUncertain, StoreNeedsReconciliation):
-            uncertain = True
-            raise
-        except Terminated as error:
-            uncertain = isinstance(error.__cause__, (GroupUncertain, OSError))
-            raise
-        finally:
-            if not uncertain:
-                shutil.rmtree(scratch)
+        with self.alias(scratch, dest, proof=scratch.name) as lease:
+            try:
+                made = self.init(scratch)
+                if not made.ok:
+                    raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
+                self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
+                                   "--depth=1", "--filter=tree:0", expected=commit)
+            finally:
+                if not lease.quarantined:
+                    shutil.rmtree(scratch)
         self.proven.add((proof_key(repo), commit))
 
 
@@ -726,7 +534,7 @@ def private(dest):
                 if os.path.lexists(dest / "objects/info/alternates") else None))
 
 
-def source_cache(root, runner, schemes=("https",), credentials=()):
+def source_cache(root, runner, schemes=("https",), credentials=(), *, temporary=False):
     """(The SourceCache at root, or None; why it is refused, or None). root's parent, the state directory, is
     checked before root is made in it."""
     refused = untrusted_path(root.parent, trusted_uids())
@@ -739,4 +547,4 @@ def source_cache(root, runner, schemes=("https",), credentials=()):
     refused = untrusted_path(root, trusted_uids())
     if refused:
         return None, f"fetch cache refused: {refused}; incorporated upstream unknown"
-    return SourceCache(root, runner, schemes, credentials), None
+    return SourceCache(root, runner, schemes, credentials, temporary=temporary), None

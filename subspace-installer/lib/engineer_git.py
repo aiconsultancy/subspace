@@ -80,7 +80,6 @@ class GroupUncertain(RuntimeError):
     def __init__(self, pgid):
         super().__init__("the Git process group did not stop within the cleanup limit")
         self.pgid = pgid
-        self.scratch = ""
         self.pending_signal = None
 
 

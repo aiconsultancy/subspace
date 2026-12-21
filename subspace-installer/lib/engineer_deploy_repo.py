@@ -27,8 +27,10 @@ from typing import NamedTuple
 
 from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, check_root, parse_checks
 from engineer_compare import TEMPLATE
-from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
-                          object_id, read_entry, require_commit, run)
+from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, GroupUncertain, Result, commit_entry, commit_file, git, git_mode,
+                          git_output, object_id, read_entry, require_commit)
+from engineer_repository_lease import check_stop
+from engineer_source_cache import StoreBusy
 from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
                             remove_directory)
 from engineer_plans import digest
@@ -422,7 +424,7 @@ class DeploymentStore:
     identity: tuple[str, str]
     private: Path
     check_group: int
-    plain_runner: Callable[..., Result] = run
+    plain_runner: Callable[..., Result]
 
     def share(self, path, *, writable=False):
         """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files
@@ -451,9 +453,17 @@ class DeploymentStore:
     def objects(self, store=None, *, work_tree=None, index=None):
         """A reader of store's objects (the deployment store by default), as engineer_git's helpers take one."""
         environment = {"GIT_INDEX_FILE": str(index)} if index else {}
-        runner = self.runner if store is None or store == self.store else self.plain_runner
+        runner = self.runner if store is None or store == self.store else self.run_elsewhere
         return lambda *args, env=None, **options: git(runner, store or self.store, *args, work_tree=work_tree,
                                                       env={**environment, **(env or {})}, grouped=True, **options)
+
+    def run_elsewhere(self, *args, **kwargs):
+        """An uncertain component read or scratch operation waits, but cannot stamp deployment.git."""
+        try:
+            return self.plain_runner(*args, **kwargs)
+        except GroupUncertain as error:
+            check_stop((), error)
+            raise StoreBusy("A component or scratch Git group did not confirm exit; retry with fresh scratch") from error
 
     def export(self, commit, workdir, name):
         """commit's files in a new directory workdir/name, with its index in the private directory."""

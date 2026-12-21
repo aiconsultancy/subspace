@@ -30,8 +30,9 @@ from engineer_inventory_fixture import git  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
+from engineer_repository_lease import StoreNeedsReconciliation, intent_path  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
-from engineer_source_cache import SourceCache, StoreUnavailable  # noqa: E402
+from engineer_source_cache import CacheBusy, SourceCache, Store, StoreUnavailable  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
 from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
@@ -464,7 +465,7 @@ def validate(config, *args, **kwargs):
             return Integrator(*args, **kwargs, verify_scratch=lambda path, _: self.scratch)
 
         def production(cache):
-            self.cache = SourceCache(cache, launch, schemes=("file",))
+            self.cache = SourceCache(cache, launch, schemes=("file",), temporary=True)
             publication = PublicationCredentials("app", [transport.repository], "/fixture", mint=token)
             return self.production(snapshot=snapshot, integrate_step=step, publication=publication,
                                    check_group=os.getgid(), check_runner=checks)
@@ -483,6 +484,27 @@ def validate(config, *args, **kwargs):
 
         return SimpleNamespace(run=advance, read=read, local=local, transport=transport, remote=fork_repo,
                                mint=mint, pushes=pushes)
+
+    def test_persistent_fork_intent_requires_operator_action(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        [store] = self.state.glob("fork-*.git")
+        marker = intent_path(store)
+        marker.write_bytes(b"not a complete owner")
+        self.assertEqual(fx.run(101)["state"], "blocked")
+        self.assertIn(str(marker), fx.read(plan)["result"]["action"])
+        self.assertEqual(fx.transport.requests, [])
+
+    def test_temporary_source_intent_waits_for_a_fresh_cache(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        marker = intent_path(self.cache.store_path(fx.remote, Store.INTEGRATION))
+        marker.write_bytes(b"not a complete owner")
+        self.assertEqual(fx.run(101)["state"], "waiting")
+        self.assertIn("temporary source cache", fx.read(plan)["result"]["reason"])
+        self.assertEqual(fx.transport.requests, [])
 
     def test_fork_step_reports_missing_branch_group_or_credentials_without_preparing(self):
         fork = self.fixture.fork.as_uri()
@@ -513,22 +535,14 @@ def validate(config, *args, **kwargs):
         self.assertEqual(blocked.state, StepState.BLOCKED)
         self.assertIn("protected writable fork store", blocked.result["action"])
 
-        fetch = self.cache.fetch
         for fail_init in (True, False):
-            def destination_fetch(directory, *args, **kwargs):
-                if directory.parent == self.state:
+            def destination_git(argv, *args, **kwargs):
+                path = Path(argv[2].removeprefix("--git-dir="))
+                if path.parent == self.state and ("init" if fail_init else "fetch") in argv:
                     return SimpleNamespace(ok=False, returncode=1)
-                return fetch(directory, *args, **kwargs)
+                return run(argv, *args, **kwargs)
 
-            init = self.cache.init
-
-            def destination_init(directory, **kwargs):
-                if fail_init and directory.parent == self.state:
-                    return SimpleNamespace(ok=False, returncode=1)
-                return init(directory, **kwargs)
-
-            with patch.object(self.cache, "fetch", side_effect=destination_fetch), \
-                    patch.object(self.cache, "init", side_effect=destination_init):
+            with patch.object(self.cache, "runner", side_effect=destination_git):
                 blocked = production.integrate(plan, "subspace", None)
             self.assertEqual(blocked.state, StepState.BLOCKED)
             self.assertIn("protected writable fork store", blocked.result["action"])
@@ -542,6 +556,19 @@ def validate(config, *args, **kwargs):
 
 
 class InputTests(unittest.TestCase):
+    def test_update_entry_reports_persistent_quarantine_and_reuses_busy_shape(self):
+        with TemporaryDirectory() as work:
+            state = Path(work)
+            refused = StoreNeedsReconciliation(state / "deployment.git")
+            for error, expected in ((refused, {"state": "blocked", "action": str(refused)}),
+                                    (CacheBusy("fixture"), {"busy": True})):
+                with self.subTest(error=error), patch.multiple(runner, installed_gate=lambda: True,
+                        check_inventory=lambda _: {"stateDir": str(state)}, read_object=lambda *_: {},
+                        bounded_scratch=lambda *_: None, host_for=lambda *_a, **_k: None), \
+                        patch.object(runner.UpdateInputs, "from_json"), \
+                        patch.object(runner, "collect_snapshot", side_effect=error), redirect_stdout(StringIO()) as stdout:
+                    runner.main(("check", "--config", str(runner.ENGINEER_CONFIG)))
+                self.assertEqual(json.loads(stdout.getvalue()), expected)
     def deploy_failure(self, error):
         forge = Forge("example-org/fork", "fixture")
         pin = {"commit": "1" * 40}

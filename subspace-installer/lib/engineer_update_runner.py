@@ -30,6 +30,7 @@ from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_se
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import Stream, release_candidates, release_stream
+from engineer_repository_lease import check_stop
 from engineer_source_cache import (CacheBusy, FetchError, StoreBusy, StoreNeedsReconciliation, StoreUnavailable,
                                    credential_config, source_cache)
 from engineer_survey import collect_snapshot
@@ -307,7 +308,7 @@ class Production:
                                            repair=require_fork_repair, check_workspace=check_workspace,
                                            check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
                 return step(plan, fork, context)
-        except StoreBusy as error:
+        except (CacheBusy, StoreBusy) as error:
             return Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
         except StoreNeedsReconciliation as error:
             return Outcome(StepState.BLOCKED, {"action": str(error)})
@@ -323,12 +324,19 @@ class Production:
         repairs included) outlive a restart: a retry continues the same branch and pull request. Each run copies in
         the repository's default branch and base as the source cache fetches them now."""
         path = self.state / "deployment.git"
+
+        def plain(*args, **kwargs):
+            check_stop(self.cache.signals)
+            result = self.cache.runner(*args, **kwargs)
+            check_stop(self.cache.signals)
+            return result
+
         with self.cache.persistent_work_store(repository, path, pins=[(repository, base)]) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
             yield DeploymentStore(store.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
-                                  persistent(self.state, "deployment-private"), self.check_group, self.cache.runner)
+                                  persistent(self.state, "deployment-private"), self.check_group, plain)
 
     def deploy(self, plan, selected, context):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.
@@ -452,13 +460,13 @@ def check_installation(config_path):
         try:
             snapshot, deployment_failure = collect_snapshot(config, host, plans=PlanStore.reader(db))
         except CacheBusy:
-            return {"state": "waiting", "reason": "the deployment repository is busy; retry the update"}
+            return {"busy": True}
         except StoreNeedsReconciliation as error:
             return {"state": "blocked", "action": str(error)}
     if deployment_failure:
         raise ValueError("No verified deployment repository inventory")
     with scratch.tempdir("engineer-update-") as work:
-        cache, _ = source_cache(work / "sources", host.runner, credentials=credentials)
+        cache, _ = source_cache(work / "sources", host.runner, credentials=credentials, temporary=True)
         if cache is None:
             raise ValueError("A verified source cache is required")
         settings = config.get("publication")

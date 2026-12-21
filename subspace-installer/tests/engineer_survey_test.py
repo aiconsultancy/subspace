@@ -21,7 +21,8 @@ from engineer_inventory_fixture import InventoryTestCase, Runner, url
 import engineer_install
 from engineer_git import Result
 from engineer_journal import Journal
-from engineer_source_cache import SourceCache, Store, credential_config, intent_path, sync_directory
+from engineer_repository_lease import intent_path, sync_directory
+from engineer_source_cache import SourceCache, Store, credential_config
 import engineer_survey as survey
 from payload import PACKAGE, parse, read_payload
 from policy_test import example_config, officer_secrets
@@ -93,6 +94,19 @@ class SurveyTests(InventoryTestCase):
         self.assertEqual(sum("survey deferred repeatedly" in line for line in self.reports()), 1)
         self.assertFalse(any("not fetched" in line for line in self.reports()[len(reports):]))
 
+    def test_survey_reports_the_reconciliation_action_and_preserves_inventory(self):
+        self.assertIsNotNone(self.check())
+        previous = (self.state / survey.STORE).read_bytes()
+        marker = intent_path(self.state / "deployment.git")
+        marker.write_bytes(b"not a complete owner")
+        self.assertIsNone(self.check())
+        self.assertEqual((self.state / survey.STORE).read_bytes(), previous)
+        with closing(sqlite3.connect(self.database)) as db:
+            finding = Journal(db).status(survey.SIGNATURE)["deployment repository"]
+        self.assertEqual(finding[0], "quarantined")
+        self.assertIn(str(marker), finding[1])
+        self.assertIn("truncate", finding[1])
+
     def test_survey_recovers_after_a_one_shot_failure_arming_deployment_git(self):
         marker = intent_path(self.state / "deployment.git")
         failed = []
@@ -103,7 +117,7 @@ class SurveyTests(InventoryTestCase):
                 raise OSError(errno.EIO, "fixture directory sync failure")
             sync_directory(path)
 
-        with patch("engineer_source_cache.sync_directory", side_effect=once):
+        with patch("engineer_repository_lease.sync_directory", side_effect=once):
             result = self.check()
         self.assertEqual(failed, [True])
         self.assertIn("fixture directory sync failure", result["deploymentRepositoryFetch"])

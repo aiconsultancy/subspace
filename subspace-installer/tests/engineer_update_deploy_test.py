@@ -29,6 +29,7 @@ from engineer_git import GroupUncertain, Result, run  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
+from engineer_repository_lease import intent_path  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
@@ -177,7 +178,7 @@ class DeployStepTestCase(PlannerTestCase):
             private.mkdir(mode=0o700)
         yield DeploymentStore(self.transport, self.run_check, store, {"subspace": self.fx.subspace_oss,
                                                            "stargate": self.fx.stargate_oss}, IDENTITY, private,
-                              CHECK_GID)
+                              CHECK_GID, run)
 
     def transport(self, argv, env, **kwargs):
         """The Engineer's Git, with the push's GitHub URL mapped to LocalForge's bare repository as Git resolves it."""
@@ -540,6 +541,33 @@ class ProductionDeployTests(DeployStepTestCase):
         self.assertIn("persistent Git store is quarantined", self.deploy(result["plan"]).result["error"])
         self.assertEqual((self.state / "deployment.git.lock").read_text(), "123456 \n")
         self.assertTrue(all(not path.read_bytes() for path in production.cache.root.glob("*.git.lock")))
+
+    def test_component_uncertainty_waits_without_stamping_deployment(self):
+        self.fx.clean_release()
+        self.remote()
+        invoke = self.transport
+
+        def stuck(argv, *args, **kwargs):
+            if Path(argv[2].removeprefix("--git-dir=")).name.startswith("integration-") and "cat-file" in argv:
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck):
+            result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "waiting")
+        self.assertIn("component or scratch Git group", self.deploy(result["plan"]).result["error"])
+        self.assertEqual((self.state / "deployment.git.lock").read_bytes(), b"")
+        self.assertFalse(intent_path(self.state / "deployment.git").exists())
+
+    def test_deployment_intent_requires_operator_action(self):
+        self.fx.clean_release()
+        self.remote()
+        marker = intent_path(self.state / "deployment.git")
+        marker.write_bytes(b"not a complete owner")
+        result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "blocked")
+        self.assertIn(str(marker), self.deploy(result["plan"]).result["action"])
+        self.assertEqual(self.github.calls, [])
 
     def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
         v110 = self.fx.clean_release()

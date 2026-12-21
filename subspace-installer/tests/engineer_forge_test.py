@@ -101,7 +101,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.lose_reply = True
         self.assertEqual(self.create(), Pull(17, SHA, "open", None))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("GET", ""),
-                                           ("GET", BRANCH_REF),
+                                           ("GET", BRANCH_REF), ("GET", "/pulls"),
                                            ("POST", "/pulls"), ("GET", "/pulls"), ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.assertEqual(self.create().merged_commit, MERGED)
@@ -114,7 +114,7 @@ class ForgeTests(unittest.TestCase):
             self.create()
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
-                         [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+                         [("GET", "/pulls"), ("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
     def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
         self.fake.commit_create = False
@@ -124,7 +124,7 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 422)
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
-                         [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+                         [("GET", "/pulls"), ("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
     def test_create_422_with_an_existing_pr_recovers_its_identity(self):
         self.fake.create_error = 422
@@ -340,17 +340,45 @@ class ForgeTests(unittest.TestCase):
                 self.publish(self.store(temp), self.no_push, SHA)
 
     def test_absent_head_rechecks_for_a_pr_created_merged_and_deleted_since_find(self):
+        self.fake.branch_commit = None
+
         def changed(method, path, **kwargs):
-            if path == BRANCH_REF:
+            if path == "":  # The PR appeared during admission, after the absent ref observation.
                 self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
-                self.fake.branch_commit = None
             return request(method, path, **kwargs)
 
         request = self.forge._request
         with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
             adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
         self.assertEqual(adopted, Pull(17, SHA, "merged", MERGED))
-        self.assertEqual(self.fake.calls[:3], [("GET", "/pulls"), ("GET", BRANCH_REF), ("GET", "/pulls")])
+        self.assertEqual(self.fake.calls[:4], [("GET", "/pulls"), ("GET", BRANCH_REF), ("GET", ""), ("GET", "/pulls")])
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_closed_pr_appearing_during_admission_is_adopted_before_post(self):
+        def changed(method, path, **kwargs):
+            if path == "":
+                self.fake.row = pull(state="closed")
+            return request(method, path, **kwargs)
+
+        request = self.forge._request
+        with tempfile.TemporaryDirectory() as temp, patch.object(self.forge, "_request", side_effect=changed):
+            adopted = self.publication().publish(self.store(temp), self.no_push, SHA, "Fixture update", "Fixture body")
+        self.assertEqual(adopted, Pull(17, SHA, "closed", None))
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_new_head_promoted_to_default_after_push_does_not_post(self):
+        self.fake.branch_commit = None
+
+        def transport(argv, env, **kwargs):
+            if "push" in argv:
+                self.fake.branch_commit = SHA
+                self.fake.default_branch = BRANCH
+                return Result(0, "", "")
+            return self.answer(argv)
+
+        with tempfile.TemporaryDirectory() as temp, self.assertRaisesRegex(ForgeError, "current default branch"):
+            self.publication().publish(self.store(temp), transport, SHA, "Fixture update", "Fixture body")
+        self.assertEqual(self.fake.branch_commit, SHA)
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
     def test_a_fast_forward_leases_the_published_tip_and_needs_a_descendant(self):

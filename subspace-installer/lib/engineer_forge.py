@@ -317,13 +317,17 @@ class Publication:
     def ref(self):
         return f"refs/heads/{self.branch}"
 
-    def _admit(self, *, new):
-        """Protect the default branch and admit a new publication against the current forge state."""
+    def _protect_default(self):
+        """Protect the default branch against publication."""
         default = self.forge.default_branch()
-        if new and self.new_policy is not None:
-            self.new_policy(self, default)
         if self.branch == default:
             raise ForgeError("the publication branch must not be the current default branch")
+        return default
+
+    def _admit_new(self):
+        default = self._protect_default()
+        if self.new_policy is not None:
+            self.new_policy(self, default)
 
     def base_head(self):
         """Read the recorded base without applying new-publication policy."""
@@ -378,6 +382,7 @@ class Publication:
                 raise ForgeError("the new commit does not descend from the published tip")
             if not proof.ok:
                 raise ForgeError("could not prove the new commit descends from the published tip")
+
     @contextmanager
     def _checked_push(self, store, runner, commit, previous):
         store = Path(store)
@@ -398,7 +403,7 @@ class Publication:
         """Advance only from the leased published tip, after proving ancestry in the original objects."""
         commit, previous = commit_sha(commit), commit_sha(previous)
         with self._checked_push(store, runner, commit, previous) as objects:
-            self._admit(new=False)
+            self._protect_default()
             remote = self.forge.remote_head(self.branch)
             if remote != commit:
                 require_commit(remote, previous, "the remote Engineer branch")
@@ -413,20 +418,15 @@ class Publication:
         if (existing := self.find(commit)) is not None:
             return existing
         remote = self.forge.remote_head(self.branch)
-        if remote == commit:
-            self._admit(new=True)
-        else:
+        if remote != commit:
             require_commit(remote, None, "the remote Engineer branch")
             with self._checked_push(store, runner, commit, None) as objects:
+                self._admit_new()
                 # The PR may have landed and its ref disappeared during the first lookup/ref read.
                 if (existing := self.find(commit)) is not None:
                     return existing
-                self._admit(new=True)
                 self._write_head(objects, commit, None)
-            require_commit(self.forge.remote_head(self.branch), commit, "the published Engineer branch")
-            if self.new_policy is not None:
-                self._admit(new=True)  # A fork must prove its base again before the POST.
-        return self._create_or_reconcile(commit, title, body)
+        return self._create_new(commit, title, body)
 
     def _find(self):
         rows = self._bound()
@@ -461,8 +461,14 @@ class Publication:
         """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
         if (existing := self.find(commit)) is not None:
             return existing
-        self._admit(new=True)
-        require_commit(self.forge.remote_head(self.branch), commit, "the published Engineer branch")
+        return self._create_new(commit, title, body)
+
+    def _create_new(self, commit, title, body):
+        self._admit_new()
+        remote = self.forge.remote_head(self.branch)
+        if (existing := self.find(commit)) is not None:
+            return existing
+        require_commit(remote, commit, "the published Engineer branch")
         return self._create_or_reconcile(commit, title, body)
 
     def _create_or_reconcile(self, commit, title, body):

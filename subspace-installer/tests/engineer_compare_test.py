@@ -18,8 +18,8 @@ import engineer_compare  # noqa: E402
 from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record, compare, sql_code, sql_flags  # noqa: E402
 from engineer_git import GroupUncertain, Result, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
-from engineer_source_cache import (FetchError, STAMP_BYTES, SourceCache, StoreBusy, StoreNeedsReconciliation,
-                                   StoreUnavailable, intent_path)  # noqa: E402
+from engineer_repository_lease import STAMP_BYTES, StoreNeedsReconciliation, intent_path
+from engineer_source_cache import FetchError, SourceCache, StoreBusy, StoreUnavailable  # noqa: E402
 from stargate_source import Feature  # noqa: E402
 
 
@@ -200,24 +200,28 @@ class CompareTests(unittest.TestCase):
         restart = self.root / "new-sources"
         restart.mkdir(mode=0o700)
         fresh = SourceCache(restart, run, schemes=("file",))
-        with patch("engineer_source_cache.group_exists", return_value=True) as alive, \
+        with patch("engineer_repository_lease.group_exists", return_value=True) as alive, \
                 self.assertRaisesRegex(StoreBusy, "quarantined"), \
                 fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
             self.fail("live writer must prevent clearing the lock")
         alive.assert_called_once_with(123456)
         self.assertTrue(lock.exists())
         self.assertEqual(list(restart.iterdir()), [], "do not start any source Git while the destination is quarantined")
-        with patch("engineer_source_cache.group_exists", return_value=False), \
+        with patch("engineer_repository_lease.group_exists", return_value=False), \
                 fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
             self.assertFalse(lock.exists())
             self.assertEqual(git("rev-parse", ref, cwd=into), commit)
             # The same guard covers a Git operation after the mirror copy, during integration or publication.
             with self.assertRaisesRegex(StoreBusy, "busy"), self.cache.persistent_work_store(self.upstream.as_uri(), into):
                 self.fail("the destination must stay exclusively owned for the caller's whole use")
-        with self.assertRaisesRegex(StoreBusy, "quarantined"), \
+        def stuck_update(argv, *args, **kwargs):
+            if f"--git-dir={into}" in argv and "update-ref" in argv:
+                raise GroupUncertain(123457)
+            return run(argv, *args, **kwargs)
+
+        with patch.object(fresh, "runner", side_effect=stuck_update), self.assertRaisesRegex(StoreBusy, "quarantined"), \
                 fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True) as store:
-            with patch.object(fresh, "runner", side_effect=GroupUncertain(123457)):
-                store.objects("update-ref", ref, commit)
+            store.objects("update-ref", ref, commit)
         self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123457 \n")
 
     def test_failed_or_partial_quarantine_stamp_keeps_the_armed_intent_across_source_caches(self):
@@ -261,13 +265,70 @@ class CompareTests(unittest.TestCase):
         into = self.root / "fork-fixture.git"
         for operation in ("os.fsync", "sync_directory"):
             with self.subTest(operation=operation), patch.object(self.cache, "runner", side_effect=self.fail), \
-                    patch(f"engineer_source_cache.{operation}", side_effect=OSError(errno.EIO, "fixture")), \
+                    patch(f"engineer_repository_lease.{operation}", side_effect=OSError(errno.EIO, "fixture")), \
                     self.assertRaisesRegex(FetchError, "could not use the source cache"), \
                     self.cache.persistent_work_store(self.upstream.as_uri(), into):
                 self.fail("a failed arm must not lend a store")
             self.assertFalse(any(self.root.rglob("*.lock.intent")))
         with self.cache.persistent_work_store(self.upstream.as_uri(), into) as store:
             self.assertTrue(store.objects("rev-parse", "--is-bare-repository").ok)
+
+    def test_owner_record_is_complete_before_atomic_publication(self):
+        from engineer_repository_lease import Owner, writer_intent
+
+        dest = self.root / "intent-fixture.git"
+        marker = intent_path(dest)
+        link = os.link
+
+        def verify(staged, target):
+            self.assertEqual(target, marker)
+            self.assertFalse(marker.exists())
+            self.assertEqual(Owner.decode(Path(staged).read_bytes()).pid, os.getpid())
+            link(staged, target)
+
+        with Path(f"{dest}.lock").open("w+b") as lock, patch.object(os, "link", side_effect=verify):
+            with writer_intent(dest, lock.fileno(), Owner.current()):
+                self.assertTrue(marker.exists())
+            self.assertFalse(marker.exists())
+
+    def test_an_unregistered_directory_cannot_use_an_open_repository_lease(self):
+        with self.cache.locked(self.upstream.as_uri()) as store:
+            scratch = self.root / "unregistered"
+            self.assertNotEqual(store, scratch)
+            with self.assertRaisesRegex(FetchError, "No Git lease is registered"):
+                self.cache.init(scratch)
+            self.assertFalse(scratch.exists())
+
+    def test_legacy_empty_intent_is_only_cleaned_with_an_empty_lock(self):
+        dest = self.root / "intent-fixture.git"
+        marker = intent_path(dest)
+        marker.touch()
+        lock = Path(f"{dest}.lock")
+        lock.write_bytes(b"123")
+        from engineer_repository_lease import exclusive_repository
+
+        with self.assertRaises(StoreNeedsReconciliation), exclusive_repository(dest, StoreBusy("busy")):
+            self.fail("a partial stamp cannot prove safety")
+        self.assertTrue(marker.exists())
+        lock.write_bytes(b"")
+        with exclusive_repository(dest, StoreBusy("busy")):
+            self.assertFalse(marker.exists())
+
+    def test_format_probes_skip_intent_but_mutation_still_arms_it(self):
+        commit = self.commit(self.upstream, "Original", {"README": "Original"})
+        into = self.root / "fork-fixture.git"
+        seen = []
+
+        def observe(argv, *args, **kwargs):
+            if f"--git-dir={into}" in argv and ("--is-bare-repository" in argv or "update-ref" in argv):
+                seen.append(intent_path(into).exists())
+            return run(argv, *args, **kwargs)
+
+        with patch.object(self.cache, "runner", side_effect=observe), \
+                self.cache.persistent_work_store(self.upstream.as_uri(), into) as store:
+            self.assertTrue(store.objects("rev-parse", "--is-bare-repository").ok)
+            self.assertTrue(store.objects("update-ref", "refs/heads/engineer/fixture", commit).ok)
+        self.assertEqual(seen, [False, True])
 
     def launch_lease(self, into, operation, scope=None):
         lib = Path(__file__).resolve().parents[1] / "lib"
@@ -280,7 +341,8 @@ scope = {scope!r}
 if scope:
     import os
     os.environ["INVOCATION_ID"] = "1" * 32
-    cache.service_scope = lambda: scope
+    from engineer_repository_lease import ServiceScope
+    ServiceScope.current = lambda: ServiceScope(*scope)
 def runner(argv, *args, **kwargs):
     if {operation == 'writer'!r} and 'update-ref' in argv:
         print("armed", flush=True)
@@ -339,7 +401,7 @@ with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}
                         process.kill()
                         process.communicate(timeout=10)
                 self.assertTrue(intent_path(into).exists())
-                with patch("engineer_source_cache.CGROUP_ROOT", scopes):
+                with patch("engineer_repository_lease.CGROUP_ROOT", scopes):
                     with self.assertRaises(StoreNeedsReconciliation), \
                             self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
                         self.fail("a populated scope does not prove that the stopped owner's writers are gone")
@@ -347,7 +409,7 @@ with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}
                         boot = self.root / "new-boot"
                         prior = json.loads(intent_path(into).read_text())["boot"]
                         boot.write_text(("0" if prior[0] != "0" else "1") + prior[1:])
-                        evidence = patch("engineer_source_cache.BOOT_ID", boot)
+                        evidence = patch("engineer_repository_lease.BOOT_ID", boot)
                     else:
                         events.write_text("populated 0\n")
                         from contextlib import nullcontext
@@ -358,15 +420,14 @@ with source.persistent_work_store({self.upstream.as_uri()!r}, Path({str(into)!r}
     def test_failed_destination_init_never_publishes_a_partial_repository(self):
         self.commit(self.upstream, "Original", {"README": "Original"})
         into = self.root / "fork-fixture.git"
-        init = self.cache.init
-
-        def incomplete(path, **kwargs):
-            if path.parent == self.root:
+        def incomplete(argv, *args, **kwargs):
+            path = Path(argv[2].removeprefix("--git-dir="))
+            if path.parent == self.root and "init" in argv:
                 (path / "refs").mkdir()
                 return Result(1, "", "")
-            return init(path, **kwargs)
+            return run(argv, *args, **kwargs)
 
-        with patch.object(self.cache, "init", side_effect=incomplete), self.assertRaisesRegex(StoreUnavailable, "initialise"), \
+        with patch.object(self.cache, "runner", side_effect=incomplete), self.assertRaisesRegex(StoreUnavailable, "initialise"), \
                 self.cache.persistent_work_store(self.upstream.as_uri(), into):
             self.fail("partial init must not lend a store")
         self.assertFalse(into.exists())

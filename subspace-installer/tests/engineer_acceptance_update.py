@@ -188,9 +188,10 @@ def fixture_host(run):
         check_gid = provision_check_group()
         for role in ("admin", "requester", "outsider"):
             name = f"ssfix-{role}-{suffix}"
-            checked(run, "synthetic account creation", "/usr/sbin/useradd", "--system", "--user-group",
-                    "--no-create-home", "--shell", "/usr/sbin/nologin", "--", name)
-            accounts.append(name)
+            with defer_interrupts():
+                checked(run, "synthetic account creation", "/usr/sbin/useradd", "--system", "--user-group",
+                        "--no-create-home", "--shell", "/usr/sbin/nologin", "--", name)
+                accounts.append(name)
         yield root, accounts, units, suffix, check_gid
     finally:
         with defer_interrupts():

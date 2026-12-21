@@ -47,6 +47,8 @@ class GuestExportTests(unittest.TestCase):
             probe.write_text("fixture state\n")
             probe.chmod(0o644)
             mountinfo = state / "manager-mountinfo"
+            # The root harness snapshots PID 1's view after mounting: an unprivileged user may be denied
+            # /proc/1/mountinfo by procfs's ptrace check. The guest receipt does not prove that host read.
             mountinfo.write_bytes(Path("/proc/1/mountinfo").read_bytes())
             mountinfo.chmod(0o644)
             program = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "

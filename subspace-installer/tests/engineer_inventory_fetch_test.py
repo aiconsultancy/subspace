@@ -20,7 +20,8 @@ import engineer_git as git_reader  # noqa: E402
 import engineer_inventory as inv  # noqa: E402
 from engineer_inventory_fixture import (InventoryTestCase, Runner, fetch, git, inventory, url)  # noqa: E402
 import engineer_observe as observe  # noqa: E402
-from engineer_source_cache import OSS_REF, PIN_REF, SourceCache, intent_path, record_quarantine  # noqa: E402
+from engineer_repository_lease import intent_path, record_quarantine
+from engineer_source_cache import OSS_REF, PIN_REF, SourceCache  # noqa: E402
 
 
 def live(pid):
@@ -232,11 +233,11 @@ Path(sys.argv[1]).write_text(str(child.pid))
         with self.assertRaisesRegex(inv.FetchError, "Git process group did not stop"):
             cache.merge_base(oss, fx.u2, oss)
         self.assertTrue(proof.is_dir())
-        with patch("engineer_source_cache.group_exists", return_value=True) as alive:
+        with patch("engineer_repository_lease.group_exists", return_value=True) as alive:
             with self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
                 self.fail("a previous process may still write the cache")
             alive.assert_called_once_with(pgid)
-        with patch("engineer_source_cache.group_exists", return_value=False), cache.locked(oss):
+        with patch("engineer_repository_lease.group_exists", return_value=False), cache.locked(oss):
             self.assertFalse(proof.exists())
 
     def test_sigterm_during_quarantine_publication_waits_for_the_stamp_and_the_lock_release(self):
@@ -256,18 +257,18 @@ Path(sys.argv[1]).write_text(str(child.pid))
             synced.append(fd)
 
         def stamp(*args):
-            with patch("engineer_source_cache.os.fsync", side_effect=fsync):
+            with patch("engineer_repository_lease.os.fsync", side_effect=fsync):
                 record_quarantine(*args)
 
         cache = SourceCache(root, stuck, schemes=("file",))
-        with patch("engineer_source_cache.record_quarantine", side_effect=stamp), \
+        with patch("engineer_repository_lease.record_quarantine", side_effect=stamp), \
                 self.assertRaises(git_reader.Terminated) as stopped:
             cache.merge_base(oss, self.fx.u2, oss)
         self.assertEqual((stopped.exception.code, len(synced)), (143, 2), "sync the stamp and its directory entry")
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
         lock, = root.glob("*.git.lock")
         self.assertTrue(lock.read_text().startswith("123456 pin-proof-"))
-        with patch("engineer_source_cache.group_exists", return_value=True), \
+        with patch("engineer_repository_lease.group_exists", return_value=True), \
                 self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
             self.fail("the next run must not reuse the cache")
 
@@ -351,7 +352,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
         self.assertGreater(int(group), 0)
         self.assertTrue((root / scratch).is_dir())
         cache = SourceCache(root, Runner(), schemes=("file",))
-        with patch("engineer_source_cache.group_exists", return_value=True), \
+        with patch("engineer_repository_lease.group_exists", return_value=True), \
                 self.assertRaisesRegex(inv.FetchError, "cache is quarantined"), cache.locked(oss):
             self.fail("the quarantine must survive termination and release of the flock")
 
@@ -651,7 +652,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
             for lock in locks:
                 lock.write_text("unfinished\n")
         Path(f"{repo}.lock").write_text("123456 \n")
-        with patch("engineer_source_cache.group_exists", return_value=True), \
+        with patch("engineer_repository_lease.group_exists", return_value=True), \
                 self.assertRaisesRegex(inv.FetchError, "cache is quarantined"):
             cache.merge_base(oss, fx.u2, oss)
         self.assertTrue(all(path.exists() for path in locks))
@@ -666,7 +667,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
             return git_reader.run(args, env, **options)
 
         cache.runner = runner
-        with patch("engineer_source_cache.group_exists", return_value=False):
+        with patch("engineer_repository_lease.group_exists", return_value=False):
             self.assertEqual(cache.merge_base(oss, fx.u2, oss), fx.u2)
         self.assertTrue(any("gc" in args for args in visited))
         # A separate interrupted write left a broken config, which cannot be repaired by removing locks alone.

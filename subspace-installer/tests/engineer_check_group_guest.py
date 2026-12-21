@@ -30,7 +30,9 @@ def protected(path, *, directory, readable=True):
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     access = (0o005 if directory else 0o004) if readable else 0
-    if not kind(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_mode & access != access:
+    if info.st_uid != 0:
+        raise ValueError(f"Archive path is not root-owned: {path}")
+    if not kind(info.st_mode) or info.st_mode & 0o022 or info.st_mode & access != access:
         raise ValueError(f"Expected a root-owned protected archive path readable by the fixture user: {path}")
 
 
@@ -40,6 +42,7 @@ def command(*argv, timeout=30, capture=False, env=None):
 
 def exercise(archive, run=command):
     from engineer_acceptance_update import SYSTEMCTL, UNITS, checked, emit_unit, fixture_host, require_disposable
+    from engineer_evidence import defer_interrupts
     from engineer_install import pair_mount, update_unit
     from engineer_model import ENGINEER_PAIR_MOUNT, STATE, UPDATE, UPDATE_SCRATCH
     import pwd
@@ -53,15 +56,16 @@ def exercise(archive, run=command):
         if status.stdout.strip() != "not-found":
             raise ValueError(f"Refusing to replace existing unit {name}.")
 
-    units, created = [], False
+    units, created, test_failure, failure = [], False, None, None
     try:
         with fixture_host(run) as (home, accounts, units, _suffix, group):
             user = accounts[0]
             owner = pwd.getpwnam(user).pw_uid
             if owner == 0:
                 raise ValueError("The fixture supervisor must not be root.")
-            STATE.mkdir(mode=0o755)
-            created = True
+            with defer_interrupts():
+                STATE.mkdir(mode=0o755)
+                created = True
             STATE.chmod(0o755)
             UPDATE_SCRATCH.mkdir(mode=0o755, parents=True)
             UPDATE_SCRATCH.parent.chmod(0o755)
@@ -78,16 +82,33 @@ def exercise(archive, run=command):
             emit_unit(UNITS / UPDATE, unit, units)
             checked(run, "fixture manager reload", SYSTEMCTL, "daemon-reload")
             checked(run, "fixture scratch mount", SYSTEMCTL, "start", "--", mount.name)
-            result = run("/usr/bin/python3", "-I", "-B", str(installer / "tests/engineer_checks_test.py"),
-                         "GuestExportTests.test_installed_check_group_dynamic_user_reads_engineer_export", timeout=120,
-                         env={"PATH": "/usr/bin:/bin", "ENGINEER_TEST_CHECK_GROUP": "1", "LC_ALL": "C.UTF-8"})
-            if result.returncode:
-                raise ValueError(f"The guest check-group acceptance failed (exit {result.returncode}).")
+            try:
+                result = run("/usr/bin/python3", "-I", "-B", str(installer / "tests/engineer_checks_test.py"),
+                             "GuestExportTests.test_installed_check_group_dynamic_user_reads_engineer_export", timeout=120,
+                             env={"PATH": "/usr/bin:/bin", "ENGINEER_TEST_CHECK_GROUP": "1", "LC_ALL": "C.UTF-8"})
+                if result.returncode:
+                    raise ValueError(f"The guest check-group acceptance failed (exit {result.returncode}).")
+            except (Exception, KeyboardInterrupt) as error:
+                test_failure = error
+                raise
+    except (Exception, KeyboardInterrupt) as error:
+        if test_failure is not None and error is not test_failure:
+            failure = ValueError(f"{test_failure} Fixture teardown also failed: {error}")
+        else:
+            failure = error
     finally:
         if created:
-            if UPDATE_SCRATCH.is_mount() or any(path.exists() for path in units):
-                raise ValueError("Fixture cleanup could not be confirmed; the staged state was preserved.")
-            shutil.rmtree(STATE)
+            try:
+                with defer_interrupts():
+                    if UPDATE_SCRATCH.is_mount() or any(path.exists() for path in units):
+                        raise ValueError("Fixture cleanup could not be confirmed; the staged state was preserved.")
+                    shutil.rmtree(STATE)
+            except (Exception, KeyboardInterrupt) as error:
+                if failure is not None:
+                    raise ValueError(f"{failure} State cleanup also failed: {error}") from error
+                raise
+    if failure is not None:
+        raise failure
 
 
 def main(argv=None):

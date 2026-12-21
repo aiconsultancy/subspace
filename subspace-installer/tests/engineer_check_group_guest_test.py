@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
+import stat
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -16,8 +17,8 @@ import engineer_model as model  # noqa: E402
 
 class GuestScenarioTests(unittest.TestCase):
     def test_scenario_only_starts_scratch_then_runs_the_one_test_and_cleans_up(self):
-        for fail in (False, True):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as work:
+        for fail, cleanup_fail in ((False, False), (True, False), (True, True)):
+            with self.subTest(fail=fail, cleanup_fail=cleanup_fail), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 state, units = root / "state", root / "systemd"
                 scratch = state / "engineer/pairs"
@@ -41,6 +42,8 @@ class GuestScenarioTests(unittest.TestCase):
                         for entry in reversed(staged):
                             retired.append(entry.name)
                             entry.unlink()
+                        if cleanup_fail:
+                            raise OSError("fixture teardown error")
 
                 with patch.multiple(model, STATE=state, UPDATE_SCRATCH=scratch), \
                         patch.object(fixture, "UNITS", units), patch.object(fixture, "fixture_host", host), \
@@ -48,7 +51,8 @@ class GuestScenarioTests(unittest.TestCase):
                         patch("pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1700)), \
                         patch("engineer_install.checked_cleanup_program", return_value=Path("/usr/bin/systemctl")):
                     if fail:
-                        with self.assertRaisesRegex(ValueError, "acceptance failed"):
+                        expected = "acceptance failed.*fixture teardown error" if cleanup_fail else "acceptance failed"
+                        with self.assertRaisesRegex(ValueError, expected):
                             recipe.exercise(root, command)
                     else:
                         recipe.exercise(root, command)
@@ -76,9 +80,11 @@ class GuestScenarioTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clean root-owned source archive"):
                 recipe.require_archive(root)
             source = root / "writable.py"
-            source.touch()
-            source.chmod(0o666)
-            with self.assertRaisesRegex(ValueError, "protected archive path"):
+            with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0)), \
+                    self.assertRaisesRegex(ValueError, "protected archive path"):
+                recipe.protected(source, directory=False)
+            with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_uid=1000)), \
+                    self.assertRaisesRegex(ValueError, "not root-owned"):
                 recipe.protected(source, directory=False)
 
     def test_missing_marker_prevents_fixture_creation(self):
