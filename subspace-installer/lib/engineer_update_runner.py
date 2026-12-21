@@ -254,7 +254,10 @@ class Production:
         prefix = "https://github.com/"
         if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
             raise ForgeError("No scoped publication credential for the recorded repository")
-        return self.forges[url[len(prefix):]]
+        repo = url[len(prefix):]
+        if self.forges[repo] is None:
+            self.forges[repo] = self.publication.forge(repo)
+        return self.forges[repo]
 
     def integrate_with_forge(self, plan, component, context):
         forge = self.forge_for(fork_inputs(plan.base)[component].repository)
@@ -290,7 +293,7 @@ class Production:
             allowed = {f"https://github.com/{repo}" for repo in self.publication.repositories}
             if urls != allowed:
                 raise ValueError("Publication scope does not match the proved fork and deployment remotes")
-            self.forges = {repo: self.publication.forge(repo) for repo in sorted(self.publication.repositories)}
+            self.forges = dict.fromkeys(self.publication.repositories)
         return check(db, self.steps(), scope=self.scope, base=base, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
 

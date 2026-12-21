@@ -364,6 +364,16 @@ class InputTests(unittest.TestCase):
                                               repository_owner="example-org")
         self.assertEqual(opener.calls, [("GET", "https://api.github.com/app/installations/42")])
 
+    def test_detection_does_not_mint_publication_tokens(self):
+        repo = "example-org/fork"
+        base = {"forks": {"stargate": f"https://github.com/{repo}.git"}}
+        publication = SimpleNamespace(repositories=[repo], forge=lambda name: self.fail("unexpected token request"))
+        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
+                                       publication=publication)
+        with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check") as check:
+            production.run(None)
+            check.assert_called_once()
+
     def test_scoped_run_routes_fork_and_frozen_deployment_callbacks_to_distinct_forges(self):
         fork, deployment = "example-org/fork", "example-other/deployment"
         resources = {name: SimpleNamespace(repository=name) for name in (fork, deployment)}
