@@ -2,7 +2,6 @@
 
 import os
 import selectors
-import stat
 import subprocess
 import time
 from typing import Callable, Literal, NamedTuple
@@ -80,25 +79,6 @@ def stop_unit(unit, root, run):
         root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
         if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
             raise OSError("Could not confirm unit stopped")
-
-
-def receipt_file(path, mode):
-    def open_regular(name, flags):
-        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            raise ValueError("Invalid receipt file")
-        return fd
-
-    return open(path, mode, opener=open_regular)
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def literal_argv(argv):

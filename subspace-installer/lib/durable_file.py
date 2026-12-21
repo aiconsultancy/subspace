@@ -2,7 +2,20 @@
 
 import os
 from pathlib import Path
+import stat
 import tempfile
+
+
+def open_regular(path, mode):
+    """Open an existing or new regular file, never through a symbolic link or into a FIFO or device."""
+    def opener(name, flags):
+        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError("Not a regular file")
+        return fd
+
+    return open(path, mode, opener=opener)
 
 
 def sync_directory(path):

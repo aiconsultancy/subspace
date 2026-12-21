@@ -39,9 +39,11 @@ class IntegrationTests(unittest.TestCase):
         self.storage_exists = self.mounted = False
         self.exit_code = 0
         self.queued = False
+        self.shown = 0
 
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
+        self.shown += 1
         return subprocess.CompletedProcess(args, 0, f"ActiveState=inactive\nJob={'42' if self.queued else ''}\n")
 
     def root(self, *args, **kwargs):
@@ -120,6 +122,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
         self.assertFalse(self.storage_exists)
         self.assertEqual(list((self.state / "integration-attempts").iterdir()), [])
+        self.assertEqual(self.shown, 1, "a fresh run waits for its unit once")
 
     def test_repair_job_can_be_claimed_while_an_integration_step_is_running(self):
         def launch(*args, **kwargs):
@@ -194,7 +197,7 @@ class IntegrationTests(unittest.TestCase):
         marker = self.state / "launched"
         refused = subprocess.run((sys.executable, "-I", "-B", str(MOUNT_GUARD), str(self.state), str(WORKSPACE_BYTES),
                                   str(WORKSPACE_INODES), "/usr/bin/touch", str(marker)), check=False)
-        self.assertEqual(refused.returncode, 125)
+        self.assertEqual(refused.returncode, MOUNT_REFUSED)
         self.assertFalse(marker.exists())
 
     def test_workspace_guard_checks_type_bytes_and_inodes(self):
@@ -212,10 +215,18 @@ class IntegrationTests(unittest.TestCase):
 
     def test_launcher_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.queued = True
-        self.exit_code = 125
-        self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
+        self.exit_code = 125  # command()'s timeout: the launch's outcome is lost, not a workspace refusal.
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
         self.assertFalse(self.queued)
         self.assertFalse(self.mounted)
+        self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "stopped")
+
+    def test_a_launch_failure_is_not_a_workspace_refusal(self):
+        self.exit_code = 125  # sudo or systemd-run could not start.
+        self.assertNotEqual(MOUNT_REFUSED, 125)
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "stopped")
+        self.assertEqual(self.handoffs, [])
 
     def test_recovery_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.lose_reply = True

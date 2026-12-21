@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 
-MOUNT_REFUSED = 125
+# The guard's own refusal, unique among what the caller can see: Python's 1 and 2, env's 125-127, signals' 128 and
+# up, systemd's 200 and up, and the 125 the Engineer's command runner returns for a launch failure or timeout.
+MOUNT_REFUSED = 3
 
 
 def bounded_tmpfs(filesystem, stats, max_bytes, max_inodes):

@@ -4,17 +4,15 @@ from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
-from tempfile import NamedTemporaryFile
 import time
 
-from engineer_model import ENGINEER_PATH
+from durable_file import open_regular, sync_directory, write_durable
+from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import (ATTEMPT_PREFIX, UnitWaitTimeout, command, receipt_file, stop_unit, sync_directory,
-                              transient, wait_for_unit)
+from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, stop_unit, transient, wait_for_unit
 from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
@@ -108,8 +106,9 @@ def stop_if_overdue(attempt, root, run, sleep):
     return False
 
 
-def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep):
-    """Execute a trusted recipe under systemd. The runner gets no repair credentials or host IPC."""
+def run_attempt(attempt, state_dir, argv, root, *, run=command):
+    """Execute a trusted recipe under systemd and turn its exit into a result; the caller confirms the unit stopped.
+    The runner gets no repair credentials or host IPC."""
     workspace = attempt.workspace
     if (not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir))
             or workspace.is_relative_to(state_dir) or state_dir.is_relative_to(workspace)):
@@ -131,12 +130,13 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep
                          f"RuntimeMaxSec={RUNTIME_SECONDS}",
                          "TimeoutStopSec=5", "StandardOutput=null", stderr="null", timeout=WAIT_SECONDS)
     # systemd 255 rejects JobTimeoutSec on transient services. Bound the caller instead.
-    # A timed-out launcher can leave a queued start. Cancel and confirm before reclaiming storage.
-    if launched.returncode == MOUNT_REFUSED:
+    if launched.returncode == COMMAND_TIMEOUT:
+        # The launch failed or timed out, so its outcome is lost. A timed-out launcher can leave a queued start:
+        # cancel it now, as its whole window has passed, and confirm before anything reclaims storage.
         stop_unit(attempt.unit, root, run)
-        return IntegrationResult.WORKSPACE_REFUSED
-    if stop_if_overdue(attempt, root, run, sleep):
         return IntegrationResult.STOPPED
+    if launched.returncode == MOUNT_REFUSED:
+        return IntegrationResult.WORKSPACE_REFUSED
     return IntegrationResult.COMPLETED if launched.returncode == 0 else IntegrationResult.FAILED
 
 
@@ -152,36 +152,35 @@ def reclaim(attempt, root):
 class AttemptRecord:
     claim: str
     digest: str
-    status: IntegrationResult | None = None  # None until the launch's result is recorded
+    status: IntegrationResult | None  # None until the launch's result is recorded: requeued, not settled
     handoff: dict | None = None
+
+    def lost(self):
+        """The record once its outcome cannot be confirmed: final with a hand-off, otherwise STOPPED."""
+        return self if self.handoff is not None else replace(self, status=IntegrationResult.STOPPED)
+
+    def with_handoff(self, patch):
+        if not isinstance(patch, dict):
+            raise ValueError("An integration handoff must return its metadata")
+        return replace(self, handoff=patch)
 
     @classmethod
     def load(cls, path):
-        with receipt_file(path, "rb") as receipt:
+        with open_regular(path, "rb") as receipt:
             raw = receipt.read(ATTEMPT_RECORD_LIMIT + 1)
         if len(raw) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
         row = json.loads(raw)
-        status = row.get("status")
-        return cls(row["claim"], row["digest"], None if status is None else IntegrationResult(status),
-                   row.get("handoff"))
+        status = row["status"]
+        return cls(row["claim"], row["digest"], None if status is None else IntegrationResult(status), row["handoff"])
 
     def save(self, path):
-        data = json.dumps({"claim": self.claim, "digest": self.digest,
+        text = json.dumps({"claim": self.claim, "digest": self.digest,
                            "status": None if self.status is None else self.status.value,
-                           "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":")).encode()
-        if len(data) > ATTEMPT_RECORD_LIMIT:
+                           "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":"))
+        if len(text.encode()) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
-        with NamedTemporaryFile(dir=path.parent, delete=False) as receipt:
-            draft = Path(receipt.name)
-            try:
-                receipt.write(data)
-                receipt.flush()
-                os.fsync(receipt.fileno())
-                draft.replace(path)
-                sync_directory(path.parent)
-            finally:
-                draft.unlink(missing_ok=True)
+        write_durable(path, text, 0o600)
 
 
 class IntegrationWorker:
@@ -202,10 +201,7 @@ class IntegrationWorker:
         stop_unit(attempt.unit, self.root, self.run)
         record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
-            record = AttemptRecord.load(record_path)
-            if record.handoff is None:
-                record = replace(record, status=IntegrationResult.STOPPED)
-            self.settle(attempt, record)
+            self.settle(attempt, AttemptRecord.load(record_path).lost())
         else:
             reclaim(attempt, self.root)
 
@@ -226,22 +222,18 @@ class IntegrationWorker:
             private.parent.chmod(0o700)
             sync_directory(self.state_dir)
             sync_directory(private.parent)
-            record = AttemptRecord(claim.token, step.input_digest)
+            record = AttemptRecord(claim.token, step.input_digest, None)
             record.save(record_path)  # Durable before staging or asking systemd to start.
             allocate(attempt, self.root)
             record = replace(record, status=self.launch(attempt, self.state_dir, prepare(attempt), self.root,
-                                                        run=self.run, sleep=self.sleep))
+                                                        run=self.run))
             record.save(record_path)
-        if stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.handoff is None:
-            record = replace(record, status=IntegrationResult.STOPPED)
+        # The one wait for the unit, fresh or recovered: still running past its window means the outcome is lost.
+        if stop_if_overdue(attempt, self.root, self.run, self.sleep):
+            record = record.lost()
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
-            if not mounted(attempt, self.root):  # A reboot loses tmpfs even though the receipt remains.
-                record = replace(record, status=IntegrationResult.STOPPED)
-            else:
-                patch = handoff(attempt)
-                if not isinstance(patch, dict):
-                    raise ValueError("An integration handoff must return its metadata")
-                record = replace(record, handoff=patch)
+            # A reboot loses tmpfs even though the receipt remains.
+            record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
         return self.settle(attempt, record)
 
     def requeue(self, attempt, record):
