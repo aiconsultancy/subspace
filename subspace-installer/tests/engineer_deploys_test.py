@@ -217,9 +217,10 @@ class SubmitTest(Store):
         with self.assertRaisesRegex(DeployRefused, "held"):
             self.submit(retry=True)
         self.assertEqual(self.state(deploy_id), "failed")
-        deploys.release(self.db, key, clock=self.clock)
+        deploys.release(self.db, key, clock=self.clock)  # The hold ends; its back-off is kept.
         self.submit(retry=True)
-        self.assertEqual((self.state(deploy_id), self.get(id=deploy_id)["attempts"]), ("queued", 3))
+        record = self.get(id=deploy_id)
+        self.assertEqual((record["state"], record["due"], record["attempts"]), ("deferred", 1000 + 24 * 3600, 3))
 
 
 class ActiveTest(Store):
@@ -443,6 +444,62 @@ class RequestTest(Store):
         self.assertEqual((record["state"], self.counts()), ("queued", before), "released as read, not written")
         deploys.release_failure(self.db, digest(self.plan.selected), clock=self.clock)  # A write expires it.
         self.assertEqual(self.db.execute("SELECT state FROM deploys").fetchone(), ("queued",))
+
+    def test_one_moment_per_call_even_as_the_clock_moves_and_a_fleet_hold_expires(self):
+        ticks = iter(range(1999, 10 ** 6))
+        moving = lambda: next(ticks)  # noqa: E731 - each read of the clock is a second later
+        deploys.hold(self.db, until=2000, clock=self.clock)
+        newer = self.ready(selected("b" * 40))
+        other, _, _ = deploys.submit(self.db, newer.id, digest(newer.selected), config=CONFIG, clock=moving)
+        record = deploys.get(self.db, id=other, clock=lambda: 1999)
+        self.assertEqual((record["state"], record["control"]["holds"]), ("held", {"fleet": {"until": 2000}}))
+        ticks = iter(range(1999, 10 ** 6))
+        deploys.release(self.db, deploys.get(self.db, id=other)["key"], clock=moving)  # Not the key's: nothing.
+        self.assertEqual(deploys.get(self.db, id=other, clock=lambda: 2001)["state"], "queued")
+
+    def test_a_revision_3_fleet_hold_released_by_the_fleet(self):
+        self.db.execute("UPDATE deploys SET state='held', due=0 WHERE id=?", (self.deploy,))
+        self.db.execute("DELETE FROM deploy_controls")
+        self.db.execute("INSERT INTO status VALUES ('deployHold', '{\"until\": null, \"reason\": \"\"}')")
+        self.db.commit()
+        deploys.release(self.db, clock=self.clock)
+        self.assertEqual(self.state(self.deploy), "queued")
+
+    def test_a_future_deferred_due_survives_a_release_and_an_expiry(self):
+        self.move(self.deploy, S.DEFERRED, due=5000)
+        self.hold()
+        deploys.release(self.db, self.key, clock=self.clock)
+        self.assertEqual((self.state(self.deploy), self.get(id=self.deploy)["due"]), ("deferred", 5000))
+        self.hold(until=1500)
+        self.time = 1600
+        self.assertEqual((self.state(self.deploy), self.get(id=self.deploy)["due"]), ("deferred", 5000))
+
+    def test_a_refused_submit_writes_nothing_not_even_expiry(self):
+        self.hold(until=1500)
+        self.time = 1600
+        before = self.counts()
+        with self.assertRaises(DeployRefused):
+            self.submit(components=["irc"])
+        self.assertEqual((self.db.execute("SELECT state FROM deploys").fetchone(), self.counts()), (("held",), before))
+        deploys.release_failure(self.db, "0" * 64, clock=self.clock)  # The next accepted write records the expiry.
+        self.assertEqual(self.db.execute("SELECT state FROM deploys").fetchone(), ("queued",))
+
+    def test_withdrawing_a_hold_request_restores_the_supersede_it_replaced(self):
+        self.move(self.deploy, S.QUIESCING)
+        with self.assertRaises(DeployWaiting):
+            self.submit(self.ready(selected("b" * 40)))
+        self.hold()
+        self.assertEqual(self.control(self.deploy)["request"], "held")
+        deploys.release(self.db, self.key, clock=self.clock)
+        self.assertEqual(self.control(self.deploy), {"now": False, "request": "superseded"})
+
+    def test_reads_of_a_journal_not_yet_prepared_by_this_code(self):
+        self.db.execute("DROP TABLE deploy_controls")
+        self.db.commit()
+        with closing(sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)) as reader:
+            self.assertEqual(deploys.get(reader, key=self.key, clock=self.clock)["control"], {})
+        with closing(sqlite3.connect(":memory:")) as empty:
+            self.assertIsNone(deploys.get(empty, id=1, clock=self.clock))
 
 
 class ReopenTest(Store):
