@@ -9,7 +9,9 @@ No fetch starts Git's automatic maintenance, which would detach and outlive the 
 Git's thresholds call for it, in the foreground under the lock, after its fetches.
 """
 
+from collections.abc import Callable
 from contextlib import contextmanager
+from enum import Enum
 import fcntl
 import hashlib
 import os
@@ -20,18 +22,35 @@ import signal
 import stat
 import tempfile
 import threading
+from typing import NamedTuple
 
-from engineer_git import GroupUncertain, Terminated, git, group_exists, untrusted_objects
+from engineer_git import GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
 
 OSS_REF = "refs/engineer/oss"
 PIN_REF = "refs/engineer/pin"
+RELEASE_REF = "refs/engineer/release"
 
 
 class FetchError(RuntimeError):
     """The selected source or its upstream history could not be verified."""
+
+
+class Store(Enum):
+    """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
+    (merge_base), one-tag-deep releases and the full-blob integration mirror (work_store). The deployment repository
+    has the one store of its own."""
+    ANCESTRY = ""
+    RELEASE = "release-"
+    INTEGRATION = "integration-"
+    DEPLOYMENT = "deployment"
+
+
+class WorkStore(NamedTuple):
+    path: Path
+    objects: Callable[..., Result]  # The offline reader; only valid inside work_store().
 
 
 def credential_config(directory=None):
@@ -100,16 +119,12 @@ class SourceCache:
             self._verify_remote_pin(repo, commit)
             flags = ("--filter=blob:none", "--refmap=")
             pin = self._fetch_commit(dest, repo, commit, PIN_REF,
-                                     f"history for {commit[:12]} from {display_url(repo)}", *flags)
+                                     f"history for {commit[:12]} from {display_url(repo)}", *flags, expected=commit)
             if inspect_pin is not None:
                 # The pin has been verified at its own remote. This local probe uses the trees already fetched.
-                no_transport = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
-                def objects(*args, binary=False):
-                    return self.git(dest, *args, config=no_transport, binary=binary,
-                                    env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
-
-                inspect_pin(objects, pin)
-            upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags)
+                inspect_pin(self.local_objects(dest), pin)
+            upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags,
+                                          expected=None)
             shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
             if not shallow.ok:
                 raise FetchError(f"could not check the cache's history: Git exit {shallow.returncode}")
@@ -129,26 +144,111 @@ class SourceCache:
     def refresh_deployment(self, repo):
         """Publish the deployment repo's freshly fetched HEAD in its own bare store. Never check out remote files."""
         self.check_remote(repo)
-        with self.fetching(repo, deployment=True) as dest:
+        with self.fetching(repo, Store.DEPLOYMENT) as dest:
             commit = self._fetch_commit(dest, repo, "HEAD", PIN_REF, "the deployment repository",
-                                        "--refmap=", "--depth=1")
+                                        "--refmap=", "--depth=1", expected=None)
             self.compact(dest)
             updated = self.git(dest, "update-ref", "--no-deref", "HEAD", commit)
             if not updated.ok:
                 raise FetchError(f"could not publish the deployment repository HEAD: Git exit {updated.returncode}")
 
+    def remote_tags(self, repo):
+        """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
+        self.check_remote(repo)
+        with self.fetching(repo, Store.RELEASE) as dest:
+            listed = self.git(dest, "ls-remote", "--tags", "--", repo)
+        if not listed.ok:
+            raise FetchError(f"could not list release tags at {display_url(repo)}: Git exit {listed.returncode}")
+        tags, peeled = {}, {}
+        for line in listed.stdout.splitlines():
+            sha, _, ref = line.partition("\t")
+            name, marker, tail = ref.removeprefix("refs/tags/").partition("^{}")
+            if not COMMIT_SHA.fullmatch(sha) or not ref.startswith("refs/tags/") or not name or tail:
+                raise FetchError("the remote returned an invalid tag listing")
+            targets = peeled if marker else tags
+            if name in targets:
+                raise FetchError("the remote returned a duplicate tag")
+            targets[name] = sha
+        if peeled.keys() - tags.keys():
+            raise FetchError("the remote returned a peeled target without a tag")
+        return tags | peeled
+
+    def fetch_release(self, repo, tag, commit, *, inspect=None):
+        """Prove the advertised commit at the named tag, and optionally read it while locked. Releases have their own
+        store, fetched one tag deep with every blob: the ancestry store's blob-filtered history (merge_base) would
+        leave the commit present but its files unreadable, and that store must never become shallow."""
+        self.check_remote(repo)
+        if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+            raise FetchError("the release commit is not a full SHA")
+        if not isinstance(tag, str) or not tag or tag.startswith("-"):
+            raise FetchError("the release tag is invalid")
+        ref = f"refs/tags/{tag}"
+        with self.fetching(repo, Store.RELEASE) as dest:
+            if not self.git(dest, "check-ref-format", ref).ok:
+                raise FetchError("the release tag is invalid")
+            self._fetch_commit(dest, repo, ref, RELEASE_REF, f"release tag at {display_url(repo)}",
+                               "--refmap=", "--depth=1", expected=commit)
+            if inspect is not None:
+                return inspect(self.local_objects(dest), commit)
+
+    def local_objects(self, dest):
+        """Read only objects already in this store, without transport, lazy fetching or replace refs."""
+        disabled = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
+
+        def objects(*args, binary=False):
+            return self.git(dest, *args, config=disabled, binary=binary,
+                            env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
+
+        return objects
+
+    def store_path(self, repo, store=Store.ANCESTRY):
+        """Where repo's store of that kind lives."""
+        if store is Store.DEPLOYMENT:
+            return self.root.parent / "deployment.git"
+        return self.root / f"{store.value}{hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()[:24]}.git"
+
     @contextmanager
-    def fetching(self, repo, *, deployment=False):
+    def work_store(self, repo, *, pins=()):
+        """Refresh a separate full-blob mirror; optionally bring in exact (remote, commit) inputs.
+
+        Remote ref names stay under their own prefix. Pruning never deletes integration branches or plan pins.
+        Hold the store's lock while comparing or starting an integration; the caller must not keep the reader.
+        """
+        self.check_remote(repo)
+        pins = tuple(pins)
+        for remote, commit in pins:
+            self.check_remote(remote)
+            if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
+                raise FetchError("a work store input is not a full commit SHA")
+        with self.fetching(repo, Store.INTEGRATION) as dest:
+            mirrored = self.fetch(dest, "--quiet", "--atomic", "--prune", "--no-tags", "--refmap=", "--", repo,
+                                  "+refs/heads/*:refs/engineer/mirror/heads/*",
+                                  "+refs/tags/*:refs/engineer/mirror/tags/*")
+            if not mirrored.ok:
+                raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
+            for remote, commit in pins:
+                self._verify_remote_pin(remote, commit)
+                self._fetch_commit(dest, remote, commit, f"refs/engineer/inputs/{commit}",
+                                   f"work store input from {display_url(remote)}", "--refmap=", expected=commit)
+            shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
+            if not shallow.ok or shallow.stdout.strip() != "false":
+                raise FetchError("the work store history is shallow or its completeness is unknown")
+            self.compact(dest)
+            yield WorkStore(dest, self.local_objects(dest))
+
+    @contextmanager
+    def fetching(self, repo, store=Store.ANCESTRY):
         try:
-            with self.locked(repo, deployment=deployment) as dest:
+            with self.locked(repo, store) as dest:
                 yield dest
         except GroupUncertain as error:
             raise FetchError(str(error)) from None
         except OSError as error:
             raise FetchError(f"could not use the source cache: {error.strerror or type(error).__name__}") from error
 
-    def _fetch_commit(self, dest, url, wanted, ref, what, *flags):
-        """A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected):
+        """Fetch wanted into ref and return the commit it resolves to, which must be expected unless that is None.
+        A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
         cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
         if not cleared.ok:
             raise FetchError(f"could not clear the old ref for {what}: Git exit {cleared.returncode}")
@@ -157,21 +257,20 @@ class SourceCache:
             raise FetchError(f"could not fetch {what}: Git exit {fetched.returncode}")
         resolved = self.git(dest, "rev-parse", "--verify", f"{ref}^{{commit}}")
         sha = resolved.stdout.strip()
-        if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (wanted != "HEAD" and sha != wanted):
+        if not resolved.ok or not COMMIT_SHA.fullmatch(sha) or (expected is not None and sha != expected):
             reason = f"the fetch did not supply the expected commit for {what}"
             raise FetchError(reason if resolved.ok else f"{reason}: Git exit {resolved.returncode}")
         return sha
 
     @contextmanager
-    def locked(self, oss, *, deployment=False):
-        """The deployment store or the cache for this OSS remote, under its exclusive lock.
+    def locked(self, oss, store=Store.ANCESTRY):
+        """oss's store of that kind (store_path) under its exclusive lock.
 
         Cancellation is the transaction's: SIGTERM is recorded, not acted on, until any quarantine is durable and
         the lock released, then raised as Terminated; meanwhile no further Git command starts (git). A grouped Git
         command still stops at once on its own. A quarantine that could not be recorded is the cache failure it is,
         never hidden behind a pending signal."""
-        dest = (self.root.parent / "deployment.git" if deployment else
-                self.root / (hashlib.sha256(str(proof_key(oss)).encode()).hexdigest()[:24] + ".git"))
+        dest = self.store_path(oss, store)
         handled = threading.current_thread() is threading.main_thread()
         self.signals = pending = []
         unrecorded = False
@@ -256,7 +355,7 @@ class SourceCache:
             if not made.ok:
                 raise FetchError(f"could not create a repository to check the pin: Git exit {made.returncode}")
             self._fetch_commit(scratch, repo, commit, PIN_REF, f"{commit[:12]} from {display_url(repo)}",
-                               "--depth=1", "--filter=tree:0")
+                               "--depth=1", "--filter=tree:0", expected=commit)
         except GroupUncertain as error:
             uncertain = True
             error.scratch = scratch.name

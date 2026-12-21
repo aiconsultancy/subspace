@@ -334,9 +334,13 @@ def read_subtree(directory, trusted, runner, commit, path, *, check=None):
 Entry = namedtuple("Entry", "mode oid size path")
 
 
-def tree_entries(run_git, commit):
-    """(entries, error): the files `git ls-tree -r -l -z` lists in commit, with paths decoded losslessly."""
-    listed = run_git("ls-tree", "-r", "-l", "-z", "--full-tree", commit, binary=True)
+def tree_entries(run_git, commit, paths=None):
+    """(entries, error): the files `git ls-tree -r -l -z` lists in commit, or only those at paths (each a literal
+    pathspec), with paths decoded losslessly."""
+    if paths is not None and not paths:
+        return [], None
+    pathspecs = () if paths is None else ("--", *(f":(literal){path}" for path in sorted(paths)))
+    listed = run_git("ls-tree", "-r", "-l", "-z", "--full-tree", commit, *pathspecs, binary=True)
     if not listed.ok:
         return None, f"Git could not list the commit: Git exit {listed.returncode}"
     entries = []
@@ -372,9 +376,23 @@ def unknown_snapshot(head, wanted, *, worktree):
 def blob(snapshot, run_git, path, max_bytes=MAX_BLOB):
     """(text, None) of the file at path in snapshot's commit, (None, None) if it has none, or (None, why), including
     a file larger than max_bytes, which is never read, or one whose size Git could not read."""
-    entry, commit = snapshot.files.get(path), snapshot.head.commit
-    if entry is None:
-        return None, None
+    entry = snapshot.files.get(path)
+    return (None, None) if entry is None else read_entry(run_git, entry, snapshot.head.commit, max_bytes)
+
+
+def commit_file(run_git, commit, path, max_bytes=MAX_BLOB):
+    """blob()'s answer for one path in commit, listed alone rather than with the whole tree."""
+    entries, why = tree_entries(run_git, commit, [path])
+    if why is not None:
+        return None, why
+    entry = next((entry for entry in entries if entry.path == path), None)
+    return (None, None) if entry is None else read_entry(run_git, entry, commit, max_bytes)
+
+
+def read_entry(run_git, entry, commit, max_bytes):
+    """(text, None) of a listed file, or (None, why): one that is not a regular file, larger than max_bytes (never
+    read), whose size Git could not read, that does not read back at its listed size, or that is not UTF-8."""
+    path = entry.path
     if entry.mode not in REGULAR:
         return None, f"{path} at {commit[:12]} is not a regular file"
     if entry.size is None:
@@ -384,6 +402,8 @@ def blob(snapshot, run_git, path, max_bytes=MAX_BLOB):
     shown = run_git("cat-file", "blob", entry.oid, binary=True)
     if not shown.ok:
         return None, f"cannot read {path} at {commit[:12]}: Git exit {shown.returncode}"
+    if len(shown.stdout) != entry.size:
+        return None, f"{path} at {commit[:12]} did not read back at its listed size"
     try:
         return shown.stdout.decode("utf-8"), None
     except UnicodeDecodeError:

@@ -25,23 +25,34 @@ class StepState(str, Enum):
 
 
 FINAL = frozenset({PlanState.READY, PlanState.SUPERSEDED, PlanState.ABANDONED})
-IN_FLIGHT = frozenset(PlanState) - FINAL - {PlanState.QUEUED}
-ACTIVE_PLAN = ", ".join(f"'{state.value}'" for state in PlanState if state in IN_FLIGHT)
-PLAN_MARKER = ("table", "plan_decisions")  # The last object in this additive group.
+UNFINISHED = frozenset(PlanState) - FINAL
+IN_FLIGHT = UNFINISHED - {PlanState.QUEUED}
+
+
+def _plan_state_sql(states):
+    # Only fixed schema enum values enter this predicate, never caller input.
+    values = ", ".join(f"'{state.value}'" for state in PlanState if state in states)
+    return f"state IN ({values})"
+
+
+IN_FLIGHT_SQL = _plan_state_sql(IN_FLIGHT)
+UNFINISHED_SQL = _plan_state_sql(UNFINISHED)
 
 PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
     id INTEGER PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, base TEXT NOT NULL, state TEXT NOT NULL,
     selected TEXT,
     created INTEGER NOT NULL, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0
 )""", """CREATE UNIQUE INDEX IF NOT EXISTS plan_target ON update_plans(scope, target)""",
-    f"""CREATE UNIQUE INDEX IF NOT EXISTS active_plan ON update_plans(scope) WHERE state IN ({ACTIVE_PLAN})""",
+    f"""CREATE UNIQUE INDEX IF NOT EXISTS active_plan ON update_plans(scope) WHERE {IN_FLIGHT_SQL}""",
     """CREATE TABLE IF NOT EXISTS plan_steps (
     plan INTEGER NOT NULL REFERENCES update_plans(id), step TEXT NOT NULL, state TEXT NOT NULL,
     input_digest TEXT NOT NULL,
     result TEXT, external TEXT, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (plan, step)
-)""", f"""CREATE TABLE IF NOT EXISTS {PLAN_MARKER[1]} (
+)""", """CREATE TABLE IF NOT EXISTS plan_decisions (
     plan INTEGER NOT NULL REFERENCES update_plans(id), key TEXT NOT NULL, standing INTEGER NOT NULL DEFAULT 0,
     decision_id TEXT, identifier TEXT, answer TEXT, answered INTEGER,
     PRIMARY KEY (plan, key)
 )""")
+EXPECTED_OBJECTS = (("table", "update_plans"), ("index", "plan_target"), ("index", "active_plan"),
+                    ("table", "plan_steps"), ("table", "plan_decisions"))
