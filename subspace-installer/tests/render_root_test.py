@@ -84,7 +84,7 @@ class RenderRootTest(unittest.TestCase):
 
     def test_sites_render_without_host_secrets_or_caddy(self):
         config, _ = self.fleets["no-api"]
-        config["officerCode"] = {"address": "10.20.0.6", "domain": "code.fleet.example.com",
+        config["officerCode"] = {"address": "10.20.0.8", "domain": "code.fleet.example.com",
                                  "fleetId": sessions_test.FLEET_UUID, "apiOrigin": "https://api.example.com",
                                  "tlsCertificate": "/absent/site.crt", "tlsPrivateKey": "/absent/site.key"}
         view = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
@@ -102,10 +102,15 @@ class RenderRootTest(unittest.TestCase):
         self.assertIn("10.20.0.6 443", listeners)
         self.assertIn("10.20.0.7 8443", listeners)
         self.assertEqual(self.rendered("no-api", "second", 0o077)[1], manifest)
+        self.assertIn("10.20.0.8 443", listeners)
         del config["officerCode"]
         other, changed = self.rendered("no-api", "without-officer")
         self.assertNotEqual(manifest, changed)
-        self.assertEqual((other / "etc/subspace-fleet/web-listeners").read_text(), listeners)
+        self.assertNotIn("10.20.0.8 443", (other / "etc/subspace-fleet/web-listeners").read_text())
+        view["hosts"] = ["other.fleet.example.com"]
+        _, renamed = self.rendered("no-api", "renamed")
+        caddy = "/etc/subspace-fleet/web/Caddyfile"
+        self.assertNotEqual(changed["paths"][caddy]["sha256"], renamed["paths"][caddy]["sha256"])
 
     def test_the_golden_fleets_render_as_golden(self):
         for mode, golden in GOLDEN.items():

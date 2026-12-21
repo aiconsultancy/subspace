@@ -305,7 +305,7 @@ def preview_web(runtime, cfg, actions):
     web.site_files = lambda sites, *_: {name: placeholder(name).encode() for name in web.files_named(sites)}
     if web.management(cfg):
         actions.append("web.management_hash")
-        web.management_hash = lambda _caddy, _cache, key: placeholder(key)
+        web.management_hash = lambda _caddy, _cache, _key: "preview-management-hash"
     web.officer_tls = lambda options: (placeholder(options["tlsCertificate"]), placeholder(options["tlsPrivateKey"]))
 
 
