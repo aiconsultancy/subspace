@@ -88,6 +88,15 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 makefile_arguments(Check("verify", ("make", flag), 30))
 
+    def test_recipe_resolves_from_make_directory_and_normalises_direct_commands(self):
+        files = {"build/Makefile": "include ../rules.mk\n", "rules.mk": "verify:\n\tbash verify\n",
+                 "build/verify": "exit 1\n"}
+        guard = protected_paths((Check("verify", ("make", "-C", "build"), 30),),
+                                included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        self.assertTrue(guard("build/verify"))
+        self.assertTrue(protected_paths((Check("direct", ("./tools/verify",), 30),))("tools/verify"))
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

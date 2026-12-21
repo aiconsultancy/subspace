@@ -284,7 +284,8 @@ class StepTests(PlannerTestCase):
         def integrate(plan, component, context):
             self.calls.append(("integrate", component))
             self.assertEqual(context.name, f"integrate:{component}")
-            return done(selected={"components": {component: {"repository": url(self.fx.fork), "commit": self.fx.private}}})
+            return done(selected={"components": {component: {"repository": url(self.fx.fork), "commit": self.fx.private}},
+                                  "settings": {"unrelated": True}})
 
         def deploy_repo(plan, selected):
             self.calls.append(("deploy-repo", selected))
@@ -296,6 +297,7 @@ class StepTests(PlannerTestCase):
         self.assertEqual(selected["components"]["subspace"], {"repository": url(self.fx.fork),
                                                               "commit": self.fx.private})
         self.assertEqual(selected["deployment"], {"repository": "example-org/fleet-deployment", "commit": merged})
+        self.assertNotIn("settings", selected)
         self.assertNotEqual(selected["components"]["subspace"]["commit"], v110)
         self.assertEqual(sum(name == "deploy-repo" for name, *_ in self.calls), 1)
         self.assertEqual(self.calls[-1], ("pair-test", selected))

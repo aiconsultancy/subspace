@@ -380,6 +380,9 @@ class IntegrationTests(unittest.TestCase):
             check = Check("verify", ("make", "-C", "build-root", "-f", "Rules"), 30)
             with self.assertRaisesRegex(IntegrationError, "symbolic make directory"):
                 integration._repair_guard(replace(fork, head=head), (("fork", check),))
+            python = Check("verify", ("python3", "build-root/verify.py"), 30)
+            with self.assertRaisesRegex(IntegrationError, "symbolic check path"):
+                integration._repair_guard(replace(fork, head=head), (("fork", python),))
 
     def test_changed_fork_pin_retires_old_owner_without_writing_the_old_publication(self):
         fork = self.fork(self.fixture.newer_release())

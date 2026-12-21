@@ -296,7 +296,8 @@ class Planner:
             question = (outcome.result or {}).get("question")
             if isinstance(question, Question):
                 outcome = replace(outcome, result={**outcome.result, "question": question_json(question)})
-            return outcome
+            settings = (outcome.selected or {}).get("settings")
+            return replace(outcome, selected={"settings": settings} if settings else None)
         if stage == "integrate":
             if self.steps.integrate is None:
                 return Outcome(StepState.BLOCKED, {"action": "configure fork integration"})
@@ -305,6 +306,7 @@ class Planner:
                 component = (outcome.selected or {}).get("components", {}).get(qualifier, {})
                 if not selected_revision(component, fork_inputs(plan.base)[qualifier].repository):
                     return Outcome(StepState.BLOCKED, {"action": "verify the integrated fork revision"})
+                return replace(outcome, selected={"components": {qualifier: component}})
             return outcome
         if stage == "decide":
             return self.decide(plan, question_from(steps["effective"].result["question"]))
@@ -316,8 +318,9 @@ class Planner:
                 deployment = (outcome.selected or {}).get("deployment", {})
                 if not selected_revision(deployment, plan.base["deployment"]["repository"]):
                     return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
+                return replace(outcome, selected={"deployment": deployment})
             return outcome
-        return self.steps.pair_test(self.selected(plan, steps))
+        return replace(self.steps.pair_test(self.selected(plan, steps)), selected=None)
 
     def decide(self, plan, question):
         """Ask once, find the answer: a standing answer, a local one, or the Decisions API's."""

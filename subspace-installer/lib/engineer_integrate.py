@@ -431,6 +431,7 @@ class Integrator:
     def _repair_guard(self, fork, required):
         objects = self.mirror.objects
         included = set()
+        links = set()
         sources = []
         try:
             invocations = tuple(filter(None, (make_invocation(check) for _, check in required)))
@@ -446,6 +447,7 @@ class Integrator:
             for meta, raw_path in entries:
                 if meta.startswith(b"120000 "):
                     link = os.fsdecode(raw_path)
+                    links.add(link)
                     if any(link == directory or directory.startswith(link + "/") for directory in directories):
                         raise IntegrationError("A symbolic make directory needs independent repair review")
             paths = tuple(os.fsdecode(path) for _, path in entries)
@@ -463,12 +465,16 @@ class Integrator:
             except ValueError as error:
                 raise IntegrationError(str(error)) from None
         try:
-            return protected_paths((check for _, check in required), included=included, sources=sources)
+            guard = protected_paths((check for _, check in required), included=included, sources=sources)
+            if any(map(guard, links)):
+                raise IntegrationError("A symbolic check path needs independent repair review")
+            return guard
         except ValueError as error:
             raise IntegrationError(str(error)) from None
 
     def _apply(self, preparation, prompt):
         context = preparation.context
+        guard = preparation.guard
         with self.scratch.tempdir("engineer-repair-") as scope:
             projection = scope / "source"
             shutil.copytree(prompt.worktree, projection, symlinks=True, ignore=shutil.ignore_patterns(".git"))
@@ -488,7 +494,7 @@ class Integrator:
                 if not listing.ok:
                     raise IntegrationError("Git could not inspect the repair patch")
                 touched = _patch_paths(listing.stdout)
-                if any(map(preparation.guard, touched)):
+                if any(map(guard, touched)):
                     raise RepairNotConfirmed(StepState.BLOCKED, "The repair would change required check definitions")
                 if prompt.kind == "conflict" and not set(prompt.paths) <= touched:
                     raise RepairNotConfirmed(StepState.BLOCKED, "The repair did not explicitly resolve every conflict")

@@ -97,7 +97,7 @@ def protected_paths(checks, *, included=(), sources=()):
     """Return a path predicate for check definitions, not the product files a syntax check reads."""
     executables = set(included)
     python = set()
-    uses_make = False
+    directories = set()
     for check in checks:
         command, *args = check.run
         interpreter = Path(command).name
@@ -110,9 +110,10 @@ def protected_paths(checks, *, included=(), sources=()):
                 if interpreter in {"python", "python3"}:
                     python.add(script)
         elif interpreter in {"make", "gmake"}:
-            uses_make = True
-            executables.update(makefile_arguments(check))
-        elif interpreter not in INPUT_CHECKS and command not in executables:
+            directory, files = make_invocation(check)
+            directories.add(Path(directory))
+            executables.update(files)
+        elif interpreter not in INPUT_CHECKS and normpath(command) not in executables:
             raise ValueError("Unidentified check code needs independent repair review")
 
     scripts = executables - set(included)
@@ -121,8 +122,8 @@ def protected_paths(checks, *, included=(), sources=()):
     folders = {str(Path(path).parent) for path in scripts if "/" in path}
     for paths, read in sources:
         available = set(paths)
-        recipes = set(included) & available if uses_make else set()
-        helpers = shell_helpers((scripts - python) | recipes, available, read)
+        recipes = set(included) & available if directories else set()
+        helpers = shell_helpers((scripts - python) | recipes, available, read, directories)
         executables.update(helpers)
         executables.update(python_helpers(python | {path for path in helpers if path.endswith(".py")},
                                           available, read))
@@ -187,7 +188,7 @@ def python_helpers(roots, paths, read):
     return found
 
 
-def shell_helpers(roots, paths, read):
+def shell_helpers(roots, paths, read, directories):
     """Follow literal shell sources from pinned check scripts, including optional absent files."""
     available = set(paths)
     pending = set(roots) & available
@@ -210,7 +211,7 @@ def shell_helpers(roots, paths, read):
             # Interpreter arguments can be bare filenames, including extensionless scripts at the root.
             if recipe or not makefile_path(path):
                 for word in re.findall(r"[a-zA-Z0-9._+@/-]+", line):
-                    for base in (Path("."), Path(path).parent):
+                    for base in (Path("."), Path(path).parent, *directories):
                         helper = normpath(str(base / word))
                         if _in_tree(helper) and helper in available and helper not in found:
                             pending.add(helper)
@@ -218,7 +219,7 @@ def shell_helpers(roots, paths, read):
                 name = match[1].strip("'\"")
                 if not re.fullmatch(r"[a-zA-Z0-9._/+@-]+", name):
                     raise ValueError("Dynamic shell source needs independent repair review")
-                for base in (Path("."), Path(path).parent):
+                for base in (Path("."), Path(path).parent, *directories):
                     helper = normpath(str(base / name))
                     if _in_tree(helper):
                         if helper in available:
