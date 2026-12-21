@@ -14,8 +14,8 @@ import tarfile
 import time
 import unittest
 
-from payload_fixtures import (LAUNCHER, LISTS, PATHS, RECEIVER, REPO, PayloadFixture, contract_paths, listed_paths,
-                          parse_manifest, patched, payload_text, receiver_tools)
+from payload_fixtures import (INVALID_LISTS, LAUNCHER, LISTS, PATHS, RECEIVER, REPO, SHELL_LIST_ERRORS, PayloadFixture,
+                              contract_paths, listed_paths, parse_manifest, patched, payload_text, receiver_tools)
 
 
 class ReceiverTests(PayloadFixture):
@@ -37,11 +37,9 @@ class ReceiverTests(PayloadFixture):
         for data, accepted in ((b"# ignored\r\nlib/runtime.py - -\r\nlib/b.py lib/b.py 0644 optional", True),
                                (b"lib/runtime.py lib/runtime.py 0755", True), (b"lib/runtime.py - 0755", False),
                                (b"lib/runtime.py lib/runtime.py -", False), (b"lib/runtime.py - - unexpected", False),
-                               (b"lib/runtime.py - - optional extra", False), (b"lib/runtime.py\x00 - -", False),
+                               (b"lib/runtime.py - - optional extra", False),
                                (b"lib/runtime.py - 0777", False), (b"lib/runtime.py -", False),
-                               (b"#\xff", False), (b"#\xc2\x85", False), (b"lib/runtime.py\t- -", False),
-                               (b" # indented comment", False), (b"lib/runtime.py - -\r\r\n", False),
-                               (b"\xef\xbb\xbf# ignored", False)):
+                               (b" # indented comment", False)):
             with self.subTest(data=data):
                 path.write_bytes(data)
                 result = self.receive("grammar", self.archive())
@@ -53,6 +51,24 @@ class ReceiverTests(PayloadFixture):
                     self.assertIn(b"Malformed installer payload list", result.stderr)
                     with self.assertRaises(ValueError):
                         parse_manifest(payload_text(base))
+
+    @receiver_tools
+    def test_receiver_refuses_the_same_invalid_list_bytes_as_the_packers(self):
+        self.archive(publish=True)
+        before = self.installed_files()
+        manifest = self.root / "subspace-installer/lib/payload.list"
+        for data, kind in INVALID_LISTS.items():
+            with self.subTest(data=data):
+                # The host packs this file without reading it as a list; it is the receiver that must refuse it.
+                manifest.write_bytes(data + b"\nlib/runtime.py - -\n")
+                with self.assertRaises(ValueError):
+                    parse_manifest(payload_text(manifest.parents[1]))
+                result = self.receive("grammar", self.archive())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"Malformed installer payload list", result.stderr)
+                self.assertIn(SHELL_LIST_ERRORS[kind], result.stderr)
+                self.assertEqual(self.installed_files(), before)
+                self.assert_no_staging()
 
     @receiver_tools
     def test_the_receiver_replaces_the_payload_only_after_every_step(self):

@@ -184,9 +184,13 @@ class ScaffoldTest(unittest.TestCase):
         self.assertIn("stargate: v0.10.0 -> v0.9.0", moved.stdout)
         self.assertNotIn("subspace", moved.stdout)
         self.assertEqual(json.loads((target / "pins.json").read_text())["subspace"]["release"], "subspace-desktop-v1.2.0")
+        # Git permits U+2028 inside a tag; only LF separates ref rows. The malformed version must not become v9.0.0.
+        git("tag", "v9.0.0\u2028notes", cwd=self.stargate)
         moved = run("scripts/update-pins.py")
+        self.assertEqual(moved.returncode, 0, moved.stderr)
         self.assertIn("subspace: subspace-desktop-v1.2.0 -> subspace-desktop-v1.10.0", moved.stdout)
         self.assertIn("stargate: v0.9.0 -> v0.10.0", moved.stdout)
+        self.assertEqual(json.loads((target / "pins.json").read_text())["stargate"]["commit"], self.stargate_commits["v0.10.0"])
         self.assertIn("Next: python3 scripts/agent-kit.py sync", moved.stdout)
         stale = run("scripts/agent-kit.py", "check")
         self.assertNotEqual(stale.returncode, 0)
@@ -257,7 +261,16 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(sorted((scaffolded | set(kept)) - staged), [])
 
     def test_a_failed_fetch_leaves_nothing_behind_and_a_rerun_works(self):
-        target = self.base / "example-deployment"
+        for mask, mode in ((0o027, 0o750), (0o022, 0o755)):
+            with self.subTest(umask=oct(mask)), tempfile.TemporaryDirectory(dir=self.base) as directory:
+                previous = os.umask(mask)
+                try:
+                    self.assert_scaffold_retry(Path(directory), mode)
+                finally:
+                    os.umask(previous)
+
+    def assert_scaffold_retry(self, parent, mode):
+        target = parent / "example-deployment"
         target.mkdir()  # an empty folder is fine
         missing = "0123456789abcdef0123456789abcdef01234567"
         with patch.dict(os.environ, AGENT_KIT_UPSTREAM_URL=(self.base / "nowhere").as_uri()):
@@ -265,14 +278,14 @@ class ScaffoldTest(unittest.TestCase):
         self.assertIn("nothing was created", str(code))
         self.assertIn("run the scaffold again", str(code))
         self.assertEqual(list(target.iterdir()), [])
-        self.assertEqual(sorted(path.name for path in self.base.iterdir()), ["example-deployment", "stargate", "subspace"])
+        self.assertEqual([path.name for path in parent.iterdir()], ["example-deployment"])
         code, output = self.run_scaffold("--dir", str(target), "--name", "Example Org")
         self.assertEqual(code, 0, output)
         self.assertTrue((target / ".git").is_dir())
         self.assertTrue((target / "agent-kit/bin/subspace_irc.mjs").is_file())
-        self.assertEqual(sorted(path.name for path in self.base.iterdir()), ["example-deployment", "stargate", "subspace"])
+        self.assertEqual([path.name for path in parent.iterdir()], ["example-deployment"])
         if os.name != "nt":
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode) & 0o755, 0o755)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), mode)
 
     def test_without_a_hosted_api_there_is_no_mcp_registration(self):
         target = self.base / "local-deployment"

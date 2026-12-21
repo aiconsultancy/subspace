@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Publication, Pull, StaleHead, Unconfirmed,  # noqa: E402
+from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Publication, Pull, RateLimited, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
@@ -93,6 +93,24 @@ class ForgeTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeForge()
         self.forge = Forge(REPO, TOKEN, opener=self.fake.open)
+
+    def test_lazy_authenticated_requests_use_the_shared_throttle_classifier(self):
+        minted = []
+
+        def token():
+            minted.append(True)
+            return TOKEN
+
+        def opener(request, *, timeout):
+            self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+            raise HTTPError(request.full_url, 403, "fixture", {}, BytesIO(b'{"message":"secondary rate limit"}'))
+
+        forge = Forge(REPO, token, opener=opener)
+        self.assertEqual(minted, [])
+        with self.assertRaises(RateLimited) as refused:
+            forge.default_branch()
+        self.assertEqual(refused.exception.code, 403)
+        self.assertEqual(minted, [True])
 
     def create(self):
         return self.forge.publication(BRANCH, "main").find_or_create(SHA, "Fixture update", "Engineer-Plan: 42")

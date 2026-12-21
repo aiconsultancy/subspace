@@ -21,11 +21,16 @@ OPENAPI = "subspace-api/openapi.json"
 MIGRATIONS = ("subspace-api/drizzle/", "subspace-api/drizzle-sqlite/")
 CONFIG = frozenset(f"subspace-installer/lib/{name}.py" for name in ("fleet_sections", "fleet_validate", "runtime"))
 RELEASES = "subspace-installer/lib/releases.tsv"
-AUTH_PARTS = frozenset({"auth", "authentication", "authorisation", "authorization", "identity", "permissions"})
-AUTH_FILE = re.compile(r"(?:auth|authentication|authorisation|authorization|identity|permissions?|initiative-access)(?:[-_.].*)?\Z")
+AUTH_NAMES = ("auth", "authentication", "authorisation", "authorization", "identity", "permission", "permissions",
+              "initiative-access", "decision-access", "access-policy")
+AUTH_PARTS = frozenset(AUTH_NAMES)
+AUTH_FILE = re.compile(r"(?:" + "|".join(map(re.escape, AUTH_NAMES)) + r")(?:[-_.].*)?\Z")
 MAX_RECORD = 1024 * 1024
+MAX_INPUT_BLOB = 8 * MAX_RECORD
+MAX_EVIDENCE = 8 * MAX_RECORD  # Hard cap while assembling, separate from the inline journal threshold.
 MAX_ENTRIES = 6000
 MAX_SUBJECT = 200
+RECORD_ENCODER = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"))
 
 
 class ComparisonError(RuntimeError):
@@ -88,10 +93,9 @@ def contract_paths(catalogue):
 
 
 def commit_rows(objects, base, candidate):
-    raw = checked(objects, "log", "--max-count=6001", "--first-parent", "--format=%H%x00%s", f"{base}..{candidate}")
-    rows = raw.rstrip("\n").split("\n") if raw else []
-    if len(rows) > MAX_ENTRIES:
-        raise ComparisonError("the upstream range contains too many commits")
+    raw = checked(objects, "log", f"--max-count={MAX_ENTRIES + 1}", "--first-parent", "--format=%H%x00%s",
+                  f"{base}..{candidate}")
+    rows = bounded_rows(raw, "commits", range_name="upstream")
     return [{"commit": line.split("\0", 1)[0], "subject": line.split("\0", 1)[1][:MAX_SUBJECT]}
             for line in rows]
 
@@ -101,10 +105,10 @@ def auth_path(path):
     return bool(AUTH_PARTS.intersection(parts[:-1]) or AUTH_FILE.fullmatch(parts[-1]))
 
 
-def bounded_rows(raw, what):
+def bounded_rows(raw, what, *, range_name="fork"):
     rows = raw.rstrip("\n").split("\n") if raw else []
     if len(rows) > MAX_ENTRIES:
-        raise ComparisonError(f"the fork range contains too many {what}")
+        raise ComparisonError(f"the {range_name} range contains too many {what}")
     return rows
 
 
@@ -204,7 +208,7 @@ def local_patches(objects, base, candidate, fork):
 
 def read_file(objects, commit, path):
     """The text of a regular file in commit, None when absent."""
-    text, why = commit_file(objects, commit, path, 8 * MAX_RECORD)
+    text, why = commit_file(objects, commit, path, MAX_INPUT_BLOB)
     if why is not None:
         raise ComparisonError(why)
     return text
@@ -396,7 +400,7 @@ def migration_risk(objects, candidate, change):
     migration edited in place, which needs review whatever it holds. Unreadable SQL needs review, never passes."""
     if change.status[:1] == "M":
         return REVIEW, ["an existing migration was edited"]
-    text, _ = commit_file(objects, candidate, change.after, 8 * MAX_RECORD)
+    text, _ = commit_file(objects, candidate, change.after, MAX_INPUT_BLOB)
     if text is None:
         return REVIEW, ["the SQL could not be read"]
     if (code := sql_code(text, sqlite=change.after.startswith("subspace-api/drizzle-sqlite/"))) is None:
@@ -455,14 +459,46 @@ def path_classes(contracts, deployment):
     )
 
 
-def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_catalogue=None):
+class Evidence:
+    """Account for compact ASCII JSON before retaining each row, including its list separator."""
+
+    def __init__(self, record, limit):
+        self.record, self.remaining = record, limit
+        self.reserve(record)
+
+    def reserve(self, value):
+        for chunk in RECORD_ENCODER.iterencode(value):
+            self.remaining -= len(chunk)
+            if self.remaining < 0:
+                raise ComparisonError("the comparison exceeds the aggregate evidence budget")
+
+    def extend(self, key, rows):
+        for row in rows:
+            self.append(key, row)
+
+    def append(self, key, row):
+        target = self.record[key]
+        if target:
+            self.reserve_separator()
+        self.reserve(row)
+        target.append(row)
+
+    def reserve_separator(self):
+        self.remaining -= len(",")
+
+
+def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_catalogue=None, evidence_limit=MAX_EVIDENCE):
     """The JSON-ready comparison of one component's commit range, in full (bounded_record keeps a large one apart).
 
     Call once per component (including Stargate); effective settings and agent-kit checks are separate steps.
     """
     for commit in (base, candidate, *((fork,) if fork is not None else ())):
         require_commit(objects, commit, error=ComparisonError, message=INPUTS)
-    checked(objects, "merge-base", "--is-ancestor", base, candidate)
+    ancestry = objects("merge-base", "--is-ancestor", base, candidate)
+    if ancestry.returncode == 1:
+        raise ComparisonError("the base is not an ancestor of the candidate")
+    if not ancestry.ok:
+        raise ComparisonError("Git could not establish the comparison ancestry")
     if deployment is not None:
         for commit in (deployment.scaffold, deployment.current):
             require_commit(deployment.objects, commit, error=ComparisonError, message=INPUTS)
@@ -470,27 +506,27 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     upstream = changes(objects, base, candidate)
     upstream_paths = {path for change in upstream for path in change.paths()}
     patches = local_patches(objects, base, candidate, fork) if fork is not None else []
-    classes, span, paths = path_classes(contracts, deployment), Span(objects, base, candidate), []
-    sections = {"dependencies": [], "migrations": [], "templateDrift": [] if deployment is not None else None}
+    classes, span = path_classes(contracts, deployment), Span(objects, base, candidate)
+    evidence = Evidence({"base": base, "candidate": candidate, "fork": fork, "commits": [], "paths": [],
+                         "localPatches": [], "overlap": [], "dependencies": [], "migrations": [],
+                         "templateDrift": [] if deployment is not None else None}, evidence_limit)
+    evidence.extend("commits", commit_rows(objects, base, candidate))
+    evidence.extend("localPatches", (patch.to_json(upstream_paths) for patch in patches))
+    evidence.extend("overlap", sorted(upstream_paths & frozenset().union(*(patch.paths for patch in patches))))
     for change in upstream:
         matched = [kind for kind in classes if any(map(kind.matches, change.paths()))]
-        paths.append({"status": change.status, "before": change.before, "after": change.after,
-                      "classes": sorted(kind.name for kind in matched) or ["other"]})
+        evidence.append("paths", {"status": change.status, "before": change.before, "after": change.after,
+                                  "classes": sorted(kind.name for kind in matched) or ["other"]})
         for kind in matched:
             if kind.analyse is not None:
-                sections[kind.section] += kind.analyse(span, change)
-    result = {"base": base, "candidate": candidate, "fork": fork,
-              "commits": commit_rows(objects, base, candidate), "paths": paths,
-              "localPatches": [patch.to_json(upstream_paths) for patch in patches],
-              "overlap": sorted(upstream_paths & frozenset().union(*(patch.paths for patch in patches))),
-              **sections}
-    return result
+                evidence.extend(kind.section, kind.analyse(span, change))
+    return evidence.record
 
 
 def bounded_record(result, save_detail, limit=MAX_RECORD):
     """result as stored inline, or, past limit bytes, saved whole through save_detail(sha256, bytes) and referred to
     by its digest with the size of each section."""
-    detail = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    detail = RECORD_ENCODER.encode(result).encode("ascii")
     if len(detail) <= limit:
         return result
     digest = hashlib.sha256(detail).hexdigest()

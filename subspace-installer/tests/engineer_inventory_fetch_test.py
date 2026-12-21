@@ -133,7 +133,7 @@ time.sleep(60)
                     return git_reader.run(args, env, **options)
                 self.assertTrue(options.get("grouped"))
                 repository = Path(args[2].removeprefix("--git-dir="))
-                result = git_reader.run([sys.executable, "-c", program, str(marker)], env, timeout=1.5, **options)
+                result = git_reader.run([sys.executable, "-c", program, str(marker)], env, **{**options, "timeout": 1.5})
                 child, group, leader = map(int, marker.read_text().split())
                 self.assertEqual(group, leader)
                 self.assertNotEqual(group, os.getpgrp())
@@ -188,7 +188,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
             nonlocal proof
             if "--filter=tree:0" in args:
                 proof = Path(args[2].removeprefix("--git-dir="))
-                result = git_reader.run([sys.executable, "-c", program, str(marker)], env, timeout=1.5, **options)
+                result = git_reader.run([sys.executable, "-c", program, str(marker)], env, **{**options, "timeout": 1.5})
                 self.assertEqual(result.returncode, 0)
                 return git_reader.Result(1)  # Stop this synthetic fetch before any history can be accepted.
             return git_reader.run(args, env, **options)

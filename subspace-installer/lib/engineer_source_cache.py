@@ -25,7 +25,7 @@ import tempfile
 import threading
 from typing import NamedTuple
 
-from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, untrusted_objects
+from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, untrusted_objects
 from engineer_repository_lease import (FetchError, RepositoryLease, StoreNeedsReconciliation, check_stop,
                                        check_quarantine, exclusive_repository)
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
@@ -38,6 +38,7 @@ MIRROR_REFS = "refs/engineer/mirror/"
 INPUT_REFS = "refs/engineer/inputs/"
 PIN_REF = "refs/engineer/pin"
 RELEASE_REF = "refs/engineer/release"
+MIRROR_TIMEOUT = 600  # Full history and blobs can take longer than the ordinary Git query budget.
 
 
 DEPLOYMENT_SOURCE = "engineer.source"  # the deployment store's config key naming where its HEAD came from
@@ -146,10 +147,10 @@ class SourceCache:
         finally:
             del self._leases[directory]
 
-    def fetch(self, directory, *args, config=()):
+    def fetch(self, directory, *args, config=(), timeout=GIT_TIMEOUT):
         """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
         automatic maintenance, which would detach and outlive the caller's lock."""
-        return self.git(directory, "fetch", "--no-auto-maintenance", *args, config=config)
+        return self.git(directory, "fetch", "--no-auto-maintenance", *args, config=config, timeout=timeout)
 
     def init(self, directory):
         return self.git(directory, "init", "--quiet", "--bare", "--template=")
@@ -165,6 +166,11 @@ class SourceCache:
     def merge_base(self, repo, commit, oss, *, inspect_pin=None):
         with self.history(repo, commit, oss, inspect_pin=inspect_pin) as history:
             return history.base
+
+    def require_full_history(self, directory):
+        shallow = self.git(directory, "rev-parse", "--is-shallow-repository")
+        if not shallow.ok or shallow.stdout.strip() != "false":
+            raise FetchError("the cache history is shallow or its completeness is unknown")
 
     @contextmanager
     def history(self, repo, commit, oss, *, inspect_pin=None):
@@ -189,11 +195,7 @@ class SourceCache:
                 inspect_pin(self.local_objects(dest), pin)
             upstream = self._fetch_commit(dest, oss, "HEAD", OSS_REF, f"the OSS remote {display_url(oss)}", *flags,
                                           expected=None)
-            shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
-            if not shallow.ok:
-                raise FetchError(f"could not check the cache's history: Git exit {shallow.returncode}")
-            if shallow.stdout.strip() != "false":
-                raise FetchError("the cache history is shallow or its completeness is unknown")
+            self.require_full_history(dest)
             self.compact(dest)
             base = self.git(dest, "merge-base", "--all", pin, upstream)
             if base.returncode == 1:
@@ -227,12 +229,12 @@ class SourceCache:
         """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
         self.check_remote(repo)
         with self.fetching(repo, Store.RELEASE) as dest:
-            listed = self.git(dest, "ls-remote", "--tags", "--", repo)
+            listed = self.git(dest, "ls-remote", "--tags", "--", repo, binary=True)
         if not listed.ok:
             raise FetchError(f"could not list release tags at {display_url(repo)}: Git exit {listed.returncode}")
         tags, peeled = {}, {}
-        for line in listed.stdout.splitlines():
-            sha, _, ref = line.partition("\t")
+        for line in listed.stdout.removesuffix(b"\n").split(b"\n") if listed.stdout else ():
+            sha, _, ref = map(os.fsdecode, line.partition(b"\t"))
             name, marker, tail = ref.removeprefix("refs/tags/").partition("^{}")
             if not COMMIT_SHA.fullmatch(sha) or not ref.startswith("refs/tags/") or not name or tail:
                 raise FetchError("the remote returned an invalid tag listing")
@@ -259,6 +261,7 @@ class SourceCache:
                 raise FetchError("the release tag is invalid")
             self._fetch_commit(dest, repo, ref, RELEASE_REF, f"release tag at {display_url(repo)}",
                                "--refmap=", "--depth=1", expected=commit)
+            self.compact(dest)
             if inspect is not None:
                 return inspect(self.local_objects(dest), commit)
 
@@ -293,16 +296,16 @@ class SourceCache:
                 raise FetchError("a work store input is not a full commit SHA")
         with self.fetching(repo, Store.INTEGRATION) as dest:
             mirrored = self.fetch(dest, "--quiet", "--atomic", "--prune", "--no-tags", "--refmap=", "--", repo,
-                                  f"+refs/heads/*:{MIRROR_REFS}heads/*", f"+refs/tags/*:{MIRROR_REFS}tags/*")
+                                  f"+refs/heads/*:{MIRROR_REFS}heads/*", f"+refs/tags/*:{MIRROR_REFS}tags/*",
+                                  timeout=MIRROR_TIMEOUT)
             if not mirrored.ok:
                 raise FetchError(f"could not mirror {display_url(repo)}: Git exit {mirrored.returncode}")
             for remote, commit in pins:
                 self._verify_remote_pin(dest, remote, commit)
                 self._fetch_commit(dest, remote, commit, f"{INPUT_REFS}{commit}",
-                                   f"work store input from {display_url(remote)}", "--refmap=", expected=commit)
-            shallow = self.git(dest, "rev-parse", "--is-shallow-repository")
-            if not shallow.ok or shallow.stdout.strip() != "false":
-                raise FetchError("the work store history is shallow or its completeness is unknown")
+                                   f"work store input from {display_url(remote)}", "--refmap=", expected=commit,
+                                   timeout=MIRROR_TIMEOUT)
+            self.require_full_history(dest)
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
 
@@ -351,6 +354,7 @@ class SourceCache:
     @contextmanager
     def defer_stop(self):
         """Stop between commands without losing the repository lock before cleaning the active command."""
+        check_stop(self.signals)  # A nested lease must inherit an outer cancellation before acquiring any lock.
         if self._deferring or threading.current_thread() is not threading.main_thread():
             yield
             return
@@ -406,7 +410,8 @@ class SourceCache:
         # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
         for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
             copied = self.fetch(into, "--quiet", flag, "--no-tags", "--refmap=", "--", str(source),
-                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),))
+                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),),
+                                timeout=MIRROR_TIMEOUT)
             if not copied.ok:
                 raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
 
@@ -425,13 +430,13 @@ class SourceCache:
         resolves to, which must be expected unless that is None. Raises FetchError."""
         return self._fetch_commit(dest, url, wanted, ref, what, *flags, expected=expected)
 
-    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected):
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected, timeout=GIT_TIMEOUT):
         """Fetch wanted into ref and return the commit it resolves to, which must be expected unless that is None.
         A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
         cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
         if not cleared.ok:
             raise FetchError(f"could not clear the old ref for {what}: Git exit {cleared.returncode}")
-        fetched = self.fetch(dest, "--quiet", "--no-tags", *flags, "--", url, f"+{wanted}:{ref}")
+        fetched = self.fetch(dest, "--quiet", "--no-tags", *flags, "--", url, f"+{wanted}:{ref}", timeout=timeout)
         if not fetched.ok:
             raise FetchError(f"could not fetch {what}: Git exit {fetched.returncode}")
         resolved = self.git(dest, "rev-parse", "--verify", f"{ref}^{{commit}}")

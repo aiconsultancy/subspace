@@ -20,7 +20,7 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (BaseBranchUnavailable, ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull,
+from engineer_forge import (BaseBranchUnavailable, ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull, RateLimited,
                             branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
@@ -313,7 +313,7 @@ class RepairNotConfirmed(IntegrationError):
 def failure(error):
     if isinstance(error, PublicationPrerequisite):
         return Outcome(StepState.BLOCKED, {"action": error.action("fork")})
-    if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
+    if isinstance(error, (NoAnswer, RateLimited)) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
         return Outcome(StepState.WAITING, retry_after=60)
     if isinstance(error, RepairNotConfirmed):
         state = error.state

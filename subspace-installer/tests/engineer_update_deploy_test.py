@@ -30,6 +30,7 @@ from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
 from engineer_repository_lease import intent_path  # noqa: E402
+from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
@@ -460,6 +461,7 @@ class ProductionDeployTests(DeployStepTestCase):
         cache_root.mkdir(mode=0o700, exist_ok=True)
         cache = SourceCache(cache_root, self.transport, schemes=("file",))
         return runner.Production(cache, None, None, SimpleNamespace(path=self.scratch), self.state, "fleet",
+                                 catalogue=GitHubReleases(),
                                  forge_resolver=forge, check_runner=self.run_check, check_group=check_group,
                                  deployment_repair=self.repair, publication=publication)
 
@@ -678,7 +680,7 @@ class ProductionSelectionTests(unittest.TestCase):
         self.seen = []
         publication = SimpleNamespace(repositories=repositories, forge=lambda repo: SimpleNamespace(repository=repo))
         production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None), None,
-                                       "fleet", publication=publication, check_group=CHECK_GID,
+                                       "fleet", catalogue=GitHubReleases(), publication=publication, check_group=CHECK_GID,
                                        deploy_step=lambda forge, *_: ScriptedStep(forge, outcome, self.seen))
         production.forges = dict.fromkeys(publication.repositories)
         return production

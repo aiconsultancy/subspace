@@ -91,6 +91,31 @@ class CompareTests(unittest.TestCase):
             with self.assertRaisesRegex(ComparisonError, "too many paths"):
                 engineer_compare.local_patches(None, None, None, None)
 
+    def test_aggregate_evidence_stops_collecting_before_the_result_is_built(self):
+        base = self.commit(self.upstream, "Original", {"README": "base"})
+        candidate = self.commit(self.upstream, "Dependencies", {"one/package.json": "{}", "two/package.json": "{}"})
+
+        def rows(*_):
+            yield {"path": "fixture", "changes": ["a" * 100 for _ in range(6)]}
+            self.fail("collected another dependency row after exhausting the aggregate budget")
+
+        with self.cache.work_store(self.upstream.as_uri()) as store:
+            with patch("engineer_compare.dependency_rows", side_effect=rows):
+                with self.assertRaisesRegex(ComparisonError, "aggregate evidence budget"):
+                    compare(store.objects, base, candidate, evidence_limit=700)
+
+    def test_fork_only_decision_access_policy_is_at_risk_without_upstream_overlap(self):
+        paths = [f"subspace-api/src/stores/{name}/policy.ts" for name in ("decision-access", "initiative-access", "permission")]
+        base = self.commit(self.upstream, "Initial policy", dict.fromkeys(paths, "original"))
+        fork = self.root / "fork"
+        git("clone", "--quiet", self.upstream.as_uri(), str(fork))
+        local = self.commit(fork, "Local policy", dict.fromkeys(paths, "fork rule"))
+        candidate = self.commit(self.upstream, "New release", {"README": "unrelated"})
+        with self.cache.work_store(self.upstream.as_uri(), pins=[(fork.as_uri(), local)]) as store:
+            result = compare(store.objects, base, candidate, fork=local)
+        self.assertEqual(result["overlap"], [])
+        self.assertEqual(result["localPatches"][0]["atRisk"], sorted(paths))
+
     def test_ambiguous_sql_and_row_rewrites(self):
         self.assertEqual(sql_flags(sql_code('UPDATE "t;s" SET i=0')), ["UPDATE SET"])
         self.assertEqual(sql_flags(sql_code("SELECT ARRAY[1]; DROP TABLE users;", sqlite=False)), ["DROP"])
@@ -150,7 +175,7 @@ class CompareTests(unittest.TestCase):
         with self.cache.work_store(remote) as store:
             with self.assertRaisesRegex(ComparisonError, "full verified commit"):
                 compare(store.objects, base, "main")
-            with self.assertRaisesRegex(ComparisonError, "merge-base"):
+            with self.assertRaisesRegex(ComparisonError, "base is not an ancestor"):
                 compare(store.objects, candidate, base)
             other = SourceCache(self.cache.root, run, schemes=("file",))
             with self.assertRaisesRegex(FetchError, "busy"), other.work_store(remote):
