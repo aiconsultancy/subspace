@@ -28,7 +28,7 @@ from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
-from engineer_updates import Outcome, StepContext, fork_inputs
+from engineer_updates import Outcome, StepContext, credential_blocked, fork_inputs
 from git_source import remote_key
 
 
@@ -290,8 +290,10 @@ class RepairNotConfirmed(IntegrationError):
 
 def failure(error):
     if isinstance(error, CredentialUnavailable):
-        return Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error}"})
-    if isinstance(error, (NoAnswer, Unconfirmed)) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
+        return credential_blocked(error)
+    if isinstance(error, NoAnswer):
+        return Outcome(StepState.WAITING, retry_after=error.retry_after)
+    if isinstance(error, Unconfirmed) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
         return Outcome(StepState.WAITING, retry_after=60)
     if isinstance(error, RepairNotConfirmed):
         state = error.state
@@ -648,7 +650,9 @@ class Integrator:
                 else:
                     outcome = self._follow(fork, publication, checkpoint)
         except INTEGRATION_FAILURES as error:
-            outcome = failure(error)
+            outcome = replace(failure(error), backoff=not isinstance(error, CredentialUnavailable))
+        else:
+            outcome = replace(outcome, backoff=True)
         result = {key: previous[key] for key in ("repairs", "checks", "repairPaths", "firstFailure") if key in previous}
         if checkpoint and checkpoint.tested_head:
             result.update(testedHead=checkpoint.tested_head)
@@ -676,7 +680,7 @@ class Integrator:
                 except ValueError:
                     return Outcome(StepState.BLOCKED, {"reason": "Fork checkpoint history needs reconciliation"},
                                    context.previous.external, backoff=True)
-        return replace(outcome, result=result, external=external or None, backoff=True)
+        return replace(outcome, result=result, external=external or None)
 
     def _publish(self, plan, fork, publication, prepared):
         commit = prepared.tested_head

@@ -17,7 +17,7 @@ from urllib.parse import unquote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import Check, CheckReceipt  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
-from engineer_forge import Forge, ForgeError, HTTPFailure  # noqa: E402
+from engineer_forge import CredentialUnavailable, Forge, ForgeError, HTTPFailure, Unconfirmed  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
 from engineer_integrate import ForgePublication, Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
 from engineer_integration import IntegrationResult  # noqa: E402
@@ -331,6 +331,35 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(landed["testedHead"], tested)
             self.assertEqual(self.plans.step(plan.id, STEP).external, external)
         self.assertEqual(len(self.forge.pulls()), 1)
+
+    def test_publication_refusal_can_be_rechecked_without_exhausting_the_plan(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            publication = integration.publication(fork)
+            prepared = self.phase(integration, plan)["testedHead"]
+            with patch.object(publication.forge, "push_environment",
+                              side_effect=CredentialUnavailable("installation owner does not match")):
+                for _ in range(4):
+                    _outcome, result = self.advance(integration, plan)
+                    row = self.plans.step(plan.id, STEP)
+                    self.assertEqual((row.state, row.failures, row.due), (StepState.BLOCKED, 0, 0))
+                    self.assertIn("Configure the scoped publication credential", result["action"])
+                    self.assertEqual(result["testedHead"], prepared)
+            self.assertEqual(self.forge.pulls(), [])
+            self.assertEqual(self.phase(integration, plan)["number"], 1)
+            self.assertEqual(self.plans.step(plan.id, STEP).failures, 0)
+
+    def test_an_unconfirmed_fork_publication_waits_without_spending_a_failure(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            self.phase(integration, plan)
+            publication = integration.publication(fork)
+            with patch.object(publication.forge, "push_environment", side_effect=Unconfirmed("fixture lag")):
+                self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.state, row.failures, row.due), (StepState.WAITING, 0, self.plans.now() + 60))
 
     def test_unchanged_fork_selects_its_commit_during_a_stargate_update(self):
         fork = self.fork(self.fixture.base)

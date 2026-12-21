@@ -30,10 +30,10 @@ from pathlib import Path
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer, Unconfirmed, require_commit
+from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer, StaleHead, Unconfirmed, require_commit
 from engineer_plan_model import StepState
 from engineer_plans import digest
-from engineer_updates import Outcome, done, error_text
+from engineer_updates import Outcome, credential_blocked, done, error_text
 from fleet_validate import COMMIT_SHA
 
 STEP = "deploy-repo"
@@ -60,6 +60,7 @@ class Checkpoint:
     superseded: tuple = ()
     intended: str | None = None
     repairing: str | None = None  # Local parent of a repair reserved but not yet reconciled.
+    delivered: bool = False  # The push was acknowledged; the numbered pull can still lag behind it.
 
     @property
     def can_repair(self):
@@ -94,6 +95,15 @@ def failed_receipts(receipts):
     """The receipts of checks that ran and did not pass; a check not run (offline) fails nothing."""
     return tuple(receipt for receipt in receipts if receipt.outcome != "notRun"
                  and (receipt.outcome != "exited" or receipt.exit_code != 0))
+
+
+def failures_for(checkpoint, prepared, remote=()):
+    """Remote failures belong to the published SHA; a saved push intent already passed local preparation."""
+    if checkpoint.intended == prepared.commit:
+        return ()
+    if prepared.commit == checkpoint.head and remote:
+        return tuple(remote)
+    return tuple(map(brief, failed_receipts(prepared.receipts)))
 
 
 def forge_checks(checks):
@@ -169,9 +179,10 @@ class DeployRepoStep:
         try:
             outcome = run.advance()
         except CredentialUnavailable as error:
-            outcome = Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error_text(error)}"})
+            outcome = credential_blocked(error)
         except (NoAnswer, Unconfirmed) as error:  # Seen again on the next run, never repeated blindly.
-            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
+            delay = error.retry_after if isinstance(error, NoAnswer) else 60
+            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=delay)
         except (DeployRepoError, ForgeError) as error:
             receipt = getattr(error, "receipt", None)
             outcome = Outcome(StepState.FAILED, {"error": error_text(error),
@@ -208,13 +219,54 @@ class Run:
             if published is not None:
                 return published
         outcome, failed = self.follow()
-        if outcome is None:  # A repair to make, or an intended commit to deliver again.
-            published = self.publish(tuple(failed))
+        if outcome is None:
+            if self.checkpoint.intended is not None:
+                # The numbered PR and branch were read first. Redeliver the saved local ref, not a new preparation.
+                with self.step.deployment() as store:
+                    self.deliver(store, self.publication())
+                published = None
+            else:
+                published = self.publish(failed)
             if published is not None:
                 return published
             return Outcome(StepState.WAITING, {"pull": self.checkpoint.pull, "testedHead": self.checkpoint.head,
                                                **({"repaired": failed} if failed else {"delivered": True})})
         return outcome
+
+    def publication(self):
+        return self.step.forge.publication(self.checkpoint.branch, self.checkpoint.base)
+
+    def repair_reservation(self, parent=None, *, declined=False):
+        """Reserve before writing; refund only an explicit decline, never a no-op or interrupted attempt."""
+        checkpoint = self.checkpoint
+        count = checkpoint.repairs + (1 if parent is not None else -int(declined))
+        self.record(replace(checkpoint, repairs=count, repairing=parent))
+
+    def repair_forward(self, store, prepared, remote):
+        failures = failures_for(self.checkpoint, prepared, remote)
+        if self.checkpoint.repairing == prepared.commit and not failures:
+            self.repair_reservation()
+            return Outcome(StepState.WAITING, {"pull": self.checkpoint.pull, "testedHead": self.checkpoint.head})
+        while failures:
+            if self.step.repair is None or not self.checkpoint.can_repair:
+                if self.checkpoint.repairing == prepared.commit:
+                    self.repair_reservation()
+                break
+            parent = prepared.commit
+            self.repair_reservation(parent)
+            change = self.step.repair(prepared, failures)
+            if change is None:
+                self.repair_reservation(declined=True)
+                break
+            with store.scratch(self.step.scratch) as workdir:
+                prepared = store.add_fix(prepared, workdir, *change)
+            if prepared.commit != parent:
+                failures = failures_for(self.checkpoint, prepared, remote)
+            else:
+                self.repair_reservation()  # A no-op cannot turn a failed forge check into a pass.
+        if failures:
+            return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit, "failed": list(failures)})
+        return prepared
 
     def publish(self, failures=()):
         """Prepare (reproducibly, resuming a repaired branch), repair failed checks forward, push the tested commit
@@ -228,67 +280,51 @@ class Run:
             if isinstance(prepared, Unchanged):
                 return done({"unchanged": True, "kept": dict(prepared.kept)},
                             selected={"deployment": {"repository": self.repository, "commit": self.base}})
-            if checkpoint.intended != prepared.commit:
-                # Remote verdicts belong only to the published head. An advanced local repair was checked by
-                # prepare(); keep its reservation until saving intent, so another restart can still reconcile it.
-                failures = (failures if prepared.commit == checkpoint.head else ()) or tuple(
-                    map(brief, failed_receipts(prepared.receipts)))
-                if checkpoint.repairing == prepared.commit and not failures:
-                    self.record(replace(checkpoint, repairing=None))
-                    return Outcome(StepState.WAITING, {"pull": checkpoint.pull, "testedHead": checkpoint.head})
-            else:
-                failures = ()  # A saved intent already passed local preparation and was counted.
-            while failures:
-                checkpoint = self.checkpoint
-                if step.repair is None or not checkpoint.can_repair:
-                    if checkpoint.repairing is not None and prepared.commit == checkpoint.repairing:
-                        self.record(replace(checkpoint, repairing=None))
-                    return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit,
-                                                      "failed": list(failures)})
-                self.record(replace(checkpoint, repairs=checkpoint.repairs + 1, repairing=prepared.commit))
-                change = step.repair(prepared, failures)
-                if change is None:
-                    self.record(replace(checkpoint, repairing=None))
-                    return Outcome(StepState.FAILED, {"branch": prepared.branch, "commit": prepared.commit,
-                                                      "failed": list(failures)})
-                with store.scratch(step.scratch) as workdir:
-                    prepared = store.add_fix(prepared, workdir, *change)
-                if prepared.commit == self.checkpoint.repairing:
-                    # A no-op repair does not turn a failed forge check into a passing one.
-                    self.record(replace(self.checkpoint, repairing=None))
-                    continue
-                failures = tuple(map(brief, failed_receipts(prepared.receipts)))
+            prepared = self.repair_forward(store, prepared, failures)
+            if isinstance(prepared, Outcome):
+                return prepared
             checkpoint = self.checkpoint
             publication = step.forge.publication(prepared.branch, checkpoint.base or step.forge.default_branch())
-            # A head already published moves on only by a fast-forward from it (Publication.push, previous=).
-            previous = checkpoint.head if checkpoint.head not in (None, prepared.commit) else None
-            # The intent first, in the journal: a push whose answer is lost, or a run that dies after it, is
-            # reconciled on the next run, not repaired or counted again.
-            self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
-                                repairing=None))
-            checkpoint = self.checkpoint
-            publication.push(store.store, step.runner, prepared.commit, previous=previous)
-        pull = publication.find_or_create(prepared.commit, prepared.title, prepared.body)
-        self.checkpoint = replace(checkpoint, head=prepared.commit, intended=None, pull=pull.number)
+            if checkpoint.intended != prepared.commit:
+                self.record(replace(checkpoint, branch=prepared.branch, base=publication.base, intended=prepared.commit,
+                                    repairing=None, delivered=False))
+            self.deliver(store, publication, prepared)
         return None
+
+    def confirm(self, pull):
+        self.checkpoint = replace(self.checkpoint, head=pull.commit, intended=None, delivered=False, pull=pull.number)
+
+    def deliver(self, store, publication, prepared=None):
+        checkpoint = self.checkpoint
+        if not checkpoint.delivered:
+            previous = checkpoint.head if checkpoint.head != checkpoint.intended else None
+            publication.push(store.store, self.step.runner, checkpoint.intended, previous=previous)
+            self.record(replace(checkpoint, delivered=True))
+        if checkpoint.pull is None:
+            pull = publication.find_or_create(checkpoint.intended, prepared.title, prepared.body)
+        else:
+            pull = publication.require_head(publication.status(checkpoint.pull), checkpoint.intended, delivered=True)
+        self.confirm(pull)
 
     def follow(self):
         """(outcome, failed checks to repair) for the published pull request: selected once merged as tested,
         waiting while open, failed when its checks fail and no repair is left."""
         checkpoint = self.checkpoint
-        publication = self.step.forge.publication(checkpoint.branch, checkpoint.base)
+        publication = self.publication()
         pull = publication.status(checkpoint.pull)
         if checkpoint.intended is not None and pull.commit == checkpoint.intended:
-            self.checkpoint = checkpoint = replace(checkpoint, head=checkpoint.intended, intended=None)
+            self.confirm(pull)
+            checkpoint = self.checkpoint
         require_commit(pull.commit, checkpoint.head, "the deployment pull request")
         reference = {"pull": pull.number, "testedHead": checkpoint.head}
         if pull.state == "closed":
             return Outcome(StepState.BLOCKED, {**reference, "action": f"pull request #{pull.number} was closed "
                                                                     "without merging; reopen it"}), ()
         if pull.state == "open" and checkpoint.intended is not None:
-            if self.step.forge.remote_head(checkpoint.branch) == checkpoint.intended:
-                raise Unconfirmed("The open pull request has not caught up with the published branch")
-            return None, ()  # The intended commit never landed: deliver it, as it is.
+            try:
+                publication.require_head(pull, checkpoint.intended, delivered=checkpoint.delivered)
+            except StaleHead:
+                return None, ()  # Only an unconfirmed push may be redelivered, under the original lease.
         failed, state = forge_checks(self.step.forge.checks(checkpoint.head))
         if pull.state == "merged":
             if state == "pending" and not failed:

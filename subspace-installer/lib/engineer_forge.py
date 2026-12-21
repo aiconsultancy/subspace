@@ -40,6 +40,10 @@ class CredentialUnavailable(ForgeError):
     """A publication credential requires operator correction."""
 
 
+class PublicationScopeError(ForgeError):
+    """The requested repository is not in the recorded publication scope."""
+
+
 class Unconfirmed(ForgeError):
     """A publication may have taken effect; look it up before doing it again."""
 
@@ -60,6 +64,10 @@ class RateLimited(HTTPFailure):
 
 class NoAnswer(ForgeError):
     """No readable response was received from GitHub."""
+
+    def __init__(self, message="GitHub did not return a readable response", *, retry_after=60):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -428,6 +436,19 @@ class Publication:
             raise ForgeError("the Engineer branch does not identify a unique pull request")
         return self.status(rows[0][0]) if rows else None
 
+    def require_head(self, pull, commit, *, delivered=False):
+        """Prove the tested head on the bound pull; a lagging open pull is not a stale-head refusal."""
+        if pull.state == "open" and pull.commit != commit and (delivered or self._published_head() == commit):
+            raise Unconfirmed("The open pull request has not caught up with the published branch")
+        require_commit(pull.commit, commit, "the pull request")
+        return pull
+
+    def find(self, commit):
+        """Find the PR bound to this head and base, refusing any untested head (or waiting while it lags)."""
+        commit_sha(commit)
+        pull = self._find()
+        return self.require_head(pull, commit) if pull is not None else None
+
     def _create(self, title, body):
         try:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
@@ -445,8 +466,7 @@ class Publication:
 
     def find_or_create(self, commit, title, body):
         """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
-        commit_sha(commit)
-        pull = self._find()
+        pull = self.find(commit)
         if pull is None:
             require_commit(self._published_head(), commit, "the published Engineer branch")
             try:
@@ -461,12 +481,7 @@ class Publication:
                     raise Unconfirmed("Could not look up the pull request after an unconfirmed create") from lookup_error
                 if pull is None:
                     raise
-        if pull.state == "open" and pull.commit != commit and self._published_head() == commit:
-            # The ref already confirms delivery, but GitHub may not yet have updated the open PR's head.
-            # Retry a read on the next pass; never accept the stale response or issue another POST for it.
-            raise Unconfirmed("The open pull request has not caught up with the published branch")
-        require_commit(pull.commit, commit, "the pull request")
-        return pull
+        return self.require_head(pull, commit)
 
 
 def merge_record(pull, objects, *, default_head, tested_head, plan_upstream):

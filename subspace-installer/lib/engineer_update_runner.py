@@ -21,7 +21,7 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import ForgeError, branch_ref
+from engineer_forge import CredentialUnavailable, PublicationScopeError, branch_ref
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -37,8 +37,8 @@ from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import (Decisions, Outcome, Steps, check, compared, error_text, fork_inputs, kept_defaults,
-                              release_target, show)
+from engineer_updates import (Decisions, Outcome, Steps, check, compared, credential_blocked, fork_inputs, kept_defaults,
+                              release_target, scope_blocked, show)
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -263,10 +263,12 @@ class Production:
         return Outcome(StepState.DONE if passed else StepState.FAILED, {"receipts": summary})
 
     def forge_for(self, repository):
+        if self.publication is None:
+            raise CredentialUnavailable("The update unit has no configured publication credential")
         url = remote_key(repository) or ""
         prefix = "https://github.com/"
         if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
-            raise ForgeError("No scoped publication credential for the recorded repository")
+            raise PublicationScopeError("The recorded repository is outside the configured publication scope")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
             self.forges[repo] = self.publication.forge(repo)
@@ -275,8 +277,10 @@ class Production:
     def integrate_with_forge(self, plan, component, context):
         try:
             forge = self.forge_for(fork_inputs(plan.base)[component].repository)
-        except ForgeError as error:
-            return Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error_text(error)}"})
+        except CredentialUnavailable as error:
+            return credential_blocked(error)
+        except PublicationScopeError as error:
+            return scope_blocked(error)
         return self.integrate(plan, component, context, forge=forge)
 
     @contextmanager
@@ -303,9 +307,10 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
         try:
             forge = self.resolve_forge(repository)  # Validate scope and static credentials before local work.
-        except ForgeError as error:
-            return Outcome(StepState.BLOCKED, {"action": "give the update unit a publication credential for the "
-                                                         f"deployment repository ({error_text(error)})"})
+        except CredentialUnavailable as error:
+            return credential_blocked(error)
+        except PublicationScopeError as error:
+            return scope_blocked(error)
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
                                 self.scratch.path, self.cache.runner, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.

@@ -27,6 +27,10 @@ class GitHubAppError(ValueError):
 class GitHubAppUnavailable(GitHubAppError):
     """The App endpoint could not be reached or is temporarily unavailable."""
 
+    def __init__(self, message, *, retry_after=60):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *_args):
@@ -89,15 +93,42 @@ def app_jwt(metadata, key):
     return (signing_input + b"." + encode(result.stdout)).decode()
 
 
-def installation_token(directory, permissions, repositories=None, opener=None, *,
-                       filenames=("github-app.json", "github-app.pem"), repository_owner=None):
+def app_material(directory, filenames):
+    """Check local material without a network request or signing."""
     metadata_file, key_file = filenames
-    metadata = json.loads(private_read(directory / metadata_file))
     key = directory / key_file
-    private_read(key)
-    installation = metadata["installationId"]
+    try:
+        metadata = json.loads(private_read(directory / metadata_file))
+        private_read(key)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise GitHubAppError("Could not read the GitHub App metadata or key.") from None
+    installation = metadata.get("installationId") if isinstance(metadata, dict) else None
     if type(installation) is not int or installation < 1:
         raise GitHubAppError("Invalid GitHub App installation ID.")
+    if not isinstance(metadata.get("clientId"), str) or not metadata["clientId"]:
+        raise GitHubAppError("Invalid GitHub App client ID.")
+    return metadata, key
+
+
+def throttle_delay(code, headers):
+    """Recognise GitHub's primary and secondary rate-limit responses without reading an error body."""
+    headers = headers or {}
+    retry = headers.get("Retry-After")
+    remaining = headers.get("X-RateLimit-Remaining")
+    if code != 429 and not (code == 403 and (remaining == "0" or retry is not None)):
+        return None
+    if retry and re.fullmatch(r"[0-9]{1,10}", retry):
+        return max(1, min(900, int(retry)))
+    reset = headers.get("X-RateLimit-Reset", "")
+    if remaining == "0" and re.fullmatch(r"[0-9]{1,12}", reset):
+        return max(1, min(900, int(reset) - int(time.time())))
+    return 60
+
+
+def installation_token(directory, permissions, repositories=None, opener=None, *,
+                       filenames=("github-app.json", "github-app.pem"), repository_owner=None):
+    metadata, key = app_material(directory, filenames)
+    installation = metadata["installationId"]
     body = {"permissions": permissions}
     if repositories:
         body["repositories"] = repositories
@@ -118,8 +149,12 @@ def installation_token(directory, permissions, repositories=None, opener=None, *
             token = json.load(response).get("token")
     except HTTPError as error:
         code = error.code
+        delay = throttle_delay(code, error.headers)
         error.close()
-        failure = GitHubAppUnavailable if code == 429 or code >= 500 else GitHubAppError
+        if delay is not None:
+            raise GitHubAppUnavailable(f"GitHub App authentication was rate limited (HTTP {code}).",
+                                       retry_after=delay) from None
+        failure = GitHubAppUnavailable if code >= 500 else GitHubAppError
         raise failure(f"GitHub App authentication returned HTTP {code}.") from None
     except GitHubAppError:
         raise

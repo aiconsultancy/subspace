@@ -19,7 +19,8 @@ It records; the planner decides what to record.
     plans.recover_running(plan_id)               requeue interrupted work once after acquiring updates.lock
     plans.start_step(plan_id, step, input_digest) a Claim (token, attempt, failures) for this attempt, or None
     plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                      selected=None)              settle a step only for the attempt (claim's token) and inputs its
+                      selected=None, count_blocked=True)
+                                                  settle a step only for the attempt (claim's token) and inputs its
                                                   result came from
     plans.requeue_step(plan_id, step, input_digest, claim: str)
                                                   an interrupted attempt is pending again, with no failure
@@ -28,8 +29,9 @@ It records; the planner decides what to record.
     plans.attach(plan_id, key, decision_id, identifier) / plans.answer(plan_id, key, answer) / plans.decision(...)
     plans.plan_decisions(plan_id) / plans.standing_answer(key)
 
-A step's attempts count every start; its failures only the attempts settled as failed or blocked, so polling a
-waiting step or recovering an interrupted one never spends a retry budget. A done step may select build inputs
+A step's attempts count every start; failures count failed attempts and budgeted blocks. Polling a waiting step,
+recovering an interrupted one, or checking an operator-controlled prerequisite does not spend the retry budget.
+A done step may select build inputs
 (finish_step(selected=)); selection() merges those of the plan's done steps in stage order (components key by key,
 any other section replaced), and a reset step's selection goes with its result. A report, given as
 report(run_id) -> line, is written with the change it reports (Journal.write_observation).
@@ -109,7 +111,7 @@ class Step:
 
 
 class Claim(NamedTuple):
-    """A started attempt: its token settles it; attempt counts every start, failures only failed or blocked ones."""
+    """A started attempt: its token settles it; failures count only outcomes that spend the retry budget."""
     token: str
     attempt: int
     failures: int
@@ -422,9 +424,9 @@ class PlanStore:
             return Claim(claim, started.attempts, started.failures)
 
     def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
-                    selected=None):
+                    selected=None, count_blocked=True):
         """Settle only the running attempt that produced this result, under the same writer lock as start_step. A
-        failed or blocked result counts one failure; a done one may select build inputs."""
+        failure or a budgeted block counts one failure; a done one may select build inputs."""
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
         selected = encoded(checked_selection(selected))
@@ -435,7 +437,7 @@ class PlanStore:
                                  {**claim_params(plan_id, step, input_digest, claim), "state": state.value,
                                   "result": encoded(result), "external": encoded(external), "due": due}).rowcount > 0
             if changed:
-                failed = int(state in (StepState.FAILED, StepState.BLOCKED))
+                failed = int(state is StepState.FAILED or (state is StepState.BLOCKED and count_blocked))
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
                            "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
                            "selected=excluded.selected", (plan_id, step, failed, selected))

@@ -449,7 +449,8 @@ class InputTests(unittest.TestCase):
             return "fixture-token"
 
         path = Path("/fixture-credentials")
-        publication = PublicationCredentials("app", ["Example-Org/Fork", "example-org/gateway", "example-other/deployment"], path, mint=mint)
+        publication = PublicationCredentials("app", ["Example-Org/Fork", "example-org/gateway", "example-other/deployment"],
+                                             path, mint=mint, inspect=lambda *_: None)
         for repo in ("example-org/fork", "Example-Org/Fork", "example-other/deployment"):
             forge = publication.forge(repo)
             self.assertEqual(forge.repository, repo)
@@ -470,7 +471,7 @@ class InputTests(unittest.TestCase):
                 return StringIO('{"account":{"login":"example-other"}}')
 
         opener = FixtureApp()
-        with patch.object(github_app, "private_read", return_value=b'{"installationId":42}'), \
+        with patch.object(github_app, "private_read", return_value=b'{"installationId":42,"clientId":"fixture"}'), \
                 patch.object(github_app, "app_jwt", return_value="synthetic-app-assertion"):
             with self.assertRaisesRegex(github_app.GitHubAppError, "owner does not match"):
                 github_app.installation_token(Path("/fixture"), PUBLICATION_PERMISSIONS, ["fork"], opener,
@@ -483,15 +484,22 @@ class InputTests(unittest.TestCase):
             def open(request, timeout):
                 if code is None:
                     raise URLError("offline fixture")
-                raise HTTPError(request.full_url, code, "fixture", None, None)
+                headers = Message()
+                for key, value in values.items():
+                    headers[key] = value
+                raise HTTPError(request.full_url, code, "fixture", headers, None)
 
-        with patch.object(github_app, "private_read", return_value=b'{"installationId":42}'), \
-                patch.object(github_app, "app_jwt", return_value="synthetic-app-assertion"):
-            for code in (None, 429, 503, 401, 403, 404):
+        with patch.object(github_app, "private_read", return_value=b'{"installationId":42,"clientId":"fixture"}'), \
+                patch.object(github_app, "app_jwt", return_value="synthetic-app-assertion"), \
+                patch.object(github_app.time, "time", return_value=1000):
+            for code, values, delay in ((None, {}, 60), (429, {}, 60), (503, {}, 60), (401, {}, None),
+                                        (403, {"x-ratelimit-remaining": "42"}, None), (404, {}, None),
+                                        (403, {"retry-after": "75"}, 75), (403, {"retry-after": "9999"}, 900),
+                                        (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1120"}, 120)):
                 with self.subTest(code=code), self.assertRaises(github_app.GitHubAppError) as error:
                     github_app.installation_token(Path("/fixture"), PUBLICATION_PERMISSIONS, ["fork"], FixtureApp(),
                                                   repository_owner="example-org")
-                self.assertEqual(isinstance(error.exception, github_app.GitHubAppUnavailable), code in (None, 429, 503))
+                self.assertEqual(getattr(error.exception, "retry_after", None), delay)
 
     def test_detection_does_not_mint_publication_tokens(self):
         repo = "example-org/fork"
@@ -557,7 +565,7 @@ class InputTests(unittest.TestCase):
                 return "local preparation completed"
             return forge.default_branch()
 
-        credentials = PublicationCredentials("app", [repo], "/fixture", mint=mint)
+        credentials = PublicationCredentials("app", [repo], "/fixture", mint=mint, inspect=lambda *_: None)
         production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
                                        publication=credentials, integrate=integrate)
         production.forges = dict.fromkeys(credentials.repositories)
@@ -565,7 +573,7 @@ class InputTests(unittest.TestCase):
                                                           "branch": "main"}}})
         self.assertEqual(production.integrate_with_forge(plan, "stargate", "prepare"), "local preparation completed")
         self.assertEqual(requests, [])
-        with self.assertRaisesRegex(ForgeError, "No scoped publication credential"):
+        with self.assertRaisesRegex(ForgeError, "outside the configured publication scope"):
             production.forge_for("https://github.com/example-org/unrelated.git")
         with self.assertRaises(NoAnswer):
             production.integrate_with_forge(plan, "stargate", "publish")

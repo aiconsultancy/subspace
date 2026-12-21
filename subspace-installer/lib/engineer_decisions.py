@@ -70,7 +70,7 @@ class Question:
     recommended: str
     deferral: str
     paths: tuple  # the settings it affects, each a tuple of keys
-    tested_pair: bool = False  # The production adapter itself proved and recorded both options.
+    tested_pair: bool = False  # Production proved both options. Omit the false default when serialising old digests.
 
     def __post_init__(self):
         ids = [option.id for option in self.options]

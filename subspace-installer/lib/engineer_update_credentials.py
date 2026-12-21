@@ -10,10 +10,10 @@ import time
 from uuid import uuid4
 
 from engineer_decisions import DecisionsUnavailable
-from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer
+from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer, PublicationScopeError
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL
 from engineer_trust import read_trusted, trusted_uids
-from github_app import GitHubAppError, GitHubAppUnavailable, encode, installation_token
+from github_app import GitHubAppError, GitHubAppUnavailable, app_material, encode, installation_token
 from github_policy import is_pins_repository
 
 PUBLICATION_PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "read",
@@ -27,7 +27,7 @@ def app_credentials(owner):
 class PublicationCredentials:
     """Mint at most once per configured installation, and refuse every other repository."""
 
-    def __init__(self, mode, repositories, directory=None, *, mint=installation_token):
+    def __init__(self, mode, repositories, directory=None, *, mint=installation_token, inspect=app_material):
         if (mode not in {"app", "token"} or not isinstance(repositories, list) or not 1 <= len(repositories) <= 3
                 or not all(is_pins_repository(repo) for repo in repositories)):
             raise ForgeError("Invalid Engineer publication scope")
@@ -36,16 +36,20 @@ class PublicationCredentials:
             raise ForgeError("A static publication token can cover only one repository owner")
         self.mode = mode
         self.directory = directory if directory is not None else os.environ.get("CREDENTIALS_DIRECTORY")
-        self.mint, self.tokens = mint, {}
+        self.mint, self.inspect, self.tokens = mint, inspect, {}
 
     def forge(self, repository):
         if not is_pins_repository(repository) or repository.lower() not in self.repositories:
-            raise ForgeError("Repository is outside the Engineer publication scope")
+            raise PublicationScopeError("Repository is outside the Engineer publication scope")
         if not self.directory:
             raise CredentialUnavailable("The update unit has no publication credentials")
         owner = repository.split("/")[0].lower()
         if self.mode == "token":
             return Forge.from_systemd(repository, self.directory)
+        try:
+            self.inspect(Path(self.directory), app_credentials(owner))
+        except GitHubAppError as error:
+            raise CredentialUnavailable(str(error)) from None
         return Forge(repository, partial(self._token_for, owner))
 
     def _token_for(self, owner):
@@ -55,10 +59,10 @@ class PublicationCredentials:
                 self.tokens[owner] = self.mint(Path(self.directory), dict(PUBLICATION_PERMISSIONS), names,
                                                filenames=app_credentials(owner), repository_owner=owner)
             except GitHubAppUnavailable as error:
-                raise NoAnswer(str(error)) from None
+                raise NoAnswer(str(error), retry_after=error.retry_after) from None
             except GitHubAppError as error:
                 raise CredentialUnavailable(str(error)) from None
-            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            except (OSError, subprocess.SubprocessError):
                 raise CredentialUnavailable("Could not read the scoped GitHub App configuration or key") from None
         return self.tokens[owner]
 

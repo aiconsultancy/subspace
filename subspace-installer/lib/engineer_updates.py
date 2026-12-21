@@ -68,6 +68,15 @@ def error_text(error):
     return str(error)[:ERROR_TEXT]
 
 
+def credential_blocked(error):
+    """Credential changes are external to plan inputs; never exhaust the plan's retry budget on them."""
+    return Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error_text(error)}"})
+
+
+def scope_blocked(error):
+    return Outcome(StepState.BLOCKED, {"action": f"Verify the recorded publication repository scope: {error_text(error)}"})
+
+
 def done(result=None, external=None, *, selected=None):
     return Outcome(StepState.DONE, result, external, selected=selected)
 
@@ -363,7 +372,7 @@ class Planner:
             failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
             due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim.token, selected=outcome.selected)
+                               claim=claim.token, selected=outcome.selected, count_blocked=outcome.backoff)
         return outcome
 
     def perform(self, plan, context, steps):
