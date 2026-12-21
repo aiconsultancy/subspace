@@ -22,6 +22,10 @@ UNIT_PROPERTIES = frozenset({
     "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
     "PrivateNetwork", "IPAddressDeny",
 })
+# The baseline every transient unit gets (BOUNDED_UNIT and its RuntimeMaxSec), which no caller may set.
+MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
+if UNIT_PROPERTIES & MANAGED_LIMITS:
+    raise RuntimeError("An allowlisted unit property would override the transient unit baseline.")
 ATTEMPT_PREFIX = "subspace-fleet-engineer"
 
 
@@ -136,8 +140,11 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     output as chunks to the caller, or discard it without opening a pipe.
     """
     properties = tuple(properties)
-    if any("=" not in prop or prop.partition("=")[0] not in UNIT_PROPERTIES for prop in properties):
-        raise ValueError("The transient unit property is not allowlisted; baseline limits cannot be overridden.")
+    names = [prop.partition("=")[0] if "=" in prop else None for prop in properties]
+    if any(name in MANAGED_LIMITS for name in names):
+        raise ValueError("The transient unit property overrides the baseline limits.")
+    if any(name not in UNIT_PROPERTIES for name in names):
+        raise ValueError("The transient unit property is not allowlisted.")
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
     # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
@@ -148,25 +155,26 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     start = time.monotonic()
     deadline = start + client_timeout
     stdout, stderr = (subprocess.DEVNULL, subprocess.DEVNULL) if capture is None else (subprocess.PIPE, subprocess.STDOUT)
-    code = None
     try:
         child = spawn(launch, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                       env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
     except OSError:
-        status = "launchFailed"
-    else:
+        return Outcome("launchFailed", None, time.monotonic() - start)
+    try:
+        code = _wait(child, launch, deadline, client_timeout, capture)
+    except subprocess.TimeoutExpired:
+        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
+        return Outcome("timedOut", None, time.monotonic() - start)
+    return Outcome("exited", code, time.monotonic() - start)
+
+
+def _wait(child, launch, deadline, timeout, capture):
+    """The unit's exit status once its client ends, killing the client if the deadline passes first."""
+    with child:
         try:
-            with child:
-                try:
-                    if capture is not None:
-                        _read_output(child, launch, deadline, client_timeout, capture)
-                    code = child.wait(timeout=max(0, deadline - time.monotonic()))
-                except BaseException:
-                    child.kill()
-                    raise
-        except subprocess.TimeoutExpired:
-            run(SYSTEMCTL, "stop", "--", unit, timeout=10)
-            status = "timedOut"
-        else:
-            status = "exited"
-    return Outcome(status, code, time.monotonic() - start)
+            if capture is not None:
+                _read_output(child, launch, deadline, timeout, capture)
+            return child.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            child.kill()
+            raise
