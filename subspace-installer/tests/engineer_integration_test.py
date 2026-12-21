@@ -1,0 +1,169 @@
+"""Check isolated attempts and journal recovery with a fake systemd boundary."""
+
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from engineer_integration import Attempt, IntegrationResult, IntegrationWorker  # noqa: E402
+from engineer_journal import Journal  # noqa: E402
+from engineer_model import Action, Fault, GATEWAY, Request  # noqa: E402
+from engineer_plans import PlanStore, StepState, digest  # noqa: E402
+
+STEP = "integrate:example/project"
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        self.journal = Journal(db)
+        self.plans = PlanStore(db)
+        self.plan = self.plans.create("example", {"upstream": "a" * 40}, {})
+        self.plans.evaluate(self.plan.id, {STEP: digest({"base": 1})})
+        self.attempt = Attempt(self.plan.id, STEP)
+        self.calls = []
+        self.handoffs = []
+        self.cleanup_fails = self.lose_reply = False
+        self.storage_exists = self.mounted = False
+        self.exit_code = 0
+
+    def systemd(self, *args, **kwargs):
+        self.assertEqual(args[-1], self.attempt.unit)
+        return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\n")
+
+    def root(self, *args, **kwargs):
+        if args[0] == "/usr/bin/test":
+            return subprocess.CompletedProcess(args, int(not self.storage_exists))
+        if args[0] == "/usr/bin/mountpoint":
+            return subprocess.CompletedProcess(args, 0 if self.mounted else 32)
+        if args[0] == "/usr/bin/install":
+            self.storage_exists = True
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/mount":
+            self.assertIn("size=256M,nr_inodes=32768,mode=0700,nosuid,nodev,noexec", args)
+            self.assertEqual(args[-1], str(self.attempt.storage))
+            self.assertFalse(self.mounted)
+            self.mounted = True
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/ln":
+            self.assertTrue(self.mounted)
+            return subprocess.CompletedProcess(args, 0)
+        if args[0] == "/usr/bin/umount":
+            self.assertTrue(self.mounted)
+            self.mounted = False
+            return subprocess.CompletedProcess(args, 0)
+        self.calls.append(args)
+        if args[0] == "/usr/bin/rm":
+            self.assertFalse(self.mounted)
+            self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace),
+                                       str(Path("/var/lib/private") / self.attempt.name)))
+            self.storage_exists = self.cleanup_fails
+            return subprocess.CompletedProcess(args, int(self.cleanup_fails))
+        self.assertEqual(args[0], "/usr/bin/systemd-run")
+        if self.lose_reply:
+            raise OSError("delivery unknown")
+        return subprocess.CompletedProcess(args, self.exit_code)
+
+    def handoff(self, attempt):
+        self.handoffs.append(attempt)
+        return {"patchDigest": "b" * 64}
+
+    def step(self, launch=None):
+        options = {} if launch is None else {"launch": launch}
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd, **options)
+        return worker.step(self.plan.id, STEP, lambda _: ("/bin/true", "two words; stays one arg", "$HOME", "$(true)"),
+                           self.handoff)
+
+    def test_integration_uses_the_plan_claim_and_does_not_hold_repair_admission(self):
+        fault = Fault(GATEWAY, "stopped", "fixture failure", Action.RESTART)
+        self.journal.begin(fault, [GATEWAY])
+        result = self.step()
+        self.assertIs(result, IntegrationResult.COMPLETED)
+        self.assertEqual(self.handoffs, [self.attempt])
+        step, = self.plans.steps(self.plan.id)
+        self.assertIs(step.state, StepState.DONE)
+        self.assertEqual(step.result, {"status": "completed", "handoff": {"patchDigest": "b" * 64}})
+        self.assertEqual(self.journal.job_counts(), {})
+        flags = self.calls[0]
+        for setting in ("DynamicUser=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateNetwork=yes",
+                        "RestrictAddressFamilies=~AF_UNIX", "MemoryMax=1G", "MemorySwapMax=0", "TasksMax=64",
+                        f"ReadWritePaths={self.attempt.workspace}", "RuntimeMaxSec=1200", "StandardError=null"):
+            self.assertIn(f"--property={setting}", flags)
+        self.assertFalse(any("LoadCredential" in flag or "User=ss-fleet-engineer" in flag for flag in flags))
+        self.assertIn(f"--property=InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run {self.state}", flags)
+        self.assertIn("--property=TemporaryFileSystem=/tmp:ro /var/tmp:ro /dev/shm:ro", flags)
+        self.assertEqual(flags[-10:-7], ("--", "/usr/bin/env", "-i"))
+        self.assertIn(f"TMPDIR={self.attempt.workspace}", flags)
+        self.assertEqual(flags[-4:], ("/bin/true", "two words; stays one arg", "$$HOME", "$$(true)"))
+        self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
+        self.assertFalse(self.storage_exists)
+        self.assertEqual(list((self.state / "integration-attempts").iterdir()), [])
+
+    def test_repair_job_can_be_claimed_while_an_integration_step_is_running(self):
+        def launch(*args, **kwargs):
+            self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.RUNNING)
+            self.journal.enqueue_request(Request("example", "request-id", "Check the fixture"))
+            self.assertIsNotNone(self.journal.claim(self.journal.due_job()))
+            return IntegrationResult.COMPLETED
+
+        self.assertIs(self.step(launch), IntegrationResult.COMPLETED)
+        self.assertEqual(len(self.journal.running_jobs()), 1)
+
+    def test_restart_retries_cleanup_without_relaunch_or_reimport(self):
+        self.cleanup_fails = True
+        with self.assertRaisesRegex(OSError, "remove the integration workspace"):
+            self.step()
+        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.RUNNING)
+        self.cleanup_fails = False
+        self.assertIs(self.step(), IntegrationResult.COMPLETED)
+        self.assertEqual(self.handoffs, [self.attempt])
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm", "/usr/bin/rm"])
+
+    def test_restart_reclaims_uncertain_launch_without_replaying(self):
+        self.lose_reply = True
+        with self.assertRaisesRegex(OSError, "delivery unknown"):
+            self.step()
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual(self.handoffs, [])
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm"])
+        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+
+    def test_stale_claim_reclaims_without_handoff_or_settlement(self):
+        def launch(*args, **kwargs):
+            self.plans.evaluate(self.plan.id, {STEP: digest({"base": 2})})
+            return IntegrationResult.COMPLETED
+
+        self.assertIsNone(self.step(launch))
+        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.PENDING)
+        self.assertEqual(self.handoffs, [])
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"])
+
+    def test_nonzero_process_exit_reclaims_without_handoff(self):
+        self.exit_code = 1
+        self.assertIs(self.step(), IntegrationResult.FAILED)
+        self.assertEqual(self.handoffs, [])
+        self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
+        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+
+    def test_retirement_reclaims_interrupted_workspace_without_importing(self):
+        self.lose_reply = True
+        with self.assertRaises(OSError):
+            self.step()
+        self.assertTrue(self.mounted)
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+        worker.retire(self.plan.id, STEP)
+        self.assertFalse(self.storage_exists)
+        self.assertEqual(self.handoffs, [])
+        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+
+
+if __name__ == "__main__":
+    unittest.main()
