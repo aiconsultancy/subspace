@@ -1,0 +1,144 @@
+"""Production update adapters with local release remotes and fixture check boundaries."""
+
+from contextlib import closing
+from datetime import date
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import engineer_update_runner as runner  # noqa: E402
+from engineer_checks import CheckReceipt  # noqa: E402
+from engineer_declare import Declaration, State  # noqa: E402
+from engineer_git import run  # noqa: E402
+from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
+from engineer_inventory_fixture import git  # noqa: E402
+from engineer_observe import Observation, Observed  # noqa: E402
+from engineer_pair import Scratch  # noqa: E402
+from engineer_source_cache import SourceCache  # noqa: E402
+from engineer_systemd import Outcome  # noqa: E402
+from engineer_update_fixture import UpdateFixture, load_runtime, tag  # noqa: E402
+
+
+class ProductionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.fixture = UpdateFixture(self.root / "repos")
+        self.state, area, cache = (self.root / name for name in ("state", "scratch", "sources"))
+        for path in (self.state, area, cache):
+            path.mkdir(mode=0o700)
+        self.scratch = Scratch(area, area.stat().st_dev, Path.stat)
+        self.cache = SourceCache(cache, run, schemes=("file",))
+        self.db_path = self.state / "engineer.sqlite3"
+        self.db = self.enterContext(closing(sqlite3.connect(self.db_path)))
+        self.calls = []
+        self.inputs = runner.UpdateInputs.from_json({"fleet": {"irc": {"auth": "password"}},
+            "fixtureSecrets": {"proxyKey": "fixture-only"}, "bun": str(self.root / "staged-bun"),
+            "bunDigest": "9" * 64, "bunCache": str(self.root / "staged-cache")})
+
+    def report(self, repo, commit, release, *, changes=False, oss=None):
+        desired = Declaration("fixture", "deployment" if oss else "engineer", State.PIN, repo, commit, release)
+        live = Observed((Observation("fixture gateway", commit, changes, repo),))
+        installed = proved_revision(desired, "match", None, live)
+        return LocalReport({"incorporatedUpstream": commit}, (desired, oss or repo), False,
+                           provenance(desired, oss or repo), installed)
+
+    def snapshot(self):
+        # Deliberately omit the display JSON. Production builds from inventory's typed proofs.
+        return InventorySnapshot({}, {
+            "subspace": self.report(self.fixture.subspace_oss.as_uri(), self.fixture.base, tag("1.0.0")),
+            "stargate": self.report(self.fixture.stargate_oss.as_uri(), self.fixture.st1, "v0.1.0")})
+
+    def effective(self, mirror, commit, inputs, scratch, **kwargs):
+        self.calls.append(("effective", commit))
+        self.assertEqual(inputs.fixture_secrets, {"proxyKey": "fixture-only"})
+        self.assertEqual(scratch, self.scratch)
+        validate = load_runtime(mirror, commit)["validate"]
+        return validate(inputs.config, inputs.fixture_secrets, check_files=False)
+
+    def pair(self, sources, inputs, scratch, **kwargs):
+        self.calls.append(("pair", sources.subspace, sources.stargate.ref))
+        self.assertEqual(inputs.fixture_secrets, {"proxyKey": "fixture-only"})
+        self.assertEqual(scratch, self.scratch.path)
+        for mirror, commit in ((sources.subspace_mirror, sources.subspace), (sources.stargate_mirror, sources.stargate.ref)):
+            self.assertEqual(git("cat-file", "-t", commit, cwd=mirror), "commit")
+        return [CheckReceipt.of("installer-plan", Outcome("exited", 0, 0))]
+
+    def production(self, **kwargs):
+        return runner.Production(self.cache, self.snapshot(), self.inputs, self.scratch, self.state, "fixture-fleet",
+                                 effective_runner=self.effective, pair_runner=self.pair,
+                                 today=lambda: date(2026, 12, 21), **kwargs)
+
+    def test_ac1a_runs_real_production_steps_and_ac4_reads_the_saved_plan(self):
+        candidate = self.fixture.clean_release()
+        production = self.production()
+        first = production.run(self.db)
+        self.assertEqual(first["state"], "ready", first)
+        shown = runner.read_plan(self.db_path, first["plan"])
+        self.assertEqual([step["name"] for step in shown["steps"]], ["resolve", "compare", "effective", "pair-test"])
+        self.assertEqual(shown["selected"]["components"]["subspace"]["commit"], candidate)
+        self.assertEqual(shown["selected"]["components"]["stargate"]["commit"], self.fixture.st2)
+        self.assertEqual(shown["decisions"], [])
+        self.assertEqual(shown["steps"][-1]["result"]["receipts"][0]["exitCode"], 0)
+        self.assertEqual(self.calls, [("effective", self.fixture.base), ("effective", candidate),
+                                     ("pair", candidate, self.fixture.st2)])
+        self.assertEqual(production.run(self.db), {"plan": None, "state": None})
+        self.assertEqual(runner.read_plan(self.db_path, first["plan"]), shown)
+        output = Path(os.environ.get("EVIDENCE_DIR", str(self.root / "evidence")))
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "update-runner-ac4-plan.json").write_text(json.dumps(shown, indent=2) + "\n")
+
+    def test_production_exposes_injected_publication_seams_unchanged(self):
+        production = self.production(integrate=self.fail, deploy_repo=self.fail)
+        self.assertEqual(production.steps().integrate, self.fail)
+        self.assertEqual(production.steps().deploy_repo, self.fail)
+        self.assertIsNone(self.production().steps().integrate)
+        self.assertIsNone(self.production().steps().deploy_repo)
+
+    def test_base_refuses_a_dirty_revision_even_if_display_json_claims_a_match(self):
+        snapshot = self.snapshot()
+        local = self.report(self.fixture.stargate_oss.as_uri(), self.fixture.st1, "v0.1.0", changes=True)
+        snapshot.components["stargate"] = local._replace(report={"status": "match"})
+        with self.assertRaisesRegex(ValueError, "revision is not proved"):
+            runner.base_from_inventory(snapshot, self.inputs)
+
+
+class InputTests(unittest.TestCase):
+    def test_producer_round_trips_one_validated_projection_and_pins_bun(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        fixtures = root / "fixtures"
+        fixtures.mkdir(mode=0o700)
+        bun, cache = root / "bun", root / "cache"
+        bun.write_bytes(b"fixture executable")
+        cache.mkdir(mode=0o700)
+        (fixtures / "fleet.json").write_text('{"irc":{"auth":"password"}}')
+        (fixtures / "fixture-secrets.json").write_text('{"proxyKey":"fixture-only"}')
+        options = fixtures / "options.json"
+        options.write_text('{"tagPatterns":{"subspace":"v*"},"forkBranches":{"subspace":"release/main"}}')
+        destination = runner.projection_path(root / "engineer.json")
+        owners = frozenset({0, os.geteuid()})
+        runner.produce_inputs(destination, fixtures=fixtures, bun=bun, bun_cache=cache, owners=owners)
+        published = runner.read_object(destination, owners)
+        self.assertEqual(published, runner.UpdateInputs.from_json(published).wire())
+        self.assertEqual(published["bunDigest"], runner.file_digest(bun))
+        self.assertEqual(published["forkBranches"], {"subspace": "release/main"})
+        options.write_text('{"tagPatterns":{"subspace":"not-a-version"}}')
+        with self.assertRaises(ValueError):
+            runner.produce_inputs(destination, fixtures=fixtures, bun=bun, bun_cache=cache, owners=owners)
+        self.assertEqual(runner.read_object(destination, owners), published)
+
+    def test_disabled_gate_precedes_reading_the_projection_or_inventory(self):
+        with (patch.object(runner, "installed_gate", return_value=False),
+              patch.object(runner, "read_object", side_effect=self.fail),
+              patch.object(runner, "collect_snapshot", side_effect=self.fail)):
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                runner.check_installation(runner.ENGINEER_CONFIG)
+
+
+if __name__ == "__main__":
+    unittest.main()

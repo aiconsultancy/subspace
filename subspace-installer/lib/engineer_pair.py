@@ -31,6 +31,7 @@ DEFAULT_TESTS = (
 )
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
+EFFECTIVE_SETTINGS_BYTES = 128 * 1024
 MAX_SCRATCH_BYTES = 8 * 1024**3
 # A size-capped tmpfs only: it uses no disk blocks, and its pages are charged to the memory cgroup of the unit that
 # writes them. A disk filesystem, even a small dedicated one, can be a loop image stored on / and pass every check.
@@ -71,9 +72,9 @@ def default_checks(*, shellcheck):
                        for name in DEFAULT_TESTS))
 
 
-def _write_inputs(app, inputs, selection):
-    config = {**inputs.config, "stargate": {**inputs.config.get("stargate", {}), "repo": selection.repo,
-                                            "ref": selection.ref}}
+def _write_inputs(app, inputs, selection=None):
+    config = inputs.config if selection is None else {
+        **inputs.config, "stargate": {**inputs.config.get("stargate", {}), "repo": selection.repo, "ref": selection.ref}}
     directory = app / "inputs"
     directory.mkdir(mode=0o700)
     for name, value in (("fleet.json", config), ("secrets.json", inputs.fixture_secrets)):
@@ -116,19 +117,50 @@ def _sandbox(app, mounts, command):
     return (*argv, "--remount-ro", "/dev", "--remount-ro", "/", "--", *map(str, command))
 
 
-def _phase(name, app, mounts, command, timeout, spawn, run) -> CheckReceipt:
+def _phase(name, app, mounts, command, timeout, spawn, run, *, capture=None, memory="2G") -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
-    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
+    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes")
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
-                            spawn=spawn, run=run)
+                            spawn=spawn, run=run, capture=capture)
     return CheckReceipt.of(name, outcome)
 
 
 def _isolated_helper(function, *args):
     # Execute only a fixed helper from our own code, never a repository-provided wrapper.
     return ("/usr/bin/python3", "-I", "-B", HELPER_PROGRAM, function, *args)
+
+
+def effective_settings(mirror, commit, inputs, scratch, *, spawn=subprocess.Popen, run=systemd_command):
+    """Evaluate one pinned runtime on fixture inputs, with the pair runner's offline isolation."""
+    if _scratch(mirror) != mirror or not stargate_source.COMMIT_SHA.fullmatch(commit):
+        raise ValueError("Effective settings need a canonical mirror and exact commit")
+    with scratch.tempdir("engineer-effective-") as app:
+        staged = _phase("effective-source", app, ((LIB, HELPER_LIB), (mirror, SUBSPACE_MIRROR)),
+                        _isolated_helper("stage-subspace", commit), STAGING_TIMEOUT, spawn, run)
+        if staged.exit_code != 0:
+            return None
+        _write_inputs(app, inputs)
+        output = bytearray()
+
+        def capture(chunk):
+            output.extend(chunk[:max(0, EFFECTIVE_SETTINGS_BYTES + 1 - len(output))])
+
+        argv = ("/usr/bin/python3", "-B", APP / SUBSPACE_TREE / "subspace-installer/lib/runtime.py", "effective-config",
+                "--config", APP / "inputs/fleet.json", "--secrets", APP / "inputs/secrets.json")
+        receipt = _phase("effective-config", app, (), argv, PLAN_TIMEOUT, spawn, run, capture=capture)
+        if receipt.exit_code != 0 or len(output) > EFFECTIVE_SETTINGS_BYTES:
+            return None
+        try:
+            report = json.loads(output)
+        except ValueError:
+            return None
+        return report["settings"] if isinstance(report, dict) and isinstance(report.get("settings"), dict) else None
+
+
+def projection_check(check, worktree, *, spawn=subprocess.Popen, run=systemd_command):
+    return _phase(check.name, worktree, (), check.run, check.timeout_seconds, spawn, run, memory=f"{check.memory_mib}M")
 
 
 def _plan_command():

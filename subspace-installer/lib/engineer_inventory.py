@@ -111,7 +111,8 @@ Assessment = namedtuple("Assessment", "status drift unknown")
 # The organisation's own remote, the source model, and why upstream cannot be checked, if it cannot.
 Provenance = namedtuple("Provenance", "organisation model why")
 # The report before network I/O, with explicit release-selection facts outside its wire format.
-LocalReport = namedtuple("LocalReport", "report upstream derived provenance")
+LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed", defaults=(None,))
+InventorySnapshot = namedtuple("InventorySnapshot", "report components")
 
 
 def redact(value):
@@ -424,6 +425,19 @@ def derived_pin(desired, declared):
     return desired is not None and any(d.derived_from and d.commit == desired.commit for d in declared)
 
 
+def proved_revision(desired, status, deployed, live):
+    """The raw declaration only when a matching, clean deployed or live revision proves it."""
+    if status != "match" or desired is None or remote_key(desired.repo) is None:
+        return None
+    if deployed is not None:
+        if (deployed.local_changes is not False or remote_key(deployed.repo) != remote_key(desired.repo)
+                or deployed.commit != desired.commit):
+            return None
+    elif consensus(live) != desired.commit:
+        return None
+    return desired
+
+
 def component_report(name, component, spec, oss, declared, decision, roster, host, repositories):
     """One component's local report and optional fetch input; never fetch or read a silent component's evidence."""
     if decision.expect is Expectation.SILENT:
@@ -474,16 +488,12 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
             "status": assessed.status, "evidence": evidence,
             "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
     upstream = (desired, oss) if source is not None and source.why is None else None
-    return LocalReport(report, upstream, derived, source)
+    return LocalReport(report, upstream, derived, source, proved_revision(desired, assessed.status, deployed, live))
 
 
 def irc_parent(subspace):
     """Only a matching, clean deployed Subspace pin is eligible to attest the payload's IRC source."""
-    deployed, desired = subspace["deployedSource"], subspace["desiredPin"]
-    if (subspace["status"] == "match" and deployed and desired and deployed["localChanges"] is False
-            and deployed["commit"] == desired["commit"] and remote_key(deployed["repo"]) is not None):
-        return desired["commit"]
-    return None
+    return subspace.installed.commit if subspace.installed and subspace.report["deployedSource"] else None
 
 
 def attribute_irc(report, parent, commit, tree):
@@ -519,6 +529,11 @@ def component_names(specs, pin_names, evidence):
 
 
 def inventory(config, host, *, deployment_failure=None):
+    """Public, redacted inventory report; production adapters use inventory_snapshot instead."""
+    return inventory_snapshot(config, host, deployment_failure=deployment_failure).report
+
+
+def inventory_snapshot(config, host, *, deployment_failure=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
     deployment_path = config.get("deploymentRepository")
@@ -538,7 +553,7 @@ def inventory(config, host, *, deployment_failure=None):
                       read_json(setup and setup / "answers.json", host, evidence, "setup answers"))
     # Only the installer's gateway units, by name, show what runs; no other unit is read.
     gateways = gateway_roster(host, evidence)
-    reports, fetches = {}, {}
+    reports, fetches, locals_by_name = {}, {}, {}
     derived_irc = False
     for name in component_names(entries, named, evidence):
         component = COMPONENTS.get(name, CUSTOM)
@@ -553,6 +568,7 @@ def inventory(config, host, *, deployment_failure=None):
         decision = decide(name, declared, required)
         local = component_report(name, component, spec, oss, declared, decision, gateways, host, repositories)
         if local is not None:
+            locals_by_name[name] = local
             reports[name] = local.report
             # Known drift needs no attribution: no proof work, and no unknown finding beside it.
             if name == "irc" and local.derived and local.report["status"] != "drift":
@@ -560,7 +576,7 @@ def inventory(config, host, *, deployment_failure=None):
             if local.upstream is not None:
                 fetches[name] = local.upstream
     parent = reports["subspace"] if derived_irc else None
-    commit = irc_parent(parent) if parent else None
+    commit = irc_parent(locals_by_name["subspace"]) if parent else None
     tree = None
     if commit:
         checkout = entries["subspace"].spec.get("checkout")
@@ -581,8 +597,8 @@ def inventory(config, host, *, deployment_failure=None):
         report["incorporatedUpstream"] = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect)
     if derived_irc:
         attribute_irc(reports["irc"], parent, commit, tree)
-    return redact({"fleet": config.get("fleet"), "deploymentRepository": deployment, "evidence": evidence,
-                   "components": reports})
+    return InventorySnapshot(redact({"fleet": config.get("fleet"), "deploymentRepository": deployment,
+                                    "evidence": evidence, "components": reports}), locals_by_name)
 
 
 def main(argv=None):
