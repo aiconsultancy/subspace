@@ -102,10 +102,10 @@ def literal_argv(argv):
     return tuple(str(arg).replace("$", "$$") for arg in argv)
 
 
-def transient(root, unit, argv, *properties, stderr):
+def transient(root, unit, argv, *properties, stderr, timeout=None):
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
                 "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
-                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=None)
+                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
 
 
 LaunchStatus = Literal["launchFailed", "timedOut", "exited"]

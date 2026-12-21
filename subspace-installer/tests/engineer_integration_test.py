@@ -78,6 +78,7 @@ class IntegrationTests(unittest.TestCase):
             self.storage_exists = self.cleanup_fails
             return subprocess.CompletedProcess(args, int(self.cleanup_fails))
         self.assertEqual(args[0], "/usr/bin/systemd-run")
+        self.assertEqual(kwargs["timeout"], 1275)
         if self.lose_reply:
             raise OSError("delivery unknown")
         return subprocess.CompletedProcess(args, self.exit_code)
@@ -112,7 +113,7 @@ class IntegrationTests(unittest.TestCase):
                       flags)
         self.assertIn("--property=TemporaryFileSystem=/dev/shm:ro", flags)
         self.assertEqual(flags[flags.index("--") + 1:][:2], ("/usr/bin/env", "-i"))
-        self.assertIn("--property=JobTimeoutSec=60", flags)
+        self.assertFalse(any(flag.startswith("--property=JobTimeout") for flag in flags))
         self.assertEqual(flags[flags.index("/usr/bin/python3") + 1:][:3], ("-I", "-B", str(MOUNT_GUARD)))
         self.assertIn(f"TMPDIR={self.attempt.workspace}", flags)
         self.assertEqual(flags[-4:], ("/bin/true", "two words; stays one arg", "$$HOME", "$$(true)"))
@@ -206,6 +207,13 @@ class IntegrationTests(unittest.TestCase):
         self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
         self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "workspace_refused")
         self.assertEqual(self.handoffs, [])
+
+    def test_launcher_timeout_cancels_the_queued_unit_before_cleanup(self):
+        self.queued = True
+        self.exit_code = 125
+        self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
+        self.assertFalse(self.queued)
+        self.assertFalse(self.mounted)
 
     def test_recovery_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.lose_reply = True

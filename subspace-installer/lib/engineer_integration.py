@@ -128,12 +128,15 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep
                          f"WorkingDirectory={workspace}", f"ReadWritePaths={workspace}",
                          f"InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {state_dir}",
                          f"MemoryMax={MEMORY_MAX}", "MemorySwapMax=0", f"TasksMax={TASKS_MAX}",
-                         f"RuntimeMaxSec={RUNTIME_SECONDS}", f"JobTimeoutSec={JOB_TIMEOUT_SECONDS}",
-                         "TimeoutStopSec=5", "StandardOutput=null", stderr="null")
+                         f"RuntimeMaxSec={RUNTIME_SECONDS}",
+                         "TimeoutStopSec=5", "StandardOutput=null", stderr="null", timeout=WAIT_SECONDS)
+    # systemd 255 rejects JobTimeoutSec on transient services. Bound the caller instead.
+    # A timed-out launcher can leave a queued start. Cancel and confirm before reclaiming storage.
+    if launched.returncode == MOUNT_REFUSED:
+        stop_unit(attempt.unit, root, run)
+        return IntegrationResult.WORKSPACE_REFUSED
     if stop_if_overdue(attempt, root, run, sleep):
         return IntegrationResult.STOPPED
-    if launched.returncode == MOUNT_REFUSED:
-        return IntegrationResult.WORKSPACE_REFUSED
     return IntegrationResult.COMPLETED if launched.returncode == 0 else IntegrationResult.FAILED
 
 
