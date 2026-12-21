@@ -117,6 +117,31 @@ class Projected(unittest.TestCase):
         self.assertEqual(state(at="recent"), "unknown")
         self.assertEqual(state(at=True), "unknown")
 
+    def test_every_combination_of_time_verdict_and_labels(self):
+        times = {"current": NOW - 60, "stale": NOW - publish.HEALTH_MAX_AGE - 1, "future": NOW + 1, "missing": None,
+                 "malformed": "recent"}
+        verdicts = {"true": True, "false": False, "null": None, "malformed": "true"}
+        labels = {"none": [], "failing": ["api"], "dropped": ["a b"], "malformed": "api"}
+
+        def expected(when, verdict, label):
+            """The documented rules, in order."""
+            if when not in {"current", "stale"}:
+                return "unknown"  # no trusted time
+            if verdict == "false" or label == "failing":
+                return "failing"  # a known failure, at any age
+            if when == "stale":
+                return "stale"
+            return "ok" if verdict == "true" and label == "none" else "unknown"
+
+        for when, at in times.items():
+            for verdict, ok in verdicts.items():
+                for label, failing in labels.items():
+                    with self.subTest(time=when, verdict=verdict, labels=label):
+                        health = project({**SNAPSHOT, "health": {"at": at, "ok": ok, "failing": failing}})["health"]
+                        state = expected(when, verdict, label)
+                        self.assertEqual((health["state"], health["ok"]),
+                                         (state, {"ok": True, "failing": False}.get(state)))
+
     def test_the_trusted_health_age_can_be_given(self):
         snapshot = {**SNAPSHOT, "health": {**SNAPSHOT["health"], "at": NOW - 120}}
         self.assertEqual(publish.projected(snapshot, now=NOW, health_max_age=60)["health"]["state"], "stale")
@@ -224,6 +249,15 @@ class Gathered(unittest.TestCase):
         self.assertGreaterEqual(document["reports"]["uncertain"], 1)
         self.assertEqual(document["rollout"], ROLLOUT)
         self.assertFalse([leak for leak in LEAKS if leak in json.dumps(document)])
+
+    def test_the_producers_explicit_false_with_no_labels_left_is_failing(self):
+        Journal(self.db, self.clock)
+        # A real check name the producer's label filter leaves out, so failing is [] and only ok says false.
+        Journal(self.db).set_status(LAST_PASS, {"at": NOW - 10, "checks": {"Fixture API": False}})
+        self.db.commit()
+        self.assertEqual(status.snapshot(self.db, self.config, clock=self.clock)["health"],
+                         {"at": NOW - 10, "ok": False, "failing": []})
+        self.assertEqual(self.gather()["health"], {"state": "failing", "at": NOW - 10, "ok": False, "failing": []})
 
     def test_a_snapshot_that_cannot_be_read_is_an_error_not_a_crash(self):
         Journal(self.db, self.clock)

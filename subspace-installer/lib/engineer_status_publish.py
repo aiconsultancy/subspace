@@ -18,8 +18,10 @@ at most DOCUMENT_LIMIT bytes: the longest lists are cut first, and `truncated` s
 Health is honest about what it does not know (`health.state`): `ok` only for a passing result, with no failing
 check and none dropped, whose time is neither in the future nor older than health_max_age seconds; `failing` when a
 check failed; `stale` when the last pass is older; `unknown` otherwise, including a time in the future and a
-snapshot that could not be read (`error`). HEALTH_MAX_AGE is provisional, not derived from the repair pass cadence;
-a caller that knows the cadence passes health_max_age.
+snapshot that could not be read (`error`). `health.ok` repeats that state, never the input's flag: true only for
+`ok`, false only for `failing`, else null. Labels in `failing` never establish success. This is presentation for the
+Fleet Console only, not a verification or canary interface: a rollout gate reads A's own verification. HEALTH_MAX_AGE
+is provisional, not derived from the repair pass cadence; a caller that knows the cadence passes health_max_age.
 
 The document, version 1 (every field always present; a renderer ignores fields it does not know):
 
@@ -29,8 +31,8 @@ The document, version 1 (every field always present; a renderer ignores fields i
                        | "snapshot-invalid" (it was not a JSON object)
     fleet              name | null
     components         {name: {running, desired, proposed: commit | null, drift: "none" | "drift" | "unknown"}}
-    health             {state: "ok" | "failing" | "stale" | "unknown", at: time | null, ok: bool | null,
-                        failing: [name]}
+    health             {state: "ok" | "failing" | "stale" | "unknown", at: time | null,
+                        ok: true (state ok) | false (state failing) | null, failing: [name]}
     activeRun          {id, key, state, since: time | null} | null
     lastRun            {id, key, state, failure: "config" | "health" | "migration" | "apply" | "outside" | null,
                         at: time | null} | null
@@ -160,7 +162,9 @@ class Projection:
             state = "ok"
         else:
             state = "unknown"  # not known to pass, or something in it was dropped
-        return {"state": state, "at": at, "ok": ok, "failing": failing}
+        # ok repeats the state for a reader of the flag alone: true only when verified, never the raw input.
+        shown = {"ok": True, "failing": False}.get(state)
+        return {"state": state, "at": at, "ok": shown, "failing": failing}
 
     def run(self, value, *times):
         """A run with its id, key and state, and the named time fields; null unless all three are valid."""
