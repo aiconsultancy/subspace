@@ -238,6 +238,15 @@ class Forge:
     def default_head(self):
         return self._branch_head(self.default_branch())
 
+    def require_no_deletion(self, branch):
+        """Refuse writes unless an active ruleset restricts deletion of the publication branch."""
+        branch = engineer_branch(branch)
+        rules = self._request("GET", f"/rules/branches/{quote(branch, safe='')}")
+        if not isinstance(rules, list) or not any(field(rule, "type") == "deletion" for rule in rules):
+            raise ForgeError("the publication branch must have an active rule restricting deletion")
+        if field(self._request("GET", ""), "delete_branch_on_merge") is not False:
+            raise ForgeError("the publication repository must leave automatic branch deletion off")
+
 
 @dataclass(frozen=True)
 class Publication:
@@ -355,6 +364,7 @@ class Publication:
         with self._scratch(store, runner) as objects:
             if not self._needs_write(store, runner, objects, commit, previous):
                 return
+            self.forge.require_no_deletion(self.branch)
             pushed = objects("push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
                              f"--force-with-lease={self.ref}:{previous or ''}", "--", self.forge.push_url,
                              f"{commit}^{{commit}}:{self.ref}", config=PUSH_CONFIG, env=self.forge.push_environment())

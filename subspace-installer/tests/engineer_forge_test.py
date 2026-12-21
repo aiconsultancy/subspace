@@ -26,6 +26,7 @@ REPO = "example-org/project"
 TOKEN = "fixture_secret_not_a_real_token"
 BRANCH = "engineer/upstream-subspace-example"
 BRANCH_REF = f"/git/ref/heads/{quote(BRANCH, safe='')}"
+BRANCH_RULES = f"/rules/branches/{quote(BRANCH, safe='')}"
 URL = f"https://github.com/{REPO}.git"
 SHA = "a" * 40
 MERGED = "b" * 40
@@ -48,6 +49,7 @@ class FakeForge:
         self.replies = {}
         self.branch_commit = SHA
         self.default_branch = "main"
+        self.auto_delete = False
 
     def open(self, request, *, timeout):
         url = urlsplit(request.full_url)
@@ -62,7 +64,9 @@ class FakeForge:
         elif endpoint in self.replies:
             value = self.replies[endpoint]
         elif endpoint == "":
-            value = {"default_branch": self.default_branch}
+            value = {"default_branch": self.default_branch, "delete_branch_on_merge": self.auto_delete}
+        elif endpoint == BRANCH_RULES:
+            value = [{"type": "deletion"}]
         elif endpoint == BRANCH_REF:
             if self.branch_commit is None:
                 raise HTTPError(request.full_url, 404, TOKEN, None, None)
@@ -307,6 +311,18 @@ class ForgeTests(unittest.TestCase):
             self.publication().push(repo, self.no_push, SHA)
             self.fake.default_branch = BRANCH
             with self.assertRaisesRegex(ForgeError, "current default branch"):
+                self.publication().push(repo, self.no_push, SHA)
+
+    def test_creation_refuses_unprotected_or_automatically_deleted_branches_before_push(self):
+        self.fake.branch_commit = None
+        with tempfile.TemporaryDirectory() as temp:
+            repo = self.store(temp)
+            self.fake.replies[BRANCH_RULES] = [{"type": "non_fast_forward"}]
+            with self.assertRaisesRegex(ForgeError, "restricting deletion"):
+                self.publication().push(repo, self.no_push, SHA)
+            del self.fake.replies[BRANCH_RULES]
+            self.fake.auto_delete = True
+            with self.assertRaisesRegex(ForgeError, "automatic branch deletion"):
                 self.publication().push(repo, self.no_push, SHA)
 
     def test_push_refuses_a_store_that_shares_or_borrows_objects(self):
