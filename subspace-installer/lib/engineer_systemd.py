@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import os
+import re
 import selectors
 import subprocess
 import time
@@ -42,11 +43,36 @@ def unit_state(unit, run):
     return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
 
 
-def transient(root, unit, argv, *properties):
-    stderr = () if any(prop.startswith("StandardError=") for prop in properties) else ("--property=StandardError=journal",)
+ATTEMPT_UNIT = re.compile(r"(?:subspace-fleet-engineer-(?P<repair>attempt)-[1-9][0-9]{0,18}|"
+                          r"subspace-engineer-(?P<integration>integration)-[1-9][0-9]{0,18}-[a-f0-9]{24})\.service")
+
+
+def attempt_diagnostic(unit, run):
+    """Report the lane and known unit state only; no command line, settings, journal or unit output."""
+    if not (match := ATTEMPT_UNIT.fullmatch(unit)):
+        raise ValueError("Invalid Engineer attempt unit")
+    state = unit_state(unit, run)
+    return {"lane": "repair" if match["repair"] else "integration",
+            "state": state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"}
+
+
+def retire_attempt(unit, root, run):
+    """Stop a known Engineer attempt from either lane and confirm it is stopped."""
+    if attempt_diagnostic(unit, run)["state"] not in STOPPED_UNIT_STATES:
+        root(SYSTEMCTL, "stop", "--", unit)
+        if attempt_diagnostic(unit, run)["state"] not in STOPPED_UNIT_STATES:
+            raise OSError("Could not confirm Engineer attempt retired")
+
+
+def literal_argv(argv):
+    # systemd expands dollar variables even without a shell; double dollars to pass the arguments unchanged.
+    return tuple(str(arg).replace("$", "$$") for arg in argv)
+
+
+def transient(root, unit, argv, *properties, stderr):
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
-                "--property=LogNamespace=subspace-fleet", *stderr,
-                *(f"--property={prop}" for prop in properties), *argv, timeout=None)
+                "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
+                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=None)
 
 
 class Outcome(NamedTuple):
@@ -94,9 +120,8 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
     # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
-    literal_argv = tuple(str(arg).replace("$", "$$") for arg in argv)
     launch = ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={unit}",
-              *(f"--property={prop}" for prop in settings), "--", *literal_argv)
+              *(f"--property={prop}" for prop in settings), "--", *literal_argv(argv))
     # RuntimeMaxSec stops the unit; this separate deadline bounds its client.
     client_timeout = timeout + 15
     start = time.monotonic()

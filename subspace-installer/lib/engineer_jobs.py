@@ -7,7 +7,7 @@ import sys
 import time
 
 from engineer_journal import Journal
-from engineer_launcher import RUNTIME_SECONDS, active_attempt, discard_attempt, integration_run, model_run, recover_attempt
+from engineer_launcher import RUNTIME_SECONDS, active_attempt, discard_attempt, model_run, recover_attempt
 from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus
 from engineer_report import report_line
 from engineer_model import REPORT_NEXT_STEP
@@ -50,7 +50,7 @@ def attempt_live(journal, run, job):
 
 
 def conflicts(journal, fleet):
-    """A live repair-lane attempt blocks repairs; isolated integration attempts do not use that lane or lock."""
+    """Any live attempt blocks any repair, as the model has general sudo; Journal.claim does the converse."""
     running = journal.running_jobs()
     if not running:
         return False
@@ -169,33 +169,3 @@ class ModelWorker:
                 failures += 1
                 print(f"Engineer model worker pass failed: {type(error).__name__}", file=sys.stderr, flush=True)
             sleep(POLL_INTERVAL * 2 ** min(failures, 4))
-
-
-class IntegrationWorker:
-    """Unwired update lane: a planner provides the trusted launch recipe for a staged checkout."""
-
-    def __init__(self, journal, state_dir, root, argv_for, *, run, invoke=integration_run):
-        self.journal, self.state_dir, self.root, self.argv_for = journal, state_dir, root, argv_for
-        self.run, self.invoke = run, invoke
-
-    def step(self):
-        with (self.state_dir / "integration-launch.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if running := self.journal.running_jobs(integration=True):
-                job = running[0]
-                if active_attempt(self.run, job.id, integration=True):
-                    return
-                result = recover_attempt(self.state_dir, job.id, integration=True, run=self.run)
-                if result is None:
-                    self.journal.requeue_unstarted(job, PRELAUNCH_DELAY)
-                elif self.journal.settle_integration(job, result.status):
-                    discard_attempt(self.state_dir, job.id)
-                return
-            if (job := self.journal.due_job(integration=True)) is None:
-                return
-            # Finish private staging before taking a durable claim. A stale receipt must not be replayed as a new run.
-            if active_attempt(self.run, job.id, integration=True) or not discard_attempt(self.state_dir, job.id):
-                return
-            argv = self.argv_for(job)
-            if self.journal.claim(job) is not None:
-                self.invoke(self.state_dir, job.id, argv, self.root, run=self.run)
