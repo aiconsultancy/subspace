@@ -10,7 +10,7 @@ Git's thresholds call for it, in the foreground under the lock, after its fetche
 """
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from enum import Enum
 import fcntl
 import hashlib
@@ -49,6 +49,41 @@ class FetchError(RuntimeError):
     """The selected source or its upstream history could not be verified."""
 
 
+class StoreUnavailable(RuntimeError):
+    """A persistent destination could not be prepared or refreshed."""
+
+
+class StoreBusy(RuntimeError):
+    """Another writer holds the destination, or its exit is unconfirmed."""
+
+
+@contextmanager
+def exclusive_repository(dest, busy):
+    """Use the same lock file for every owner of a repository, regardless of the cache root."""
+    handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise busy from None
+        yield handle
+    finally:
+        os.close(handle)
+
+
+def record_quarantine(dest, handle, pgid, scratch=""):
+    stamp = f"{pgid} {scratch}\n".encode("ascii")
+    if os.pwrite(handle, stamp, 0) != len(stamp):
+        raise OSError("could not record the Git quarantine")
+    os.ftruncate(handle, len(stamp))
+    os.fsync(handle)
+    directory = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 class Store(Enum):
     """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
     (merge_base), one-tag-deep releases, the full-blob integration mirror (work_store) and the rollout exchange's
@@ -63,6 +98,12 @@ class Store(Enum):
 class WorkStore(NamedTuple):
     path: Path
     objects: Callable[..., Result]  # The offline reader; only valid inside work_store().
+
+
+class PersistentWorkStore(NamedTuple):
+    path: Path
+    objects: Callable[..., Result]
+    guard: Callable[[], AbstractContextManager]  # Guard destination Git inside nested source-cache locks.
 
 
 class FetchedHistory(NamedTuple):
@@ -267,37 +308,82 @@ class SourceCache:
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
 
-    def copy_work_store(self, repo, into, *, pins=()) -> WorkStore:
-        """Copy source refs under the caller's exclusive ownership of the persistent destination.
+    @contextmanager
+    def persistent_work_store(self, repo, into, *, pins=(), recover_locks=False):
+        """Refresh and lend a persistent destination under its own lock, without rebuilding an owned store.
 
-        Never rebuild this store or drop its owned refs. Source failures raise FetchError;
-        destination failures raise ValueError. Production holds updates.lock for all destination use.
+        Only an update-owned fork may request abandoned-lock cleanup. The deployment destination shares this
+        lock with the survey and rollout rather than relying on the planner's updates.lock.
         """
-        with self.work_store(repo, pins=pins) as fetched:
+        with exclusive_repository(into, StoreBusy("The persistent Git store is busy")) as handle:
             try:
-                # Only initialise a new or empty destination, never repair it by rebuilding it.
-                if not os.path.lexists(into):
-                    into.mkdir(mode=0o700)
-                info = into.lstat()
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                    raise ValueError("The destination must be the Engineer's private directory")
-                if not any(into.iterdir()) and not self.init(into).ok:
-                    raise ValueError("Could not initialise the destination Git store")
-                if private(into):
-                    raise ValueError("The destination is not a trusted Git store")
-                probe = self.git(into, "rev-parse", "--is-bare-repository")
-                if not probe.ok or probe.stdout.strip() != "true":
-                    raise ValueError("The destination is not a readable bare repository")
-                clear_git_locks(into)
-                # Only the mirror and pinned-input namespaces come from the source cache.
-                copied = self.fetch(into, "--quiet", "--atomic", "--no-tags", "--refmap=", "--", str(fetched.path),
-                                    f"+{MIRROR_REFS}*:{MIRROR_REFS}*", f"+{INPUT_REFS}*:{INPUT_REFS}*",
-                                    config=(("protocol.file.allow", "always"),))
-                if not copied.ok:
-                    raise ValueError(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
-            except OSError as error:
-                raise ValueError("Could not use the destination Git store") from error
-        return WorkStore(into, self.local_objects(into))
+                self.check_quarantine(handle)
+            except FetchError as error:
+                raise StoreBusy("The persistent Git store is quarantined: a previous Git group's exit is unknown") from error
+            with self.destination_git(into, handle):
+                with self.work_store(repo, pins=pins) as fetched:
+                    # Intercept uncertain destination Git here, before the temporary source lock can see it.
+                    with self.destination_git(into, handle):
+                        try:
+                            self.prepare_destination(into)
+                            if recover_locks:
+                                clear_git_locks(into)
+                            self.refresh_destination(into, fetched.path)
+                        except OSError as error:
+                            raise StoreUnavailable("Could not use the destination Git store") from error
+                yield PersistentWorkStore(into, self.local_objects(into), lambda: self.destination_git(into, handle))
+
+    @contextmanager
+    def destination_git(self, dest, handle):
+        try:
+            yield
+        except GroupUncertain as error:
+            try:
+                record_quarantine(dest, handle, error.pgid)
+            except OSError as failure:
+                raise StoreUnavailable("Could not record the persistent Git store quarantine") from failure
+            if error.pending_signal is not None:
+                raise Terminated(128 + error.pending_signal) from None
+            raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown") from error
+
+    def prepare_destination(self, into):
+        def private_directory(path):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                raise StoreUnavailable("The destination must be the Engineer's private directory")
+
+        existing = os.path.lexists(into)
+        if existing:
+            private_directory(into)
+        if not existing or not any(into.iterdir()):
+            staged = into.with_name(f"{into.name}.init")
+            if os.path.lexists(staged):
+                private_directory(staged)
+                shutil.rmtree(staged)  # Only an unpublished init, under the checked destination lock.
+            staged.mkdir(mode=0o700)
+            staged.chmod(0o700)
+            if not self.init(staged).ok:
+                raise StoreUnavailable("Could not initialise the destination Git store")
+            self.check_destination(staged)
+            staged.rename(into)
+        else:
+            self.check_destination(into)
+
+    def check_destination(self, path):
+        if private(path):
+            raise StoreUnavailable("The destination is not a trusted Git store")
+        probe = self.git(path, "rev-parse", "--is-bare-repository")
+        if not probe.ok or probe.stdout.strip() != "true":
+            raise StoreUnavailable("The destination is not a readable bare repository")
+
+    def refresh_destination(self, into, source):
+        # Prune the mirror only. Input pins, preparation owners and Engineer branches outlive source caches.
+        # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
+        for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
+            copied = self.fetch(into, "--quiet", flag, "--no-tags", "--refmap=", "--", str(source),
+                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),))
+            if not copied.ok:
+                raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):
@@ -340,34 +426,26 @@ class SourceCache:
         never hidden behind a pending signal."""
         dest = self.store_path(oss, store)
         handled = threading.current_thread() is threading.main_thread()
-        self.signals = pending = []
+        signals, pending = self.signals, []
+        self.signals = pending
         unrecorded = False
         previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
         try:
-            handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            try:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise FetchError(f"the source cache for {display_url(oss)} is busy") from None
+            with exclusive_repository(dest, FetchError(f"the source cache for {display_url(oss)} is busy")) as handle:
                 self.check_quarantine(handle)
                 try:
                     yield self.prepare_repository(dest)
                 except GroupUncertain as error:
                     pending += [error.pending_signal] if error.pending_signal is not None else []
                     # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
-                    stamp = f"{error.pgid} {error.scratch}\n".encode("ascii")
                     try:
-                        if os.pwrite(handle, stamp, 0) != len(stamp):
-                            raise FetchError("could not record the source cache quarantine") from None
-                        os.fsync(handle)
+                        record_quarantine(dest, handle, error.pgid, error.scratch)
                     except BaseException:
                         unrecorded = True
                         raise
                     raise
-            finally:
-                os.close(handle)
         finally:
+            self.signals = signals
             if handled:
                 signal.signal(signal.SIGTERM, previous)
             if pending and not unrecorded:

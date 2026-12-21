@@ -12,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import engineer_compare  # noqa: E402
 from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record, compare, sql_code, sql_flags  # noqa: E402
-from engineer_git import run  # noqa: E402
+from engineer_git import GroupUncertain, Result, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
-from engineer_source_cache import FetchError, SourceCache  # noqa: E402
+from engineer_source_cache import FetchError, SourceCache, StoreBusy, StoreUnavailable  # noqa: E402
 from stargate_source import Feature  # noqa: E402
 
 
@@ -154,14 +154,85 @@ class CompareTests(unittest.TestCase):
     def test_a_work_store_copy_keeps_its_own_branches_and_takes_in_the_mirror_and_inputs(self):
         base = self.commit(self.upstream, "Original", {"README": "Original"})
         kept = self.root / "kept.git"
-        self.cache.copy_work_store(self.upstream.as_uri(), kept, pins=[(self.upstream.as_uri(), base)])
-        self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=kept), base)
-        self.assertEqual(git("rev-parse", f"refs/engineer/inputs/{base}", cwd=kept), base)
-        git("update-ref", "refs/heads/engineer/update", base, cwd=kept)  # The caller's own branch
+        git("branch", "release", base, cwd=self.upstream)
+        with self.cache.persistent_work_store(self.upstream.as_uri(), kept, pins=[(self.upstream.as_uri(), base)]):
+            self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=kept), base)
+            self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/release", cwd=kept), base)
+            git("update-ref", "refs/heads/engineer/update", base, cwd=kept)
+            git("update-ref", "refs/engineer/preparation/owner", base, cwd=kept)
         newer = self.commit(self.upstream, "Newer", {"README": "Newer"})
-        self.cache.copy_work_store(self.upstream.as_uri(), kept)
-        self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=kept), newer)
-        self.assertEqual(git("rev-parse", "refs/heads/engineer/update", cwd=kept), base, "kept across copies")
+        git("branch", "-D", "release", cwd=self.upstream)
+        git("branch", "release/stable", newer, cwd=self.upstream)
+        fresh = self.root / "fresh"
+        fresh.mkdir(mode=0o700)
+        restart = SourceCache(fresh, run, schemes=("file",))
+        with restart.persistent_work_store(self.upstream.as_uri(), kept):
+            self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=kept), newer)
+            self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/release/stable", cwd=kept), newer)
+            self.assertEqual(git("for-each-ref", "--format=%(refname)", "refs/engineer/mirror/heads/release", cwd=kept),
+                             "refs/engineer/mirror/heads/release/stable")
+            self.assertEqual(git("rev-parse", "refs/heads/engineer/update", cwd=kept), base)
+            self.assertEqual(git("rev-parse", "refs/engineer/preparation/owner", cwd=kept), base)
+            self.assertEqual(git("rev-parse", f"refs/engineer/inputs/{base}", cwd=kept), base)
+
+    def test_uncertain_destination_git_quarantines_the_persistent_store_across_source_caches(self):
+        commit = self.commit(self.upstream, "Original", {"README": "Original"})
+        into = self.root / "fork-fixture.git"
+        ref = "refs/heads/engineer/tested"
+        with self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+            git("update-ref", ref, commit, cwd=into)
+        lock = into / f"{ref}.lock"
+        fetch = self.cache.fetch
+
+        def stuck(directory, *args, **kwargs):
+            if directory == into:
+                lock.touch(mode=0o600)
+                raise GroupUncertain(123456)
+            return fetch(directory, *args, **kwargs)
+
+        with patch.object(self.cache, "fetch", side_effect=stuck), self.assertRaisesRegex(StoreBusy, "quarantined"), \
+                self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+            self.fail("an uncertain copy must not lend the persistent store")
+        self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123456 \n")
+        restart = self.root / "new-sources"
+        restart.mkdir(mode=0o700)
+        fresh = SourceCache(restart, run, schemes=("file",))
+        with patch("engineer_source_cache.group_exists", return_value=True) as alive, \
+                self.assertRaisesRegex(StoreBusy, "quarantined"), \
+                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+            self.fail("live writer must prevent clearing the lock")
+        alive.assert_called_once_with(123456)
+        self.assertTrue(lock.exists())
+        self.assertEqual(list(restart.iterdir()), [], "do not start any source Git while the destination is quarantined")
+        with patch("engineer_source_cache.group_exists", return_value=False), \
+                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+            self.assertFalse(lock.exists())
+            self.assertEqual(git("rev-parse", ref, cwd=into), commit)
+            # The same guard covers a Git operation after the mirror copy, during integration or publication.
+            with self.assertRaisesRegex(StoreBusy, "busy"), self.cache.persistent_work_store(self.upstream.as_uri(), into):
+                self.fail("the destination must stay exclusively owned for the caller's whole use")
+        with self.assertRaisesRegex(StoreBusy, "quarantined"), \
+                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+            raise GroupUncertain(123457)
+        self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123457 \n")
+
+    def test_failed_destination_init_never_publishes_a_partial_repository(self):
+        self.commit(self.upstream, "Original", {"README": "Original"})
+        into = self.root / "fork-fixture.git"
+        init = self.cache.init
+
+        def incomplete(path):
+            if path.parent == self.root:
+                (path / "refs").mkdir()
+                return Result(1, "", "")
+            return init(path)
+
+        with patch.object(self.cache, "init", side_effect=incomplete), self.assertRaisesRegex(StoreUnavailable, "initialise"), \
+                self.cache.persistent_work_store(self.upstream.as_uri(), into):
+            self.fail("partial init must not lend a store")
+        self.assertFalse(into.exists())
+        with self.cache.persistent_work_store(self.upstream.as_uri(), into) as store:
+            self.assertTrue(store.objects("rev-parse", "--is-bare-repository").ok)
 
     def test_large_detail_is_referred_to_by_digest_not_silently_truncated(self):
         base = self.commit(self.upstream, "Original", {"README": "Old"})

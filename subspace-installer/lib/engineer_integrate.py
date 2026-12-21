@@ -22,7 +22,7 @@ from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
 from engineer_forge import (ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull,
                             branch_ref, commit_sha, merge_record)
-from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
+from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
@@ -47,7 +47,7 @@ class IntegrationError(RuntimeError):
     """The supervisor cannot safely advance this integration."""
 
 
-class UnrecordedForkBranch(ForgeError):
+class UnrecordedForkBranch(ValueError):
     """A changed fork has no configured base branch."""
 
 
@@ -92,6 +92,8 @@ class Fork:
             fork = cls.from_plan(plan, component)
         except UnrecordedForkBranch:
             return Outcome(StepState.BLOCKED, {"action": f"record the {component} fork base branch in forkBranches"})
+        except (ForgeError, ValueError) as error:
+            return failure(error)
         if fork.upstream == fork.upstream_base:
             return Outcome(StepState.DONE, {"unchanged": True}, selected=fork.selected(fork.head))
         return fork
@@ -208,13 +210,10 @@ class ForgePublication:
     def __init__(self, forge, mirror, fork, runner=run):
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
-        self.forge, self.mirror, self.runner = forge, mirror, runner
-        self.pull = forge.publication(fork.integration_branch, fork.branch)
+        self.mirror, self.runner = mirror, runner
+        self.pull = forge.publication(fork.integration_branch, fork.branch, default_base=True)
 
     def publish(self, commit, title, body):
-        if (existing := self.pull.find(commit)) is not None:
-            return existing
-        self.base_head()
         self.pull.push(self.mirror.path, self.runner, commit)
         return self.pull.find_or_create(commit, title, body)
 
@@ -222,12 +221,7 @@ class ForgePublication:
         return self.pull.status(number)
 
     def base_head(self):
-        if self.forge.default_branch() != self.pull.base:
-            raise IntegrationError("Record the fork's current default branch in forkBranches before publishing")
-        head = self.forge.remote_head(self.pull.base)
-        if head is None:
-            raise IntegrationError("Restore the configured fork base branch before publishing")
-        return head
+        return self.pull.base_head()
 
     def advance(self, published: Pull, commit: str) -> Pull:
         """Advance the same open PR from its recorded tip to a separately checked commit.
@@ -558,11 +552,16 @@ class Integrator:
         self._verify_base(fork)
         worktree = self._worktree(plan, fork, checkpoint)
         preparation = Preparation(self, plan, fork, context, required, worktree)
+        uncertain = False
         try:
             return self._prepare_checkout(preparation)
+        except GroupUncertain:
+            uncertain = True
+            raise  # The store guard must quarantine before any further Git operation.
         finally:
-            _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
-                     "removal of the integration checkout")
+            if not uncertain:
+                _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
+                         "removal of the integration checkout")
 
     def _prepare_checkout(self, preparation) -> Outcome:
         plan, fork, worktree = preparation.plan, preparation.fork, preparation.worktree
@@ -723,7 +722,7 @@ class Integrator:
             return Outcome(StepState.WAITING if pull.state == "open" else StepState.BLOCKED,
                            {"state": pull.state}, retry_after=60)
         objects = self.mirror.objects
-        evidence = merge_record(pull, objects, default_head=publication.base_head(),
+        evidence = merge_record(pull, objects, base_head=publication.base_head(),
                                 tested_head=tested, plan_upstream=fork.upstream)
         merged = evidence["mergedCommit"]
         if not evidence["testedTreeMatches"]:

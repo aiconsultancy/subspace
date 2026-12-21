@@ -259,7 +259,7 @@ Path(sys.argv[1]).write_text(str(child.pid))
         with patch("engineer_source_cache.os.fsync", side_effect=fsync), \
                 self.assertRaises(git_reader.Terminated) as stopped:
             cache.merge_base(oss, self.fx.u2, oss)
-        self.assertEqual((stopped.exception.code, len(synced)), (143, 1))
+        self.assertEqual((stopped.exception.code, len(synced)), (143, 2), "sync the stamp and its directory entry")
         self.assertIs(signal.getsignal(signal.SIGTERM), previous)
         lock, = root.glob("*.git.lock")
         self.assertTrue(lock.read_text().startswith("123456 pin-proof-"))

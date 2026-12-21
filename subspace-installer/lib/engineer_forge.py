@@ -56,6 +56,13 @@ class DefaultBranchUnavailable(PublicationPrerequisite):
         return f"verify the {noun} repository's default branch"
 
 
+class BaseBranchUnavailable(PublicationPrerequisite):
+    """The recorded base is missing or is not eligible for a new publication."""
+
+    def action(self, noun):
+        return f"{str(self)} for the {noun} repository"
+
+
 class Unconfirmed(ForgeError):
     """A publication may have taken effect; look it up before doing it again."""
 
@@ -235,8 +242,8 @@ class Forge:
         return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{self.push_url}.extraHeader",
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
 
-    def publication(self, branch, base):
-        return Publication(self, branch, base)
+    def publication(self, branch, base, *, default_base=False):
+        return Publication(self, branch, base, default_base=default_base)
 
     def _check_pages(self, commit, listing):
         """Fetch every page of a listing, each the size its count calls for, then check the whole listing once."""
@@ -271,15 +278,12 @@ class Forge:
         return {"commit": commit, "runs": self._check_pages(commit, CHECK_RUNS),
                 "statuses": self._check_pages(commit, STATUSES)}
 
-    def default_head(self):
-        return self._branch_head(self.default_branch())
-
-
 @dataclass(frozen=True)
 class Publication:
     forge: Forge
     branch: str
     base: str
+    default_base: bool = False
 
     def __post_init__(self):
         engineer_branch(self.branch)
@@ -318,6 +322,15 @@ class Publication:
         if self.branch == self.forge.default_branch():
             raise ForgeError("the publication branch must not be the current default branch")
         return self.forge.remote_head(self.branch)
+
+    def base_head(self, *, new=False):
+        """Read the bound base, with the current-default policy only for a new fork publication."""
+        if new and self.default_base and self.base != self.forge.default_branch():
+            raise BaseBranchUnavailable("Record the current default branch in forkBranches")
+        head = self.forge.remote_head(self.base)
+        if head is None:
+            raise BaseBranchUnavailable("Restore the configured base branch")
+        return head
 
     def _bound(self):
         """Every pull request from the branch, in any state, as (number, head commit) once its identity is confirmed:
@@ -370,15 +383,17 @@ class Publication:
             return False  # Already published; no second write.
         require_commit(remote, previous, "the remote Engineer branch")
         if previous is None:
-            for _, bound in self._bound():
-                require_commit(bound, commit, "a pull request from this branch")
+            if self.find(commit) is not None:
+                return False  # The PR owns this head even if its branch no longer exists.
+            if self.default_base:
+                self.base_head(new=True)
         return True
 
     def push(self, store, runner, commit, *, previous=None):
         """Publish commit on the Engineer branch, under the caller's work-store lock, and never rewrite it.
 
-        previous=None creates the branch only, under an empty lease, and refuses a name a pull request already binds
-        to another commit (GitHub can delete a merged branch). previous=<sha> moves the branch on from exactly that
+        previous=None creates the branch only, under an empty lease, and never recreates a branch already bound to
+        a PR. A PR naming another commit is a refusal. previous=<sha> moves the branch on from exactly that
         published tip: the lease names it, and commit must descend from it in the store's original objects. A
         matching lease lets Git force the update, so that ancestry check, not the refspec, is what makes it a
         fast-forward. The proof and the push run in _scratch, so nothing in the store's configuration, refs or
@@ -431,6 +446,8 @@ class Publication:
         pull = self.find(commit)
         if pull is None:
             require_commit(self._published_head(), commit, "the published Engineer branch")
+            if self.default_base:
+                self.base_head(new=True)
             try:
                 pull = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:
@@ -447,17 +464,17 @@ class Publication:
         return pull
 
 
-def merge_record(pull, objects, *, default_head, tested_head, plan_upstream):
+def merge_record(pull, objects, *, base_head, tested_head, plan_upstream):
     """Return JSON-ready journal evidence, not an instruction to deploy.
 
-    Read from a work store containing the default head obtained from the forge and the tested head. The existing
+    Read from a work store containing the PR's bound base head obtained from the forge and the tested head. The existing
     PlanStore can persist this as the step result; an altered merge tree calls for new checks before selection.
     """
     if pull.state != "merged" or pull.commit != commit_sha(tested_head):
         raise ForgeError("the forge has not reported a merge of the tested pull request head")
-    merged, default, upstream = map(commit_sha, (pull.merged_commit, default_head, plan_upstream))
-    if not objects("merge-base", "--is-ancestor", merged, default).ok:
-        raise ForgeError("the merged commit is not proved on the fork's default branch")
+    merged, base, upstream = map(commit_sha, (pull.merged_commit, base_head, plan_upstream))
+    if not objects("merge-base", "--is-ancestor", merged, base).ok:
+        raise ForgeError("the merged commit is not proved on the pull request's base branch")
     trailer = objects("show", "--no-patch", "--format=%(trailers:key=Upstream-Commit,valueonly,unfold)", merged)
     if not trailer.ok:
         raise ForgeError("could not read the merged commit trailer")

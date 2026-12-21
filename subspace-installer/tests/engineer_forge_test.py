@@ -198,7 +198,6 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(self.forge.checks(SHA), {"commit": SHA, "runs": [
             {"name": "Project checks", "status": "completed", "conclusion": "success"}],
             "statuses": [{"context": "Legacy check", "state": "pending"}]})
-        self.assertEqual(self.forge.default_head(), MERGED)
         del self.fake.replies[checks]["check_runs"][0]["conclusion"]  # GitHub may leave it out while queued.
         self.assertIsNone(self.forge.checks(SHA)["runs"][0]["conclusion"])
         replies = copy.deepcopy(self.fake.replies)
@@ -324,7 +323,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.fake.row["head"]["sha"] = MERGED
         with tempfile.TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(StaleHead, "a pull request from this branch does not name"):
+            with self.assertRaisesRegex(StaleHead, "the pull request does not name"):
                 self.publication().push(self.store(temp), self.no_push, SHA)
 
     def test_a_fast_forward_leases_the_published_tip_and_needs_a_descendant(self):
@@ -596,20 +595,20 @@ class ForgeTests(unittest.TestCase):
                 return hardened_git(run, repo / ".git", *args)
 
             row = Pull(17, tested, "merged", merged)
-            record = merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=SHA)
+            record = merge_record(row, objects, base_head=merged, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(record, {"pullRequest": 17, "testedHead": tested, "mergedCommit": merged,
                                       "intendedUpstream": SHA, "incorporatedUpstream": SHA, "upstreamEvidence": "trailer",
                                       "testedTreeMatches": True})
-            with self.assertRaisesRegex(ForgeError, "default branch"):
-                merge_record(row, objects, default_head=base, tested_head=tested, plan_upstream=SHA)
+            with self.assertRaisesRegex(ForgeError, "base branch"):
+                merge_record(row, objects, base_head=base, tested_head=tested, plan_upstream=SHA)
             with self.assertRaisesRegex(ForgeError, "trailer"):
-                merge_record(row, objects, default_head=merged, tested_head=tested, plan_upstream=MERGED)
+                merge_record(row, objects, base_head=merged, tested_head=tested, plan_upstream=MERGED)
             git("switch", "-qc", "release", base, cwd=repo)
             git("merge", "--squash", BRANCH, cwd=repo)
             git("commit", "-qm", "Squash without a trailer", cwd=repo)
             release = git("rev-parse", "HEAD", cwd=repo)
             result = merge_record(Pull(18, tested, "merged", release), objects,
-                                  default_head=release, tested_head=tested, plan_upstream=SHA)
+                                  base_head=release, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["upstreamEvidence"], "plan")
             self.assertEqual(result["incorporatedUpstream"], SHA)
 
@@ -621,7 +620,7 @@ class ForgeTests(unittest.TestCase):
             git("commit", "-qm", "Squash dropped tested change", "-m", f"Upstream-Commit: {SHA}", cwd=repo)
             edited = git("rev-parse", "HEAD", cwd=repo)
             result = merge_record(Pull(19, tested, "merged", edited), objects,
-                                  default_head=edited, tested_head=tested, plan_upstream=SHA)
+                                  base_head=edited, tested_head=tested, plan_upstream=SHA)
             self.assertEqual(result["intendedUpstream"], SHA)
             self.assertIsNone(result["incorporatedUpstream"])
             self.assertIsNone(result["upstreamEvidence"])

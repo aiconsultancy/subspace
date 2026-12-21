@@ -21,8 +21,8 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, ForgeError, PublicationPrerequisite, branch_ref
-from engineer_integrate import Fork, Integrator, RepairNotConfirmed, failure as integration_failure
+from engineer_forge import CredentialUnavailable, PublicationPrerequisite, branch_ref
+from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -30,7 +30,7 @@ from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_se
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import Stream, release_candidates, release_stream
-from engineer_source_cache import FetchError, credential_config, source_cache
+from engineer_source_cache import FetchError, StoreBusy, StoreUnavailable, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
@@ -288,31 +288,30 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": error.action(noun)})
 
     def fork_store(self, fork, upstream_repository):
-        """Under updates.lock, refresh inputs without replacing the Engineer's owned branches."""
-        path = persistent(self.state, f"fork-{digest(remote_key(fork.repository))}.git")
-        return self.cache.copy_work_store(fork.repository, path,
-                                          pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
+        """Open the update-owned store; only this store admits abandoned-lock recovery."""
+        path = self.state / f"fork-{digest(remote_key(fork.repository))}.git"
+        return self.cache.persistent_work_store(fork.repository, path, recover_locks=True,
+                                                pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
 
     def integrate(self, plan, component, context):
-        try:
-            fork = Fork.preflight(plan, component)
-        except (ForgeError, ValueError) as error:
-            return integration_failure(error)
+        fork = Fork.preflight(plan, component)
         if isinstance(fork, Outcome):
             return fork
         forge = self._publication_inputs(fork.repository, "fork")
         if isinstance(forge, Outcome):
             return forge
         try:
-            mirror = self.fork_store(fork, plan.target[component]["repository"])
+            with self.fork_store(fork, plan.target[component]["repository"]) as mirror:
+                step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, forge=forge,
+                                           repair=require_fork_repair, check_workspace=check_workspace,
+                                           check_runner=partial(self.check_runner, private_copy=True), runner=self.cache.runner)
+                return step(plan, fork, context)
+        except StoreBusy as error:
+            return Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
         except FetchError:
             return Outcome(StepState.BLOCKED, {"action": "make the recorded fork and upstream commits readable"})
-        except (OSError, ValueError):
+        except (OSError, StoreUnavailable):
             return Outcome(StepState.BLOCKED, {"action": "provide a protected writable fork store in the Engineer's state directory"})
-        step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, forge=forge,
-                                   repair=require_fork_repair, check_workspace=check_workspace,
-                                   check_runner=partial(self.check_runner, private_copy=True), runner=self.cache.runner)
-        return step(plan, fork, context)
 
     @contextmanager
     def deployment_store(self, repository, base, selected):
@@ -320,14 +319,14 @@ class Production:
         state directory, unlike the run's source cache, so the Engineer branches it holds (refs/heads/engineer/*,
         repairs included) outlive a restart: a retry continues the same branch and pull request. Each run copies in
         the repository's default branch and base as the source cache fetches them now."""
-        store = persistent(self.state, "deployment.git")
-        self.cache.copy_work_store(repository, store, pins=[(repository, base)])
-        with ExitStack() as stack:
+        path = self.state / "deployment.git"
+        with self.cache.persistent_work_store(repository, path, pins=[(repository, base)]) as store, ExitStack() as stack:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
-            yield DeploymentStore(self.cache.runner, self.check_runner, store, sources, ENGINEER_IDENTITY,
-                                  persistent(self.state, "deployment-private"), self.check_group)
+            with store.guard():
+                yield DeploymentStore(self.cache.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
+                                      persistent(self.state, "deployment-private"), self.check_group)
 
     def deploy(self, plan, selected, context):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.

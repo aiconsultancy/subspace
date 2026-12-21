@@ -119,8 +119,10 @@ def installation_token(directory, permissions, repositories=None, opener=None, *
         with client.open(request, timeout=20) as response:
             token = json.load(response).get("token")
     except HTTPError as error:
+        headers = error.headers or {}
+        limited = error.code == 403 and (headers.get("Retry-After") or headers.get("X-RateLimit-Remaining") == "0")
         error.close()
-        kind = GitHubAppUnavailable if error.code == 429 or error.code >= 500 else GitHubAppError
+        kind = GitHubAppUnavailable if limited or error.code == 429 or error.code >= 500 else GitHubAppError
         raise kind(f"GitHub App authentication returned HTTP {error.code}.") from None
     except GitHubAppError:
         raise

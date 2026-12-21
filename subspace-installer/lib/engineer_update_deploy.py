@@ -33,6 +33,7 @@ from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRep
 from engineer_forge import Forge, ForgeError, NoAnswer, PublicationPrerequisite, Unconfirmed, require_commit
 from engineer_plan_model import StepState
 from engineer_plans import digest
+from engineer_source_cache import StoreBusy
 from engineer_updates import Outcome, done, error_text
 from fleet_validate import COMMIT_SHA
 
@@ -163,6 +164,8 @@ class DeployRepoStep:
         run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
         try:
             outcome = run.advance()
+        except StoreBusy as error:
+            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except PublicationPrerequisite as error:
             outcome = Outcome(StepState.BLOCKED, {"action": error.action("deployment")})
         except (NoAnswer, Unconfirmed) as error:

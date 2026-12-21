@@ -20,6 +20,7 @@ from engineer_scratch import bounded_scratch, run_check_group  # noqa: E402
 
 
 class GuestExportTests(unittest.TestCase):
+    """Prove identity, export access and no-swap scratch, not the installed supervisor's full sandbox."""
     @unittest.skipUnless(os.geteuid() == 0 and os.environ.get("ENGINEER_TEST_CHECK_GROUP") == "1",
                          "needs an explicit root run on a disposable systemd guest with the installed check group")
     def test_installed_check_group_dynamic_user_reads_engineer_export(self):
@@ -27,12 +28,14 @@ class GuestExportTests(unittest.TestCase):
         self.assertTrue(stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and not marker.st_mode & 0o022)
         group = check_group_id()
         self.assertIsNotNone(group, f"Provision {ENGINEER_CHECK_GROUP} on the disposable guest first")
-        unit = subprocess.check_output(("systemctl", "show", "-p", "User", "-p", "SupplementaryGroups", UPDATE),
+        unit = subprocess.check_output(("systemctl", "show", "-p", "User", "-p", "SupplementaryGroups",
+                                        "-p", "MemorySwapMax", UPDATE),
                                        text=True)
         properties = dict(line.split("=", 1) for line in unit.splitlines())
         owner = pwd.getpwnam(properties["User"]).pw_uid
         self.assertNotEqual(owner, 0)
         self.assertIn(ENGINEER_CHECK_GROUP, properties["SupplementaryGroups"].split())
+        self.assertEqual(properties["MemorySwapMax"], "0")
         # Use the installed unit's user and groups without invoking its planner or loading any credentials.
         # The synthetic state probe must be visible to the supervisor, but hidden from the check's namespace.
         with tempfile.TemporaryDirectory(prefix="engineer-export-test-", dir=STATE) as directory:
@@ -47,6 +50,7 @@ class GuestExportTests(unittest.TestCase):
             result = subprocess.run(("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
                                      f"--property=User={properties['User']}",
                                      f"--property=SupplementaryGroups={properties['SupplementaryGroups']}",
+                                     f"--property=MemorySwapMax={properties['MemorySwapMax']}",
                                      "--property=UMask=0077", f"--property=RequiresMountsFor={UPDATE_SCRATCH}",
                                      "--property=RuntimeMaxSec=90s", "--",
                                      "/usr/bin/python3", "-I", "-B", "-c", program, str(Path(__file__).resolve().parent),

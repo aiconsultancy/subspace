@@ -451,7 +451,7 @@ class DeploymentStore:
         """A reader of store's objects (the deployment store by default), as engineer_git's helpers take one."""
         environment = {"GIT_INDEX_FILE": str(index)} if index else {}
         return lambda *args, env=None, **options: git(self.runner, store or self.store, *args, work_tree=work_tree,
-                                                      env={**environment, **(env or {})}, **options)
+                                                      env={**environment, **(env or {})}, grouped=True, **options)
 
     def export(self, commit, workdir, name):
         """commit's files in a new directory workdir/name, with its index in the private directory."""

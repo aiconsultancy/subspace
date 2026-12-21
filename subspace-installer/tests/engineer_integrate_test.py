@@ -175,7 +175,7 @@ class IntegrationTests(unittest.TestCase):
         repair = self.repair(PORT)
         with self.integration(fork, repair) as integration:
             publication = self.publication(fork, integration)
-            transport = publication.forge
+            transport = publication.pull.forge
             prepared = self.phase(integration, plan)
             self.assertEqual(prepared.get("repairs"), 1, prepared)
             self.assertEqual([batch["failed"] for batch in prepared["checks"]], [1, 0])

@@ -397,6 +397,7 @@ class LocalTransport(Forge):
         self.local, self.repo = local, repo
         self.fail_status = False
         self.lose_lookup = False
+        self.default_name = "main"
         self.requests = []
 
     def _pull(self, row):
@@ -423,7 +424,7 @@ class LocalTransport(Forge):
 
     def reply(self, method, path, *, query=None, data=None):
         if path == "":
-            return {"default_branch": "main"}
+            return {"default_branch": self.default_name}
         if path.startswith("/git/ref/heads/"):
             branch = unquote(path.rsplit("/", 1)[-1])
             sha = self.local.ref(self.repo, branch)
