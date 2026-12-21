@@ -5,6 +5,7 @@ journal another way.
 
     advance(db, deploy_id, ports, *, config, clock) -> Outcome
     revalidate(db, deploy_id, ports, *, config, clock) -> bool   the apply consumer's check before its first effect
+    write_set(deploy, config) -> WriteSet | None   the admission rules without the plan row (pure, shared)
 
 Admission. A deploy starts only from a plan that is still ready with the same selection, a target that the planner's
 own rules accept (full commits, repositories git_source.remote_key knows, settings that are dotted paths outside the
@@ -178,13 +179,22 @@ def redacted(value):
 
 def admitted(db, deploy, config):
     """The deploy's WriteSet from its still-ready plan, its target and the settings (the module docstring), or None."""
-    target, scope = deploy["target"], deploy["scope"]
     row = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (deploy["plan"],)).fetchone() if (
         type(deploy["plan"]) is int) else None
     try:
-        if (row is None or row[0] != PlanState.READY.value or digest(json.loads(row[1])) != digest(target)
-                or scope != "fleet" or not isinstance(target, dict)
-                or set(target) - {"components", "deployment", "settings"}):
+        if row is None or row[0] != PlanState.READY.value or digest(json.loads(row[1])) != digest(deploy["target"]):
+            return None
+    except (deploys.DeployRefused, ValueError, TypeError):
+        return None
+    return write_set(deploy, config)
+
+
+def write_set(deploy, config):
+    """The WriteSet the admission rules give the deploy's target, scope and key under the Engineer settings config,
+    or None; the plan row is the caller's to check. Pure: admitted() and the scoped re-proof share it."""
+    target, scope = deploy["target"], deploy["scope"]
+    try:
+        if scope != "fleet" or not isinstance(target, dict) or set(target) - {"components", "deployment", "settings"}:
             return None
         fleet, shared = deploys.settings(config)
         components, settings = target.get("components"), target.get("settings", {})
