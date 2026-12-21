@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_checks import CheckReceipt  # noqa: E402
-from engineer_deploy_repo import (DeploymentStore, DeployRepoError, Move, Pin, inside, pins_url_variable,  # noqa: E402
-                                  template_action)
+from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
+                                  Move, Pin, Present, Write, inside, pins_url_variable, template_action)
 from engineer_forge import ForgeError, Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
@@ -358,7 +359,11 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), first.commit)
 
     def test_the_template_baseline_must_be_a_commit_the_subspace_store_holds(self):
-        for commit in ("HEAD", "0" * 40):
+        store = self.sources["subspace"]
+        git("-c", "user.name=x", "-c", "user.email=x@example.com", "tag", "-a", "-m", "x", "annotated", self.fx.base,
+            cwd=store)
+        annotated = git("rev-parse", "refs/tags/annotated", cwd=store)
+        for commit in ("HEAD", "0" * 40, annotated):
             with self.subTest(commit=commit):
                 pins = json.loads(self.shown(*self.store(self.remote), "pins.json"))
                 pins["subspace"]["commit"] = commit
@@ -376,6 +381,18 @@ class DeploymentUpdateTest(Fixture):
         self.fx.commit_files(self.remote, {"scripts/update-pins.py": fifo}, "chore: a pin script that leaves a pipe")
         deployment, base = self.store(self.remote)
         with self.assertRaisesRegex(DeployRepoError, "pins.json is not a regular file"):
+            deployment.prepare(base, self.move, self.workdir())
+
+    def test_a_pipe_at_a_new_template_path_is_refused_without_blocking(self):
+        fifo = (f"import os\nos.makedirs('deployment/{Path(HELPER).parent}', exist_ok=True)\n"
+                f"if not os.path.exists('deployment/{HELPER}'):\n    os.mkfifo('deployment/{HELPER}')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": fifo + UPDATE_PINS_TAIL},
+                             "chore: a pin script that leaves a pipe where the template adds a file")
+        deployment, base = self.store(self.remote)
+        signal.signal(signal.SIGALRM, lambda *_: self.fail("the refresh blocked on the pipe"))
+        self.addCleanup(signal.alarm, 0)
+        signal.alarm(60)
+        with self.assertRaisesRegex(DeployRepoError, f"{HELPER} is not a regular file"):
             deployment.prepare(base, self.move, self.workdir())
 
     def test_a_nested_repository_is_never_staged(self):
@@ -404,22 +421,22 @@ class TemplateActionTest(unittest.TestCase):
         from engineer_git import Entry
         old, new = Entry("100644", "1" * 40, 4, "f"), Entry("100644", "2" * 40, 4, "f")
         link = Entry("120000", "3" * 40, 4, "f")
-        same = ("1" * 40, "100644")
-        for args, expected in (
-            ((old, new, same, ("text", None)), "write"),
-            ((old, None, same, (None, None)), "delete"),
-            ((None, new, None, ("text", None)), "write"),
-            ((old, new, ("9" * 40, "100644"), ("text", None)), "locally modified since it was scaffolded"),
-            ((old, new, ("1" * 40, "100755"), ("text", None)), "locally modified since it was scaffolded"),
-            ((None, new, same, ("text", None)), "locally modified since it was scaffolded"),
-            ((old, new, same, ("x @@API_URL@@", None)), "the template file has placeholders to fill"),
-            ((old, new, same, (None, "f is not UTF-8 text")), "f is not UTF-8 text"),
-            ((old, link, same, (None, None)), "the template file is not a regular file"),
+        same, modified = Present("1" * 40, "100644"), "locally modified since it was scaffolded"
+        for args, options, expected in (
+            ((old, new, same), {"text": "text"}, Write(b"text", False)),
+            ((old, None, same), {}, Delete()),
+            ((None, new, Absent()), {"text": "text"}, Write(b"text", False)),
+            ((old, new, Present("9" * 40, "100644")), {"text": "text"}, Keep(modified)),
+            ((old, new, Present("1" * 40, "100755")), {"text": "text"}, Keep(modified)),
+            ((None, new, same), {"text": "text"}, Keep(modified)),
+            ((old, new, Absent()), {"text": "text"}, Keep(modified)),
+            ((old, new, Blocked("in the way")), {"text": "text"}, Keep("in the way")),
+            ((old, new, same), {"text": "x @@API_URL@@"}, Keep("the template file has placeholders to fill")),
+            ((old, new, same), {"why": "f is not UTF-8 text"}, Keep("f is not UTF-8 text")),
+            ((old, link, same), {}, Keep("the template file is not a regular file")),
         ):
-            with self.subTest(args=args):
-                action = template_action(*args)
-                found = "delete" if action == "delete" else "write" if hasattr(action, "data") else action.reason
-                self.assertEqual(found, expected)
+            with self.subTest(args=args, options=options):
+                self.assertEqual(template_action(*args, **options), expected)
 
 
 class PreservedDefaultsTest(Fixture):
