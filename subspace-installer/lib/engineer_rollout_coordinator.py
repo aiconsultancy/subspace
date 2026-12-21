@@ -240,9 +240,12 @@ class Rollouts:
 
     def member_step(self, document, waves, shared, plan, snapshot, previous):
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
-        if rollout.state in FINAL:
+        # DONE can be durable locally before its publication wins. Keep serving the new
+        # holder fresh evidence, without starting more work on a finished rollout.
+        finished = rollout.state is RolloutState.DONE
+        if rollout.state in FINAL and not finished:
             return {}
-        turns = {} if self.deferred() else self.turns(document)
+        turns = {} if finished or self.deferred() else self.turns(document)
         names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in shared
                                         if item.get("host") == self.settings.fleet)]
         published = {}
@@ -266,10 +269,12 @@ class Rollouts:
                     run = {**run, "verification": {"at": observed, "healthy": False, "driftAt": observed}}
                 else:
                     run = None
-            if self.record_run(rollout, target, run):
+            if not finished and self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
                                "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
+        if finished:
+            return {"rollout": document["key"], "targets": published}
         return {"rollout": document["key"], "targets": published,
                 **self.compat_check(document, published[self.settings.fleet]["state"], previous)}
 
@@ -503,11 +508,12 @@ class Rollouts:
         return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)
 
     def owns_rollout(self, rollout):
+        if self.deferred():
+            return False
         document = self.exchange.read_rollout(self.settings.scope).document or {}
         lease = document.get("lease") or {}
         return (document.get("key") == rollout.key and document.get("state") == RolloutState.SHARED.value
-                and lease.get("holder") == self.settings.fleet and lease.get("expires", 0) > self.now()
-                and not self.deferred())
+                and lease.get("holder") == self.settings.fleet and lease.get("expires", 0) > self.now())
 
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]

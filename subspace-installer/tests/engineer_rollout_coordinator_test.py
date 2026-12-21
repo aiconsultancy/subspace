@@ -528,6 +528,23 @@ class FinalTest(Rollout):
             self.assertEqual(self.submits(name), [("submit", False)])
         self.quiet()
 
+    def test_standby_can_verify_a_finished_holder_after_lost_publication(self):
+        fleet = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=())
+        write = self.exchange.write_rollout
+
+        def lose_done(scope, document, version):
+            if document["state"] == S.DONE.value:
+                self.exchange.write_rollout = write
+                self.time += LEASE
+                fleet["fleet-b"].rollouts.coordinate()
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = lose_done
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        self.assertEqual(self.submits("fleet-a"), [("submit", False)])
+
     def test_only_recent_observations_can_skip_work(self):
         coordinator = self.fleets()["fleet-a"].rollouts
         self.assertTrue(coordinator.recent(self.time))
