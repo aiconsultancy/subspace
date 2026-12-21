@@ -215,7 +215,7 @@ def verify(snapshot, opts):
             require(not any(matches(selects, values) for values in pod_labels), "An extra Service selects API pods")
     require(len(services) == 1, "Expected exactly one API Service")
     verify_endpoints(snapshot["endpoints"], snapshot["endpointslices"], services[0], selector, pods, opts)
-    return {"deployment": name, "deploymentUid": uid, "namespace": opts.namespace, "service": opts.service,
+    return {"context": opts.context, "deployment": name, "deploymentUid": uid, "namespace": opts.namespace, "service": opts.service,
             "replicaSetUid": meta(replica)["uid"], "revision": opts.revision, "digest": opts.digest,
             "pods": sorted(pods.values(), key=lambda pod: pod["name"])}
 

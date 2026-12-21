@@ -9,6 +9,9 @@ const role = "example_api";
 const pod = "10.42.1.5";
 const now = Date.parse("2026-01-01T10:00:00Z");
 const observation = {
+  context: "example-cluster",
+  namespace: "example",
+  deployment: "api",
   deploymentUid: "deployment-uid",
   replicaSetUid: "replica-uid",
   revision,

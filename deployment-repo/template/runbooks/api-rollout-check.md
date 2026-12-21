@@ -34,14 +34,15 @@ an old successful report when a new check fails.
 ```sh
 set -eu
 umask 077
+ROLLOUT_ARTIFACT_PATH="$PWD/api-rollout.json"
 python3 scripts/check-api-rollout.py \
   --context "$KUBE_CONTEXT" --namespace "$API_NAMESPACE" \
   --deployment "$API_DEPLOYMENT" --service "$API_SERVICE" --container "$API_CONTAINER" \
   --revision-annotation "$API_REVISION_ANNOTATION" --revision "$DEPLOYED_COMMIT" --digest "$DEPLOYED_DIGEST" \
-  > api-rollout.json
-# Run from the pinned Subspace source checkout's subspace-api directory:
-bun scripts/database-clients.ts --evidence "$ROLLOUT_ARTIFACT_PATH" \
-  --revision "$DEPLOYED_COMMIT" --api-role "$API_DATABASE_ROLE" > database-clients.json
+  > "$ROLLOUT_ARTIFACT_PATH"
+(cd "$PINNED_SUBSPACE_CHECKOUT/subspace-api" && \
+  bun scripts/database-clients.ts --evidence "$ROLLOUT_ARTIFACT_PATH" \
+    --revision "$DEPLOYED_COMMIT" --api-role "$API_DATABASE_ROLE") > database-clients.json
 ```
 
 While activation is off, gate the post-deploy check behind a default-off
@@ -53,7 +54,7 @@ a hard stop; do not reuse the non-blocking step for that decision.
 ## Evidence and limits
 
 The rollout record names the Deployment and current ReplicaSet identities,
-namespace, Service, pinned revision and digest, pods and their addresses, and
+context, namespace, Service, pinned revision and digest, pods and their addresses, and
 when they were observed. It checks twice for the same stable result, including
 the runtime digest and backend targets. The PostgreSQL report samples client
 sessions of the same database while the rollout record is fresh. It records

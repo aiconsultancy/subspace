@@ -98,6 +98,7 @@ class RolloutTests(unittest.TestCase):
         row = json.loads(out)
         self.assertEqual((row["deployment"], row["namespace"], row["revision"], row["digest"]),
                          ("api", "example", REVISION, DIGEST))
+        self.assertEqual(row["context"], "example-cluster")
         self.assertEqual(row["pods"], [{"name": "api-current-1", "uid": "pod-uid", "address": IP}])
         self.assertRegex(row["observedAt"], r"\+00:00$")
 
@@ -111,6 +112,11 @@ class RolloutTests(unittest.TestCase):
             pod["metadata"] = metadata("api-retired-1", "old-pod", labels={}, owner=("ReplicaSet", "api-retired", "old-rs-uid"))
             data["pods"].append(pod)
 
+        def extra_slice(data):
+            partition = deepcopy(data["endpointslices"][0])
+            partition["metadata"] = metadata("extra-slice", "extra-uid", labels={check.BACKENDS: "different"})
+            data["endpointslices"].append(partition)
+
         cases = [
             ("exactly one API ReplicaSet", second_active),
             ("not Recreate", lambda d: d["deployment"]["spec"]["strategy"].update(type="RollingUpdate")),
@@ -118,6 +124,7 @@ class RolloutTests(unittest.TestCase):
             ("commit annotation", lambda d: d["pods"][0]["metadata"]["annotations"].clear()),
             ("extra Endpoints", lambda d: d["endpoints"].append({**d["endpoints"][0], "metadata": metadata("extra", "extra-uid")})),
             ("EndpointSlice backend", lambda d: d["endpointslices"][0]["endpoints"][0].update(addresses=["10.42.1.9"])),
+            ("extra EndpointSlice targets", extra_slice),
             ("retired API ReplicaSet", old_unlabelled_pod),
             ("not current", lambda d: d["deployment"]["status"].update(observedGeneration=6)),
             ("not owned", lambda d: d["pods"][0]["metadata"].pop("ownerReferences")),

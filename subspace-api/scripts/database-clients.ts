@@ -88,6 +88,7 @@ async function main() {
     JSON.stringify({
       revision,
       digest: observed.digest,
+      target: observed.target,
       rolloutObservedAt: observed.observedAt,
       observedAt: new Date().toISOString(),
       ...result,

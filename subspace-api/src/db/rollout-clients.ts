@@ -4,6 +4,9 @@ export const commitRevision = /^[a-f0-9]{40}$/u;
 const digest = /^sha256:[a-f0-9]{64}$/u;
 const application = /^subspace-api\/[a-f0-9]{40}$/u;
 const maxObservationAge = 60_000;
+const observedTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/u;
+
+const nonempty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 function address(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -28,11 +31,13 @@ export function rolloutObservation(value: unknown, revision: string, now: number
     row.revision !== revision ||
     typeof row.digest !== "string" ||
     !digest.test(row.digest) ||
-    typeof row.deploymentUid !== "string" ||
-    !row.deploymentUid ||
-    typeof row.replicaSetUid !== "string" ||
-    !row.replicaSetUid ||
-    typeof row.observedAt !== "string" ||
+    !nonempty(row.context) ||
+    !nonempty(row.namespace) ||
+    !nonempty(row.deployment) ||
+    !nonempty(row.deploymentUid) ||
+    !nonempty(row.replicaSetUid) ||
+    !nonempty(row.observedAt) ||
+    !observedTime.test(row.observedAt) ||
     !Array.isArray(row.pods) ||
     !row.pods.length
   )
@@ -47,7 +52,19 @@ export function rolloutObservation(value: unknown, revision: string, now: number
       throw new Error("Invalid API pod addresses in rollout evidence.");
     pods.add(ip);
   }
-  return { revision, digest: row.digest, observedAt: row.observedAt, pods };
+  return {
+    revision,
+    digest: row.digest,
+    observedAt: row.observedAt,
+    pods,
+    target: {
+      context: row.context,
+      namespace: row.namespace,
+      deployment: row.deployment,
+      deploymentUid: row.deploymentUid,
+      replicaSetUid: row.replicaSetUid,
+    },
+  };
 }
 
 export function classifyDatabaseClients(
