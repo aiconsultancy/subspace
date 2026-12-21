@@ -5,7 +5,9 @@ It records; the planner decides what to record.
     plans = PlanStore(db, clock)                  the journal's additive schema is prepared
     plans.create(scope, target, base)             the plan for target, created once: in flight, or queued by plan ID
     plans.get(plan_id) / plans.find(scope, target) / plans.active(scope)
-    plans.transition(plan, state, selected=None)  a guarded change of state; False if the plan changed or may not move
+    plans.transition(plan, state, selected=None, report=None)
+                                                  a guarded change of state, reported with it; False if the plan
+                                                  changed or may not move
     plans.promote(scope)                          the oldest queued plan starts once nothing is in flight
     plans.evaluate(plan_id, {step: input_digest}) record what each step reads; a changed digest resets that step and
                                                   every step of a later stage, and returns their names
@@ -125,8 +127,10 @@ def in_clause(states):
 
 
 class PlanStore:
-    def __init__(self, db, clock=time.time):
+    def __init__(self, db, clock=time.time, *, initialise=True):
         self.db, self.clock = db, clock
+        if not initialise:
+            return
         prepare(db)
         # One token per step, including on journals created before claims existed. Older repair workers
         # can still open this journal. Only the planner needs the extra table.
@@ -174,15 +178,19 @@ class PlanStore:
                            "VALUES (?, ?, ?, ?, ?, ?)", (*key, encoded(base), state.value, now, now))
         return self.find(scope, target)
 
-    def transition(self, plan, state, selected=None):
+    def transition(self, plan, state, selected=None, report=None):
         """Move plan to state, recording its selected build inputs if given, unless ALLOWED refuses the move or the
-        plan changed since it was read."""
+        plan changed since it was read. report(db), if given, writes the change's report in the same transaction, so
+        the two commit together, once."""
         if state not in ALLOWED.get(plan.state, ()):
             return False
         with self.write() as db:
-            return db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
-                              "version=version+1 WHERE id=? AND version=?",
-                              (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+            moved = db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
+                               "version=version+1 WHERE id=? AND version=?",
+                               (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+            if moved and report is not None:
+                report(db)
+            return moved
 
     def promote(self, scope):
         """Start the scope's oldest queued plan if nothing is in flight: that plan, or None."""
@@ -196,6 +204,28 @@ class PlanStore:
             db.execute("UPDATE update_plans SET state=?, updated=?, version=version+1 WHERE id=?",
                        (PlanState.PREPARING.value, self.now(), row[0]))
         return self.get(row[0])
+
+    def invalidate_ready(self, scope, base):
+        """Retain history and selected receipts, but withdraw readiness after installation drift."""
+        with self.write() as db:
+            db.execute("UPDATE update_plans SET state=?, version=version+1, updated=? "
+                       "WHERE scope=? AND state=? AND base<>?",
+                       (PlanState.SUPERSEDED.value, self.now(), scope, PlanState.READY.value, encoded(base)))
+
+    def queued(self, scope):
+        return self.plans("WHERE scope=? AND state=? ORDER BY id", scope, PlanState.QUEUED.value)
+
+    @classmethod
+    def reader(cls, db):
+        available = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='update_plans'").fetchone()
+        return cls(db, initialise=False) if available else None
+
+    def refresh_base(self, plan, base):
+        """Under updates.lock, keep the target and external references. The compare digest invalidates later work."""
+        with self.write() as db:
+            if not db.execute("UPDATE update_plans SET base=?, version=version+1, updated=? "
+                              "WHERE id=? AND version=?", (encoded(base), self.now(), plan.id, plan.version)).rowcount:
+                raise RuntimeError("The plan changed during baseline refresh")
 
     def evaluate(self, plan_id, input_digests):
         """Record each step's input digest. A step whose digest is new or changed becomes pending, and so does every
@@ -261,7 +291,13 @@ class PlanStore:
                               "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
                               "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
                               (state.value, encoded(result), encoded(external), due, plan_id, step,
-                               input_digest, plan_id, step, claim)).rowcount > 0
+                              input_digest, plan_id, step, claim)).rowcount > 0
+
+    def owns_step_claim(self, plan_id, step, input_digest, claim):
+        """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
+        return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "
+                               "WHERE s.plan=? AND s.step=? AND s.input_digest=? AND s.state='running' AND c.token=?",
+                               (plan_id, step, input_digest, claim)).fetchone() is not None
 
     def steps(self, plan_id):
         cursor = self.db.cursor()

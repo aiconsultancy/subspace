@@ -38,8 +38,8 @@ record, including every attempt count, backoff and due time.
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
-The update plan (PLAN_SCHEMA) and rollout (ROLLOUT_SCHEMA) tables extend version 2 without changing its existing
-records.
+The update plan (PLAN_SCHEMA), deploy (DEPLOY_SCHEMA) and rollout (ROLLOUT_SCHEMA) tables extend version 2
+without changing its existing records.
 Standard library only.
 """
 
@@ -47,7 +47,9 @@ from collections import namedtuple
 from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
-                            Job, JobKind, JobState, ModelStatus, Outcome, Receipt, Request, clip, valid_request_number)
+                            Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
+from engineer_deploy_model import EXPECTED_OBJECTS as DEPLOY_EXPECTED_OBJECTS
+from engineer_deploy_model import DEPLOY_SCHEMA
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
 from engineer_plan_model import PLAN_SCHEMA
 from engineer_rollout_model import EXPECTED_OBJECTS as ROLLOUT_EXPECTED_OBJECTS
@@ -125,7 +127,7 @@ JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
 JOB_EXPECTED_OBJECTS = (("table", "model_jobs"), ("index", "model_job_identity"))
 EXPECTED_OBJECTS = (*CORE_EXPECTED_OBJECTS, *JOB_EXPECTED_OBJECTS, *PLAN_EXPECTED_OBJECTS,
-                    *ROLLOUT_EXPECTED_OBJECTS)
+                    *DEPLOY_EXPECTED_OBJECTS, *ROLLOUT_EXPECTED_OBJECTS)
 SCHEMA_CHECK_ARGS = tuple(value for item in EXPECTED_OBJECTS for value in item)
 SCHEMA_CHECK_SQL = ("SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES "
                     + ", ".join("(?, ?)" for _ in EXPECTED_OBJECTS) + ")")
@@ -152,7 +154,7 @@ def prepare(db, *, create=True):
         version, = db.execute("PRAGMA user_version").fetchone()
         if not supported(version, create):
             raise ValueError("Unsupported Engineer journal schema")
-        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *ROLLOUT_SCHEMA):
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *DEPLOY_SCHEMA, *ROLLOUT_SCHEMA):
             db.execute(statement)
         if version == 0:
             db.execute(f"PRAGMA user_version={VERSION}")
@@ -554,17 +556,15 @@ class Journal:
         cursor.row_factory = job_row
         return cursor.execute(f"SELECT {JOB_COLUMNS} FROM model_jobs " + clause, args)
 
-    def running_jobs(self, *, integration=False):
-        return self.jobs("WHERE state=? AND (kind=?)=?", JobState.RUNNING.value,
-                         JobKind.INTEGRATE.value, integration).fetchall()
+    def running_jobs(self):
+        return self.jobs("WHERE state=?", JobState.RUNNING.value).fetchall()
 
-    def open_jobs(self, *, integration=False):
-        return self.jobs(f"WHERE (kind=?)=? AND state IN ({','.join('?' * len(OPEN))}) ORDER BY id",
-                         JobKind.INTEGRATE.value, integration, *(s.value for s in OPEN)).fetchall()
+    def open_jobs(self):
+        return self.jobs(f"WHERE state IN ({','.join('?' * len(OPEN))}) ORDER BY id", *(s.value for s in OPEN)).fetchall()
 
-    def due_job(self, *, integration=False):
-        return self.jobs("WHERE state=? AND (kind=?)=? AND due<=? ORDER BY due, id LIMIT 1",
-                         JobState.QUEUED.value, JobKind.INTEGRATE.value, integration, self.now()).fetchone()
+    def due_job(self):
+        return self.jobs("WHERE state=? AND due<=? ORDER BY due, id LIMIT 1", JobState.QUEUED.value,
+                         self.now()).fetchone()
 
     def _transition(self, job, allowed_states, *assignments, conditions=()):
         changes = ", ".join(sql for sql, *_ in assignments)
@@ -576,15 +576,14 @@ class Journal:
                                f"WHERE {where}", (*values, job.id, job.version, *states, *bound)).rowcount > 0
 
     def claim(self, job):
-        integration = job.kind is JobKind.INTEGRATE
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if self.running_jobs(integration=integration) or (not integration and self.repair_in_progress()):
+            if self.running_jobs() or self.repair_in_progress():
                 return None
             now = self.now()
             won = self._transition(job, (JobState.QUEUED,), ("state=?", JobState.RUNNING.value),
                                    ("attempts=attempts+1",), ("started=?", now), ("scan_failures=0",),
-                                   conditions=(("due<=?", now), ("kind=?", job.kind.value)))
+                                   conditions=(("due<=?", now),))
             return self.jobs("WHERE id=?", job.id).fetchone() if won else None
 
     def defer_job(self, job, delay):
@@ -602,13 +601,6 @@ class Journal:
         with self.db:
             return self._transition(job, (JobState.RUNNING,), ("state=?", JobState.QUEUED.value),
                                     ("attempts=attempts-1",), ("started=NULL",), ("due=?", self.now() + delay))
-
-    def settle_integration(self, job, status):
-        """Record launcher completion without a repair run, report or claim that the patch passed checks."""
-        state = JobState.DONE if status is ModelStatus.CHECK_REQUIRED else JobState.FAILED
-        with self.db:
-            return self._transition(job, (JobState.RUNNING,), ("state=?", state.value), ("started=NULL",),
-                                    ("cause=?", status.value), conditions=(("kind=?", JobKind.INTEGRATE.value),))
 
     def settle_job(self, job, settlement, verification, report_for=None):
         with self.db:
