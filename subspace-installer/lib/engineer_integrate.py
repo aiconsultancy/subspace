@@ -23,6 +23,7 @@ from engineer_repair_paths import make_invocation, protected_paths
 from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
+from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
@@ -36,7 +37,7 @@ MAX_PROMPT_PATHS = 64
 MAX_CHECKS = 96
 COMPONENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 OFFLINE_GIT = (("protocol.allow", "never"), ("commit.gpgSign", "false"), ("rerere.enabled", "false"),
-               ("user.name", "Subspace Engineer"), ("user.email", "engineer@example.com"))
+               ("user.name", ENGINEER_IDENTITY[0]), ("user.email", ENGINEER_IDENTITY[1]))
 OFFLINE_ENV = {"GIT_NO_LAZY_FETCH": "1", **ORIGINAL_OBJECTS}
 CHECK_MANIFEST = ".subspace/engineer-checks.json"
 

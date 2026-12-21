@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-import grp
 from itertools import chain
 import os
 from pathlib import Path
@@ -13,7 +12,8 @@ import stat
 from tempfile import TemporaryDirectory
 
 from engineer_checks import Check, CheckReceipt
-from engineer_model import APP, ENGINEER_CHECK_GROUP, ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH
+from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH,
+                            check_group_id)
 
 
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
@@ -195,7 +195,9 @@ def installer_checks():
 
 def share_check_export(worktree, *, gid=None):
     """Share only a disposable export with the dedicated check group, without following symbolic links."""
-    gid = grp.getgrnam(ENGINEER_CHECK_GROUP).gr_gid if gid is None else gid
+    gid = check_group_id() if gid is None else gid
+    if gid is None:
+        raise ValueError(f"The Engineer check group {ENGINEER_CHECK_GROUP} is not installed.")
     for path in chain((worktree,), worktree.rglob("*")):
         info = path.lstat()
         if stat.S_ISLNK(info.st_mode):

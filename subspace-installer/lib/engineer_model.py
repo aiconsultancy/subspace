@@ -7,6 +7,7 @@ none of them depends on another for them. Standard library, fleet_validate and s
 from collections import namedtuple
 from dataclasses import dataclass, field, replace
 from enum import Enum
+import grp
 import os
 from pathlib import Path
 import re
@@ -780,6 +781,18 @@ MODEL_AGENT = "engineer"
 MODEL_STEPS = 8
 ENGINEER_USER = "ss-fleet-engineer"
 ENGINEER_CHECK_GROUP = "ss-fleet-engineer-check"
+
+
+# The Engineer's Git commit identity (name, email): its integration and deployment commits carry it.
+ENGINEER_IDENTITY = ("Subspace Engineer", "engineer@example.com")
+
+
+def check_group_id():
+    """The ID of ENGINEER_CHECK_GROUP, or None when it is not installed."""
+    try:
+        return grp.getgrnam(ENGINEER_CHECK_GROUP).gr_gid
+    except KeyError:
+        return None
 ENGINEER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 

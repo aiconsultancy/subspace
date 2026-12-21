@@ -49,12 +49,15 @@ OFFLINE = "A deployment update check runs offline."
 
 # A deployment script's run, in its unit: the script ("$@"), then what it made in the projection (owned by the
 # unit's dynamic user, group-readable under the unit's UMask=0007) given to the check group ($0), so the Engineer
-# can take it back. chgrp -h never follows a link; the Engineer refuses links when it takes the projection back.
+# can take it back. Only directories and singly linked regular files are touched, so a hard link to a file outside
+# keeps that file as it was, and chgrp -h never follows a link; the Engineer refuses links, and anything else, when
+# it takes the projection back.
 GIVE_BACK = (
     '"$@"; status=$?; '
-    'find deployment -user "$(id -u)" ! -type l -exec chmod g+rX -- {} + || status=125; '
-    'find deployment -user "$(id -u)" -type d -exec chmod g+w -- {} + || status=125; '
-    'find deployment -user "$(id -u)" -exec chgrp -h -- "$0" {} + || status=125; exit $status'
+    'find deployment -user "$(id -u)" -type f -links 1 -exec chmod g+rX -- {} + || status=125; '
+    'find deployment -user "$(id -u)" -type d -exec chmod g+rwx -- {} + || status=125; '
+    r'find deployment -user "$(id -u)" \( -type d -o -type f -links 1 \) -exec chgrp -h -- "$0" {} + || status=125; '
+    'exit $status'
 )
 
 
@@ -420,7 +423,7 @@ class DeploymentStore:
     sources: Mapping[str, Path]
     identity: tuple[str, str]
     private: Path
-    check_group: int | None  # None leaves the Engineer's own group: for tests and single-user setups
+    check_group: int
 
     def share(self, path, *, writable=False):
         """Give path, and everything in it, to the check group, closed to everyone else: directories 0750, files
@@ -431,8 +434,7 @@ class DeploymentStore:
             info = os.lstat(name)
             if stat.S_ISLNK(info.st_mode):
                 continue
-            if self.check_group is not None:
-                os.chown(name, -1, self.check_group, follow_symlinks=False)
+            os.chown(name, -1, self.check_group, follow_symlinks=False)
             directory = stat.S_ISDIR(info.st_mode)
             mode = 0o750 if directory or info.st_mode & stat.S_IXUSR else 0o640
             os.chmod(name, mode | 0o020 if writable else mode, follow_symlinks=False)
@@ -484,9 +486,8 @@ class DeploymentStore:
         self.share(projection, writable=True)
         made = inode(projection)
         try:
-            run = ("/usr/bin/env", *env, "python3", "-B", path, *args)
-            if self.check_group is not None:
-                run = ("/bin/sh", "-c", GIVE_BACK, str(self.check_group), *run)
+            run = ("/bin/sh", "-c", GIVE_BACK, str(self.check_group), "/usr/bin/env", *env, "python3", "-B", path,
+                   *args)
             receipt = self.run_check(Check(name, run, SCRIPT_SECONDS), copy.workdir, writable=projection)
             if receipt.outcome != "exited" or receipt.exit_code != 0:
                 result = receipt.outcome if receipt.outcome != "exited" else f"exit {receipt.exit_code}"
