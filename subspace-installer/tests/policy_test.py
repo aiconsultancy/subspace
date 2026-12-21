@@ -4557,16 +4557,18 @@ class PayloadInstallTests(unittest.TestCase):
         script = (installer / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
-                                         "reload_pending_units", "activate_units", "validate_unit_names",
+                                         "reload_pending_units", "activate_units", "contains", "validate_unit_names",
                                          "retire_unit_files", "load_engineer_units", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('python3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
-        # The real rendered inventory: the service and timer start; the daily check and survey have no [Install].
-        files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
-                                                    Path("/etc/subspace-fleet/engineer.json"),
-                                                    Path("/opt/subspace-fleet"))
-        service, worker, daily, timer, survey = units = list(files)
+        # Exercise retirement even with a mount left by an enabled build. The shipped dormant build does not
+        # emit that mount. The daily check, survey, update preparation and mount units have no [Install].
+        with patch.object(runtime.engineer_install, "UPDATE_ENABLED", True):
+            files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
+                                                        Path("/etc/subspace-fleet/engineer.json"),
+                                                        Path("/opt/subspace-fleet"), owner=(990, 990), memory_mib=4096, kernel="6.1")
+        service, worker, daily, timer, survey, update, mount = units = list(files)
         self.maxDiff = None
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
@@ -4590,7 +4592,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
         list-units)
             [[ ! -e $SYSTEMD.fail ]] || { echo 'Failed to connect to bus' >&2; return 1; }
             shift 5
-            for unit; do grep -m1 -- "^$unit " "$SYSTEMD.loaded" || true; done
+            for unit; do awk -v unit="${unit//\\/\\\\}" '$1 == unit' "$SYSTEMD.loaded"; done
             complete_queued_start
             return 0 ;;
         list-jobs)
@@ -4611,9 +4613,9 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
 }
 """ + '{functions}\nload_engineer_units "$installer_lib"\n' + activate + '\n'
         active = [f"{unit} loaded active running" for unit in units]
-        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey}", "daemon-reload"]
-        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {service}", *disable_all]
-        retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]  # The survey unloaded.
+        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey} {update} {mount}", "daemon-reload"]
+        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {update} {service} {mount}", *disable_all]
+        retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
@@ -4634,7 +4636,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:3], f"{timer} not-found inactive dead"],
                 expected=["render", f"stop -- {daily} {worker} {service}",
-                          f"disable --no-reload -- {service} {worker} {daily} {survey}",
+                          f"disable --no-reload -- {service} {worker} {daily} {survey} {update} {mount}",
                           "daemon-reload", "fleet-check"], gone_after=units),
             # A VM that never had the Engineer, with a changed fleet unit (the install is pending) and a failing fleet
             # check: nothing reloads before the check, so the fleet's change is loaded only by start_services.
@@ -5267,7 +5269,8 @@ install_payload_manifest
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             units = [line.split()[1] for line in result.stdout.splitlines() if line.startswith("unit ")]
-            self.assertEqual(units, list(runtime.engineer_install.UNITS), "activation uses the staged inventory")
+            self.assertEqual(units, list(runtime.engineer_install.INSTALLED_UNITS),
+                             "activation uses the staged inventory")
             staged = scratch / "payload/subspace-installer/lib"
             calls = [line.split() for line in (root / "calls").read_text().splitlines()]
             self.assertEqual(calls, [[f"{here}/lib/payload.py", "--snapshot"],
