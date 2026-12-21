@@ -3,24 +3,24 @@
 from dataclasses import dataclass
 import json
 import os
+from os import stat, statvfs
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-import time
 
 from engineer_checks import Check, read_checks, run_check
-from engineer_model import ENGINEER_PATH
+from engineer_model import ENGINEER_PATH, STATE
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
-from engineer_systemd import command as systemd_command, run_transient
+from engineer_systemd import Outcome, Receipt, command as systemd_command, run_transient
 from fleet_validate import HTTPS_GIT_URL
 import stargate_source
 
 
-LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), Path("/var/lib/subspace-fleet"))
+LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DEFAULT_TESTS = (
@@ -29,6 +29,7 @@ DEFAULT_TESTS = (
 )
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
+MAX_SCRATCH_BYTES = 8 * 1024**3
 
 
 @dataclass(frozen=True)
@@ -110,17 +111,13 @@ def _sandbox(app, mounts, command):
 
 
 def _phase(name, app, mounts, command, timeout, spawn, run):
-    start = time.monotonic()
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
-    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "MemorySwapMax=0",
-                  "TasksMax=256", "TimeoutStopSec=5s", "KillMode=control-group",
-                  "NoNewPrivileges=yes", "PrivateNetwork=yes")
+    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
                             spawn=spawn, run=run)
-    return {"name": name, "outcome": outcome.status, "exitCode": outcome.exit_code,
-            "durationSeconds": round(time.monotonic() - start, 3)}
+    return Receipt(name, outcome).wire()
 
 
 def _isolated_helper(function, *args):
@@ -142,6 +139,23 @@ def _scratch(path):
     return resolved
 
 
+def _bounded_scratch(path, state_dir):
+    """Require a small separate filesystem, not merely available space or a different path."""
+    path = _scratch(path)
+    if not path.is_dir():
+        raise ValueError("Engineer pair scratch must be a directory on a dedicated filesystem.")
+    try:
+        device = stat(path).st_dev
+        shared = {stat("/").st_dev, stat(state_dir).st_dev}
+        filesystem = statvfs(path)
+    except OSError:
+        raise ValueError("Cannot verify the Engineer pair scratch filesystem limit.") from None
+    if device in shared or not 0 < filesystem.f_blocks * filesystem.f_frsize <= MAX_SCRATCH_BYTES:
+        raise ValueError(f"Engineer pair scratch must be on a dedicated filesystem of at most "
+                         f"{MAX_SCRATCH_BYTES // 1024**3} GiB, separate from / and the Engineer state filesystem.")
+    return path
+
+
 def _named(prefix, checks):
     return tuple((f"{prefix}:{check.name}", check) for check in checks)
 
@@ -159,14 +173,14 @@ def _run_group(checks, source, scratch_parent, check_workspace, check_runner):
                 raise ValueError("The check projection must be separate from APP, inside its own scratch directory.")
             for name, check in checks:
                 if check.network:
-                    yield {"name": name, "outcome": "notRun", "exitCode": None, "durationSeconds": 0,
-                           "reason": "Network access is not available during the offline pair test."}
+                    yield Receipt(name, Outcome("notRun", None, 0),
+                                  reason="Network access is not available during the offline pair test.").wire()
                     continue
                 result = check_runner(check, worktree)
                 yield {**result, "name": name}
 
 
-def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, check_workspace,
+def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, state_dir: Path, check_workspace,
              spawn=subprocess.Popen, check_runner=run_check, run=systemd_command):
     """Prepare two exact commits, run the dry plan, and collect ordered check receipts.
 
@@ -174,15 +188,17 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     projections of staged source trees into a separate supplied scratch
     directory. It must provision DynamicUser access and put the projection on
     a dedicated size-limited filesystem or under a hard filesystem quota.
-    The supervisor must also bound the entire scratch_parent for source,
-    dependency and plan writes; the units' tmpfs and cgroup limits do not.
+    The supervisor supplies the configured Engineer state_dir and keeps a
+    small, dedicated filesystem mounted for scratch_parent. The phase units'
+    tmpfs and cgroup limits do not bound disk writes to the source, dependency
+    or plan directories.
     """
     selected = sources.stargate
     if (not stargate_source.COMMIT_SHA.fullmatch(sources.subspace) or not stargate_source.COMMIT_SHA.fullmatch(selected.ref)
             or not HTTPS_GIT_URL.fullmatch(selected.repo)
             or selected.release and not stargate_source.RELEASE.fullmatch(selected.release)):
         raise ValueError("Pair checks need exact commit pins and a resolved Stargate release.")
-    scratch_parent = _scratch(scratch_parent)
+    scratch_parent = _bounded_scratch(scratch_parent, state_dir)
     for path in (sources.subspace_mirror, sources.stargate_mirror, sources.bun, sources.bun_cache):
         if _scratch(path) != path:
             raise ValueError("Pair inputs must be canonical, staged paths outside the live installation.")
