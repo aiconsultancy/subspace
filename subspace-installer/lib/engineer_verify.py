@@ -85,7 +85,7 @@ def site(receipt, at):
     return check(f"site:{receipt.name}", ok, detail, at)
 
 
-def probe(callback, fallback=None):
+def run_probe(callback, fallback=None):
     try:
         return callback() if callback is not None else fallback
     except (OSError, ValueError):
@@ -98,15 +98,15 @@ def verify(target=None, *, scan, inventory, migrations=None, sites=None, signin=
     checks = []
     revision, running = revisions(inventory, target, at)
     checks.append(revision)
-    ok, text = probe(migrations, (None, "no migration check"))
+    ok, text = run_probe(migrations, (None, "no migration check"))
     checks.append(check("migrations", ok, text, at))
     for name, probe in (("api", API_CHECK), ("stargate", GATEWAY_CHECK)):
         result = None if scan is None else scan.endpoints.get(probe)
         checks.append(check(name, result, probe, at))
     for name, callback in (("irc-signin", signin), ("officer-round-trip", round_trip)):
-        verdict = probe(callback)
+        verdict = run_probe(callback)
         checks.append(check(name, verdict, "probe unavailable" if verdict is None else "probe completed", at))
-    receipts = probe(lambda: list(sites())) if sites else None
+    receipts = run_probe(lambda: list(sites())) if sites else None
     if receipts is None:
         checks.append(check("site:*", None, "no post-deploy check runner", at))
     else:
