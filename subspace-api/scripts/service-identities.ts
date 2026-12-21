@@ -1,83 +1,45 @@
 /**
- * The installation's service identity switch, for the deployment workflow, never an API route:
- *
- *   bun scripts/service-identities.ts status    print {"available", "enabled", ...} as JSON
- *   bun scripts/service-identities.ts enable --verified-instances INSTANCE[,INSTANCE...]
- *   bun scripts/service-identities.ts disable   before any instance is rolled back past it
- *
- * enable refuses to run without --verified-instances: the deployment's own list of every API
- * instance and agent listener, loopback included, that it has proven runs this version or a later
- * one, and that no other serves the database. It records the list in the audit; it cannot check it.
- *
- * disable revokes every service identity's key and deactivates it, so re-enabling needs new keys;
- * on a database without the switch it does nothing. It reads the database settings as db:migrate does.
+ * The installation's service identity switch, for the deployment workflow, never an API route.
+ * See "Enabling service identities, and rolling back" in the API README.
  */
-import { Effect } from "effect";
-import { Database, databaseLayer } from "../src/db";
-import { openSqlite } from "../src/db/sqlite";
-import { databaseSelection } from "../src/db/settings";
-import {
-  disableServiceIdentities,
-  enableServiceIdentities,
-  type ServiceSwitchStore,
-  serviceSwitchStatus,
-} from "../src/stores/service-switch/policy";
-import { serviceSwitchStorePostgres } from "../src/stores/service-switch/postgres";
-import { serviceSwitchStoreSqlite } from "../src/stores/service-switch/sqlite";
+import { runServiceSwitch } from "../src/service-switch";
+import { disableServiceIdentities, serviceSwitchStatus } from "../src/stores/service-switch/policy";
 
-const commands: Record<string, (store: ServiceSwitchStore) => Effect.Effect<unknown, unknown>> = {
-  status: (store: ServiceSwitchStore) => serviceSwitchStatus(store),
-  enable: (store: ServiceSwitchStore) =>
-    Effect.as(enableServiceIdentities(store, new Date(), verifiedInstances()), { enabled: true }),
-  disable: (store: ServiceSwitchStore) => disableServiceIdentities(store, new Date()),
-};
+const usage = `Use: service-identities.ts status | disable | enable
 
-/** The instances the deployment verified, from --verified-instances; exits 2 without them. */
-function verifiedInstances() {
-  const at = process.argv.indexOf("--verified-instances");
-  const listed = (at > 0 ? (process.argv[at + 1] ?? "") : "")
-    .split(",")
-    .map((instance) => instance.trim())
-    .filter(Boolean);
-  if (
-    !listed.length ||
-    listed.length > 100 ||
-    listed.some((instance) => instance.length > 200 || [...instance].some((c) => c < " "))
-  ) {
-    console.error(
-      "enable needs --verified-instances: every API instance and agent listener, loopback included, proven to run this version or later.",
-    );
-    process.exit(2);
-  }
-  return listed;
-}
+  status    print {"available", "enabled", "identities", "active", "activeKeys"} as JSON
+  disable   turn service identities off, revoke every service key and deactivate every
+            service identity, in one transaction; a retry records nothing new
+  enable    refused in this release
+
+Keep service identities off unless every older or unverified API listener is proven unable
+to serve this database or its serving copies (replicas, restores), loopback included.
+Missing or stale evidence means off. Retire (disable) before any incompatible listener can
+start, and repeat verification after a restore or rebind. A database or snapshot restore
+can bring back an enabled switch with active keys: check status, and disable, before
+serving a restored database. See "Enabling service identities, and rolling back" in the
+API README.`;
+
+const refusedEnable = `service-identities enable is refused: service identities stay off until the deployment
+supplies verified proof that no older or unverified API listener can serve this database, which
+this release cannot yet validate. See "Enabling service identities, and rolling back" in the API
+README.`;
 
 const name = process.argv[2];
-if (!name || !(name in commands)) {
-  console.error("Use: service-identities.ts status | enable | disable");
+if (name === "enable") {
+  console.error(refusedEnable);
   process.exit(2);
 }
-const command = commands[name]!;
-
-const run = (work: (store: ServiceSwitchStore) => Effect.Effect<unknown, unknown>) => {
-  const database = databaseSelection(process.env);
-  if (database.backend === "sqlite")
-    return Effect.runPromise(
-      Effect.scoped(
-        Effect.flatMap(openSqlite(database.path), (db) =>
-          db.transaction((tx) => work(serviceSwitchStoreSqlite(tx))),
-        ),
-      ),
-    );
-  return Effect.runPromise(
-    Effect.flatMap(Database, (db) =>
-      db.transaction((tx) => work(serviceSwitchStorePostgres(tx))),
-    ).pipe(Effect.provide(databaseLayer(database.url, 1))),
-  );
-};
+if (name !== "status" && name !== "disable") {
+  console.error(usage);
+  process.exit(2);
+}
 
 try {
-  console.log(JSON.stringify(await run(command)));
+  const result = await runServiceSwitch<unknown>(process.env, (store) =>
+    name === "status" ? serviceSwitchStatus(store) : disableServiceIdentities(store, new Date()),
+  );
+  console.log(JSON.stringify(result));
 } catch (error) {
   console.error(
     `service-identities ${name} failed: ${error instanceof Error ? error.message : "see the database settings"}`,

@@ -22,8 +22,9 @@ export interface ServiceSwitchStore {
    * The switch as it stands, locked FOR UPDATE first in the transaction: enrolment, reactivation and
    * key registration read it FOR SHARE before their organisation lock, so they finish first or wait.
    */
-  readonly lockSwitch: () => Query<boolean>;
-  readonly set: (enabled: boolean, at: Date) => Query<void>;
+  readonly lockSwitch: () => Query<boolean | undefined>;
+  /** Sets the switch and returns how many rows changed: one, or the singleton is missing. */
+  readonly set: (enabled: boolean, at: Date) => Query<number>;
   /**
    * Locks every organisation, in one order, after the switch and before any agent or key: the order
    * every gated write takes (switch, organisation, then its users and keys), and the lock an
@@ -79,7 +80,7 @@ export const serviceSwitchStatus = (store: ServiceSwitchStore) =>
     } satisfies ServiceSwitchStatus;
   });
 
-const switched = (store: ServiceSwitchStore, enabled: boolean, detail: object = {}) =>
+const switched = (store: ServiceSwitchStore, enabled: boolean) =>
   Effect.flatMap(store.organisations(), (organisations) =>
     Effect.forEach(
       organisations,
@@ -91,32 +92,39 @@ const switched = (store: ServiceSwitchStore, enabled: boolean, detail: object = 
             summary: enabled
               ? "Enabled service identities for this installation."
               : "Disabled service identities for this installation.",
-            changes: { enabled, ...detail },
+            changes: { enabled },
           }),
         ),
       { discard: true },
     ),
   );
 
+const missingSwitch = () => new Error("The service identity switch row is missing.");
+
+/** The switch's state, locked first in the transaction; a missing singleton is an error. */
+const lockedSwitch = (store: ServiceSwitchStore) =>
+  Effect.flatMap(store.lockSwitch(), (enabled) =>
+    enabled === undefined ? Effect.fail(missingSwitch()) : Effect.succeed(enabled),
+  );
+
+/** Changes the switch, failing unless exactly its one row changed. */
+const setSwitch = (store: ServiceSwitchStore, enabled: boolean, at: Date) =>
+  Effect.flatMap(store.set(enabled, at), (changed) =>
+    changed === 1 ? Effect.void : Effect.fail(missingSwitch()),
+  );
+
 /**
- * Turns service identities on. The caller names the instances it has verified: every API instance
- * and agent listener that can serve the database, loopback included, proven to run this version or a
- * later one. They are recorded in the audit; nothing here can check them. Fails on a database without
- * the switch.
+ * Turns service identities on. Nothing in this release calls it outside tests: the command refuses
+ * `enable` until the deployment can supply proof it can validate (scripts/service-identities.ts).
+ * Fails on a database without the switch or its row.
  */
-export const enableServiceIdentities = (
-  store: ServiceSwitchStore,
-  at: Date,
-  verifiedInstances: readonly string[],
-) =>
+export const enableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
   Effect.gen(function* () {
-    if (!verifiedInstances.length)
-      return yield* Effect.fail(new Error("Name the instances verified to run this version."));
     if (!(yield* store.available()))
       return yield* Effect.fail(new Error("This database has no service identity switch."));
-    if (yield* store.lockSwitch()) return;
-    yield* store.set(true, at);
-    yield* switched(store, true, { verifiedInstances });
+    if (yield* lockedSwitch(store)) return;
+    yield* setSwitch(store, true, at);
+    yield* switched(store, true);
   });
 
 /**
@@ -125,14 +133,14 @@ export const enableServiceIdentities = (
  * organisation; then every service key is revoked and every service identity deactivated, each change
  * audited, in the same transaction. Only a change of the switch is timestamped and audited, so a
  * retry records nothing new. Re-enabling needs new keys. A database without the switch has nothing to
- * disable.
+ * disable; one without its row is an error.
  */
 export const disableServiceIdentities = (store: ServiceSwitchStore, at: Date) =>
   Effect.gen(function* () {
     if (!(yield* store.available())) return { available: false as const };
-    const wasEnabled = yield* store.lockSwitch();
+    const wasEnabled = yield* lockedSwitch(store);
     yield* store.lockOrganisations();
-    if (wasEnabled) yield* store.set(false, at);
+    if (wasEnabled) yield* setSwitch(store, false, at);
     const active = yield* store.deactivate(at);
     for (const identity of active)
       yield* store.audit(

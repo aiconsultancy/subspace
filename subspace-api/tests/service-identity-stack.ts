@@ -5,13 +5,13 @@ import { server } from "../src/api";
 import { config } from "../src/config";
 import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
+import { runServiceSwitch } from "../src/service-switch";
 import { storage } from "../src/storage";
+import { enableServiceIdentities } from "../src/stores/service-switch/policy";
 import { agentKey, deviceToken } from "./certificates";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const root = join(import.meta.dir, "..");
-/** What a test deployment verified before `enable`: its one API instance and its listener. */
-export const verifiedInstances = "api@127.0.0.1,agent-listener@127.0.0.1";
 
 /**
  * scripts/service-identities.ts with env's database settings, as a deployment runs it: its exit and
@@ -20,7 +20,7 @@ export const verifiedInstances = "api@127.0.0.1,agent-listener@127.0.0.1";
 export function serviceIdentitiesCommand(
   command: string,
   env: Record<string, string>,
-  args: readonly string[] = command === "enable" ? ["--verified-instances", verifiedInstances] : [],
+  args: readonly string[] = [],
 ) {
   const done = Bun.spawnSync(["bun", "scripts/service-identities.ts", command, ...args], {
     cwd: root,
@@ -33,6 +33,13 @@ export function serviceIdentitiesCommand(
     error: done.stderr.toString(),
   };
 }
+
+/**
+ * Turns the switch on as a deployment with validated proof would: through the store, since the
+ * command refuses `enable` in this release.
+ */
+export const enableServiceIdentitiesForTest = (env: Record<string, string>) =>
+  runServiceSwitch(env, (store) => enableServiceIdentities(store, new Date()));
 
 /**
  * An API on a fresh SQLite file, paired to its owner's device, with the fleet "example" and the

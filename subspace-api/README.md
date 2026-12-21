@@ -1770,7 +1770,7 @@ confined to the decisions of one project:
   - 404 for an unknown fleet or project; 409 for an archived project, a name
     another account holds, or a certificate registered elsewhere or revoked.
 - It signs short-lived agent tokens with its own key, exactly as an enrolled
-  officer does (above). The agent listener never resolves it.
+  officer does (above). A compatible agent listener never resolves it.
 - With those tokens it may only call the endpoints marked for it, as the
   router matched them:
   - search decisions (`GET /api/v1/decisions`);
@@ -1833,9 +1833,9 @@ writes an older API could make to one.
   - `status` prints one JSON line: `{"available", "enabled", "identities",
     "active", "activeKeys"}`, with `{"available": false}` on a database
     without the switch.
-  - `enable --verified-instances INSTANCE[,INSTANCE...]` turns it on. It
-    refuses to run without that list, and records it in the audit, but it
-    cannot check it: see the activation boundary below.
+  - `enable` is refused in this release (exit 2), whatever its arguments:
+    see the activation boundary below. Turning service identities on needs
+    proof this release cannot yet validate.
   - `disable` turns it off and, in the same transaction, revokes every
     service identity's key and deactivates every service identity, each
     audited (`agentCredentialRevoked`, `agentDeactivated`, and
@@ -1843,7 +1843,7 @@ writes an older API could make to one.
     instance is rolled back past this version. It does nothing on a database
     without the switch. Run again, it revokes and deactivates only what is
     left and audits only those changes; the switch's own change is recorded
-    once. `enable` likewise records only a change.
+    once. It exits 1, changing nothing, if the switch's row is missing.
   - After `disable`, the old keys stay revoked: re-enabling needs, for each
     identity, a reactivation by an administrator and a new `decisions` key
     added with the credential route.
@@ -1875,28 +1875,27 @@ writes an older API could make to one.
   has one way in: its agent listener resolves an active service identity by
   name, with no key, as an ordinary crew agent without the project
   confinement. Its bearer sign-in still refuses the identity's key, and the
-  database still refuses its writes. The database cannot stop that listener,
-  so `enable` must not run until this is proven:
-  - **What must be proven:** every API instance and agent listener that can
-    reach the database, the loopback agent listener included, runs this
-    version or a later one, and no other process serving the API on an
-    older version can reach it.
-  - **What the proof is:** for each instance, the version it is running,
-    read from the instance itself, not from what was deployed. The list
-    passed to `enable` names each instance so verified.
-  - **Who supplies it:** the deployment that runs `enable`. The installer's
-    activation step (a later change) is to automate it for the single-VM
-    case.
-  - **Before a rollback:** `disable` deactivates every service identity
-    first, so an older listener has none to resolve.
-
-  Until that proof exists, keep service identities disabled.
+  database still refuses its writes, but the database cannot stop that
+  listener. So:
+  - **The invariant:** keep service identities off unless every older or
+    unverified API listener is proven unable to serve this database or any
+    of its serving copies (replicas, restores), the loopback agent listener
+    included. Missing or stale evidence means off.
+  - **Retire first:** run `disable` before any incompatible listener can
+    start, and repeat the verification after a restore or a rebind.
+  - **Restores:** a database or snapshot restore can bring back an enabled
+    switch with active identities and keys, without any command running.
+    Before serving a restored database, check `status` and run `disable`.
+  - **Proof:** a list of instances someone asserts is intent, not proof.
+    This release has no way to validate proof, so `enable` is refused and
+    service identities stay off. A later change is to add a validated proof
+    input, bound to the database generation, the deployment and its cutover.
 
 - **SQLite** serves one instance, and an API from before service identities
   refuses to start on a SQLite file with this version's migrations.
-- **The installer and the Engineer** don't run `enable` or `disable` yet;
-  their workflow comes with the Engineer's activation. Until then a
-  deployment runs them itself.
+- **The installer and the Engineer** don't run `disable` yet; their
+  workflow comes with the Engineer's activation, as does `enable`. Until then
+  a deployment runs `status` and `disable` itself.
 
 ### Audit and logs
 

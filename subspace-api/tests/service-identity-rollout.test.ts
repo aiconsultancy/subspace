@@ -14,9 +14,9 @@ import { migrationLineage, migrationPlan } from "../src/db/migration-lineage";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import {
+  enableServiceIdentitiesForTest,
   serviceIdentitiesCommand,
   sqliteServiceStack,
-  verifiedInstances,
 } from "./service-identity-stack";
 
 const audience = "https://api.example.com";
@@ -119,21 +119,15 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     });
     expect((await enrol("Engineer-cycle", agentKey())).status).toBe(409);
 
-    // enable needs the deployment's proof that every instance and listener runs this version.
-    for (const args of [[], ["--verified-instances", " , "]]) {
-      const unproven = serviceIdentitiesCommand("enable", env(), args);
-      expect([args, unproven.exit]).toEqual([args, 2]);
-      expect(unproven.error).toContain("--verified-instances");
+    // In this release the command refuses enable outright, whatever its arguments.
+    for (const args of [[], ["--verified-instances", "api@127.0.0.1"], ["--force"]]) {
+      const refused = serviceIdentitiesCommand("enable", env(), args);
+      expect([args, refused.exit]).toEqual([args, 2]);
+      expect(refused.error).toContain("Enabling service identities, and rolling back");
     }
     expect(command("status").output).toMatchObject({ enabled: false });
-    expect(command("enable")).toMatchObject({ exit: 0, output: { enabled: true } });
-    const enabledAudit = await sql(
-      "SELECT changes FROM audit_logs WHERE action = 'serviceIdentitiesEnabled' ORDER BY occurred_at LIMIT 1",
-    );
-    expect(enabledAudit.rows[0].changes).toEqual({
-      enabled: true,
-      verifiedInstances: verifiedInstances.split(","),
-    });
+    await enableServiceIdentitiesForTest(env());
+    expect(command("status").output).toMatchObject({ enabled: true });
     const first = agentKey();
     const enrolled = await enrol("Engineer-cycle", first);
     expect(enrolled.status).toBe(201);
@@ -172,7 +166,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     expect((await addKey(agentId, agentKey())).status).toBe(409);
 
     // After the next upgrade: re-enrolment is reactivation and a new key; the old key stays revoked.
-    expect(command("enable").exit).toBe(0);
+    await enableServiceIdentitiesForTest(env());
     expect((await lifecycle(agentId, "reactivate")).status).toBe(200);
     expect(await decisions(first)).toBe(401);
     const second = agentKey("p256");
@@ -182,7 +176,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
   });
 
   test("disable waits for an enrolment holding the switch, and that enrolment is swept", async () => {
-    expect(command("enable").exit).toBe(0);
+    await enableServiceIdentitiesForTest(env());
     // An enrolment in progress holds the switch row FOR SHARE until it commits.
     await sql("BEGIN");
     await sql("SELECT enabled FROM service_identity_switch WHERE id = 1 FOR SHARE");
@@ -199,7 +193,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
   });
 
   test("older code's writes to a service identity fail, and its deactivation sticks", async () => {
-    expect(command("enable").exit).toBe(0);
+    await enableServiceIdentitiesForTest(env());
     const key = agentKey();
     const enrolled = await enrol("Engineer-legacy", key);
     const { agentId, credentialId } = (await enrolled.json()) as {
@@ -311,7 +305,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
       }),
     ]);
   const enrolled = async (name: string) => {
-    expect(command("enable").exit).toBe(0);
+    await enableServiceIdentitiesForTest(env());
     const response = await enrol(name, agentKey());
     expect(response.status).toBe(201);
     const { agentId } = (await response.json()) as { agentId: string };
@@ -393,7 +387,7 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
       ircTls: true,
     });
     const { version } = (await fleet.json()) as { version: number };
-    expect(command("enable").exit).toBe(0);
+    await enableServiceIdentitiesForTest(env());
     const response = await api.call("/api/v1/service-identities", admin, "POST", {
       name: "Engineer-renamed",
       model: "example-model",
@@ -461,6 +455,22 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
       [credentialId, officerId],
     );
   });
+
+  test("enable and disable report an error when the switch row is missing", async () => {
+    const [row] = (await sql("SELECT * FROM service_identity_switch")).rows;
+    await sql("DELETE FROM service_identity_switch");
+    try {
+      await expect(enableServiceIdentitiesForTest(env())).rejects.toThrow(/switch row is missing/u);
+      const disabled = command("disable");
+      expect([disabled.exit, disabled.output]).toEqual([1, null]);
+      expect(disabled.error).toContain("switch row is missing");
+    } finally {
+      await sql(
+        "INSERT INTO service_identity_switch (id, enabled, changed_at) VALUES ($1, $2, $3)",
+        [row.id, row.enabled, row.changed_at],
+      );
+    }
+  });
 });
 
 describe("service identity rollout on SQLite", () => {
@@ -491,8 +501,12 @@ describe("service identity rollout on SQLite", () => {
         expect(() => file.query(text).run(...values)).toThrow(/service identity/u);
 
       expect(command("status").output).toMatchObject({ available: true, enabled: false });
+      const refusedEnable = command("enable");
+      expect(refusedEnable.exit).toBe(2);
+      expect(refusedEnable.error).toContain("Enabling service identities, and rolling back");
+      expect(command("status").output).toMatchObject({ enabled: false });
       expect((await enrol("Engineer", agentKey())).status).toBe(409);
-      expect(command("enable").exit).toBe(0);
+      await enableServiceIdentitiesForTest(stack.env);
       const key = agentKey();
       const enrolled = await enrol("Engineer", key);
       expect(enrolled.status).toBe(201);
@@ -543,7 +557,7 @@ describe("service identity rollout on SQLite", () => {
       });
       expect(await decisions(key)).toBe(401);
       expect((await stack.asOwner(`/agents/${agentId}/reactivate`, {})).status).toBe(409);
-      expect(command("enable").exit).toBe(0);
+      await enableServiceIdentitiesForTest(stack.env);
       expect((await stack.asOwner(`/agents/${agentId}/reactivate`, {})).status).toBe(200);
       const fresh = agentKey("p256");
       expect(
@@ -602,7 +616,7 @@ describe("service identity rollout on SQLite", () => {
     const stack = await sqliteServiceStack();
     const file = new SqliteFile(stack.fixture.path);
     try {
-      expect(serviceIdentitiesCommand("enable", stack.env).exit).toBe(0);
+      await enableServiceIdentitiesForTest(stack.env);
       const enrolled = await stack.asOwner("/service-identities", {
         name: "Engineer",
         model: "example-model",
@@ -631,6 +645,23 @@ describe("service identity rollout on SQLite", () => {
       );
     } finally {
       file.close();
+      await stack.close();
+    }
+  });
+
+  test("enable and disable report an error when the switch row is missing on SQLite", async () => {
+    const stack = await sqliteServiceStack();
+    try {
+      const file = new SqliteFile(stack.fixture.path);
+      file.query("DELETE FROM service_identity_switch").run();
+      file.close();
+      await expect(enableServiceIdentitiesForTest(stack.env)).rejects.toThrow(
+        /switch row is missing/u,
+      );
+      const disabled = serviceIdentitiesCommand("disable", stack.env);
+      expect([disabled.exit, disabled.output]).toEqual([1, null]);
+      expect(disabled.error).toContain("switch row is missing");
+    } finally {
       await stack.close();
     }
   });

@@ -44,15 +44,20 @@ export function serviceSwitchStoreSqlite(tx: SqliteTransaction): ServiceSwitchSt
         .pipe(Effect.map((rows) => rows.length > 0)),
     enabled: () => serviceSwitchOnSqlite(tx),
     // BEGIN IMMEDIATE already holds the database's one write lock.
-    lockSwitch: () => serviceSwitchOnSqlite(tx),
+    lockSwitch: () =>
+      tx
+        .select({ enabled: serviceIdentitySwitch.enabled })
+        .from(serviceIdentitySwitch)
+        .where(eq(serviceIdentitySwitch.id, 1))
+        .pipe(Effect.map(([row]) => row?.enabled)),
     lockOrganisations: () => Effect.void,
     set: (enabled, at) =>
-      Effect.asVoid(
-        tx
-          .update(serviceIdentitySwitch)
-          .set({ enabled, changedAt: at })
-          .where(eq(serviceIdentitySwitch.id, 1)),
-      ),
+      tx
+        .update(serviceIdentitySwitch)
+        .set({ enabled, changedAt: at })
+        .where(eq(serviceIdentitySwitch.id, 1))
+        .returning({ id: serviceIdentitySwitch.id })
+        .pipe(Effect.map((rows) => rows.length)),
     identities: () =>
       tx
         .select({ organisationId: users.organisationId, id: users.id, active: users.active })

@@ -56,7 +56,7 @@ export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchS
         .from(serviceIdentitySwitch)
         .where(eq(serviceIdentitySwitch.id, 1))
         .for("update")
-        .pipe(Effect.map(([row]) => row?.enabled === true)),
+        .pipe(Effect.map(([row]) => row?.enabled)),
     lockOrganisations: () =>
       Effect.asVoid(
         tx
@@ -66,12 +66,12 @@ export function serviceSwitchStorePostgres(tx: EffectPgDatabase): ServiceSwitchS
           .for("update"),
       ),
     set: (enabled, at) =>
-      Effect.asVoid(
-        tx
-          .update(serviceIdentitySwitch)
-          .set({ enabled, changedAt: at })
-          .where(eq(serviceIdentitySwitch.id, 1)),
-      ),
+      tx
+        .update(serviceIdentitySwitch)
+        .set({ enabled, changedAt: at })
+        .where(eq(serviceIdentitySwitch.id, 1))
+        .returning({ id: serviceIdentitySwitch.id })
+        .pipe(Effect.map((rows) => rows.length)),
     identities: () =>
       tx
         .select({ organisationId: users.organisationId, id: users.id, active: users.active })
