@@ -24,7 +24,7 @@ import tempfile
 import threading
 from typing import NamedTuple
 
-from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
+from engineer_git import GIT_TIMEOUT, ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -108,7 +108,7 @@ class SourceCache:
             raise Terminated(128 + self.signals[0])
         return git(self.runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
 
-    def fetch(self, directory, *args, config=(), timeout=None):
+    def fetch(self, directory, *args, config=(), timeout=GIT_TIMEOUT):
         """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
         automatic maintenance, which would detach and outlive the caller's lock."""
         return self.git(directory, "fetch", "--no-auto-maintenance", *args, config=config, timeout=timeout)
@@ -279,7 +279,7 @@ class SourceCache:
             # A local copy between two of the Engineer's own stores, whatever transports the cache allows remotes.
             copied = self.fetch(into, "--quiet", "--no-tags", "--refmap=", "--", str(fetched.path),
                                 f"+{MIRROR_REFS}*:{MIRROR_REFS}*", f"+{INPUT_REFS}*:{INPUT_REFS}*",
-                                config=(("protocol.file.allow", "always"),))
+                                config=(("protocol.file.allow", "always"),), timeout=MIRROR_TIMEOUT)
             if not copied.ok:
                 raise FetchError(f"could not copy {display_url(repo)}: Git exit {copied.returncode}")
 
@@ -298,7 +298,7 @@ class SourceCache:
         resolves to, which must be expected unless that is None. Raises FetchError."""
         return self._fetch_commit(dest, url, wanted, ref, what, *flags, expected=expected)
 
-    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected, timeout=None):
+    def _fetch_commit(self, dest, url, wanted, ref, what, *flags, expected, timeout=GIT_TIMEOUT):
         """Fetch wanted into ref and return the commit it resolves to, which must be expected unless that is None.
         A fetch must create its verification ref afresh: a successful transport alone proves nothing."""
         cleared = self.git(dest, "update-ref", "--no-deref", "-d", ref)
@@ -329,6 +329,9 @@ class SourceCache:
         unrecorded = False
         previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
         try:
+            if outer_signals:
+                pending.extend(outer_signals)
+                raise Terminated(128 + outer_signals[0])
             handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
                 try:

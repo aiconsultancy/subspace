@@ -39,19 +39,33 @@ class SourceCacheTests(unittest.TestCase):
         observed = []
 
         def delayed(args, env, *, timeout=120, **kwargs):
-            if "fetch" in args and "--atomic" in args:
-                observed.append(timeout)
+            if "fetch" in args:
+                kind = "proof" if "--depth=1" in args else "fetch"
+                observed.append((kind, timeout))
                 # Model a mirror that completes at second 121, without sleeping or an external transport.
-                if timeout < 121:
+                if kind == "fetch" and timeout < 121:
                     return Result(124, "", "fixture mirror exceeded the query deadline")
+            elif "ls-remote" in args:
+                observed.append(("query", timeout))
             return run(args, env, timeout=timeout, **kwargs)
 
         cache = SourceCache(self.store, delayed, schemes=("file",))
-        with cache.work_store(repo.as_uri()) as store:
-            self.assertEqual(store.objects("rev-parse", "refs/engineer/mirror/heads/main").stdout.strip(), head)
-        self.assertEqual(observed, [MIRROR_TIMEOUT])
-        self.assertGreater(MIRROR_TIMEOUT, 120)
-        self.assertLessEqual(MIRROR_TIMEOUT, 900)
+        copy = self.root / "copy.git"
+        cache.copy_work_store(repo.as_uri(), copy, pins=[(repo.as_uri(), head)])
+        self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=copy), head)
+        self.assertEqual(observed, [("fetch", MIRROR_TIMEOUT), ("proof", 120), ("fetch", MIRROR_TIMEOUT),
+                                    ("fetch", MIRROR_TIMEOUT)])
+        self.assertEqual(MIRROR_TIMEOUT, 600)
+
+    def test_a_pending_signal_prevents_inner_store_git(self):
+        outer, _ = self.remote("outer")
+        inner, _ = self.remote("inner")
+        with self.assertRaises(Terminated), self.cache.locked(outer.as_uri()):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            with patch.object(self.cache, "runner", side_effect=self.fail) as runner:
+                with self.assertRaises(Terminated), self.cache.work_store(inner.as_uri()):
+                    self.fail("entered the inner work store after cancellation")
+                runner.assert_not_called()
 
     def test_nested_store_restores_outer_signal_before_any_more_git(self):
         outer, _ = self.remote("outer")

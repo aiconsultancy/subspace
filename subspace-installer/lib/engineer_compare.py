@@ -21,15 +21,16 @@ OPENAPI = "subspace-api/openapi.json"
 MIGRATIONS = ("subspace-api/drizzle/", "subspace-api/drizzle-sqlite/")
 CONFIG = frozenset(f"subspace-installer/lib/{name}.py" for name in ("fleet_sections", "fleet_validate", "runtime"))
 RELEASES = "subspace-installer/lib/releases.tsv"
-AUTH_PARTS = frozenset({"auth", "authentication", "authorisation", "authorization", "identity", "permissions",
-                        "decision-access", "access-policy"})
-AUTH_FILE = re.compile(r"(?:auth|authentication|authorisation|authorization|identity|permissions?|initiative-access|"
-                       r"decision-access|access-policy)(?:[-_.].*)?\Z")
+AUTH_NAMES = ("auth", "authentication", "authorisation", "authorization", "identity", "permission", "permissions",
+              "initiative-access", "decision-access", "access-policy")
+AUTH_PARTS = frozenset(AUTH_NAMES)
+AUTH_FILE = re.compile(r"(?:" + "|".join(map(re.escape, AUTH_NAMES)) + r")(?:[-_.].*)?\Z")
 MAX_RECORD = 1024 * 1024
 MAX_INPUT_BLOB = 8 * MAX_RECORD
 MAX_EVIDENCE = 8 * MAX_RECORD  # Hard cap while assembling, separate from the inline journal threshold.
 MAX_ENTRIES = 6000
 MAX_SUBJECT = 200
+RECORD_ENCODER = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"))
 
 
 class ComparisonError(RuntimeError):
@@ -463,21 +464,27 @@ class Evidence:
 
     def __init__(self, record, limit):
         self.record, self.remaining = record, limit
-        self.encoder = json.JSONEncoder(ensure_ascii=True, separators=(",", ":"))
         self.reserve(record)
 
     def reserve(self, value):
-        for chunk in self.encoder.iterencode(value):
+        for chunk in RECORD_ENCODER.iterencode(value):
             self.remaining -= len(chunk)
             if self.remaining < 0:
                 raise ComparisonError("the comparison exceeds the aggregate evidence budget")
 
     def extend(self, key, rows):
-        target = self.record[key]
         for row in rows:
-            self.remaining -= bool(target)
-            self.reserve(row)
-            target.append(row)
+            self.append(key, row)
+
+    def append(self, key, row):
+        target = self.record[key]
+        if target:
+            self.reserve_separator()
+        self.reserve(row)
+        target.append(row)
+
+    def reserve_separator(self):
+        self.remaining -= len(",")
 
 
 def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_catalogue=None, evidence_limit=MAX_EVIDENCE):
@@ -508,8 +515,8 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
     evidence.extend("overlap", sorted(upstream_paths & frozenset().union(*(patch.paths for patch in patches))))
     for change in upstream:
         matched = [kind for kind in classes if any(map(kind.matches, change.paths()))]
-        evidence.extend("paths", ({"status": change.status, "before": change.before, "after": change.after,
-                                    "classes": sorted(kind.name for kind in matched) or ["other"]},))
+        evidence.append("paths", {"status": change.status, "before": change.before, "after": change.after,
+                                  "classes": sorted(kind.name for kind in matched) or ["other"]})
         for kind in matched:
             if kind.analyse is not None:
                 evidence.extend(kind.section, kind.analyse(span, change))
@@ -519,7 +526,7 @@ def compare(objects, base, candidate, *, fork=None, deployment=None, stargate_ca
 def bounded_record(result, save_detail, limit=MAX_RECORD):
     """result as stored inline, or, past limit bytes, saved whole through save_detail(sha256, bytes) and referred to
     by its digest with the size of each section."""
-    detail = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    detail = RECORD_ENCODER.encode(result).encode("ascii")
     if len(detail) <= limit:
         return result
     digest = hashlib.sha256(detail).hexdigest()
