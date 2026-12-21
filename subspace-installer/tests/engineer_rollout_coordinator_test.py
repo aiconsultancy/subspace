@@ -355,6 +355,19 @@ class LeaseTest(Rollout):
         self.run_until(lambda: self.state() == S.HALTED.value)
         self.assertEqual(self.pins.opened, 0)
 
+    def test_defer_during_deploy_admission_prevents_enqueue(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+        submit = a.deploy.submit
+
+        def defer_then_submit(*args, **kwargs):
+            self.exchange.set_controls(SCOPE, {"defer": True})
+            return submit(*args, **kwargs)
+
+        a.deploy.submit = defer_then_submit
+        a.rollouts.take_part()
+        self.assertEqual(self.submits("fleet-a"), [])
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")

@@ -47,7 +47,11 @@ STATES = frozenset(state.value for state in RolloutState)
 class DeployPort(Protocol):
     """This fleet's deploy API, as stream A provides it in process (SUB-DOC-10 rev 3 §5)."""
 
-    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False): ...
+    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *,
+               authorised: Callable[[], bool]):
+        """Call authorised inside the admission transaction before enqueue. Return None if revoked.
+        The final successful exchange check admits the turn. A later halt cannot retract work already admitted."""
+
     def get(self, db, key=None, id=None): ...
     def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
     def snapshot(self, db): ...
@@ -272,11 +276,12 @@ class Rollouts:
             if target.state is TargetState.PENDING and name in turns and (
                     name.startswith(SHARED_PREFIX) or
                     self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT):
-                current = self.exchange.read_rollout(self.settings.scope).document
-                if current != document or self.deferred():
-                    return {}  # Discard this stale turn and read the new document next tick.
-                _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=turns[name],
-                                               rollout=document["key"])
+                admission = self.deploy.submit(
+                    self.db, plan.id, document["targetDigest"], components=turns[name], rollout=document["key"],
+                    authorised=lambda: self.exchange.authorise_turn(self.settings.scope, document))
+                if admission is None:
+                    return {}
+                _, key, _ = admission
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
             target = self.store.target(rollout.id, name)
             run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
