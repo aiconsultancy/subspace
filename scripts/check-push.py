@@ -237,9 +237,12 @@ class StepReporter:
             self.close()
 
     def close(self):
-        if self.fd is not None:
-            os.close(self.fd)
-            self.fd = None
+        fd, self.fd = self.fd, None  # Never closed twice, even when closing fails.
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass  # The step only informs; the checks' outcome stands.
 
 
 def main():

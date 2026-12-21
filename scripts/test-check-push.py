@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("check-push.py")
 HOOK = runpy.run_path(str(SCRIPT))
+FLEET_JOB = Path(__file__).resolve().parents[1] / "subspace-installer" / "lib" / "fleet_job.py"
 DOCS = ("mise", "run", "--skip-tools", "board-docs", ":::", "docs-index")
 
 
@@ -251,6 +252,47 @@ class StepEvents(unittest.TestCase):
         os.link(self.events, other)
         self.assert_refused(self.events)
         self.assertEqual(other.read_text(), "")
+
+    def test_the_job_id_pattern_is_fleet_jobs_own(self):
+        self.assertEqual(HOOK["JOB"].pattern, runpy.run_path(str(FLEET_JOB))["JOB"].pattern)
+
+    def run_with_failing_close(self, write_fails):
+        """run_checks() with os.close failing for the events file, and os.write too if write_fails; returns the
+        copies, standard error and how many times the events file was closed."""
+        real_close, real_write = os.close, os.write
+        globals_ = HOOK["main"].__globals__
+        real_open = globals_["open_events"]
+        opened, closes = [], []
+
+        def recording_open(path, job):
+            opened.append(real_open(path, job))
+            return opened[-1]
+
+        def failing_close(fd):
+            real_close(fd)
+            if fd in opened:
+                opened.remove(fd)  # Its number may be reused once closed.
+                closes.append(fd)
+                raise OSError(5, "Input/output error")
+
+        def failing_write(fd, data):
+            if write_fails and fd in opened:
+                raise OSError(28, "No space left on device")
+            return real_write(fd, data)
+
+        with patch.dict(globals_, open_events=recording_open), patch.object(os, "close", failing_close), \
+                patch.object(os, "write", failing_write):
+            seen, stderr = self.run_checks(self.events)
+        return seen, stderr, len(closes)
+
+    def test_a_close_that_fails_after_the_checks_does_not_fail_the_push(self):
+        seen, stderr, closes = self.run_with_failing_close(write_fails=False)
+        self.assertEqual((len(seen), closes, stderr), (3, 1, ""))
+        self.assertEqual(seen[-1], "check:subspace-api\n" * 2 + "check:subspace-web\n")
+
+    def test_a_close_that_fails_after_a_write_failed_does_not_stop_the_checks(self):
+        seen, stderr, closes = self.run_with_failing_close(write_fails=True)
+        self.assertEqual((len(seen), closes, stderr.count("check-push: cannot record")), (3, 1, 1), stderr)
 
     def test_a_standard_error_that_fails_does_not_stop_the_checks(self):
         self.private.chmod(0o750)
