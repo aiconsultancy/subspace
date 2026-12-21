@@ -9,7 +9,10 @@ The branch holds rollouts/<scope>.json, written by the lease holder; fleets/<fle
 alone; and controls/<scope>.json. A read returns a document with, as its version, the branch commit it was read from;
 a status read reuses the tip listed within TIP_SECONDS, so a tick lists the remote about once for all the fleets'
 statuses, and every write forgets it. Rollout and controls reads, which carry the lease and the defer, always list
-afresh, so a recheck of ownership before an external write sees the branch as it is.
+afresh, so a recheck of ownership before an external write sees the branch as it is. At deploy admission,
+authorise_turn(scope, document) lists the branch afresh and reads the rollout and controls at that one tip: the turn
+stands only while the rollout still matches document on TURN, under an unexpired lease of the same holder, with no
+defer.
 
 A write is a compare-and-swap on the one document. When the branch still names the version, the file is committed
 on it. When the branch has moved on, from the version within HISTORY first-parent commits, and the file there is still
@@ -55,6 +58,7 @@ DESIGNATION = "fleet/rollout.json"
 TIP_SECONDS = 5  # how long a listed tip serves reads
 HISTORY = 64  # first-parent commits searched for the version a write names
 LOOSE_LIMIT = 1024  # loose objects in the exchange store before it is compacted
+TURN = ("key", "state", "wave", "haltedIn", "deferredFrom", "sharedAt", "targets", "failedAttempts")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")
 # What a shared document must never carry: a URL, userinfo, a known token form, a private key or an IP address.
 FORBIDDEN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://|[^\s@/:]+:[^\s@/]+@|\b(?:gh[pousr]_|github_pat_|senr1\.|xox[a-z]-)"
@@ -107,6 +111,17 @@ def readable(text):
     return document if isinstance(document, dict) else None
 
 
+def usable(text, projection):
+    """The document a coordination file holds: None when it is missing, INVALID when it is unreadable or refused."""
+    document = readable(text) if text else None
+    if text is not None and document is not None:
+        try:
+            projection(document)
+        except Refused:
+            document = None
+    return None if text is None else INVALID if document is None else document
+
+
 def clear_scratch(dest):
     """Remove scratch files, and Git's locks on them, that an interrupted write left in the store."""
     for name in os.listdir(dest):
@@ -121,12 +136,12 @@ def plain_name(fleet):
 
 
 class GitExchange:
-    def __init__(self, cache, url, fleet, clock=time.monotonic):
+    def __init__(self, cache, url, fleet, clock=time.monotonic, wall=time.time):
         try:
             cache.check_remote(url)
         except FetchError:
             raise ValueError("The exchange needs an allowed deployment repository URL") from None
-        self.cache, self.url, self.fleet, self.clock = cache, url, plain_name(fleet), clock
+        self.cache, self.url, self.fleet, self.clock, self.wall = cache, url, plain_name(fleet), clock, wall
         self.listed = None  # (when, tip): the remote's branch as last listed
 
     @contextmanager
@@ -326,6 +341,24 @@ class GitExchange:
 
     def read_controls(self, scope):
         return self.checked(f"controls/{plain_name(scope)}.json", published_controls)
+
+    def authorise_turn(self, scope, document):
+        """Whether document is still the scope's turn, checked inside deploy admission: the rollout and controls read
+        at one tip, listed afresh past any cached listing; the rollout matching document on TURN, its lease held by
+        document's holder and unexpired; and no defer. A missing or INVALID rollout, or INVALID controls, is False; a
+        transport or store failure is Unavailable."""
+        files = ((f"rollouts/{plain_name(scope)}.json", published_rollout),
+                 (f"controls/{plain_name(scope)}.json", published_controls))
+        with self.store() as dest:
+            tip = self.tip(dest, fresh=True)
+            if tip is None:
+                return False
+            current, controls = [usable(self.file(dest, tip, path), projection) for path, projection in files]
+        if not isinstance(document, dict) or not isinstance(current, dict) or controls is INVALID:
+            return False
+        lease, holder = current.get("lease") or {}, (document.get("lease") or {}).get("holder")
+        return ((controls or {}).get("defer") is not True and all(current.get(f) == document.get(f) for f in TURN)
+                and holder is not None and lease.get("holder") == holder and lease["expires"] > self.wall())
 
     def write_controls(self, scope, controls, version):
         """An operator's controls for the scope, written from their request."""
