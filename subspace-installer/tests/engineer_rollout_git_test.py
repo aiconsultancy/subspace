@@ -13,9 +13,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_git import run  # noqa: E402
 from engineer_rollout_coordinator import Settings  # noqa: E402
-from engineer_rollout_coordinator_test import API, DIGEST, Fleet, Rollout  # noqa: E402
+from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout  # noqa: E402
 from engineer_rollout_exchange import Unavailable  # noqa: E402
-from engineer_rollout_fakes import SCOPE  # noqa: E402
+from engineer_rollout_fakes import SCOPE, FakePins  # noqa: E402
 from engineer_rollout_git import BRANCH, GitExchange, designation  # noqa: E402
 from engineer_rollout_model import RolloutState  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
@@ -44,7 +44,8 @@ class Remote:
         if not self.work.exists():
             git("clone", "--quiet", self.url, str(self.work))
         if orphan:
-            git("checkout", "--quiet", "--orphan", branch, cwd=self.work)
+            self.orphans = getattr(self, "orphans", 0) + 1
+            git("checkout", "--quiet", "--orphan", f"orphan-{self.orphans}", cwd=self.work)
             git("rm", "-rfq", "--ignore-unmatch", ".", cwd=self.work)
         else:
             git("checkout", "--quiet", "-B", branch, cwd=self.work)
@@ -57,6 +58,18 @@ class Remote:
 
     def branch(self):
         return git("ls-remote", "--heads", self.url, BRANCH)
+
+
+class DeployedPins(FakePins):
+    """Pins whose merged pull request is a prerequisite only: deployed() reports the pipeline's own verdict on the
+    merged revision, None until the test sets it."""
+
+    def __init__(self):
+        super().__init__()
+        self.health = {}
+
+    def deployed(self, pull, component):
+        return self.health.get(pull["number"])
 
 
 class Exchange(unittest.TestCase):
@@ -128,6 +141,23 @@ class DocumentTest(Exchange):
         self.assertTrue(a.write_status("fleet-a", {"check": "engineer_report.py failed", "target": "fleet-b",
                                                    "digest": DIGEST, "scope": SCOPE, "version": "v1.2"}, None))
 
+    def test_failed_attempts_survive_a_round_trip_and_are_bounded(self):
+        a = self.exchange("fleet-a")
+        document = {"key": "k", "state": "halted", "targets": {"fleet-a": "failed"},
+                    "failedAttempts": {"fleet-a": {"key": "e" * 64, "attempt": 1}}}
+        self.assertTrue(a.write_rollout(SCOPE, document, None))
+        self.assertEqual(a.read_rollout(SCOPE).document, document)
+        for failures in ([], {"fleet-a": {"key": "e" * 64, "attempt": -1}},
+                         {"fleet-a": {"key": "e" * 64, "attempt": True}}, {"fleet-a": {"key": 7, "attempt": 1}},
+                         {"fleet-a": {"key": "e" * 64}}, {"x" * 201: {"key": "k", "attempt": 1}},
+                         {"fleet-a": {"key": "e" * 64, "attempt": 1, "extra": 1}}):
+            with self.subTest(failures=failures):
+                with self.assertRaises(ValueError):
+                    a.write_rollout(SCOPE, {**document, "failedAttempts": failures}, None)
+                self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
+                    {**document, "failedAttempts": failures})}, orphan=True)
+                self.assertIsNone(a.read_rollout(SCOPE).document)
+
     def test_unreadable_files_read_as_no_document(self):
         files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
                  "fleets/fleet-c.json": "{not json"}
@@ -187,6 +217,7 @@ class GitRollout(Rollout):
         super().setUp()
         self.root = Path(self.folder.name)
         self.remote = Remote(self.root)
+        self.pins = DeployedPins()
 
     def fleets(self, waves=(("fleet-a",), ("fleet-b",), ("fleet-c",)), shared=API, **options):
         names = [name for wave in waves for name in wave]
@@ -225,11 +256,48 @@ class GitAcceptanceTest(GitRollout):
         a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
         self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
         self.pins.merge(1)
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.state(), S.SHARED.value, "merged is not deployed")
+        self.pins.health[1] = True
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.pins.opened, 1)
         self.assertEqual([len(f.deploy.deploys()) for f in fleet.values()], [1, 1, 1])
         self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([("submit", False)], [("submit", False)]))
         self.quiet(3)
+
+    def test_a_merged_pull_request_releases_no_wave_until_its_deployment_is_verified(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        for _ in range(4):
+            self.round()
+        self.assertEqual(self.state(), S.SHARED.value)
+        self.pins.health[1] = False
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.document()["haltedIn"], S.SHARED.value)
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
+        self.assertEqual([len(f.deploy.deploys()) for f in fleet.values()], [1, 0, 0])
+
+    def test_a_failed_target_survives_a_standby_takeover_over_git(self):
+        fleet = self.fleets(shared=(), outcomes={"fleet-a": ["restored", "done"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        key = fleet["fleet-a"].store.target(fleet["fleet-a"].local().id, "fleet-a").deploy_key
+        self.assertEqual(self.document()["failedAttempts"], {"fleet-a": {"key": key, "attempt": 1}})
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+        b = fleet["fleet-b"]
+        target = b.store.target(b.local().id, "fleet-a")
+        self.assertEqual((target.state.value, target.deploy_key, target.verification), ("failed", key, {"attempt": 1}))
+        self.assertEqual((self.state(), self.document()["failedAttempts"]),
+                         (S.HALTED.value, {"fleet-a": {"key": key, "attempt": 1}}))
+        self.offline.discard("fleet-a")
+        a = fleet["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [2, 1, 1])
 
     def test_a_remote_lost_after_working_stops_ticks_without_progress(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())

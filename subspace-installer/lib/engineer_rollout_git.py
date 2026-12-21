@@ -25,7 +25,7 @@ import os
 import re
 
 from engineer_git import commit_file
-from engineer_plans import VALUE_LIMIT, encoded
+from engineer_plans import NAME_LIMIT, VALUE_LIMIT, encoded
 from engineer_rollout_coordinator import Settings
 from engineer_rollout_exchange import ABSENT, Read, Unavailable
 from engineer_rollouts import checked_shared, checked_waves
@@ -35,6 +35,7 @@ from fleet_validate import COMMIT_SHA
 BRANCH = "refs/heads/engineer/rollouts"
 TRACKING = "refs/engineer/exchange"
 DESIGNATION = "fleet/rollout.json"
+TARGET_LIMIT = 256  # failedAttempts entries: at most one per fleet or shared component of a rollout
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")
 # What a shared document must never carry: a URL, userinfo, a known token form, a private key, an IP address or a
 # dotted host name (a final label of letters that is not a file extension a check might name).
@@ -67,6 +68,19 @@ def shareable(document):
     if disclosed(document):
         raise ValueError("An exchange document must not hold a URL, credential or host name")
     return encoded(document) + "\n"
+
+
+def failures_ok(document):
+    """Whether a rollout document's failedAttempts, if any, is {target: {"key", "attempt"}}: plain target names, keys
+    of at most NAME_LIMIT printable characters and non-negative integer attempts, for at most one entry per target."""
+    failures = document.get("failedAttempts", {})
+    return isinstance(failures, dict) and len(failures) <= TARGET_LIMIT and all(
+        printable(name) and isinstance(entry, dict) and set(entry) == {"key", "attempt"} and printable(entry["key"])
+        and type(entry["attempt"]) is int and entry["attempt"] >= 0 for name, entry in failures.items())
+
+
+def printable(value):
+    return isinstance(value, str) and 0 < len(value.encode()) <= NAME_LIMIT and value.isprintable()
 
 
 def readable(text):
@@ -181,9 +195,13 @@ class GitExchange:
             index.unlink(missing_ok=True)
 
     def read_rollout(self, scope):
-        return self.read(f"rollouts/{plain_name(scope)}.json")
+        """The scope's rollout document; one with malformed failedAttempts is no document."""
+        read = self.read(f"rollouts/{plain_name(scope)}.json")
+        return read if read.document is None or failures_ok(read.document) else Read(None, read.version)
 
     def write_rollout(self, scope, document, version):
+        if isinstance(document, dict) and not failures_ok(document):
+            raise ValueError("A rollout document's failedAttempts is {target: {key, attempt}}")
         return self.write(f"rollouts/{plain_name(scope)}.json", document, version)
 
     def read_status(self, fleet):
