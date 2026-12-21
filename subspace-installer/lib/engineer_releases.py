@@ -1,10 +1,11 @@
 """Resolve immutable release candidates without importing or checking out their code."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from engineer_forge import ForgeError, GitHubOpener, HTTPFailure, MAX_CHECK_PAGES, PAGE_SIZE, RateLimited, github_json
+from engineer_forge import (ForgeError, GitHubOpener, HTTPFailure, MAX_CHECK_PAGES, PAGE_SIZE, RateLimited,
+                            direct_opener, github_json)
 from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
 from github_policy import github_repository_key
@@ -23,7 +24,7 @@ class ReleaseCatalogue(Protocol):
 
 @dataclass(frozen=True)
 class GitHubReleases:
-    opener: GitHubOpener | None = None
+    opener: GitHubOpener = field(default_factory=direct_opener)
 
     def read(self, repo, path, *, query=None):
         name = github_repository_key(repo)
@@ -49,6 +50,7 @@ class GitHubReleases:
             if len(rows) < PAGE_SIZE:
                 return tags
         raise CatalogueError("The published release catalogue exceeds its page bound.")
+
 
 def release_tag(row):
     try:
@@ -77,12 +79,13 @@ class Stream:
 
 @dataclass(frozen=True)
 class Follows:
-    kind: Literal["parent", "recommendation"]
+    kind: Literal["parent"]
     component: str
 
 
-def release_stream(component: "Component", local: "LocalReport", tag_pattern: str | None = None) -> Stream | Follows:
-    """Use the inventory's release policy; a fork follows its OSS origin, not its own branch."""
+def release_stream(component: "Component", local: "LocalReport", tag_pattern: str | None = None
+                   ) -> Stream | Follows | RecommendedStargate:
+    """A fork follows its OSS source; a deployment pin can have an independent, explicitly named stream."""
     if local.derived:
         if component.derived_parent is None:
             raise FetchError("the derived component has no registered parent")
@@ -92,9 +95,11 @@ def release_stream(component: "Component", local: "LocalReport", tag_pattern: st
         raise FetchError(source.why)
     if source is None or local.upstream is None:
         raise FetchError("the component's release source is unknown")
-    if source.model == "oss" and component.recommended_by is not None:
-        return Follows("recommendation", component.recommended_by)
     desired, oss = local.upstream
+    if source.model in {"oss", "private-fork"} and component.recommended_by is not None:
+        return RecommendedStargate(oss)
+    if source.model == "private-deployment" and tag_pattern is None:
+        raise FetchError("A deployment pin needs its declared release pattern")
     rule = component.stable_tag if tag_pattern is None else tag_pattern
     if rule is None:
         raise FetchError("the component has no stable release tag pattern")

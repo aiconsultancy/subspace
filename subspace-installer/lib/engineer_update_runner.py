@@ -28,7 +28,8 @@ from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
-from engineer_releases import CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream, release_stream
+from engineer_releases import (CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream,
+                               release_candidates, release_stream)
 from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
@@ -190,24 +191,21 @@ class Production:
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
 
-    def stream(self, name):
+    def release_source(self, name):
         local = self.snapshot.components[name]
-        pattern = self.inputs.tag_patterns.get(name)
-        if local.provenance.model == "private-deployment" and pattern is None:
-            raise ValueError("A deployment pin needs its declared release pattern")
-        stream = release_stream(COMPONENTS[name], local, pattern)
-        if not isinstance(stream, Stream):
-            raise ValueError("This component does not have an independent release stream")
-        return stream
-
-    def stargate_source(self) -> RecommendedStargate | Stream:
-        gateway = self.snapshot.components["stargate"]
-        if gateway.provenance.model == "private-deployment":
-            return self.stream("stargate")
-        return RecommendedStargate(gateway.upstream[1])
+        return release_stream(COMPONENTS[name], local, self.inputs.tag_patterns.get(name))
 
     def resolve(self, base):
-        return release_target(self.cache, self.stream("subspace"), self.stargate_source, catalogue=self.catalogue)
+        stream = self.release_source("subspace")
+        if not isinstance(stream, Stream):
+            raise ValueError("Subspace does not have an independent release stream")
+        newest = next(release_candidates(self.cache, stream, catalogue=self.catalogue), None)
+        if newest is None:
+            return None
+        source = self.release_source("stargate")
+        if not isinstance(source, (RecommendedStargate, Stream)):
+            raise ValueError("Invalid Stargate release source")
+        return release_target(self.cache, newest, source, catalogue=self.catalogue)
 
     def effective(self, base, target, answers):
         def evaluate(entry, config):

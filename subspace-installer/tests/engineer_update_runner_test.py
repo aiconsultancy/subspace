@@ -3,6 +3,7 @@
 from base64 import urlsafe_b64decode
 from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
+from email.message import Message
 import json
 from io import BytesIO, StringIO
 import os
@@ -14,6 +15,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.request import HTTPSHandler
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_update_runner as runner  # noqa: E402
@@ -23,7 +26,7 @@ from engineer_declare import Declaration, State  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cache  # noqa: E402
-from engineer_releases import CatalogueError, GitHubReleases  # noqa: E402
+from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
@@ -146,12 +149,41 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(requests[-2:], ["https://api.github.com/repos/example/subspace/releases?per_page=100&page=1",
                                         "https://api.github.com/repos/example/stargate/releases?per_page=100&page=1"])
 
-    def test_cli_prints_the_catalogue_reason(self):
-        with patch.object(runner, "check_installation", side_effect=CatalogueError("Public catalogue unavailable.")), \
-                redirect_stderr(StringIO()) as output, self.assertRaises(SystemExit) as stopped:
-            runner.main(["check", "--config", str(self.root / "fixture.json")])
-        self.assertEqual(stopped.exception.code, 1)
-        self.assertIn("Public catalogue unavailable.", output.getvalue())
+    def test_installed_cli_reports_catalogue_reason_when_no_plan_exists(self):
+        config_path = self.root / "fixture.json"
+        config_path.write_text(json.dumps({"stateDir": str(self.state), "fleetConfig": str(self.root / "not-read.json"),
+                                          "components": {"subspace": {}}, "fleet": "fixture-fleet"}))
+        projection = runner.projection_path(config_path)
+        projection.parent.mkdir()
+        projection.write_text(json.dumps(self.inputs.wire()))
+        snapshot = InventorySnapshot({}, {
+            "subspace": self.report("https://github.com/example/subspace.git", self.fixture.base, tag("1.0.0")),
+            "stargate": self.report("https://github.com/example/stargate.git", self.fixture.st1, "v0.1.0")})
+        for body, reason in ((b'{"message":"A secondary rate limit: fixture private text"}', "rate limited"),
+                             (b'{"message":"refused: fixture private text"}', "verify that the repository and its releases are public")):
+            requests = []
+
+            def https_open(handler, request):
+                requests.append(request.full_url)
+                headers = Message()
+                headers["X-RateLimit-Remaining"] = "4"
+                response = addinfourl(BytesIO(body), headers, request.full_url, 403)
+                response.msg = "fixture response"
+                return response
+
+            with (self.subTest(reason=reason), patch.object(runner, "ENGINEER_CONFIG", config_path),
+                  patch.object(runner, "ROOT", {0, os.geteuid()}), patch.object(runner, "installed_gate", return_value=True),
+                  patch.object(runner, "bounded_scratch", return_value=self.scratch),
+                  patch.object(runner, "host_for", return_value=SimpleNamespace(runner=run)),
+                  patch.object(runner, "collect_snapshot", return_value=(snapshot, None)),
+                  patch.object(runner, "source_cache", return_value=(self.cache, None)),
+                  patch.object(HTTPSHandler, "https_open", https_open),
+                  redirect_stderr(StringIO()) as output, self.assertRaises(SystemExit) as stopped):
+                runner.main(["check", "--config", str(config_path)])
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertIn(reason.lower(), output.getvalue().lower())
+            self.assertNotIn("fixture private text", output.getvalue())
+            self.assertEqual(requests, ["https://api.github.com/repos/example/subspace/releases?per_page=100&page=1"])
 
     def integrated_fork(self, upstream):
         """A fixture landing with a changed default the merged runtime won't accept explicitly."""

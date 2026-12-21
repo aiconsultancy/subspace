@@ -1,4 +1,4 @@
-"""The installer's Stargate pin and hold, read from text: one rule for scripts/stargate-pin.py and the Chief Engineer.
+"""Literal Stargate pins for the release tool and Chief Engineer; hold rules for the release tool only.
 
 The pin is runtime.py's STARGATE_RELEASE (a vX.Y.Z tag) and STARGATE_REF (that tag's commit), each assigned exactly
 once as a top-level literal. A hold, subspace-installer/stargate-hold.json, keeps the pin on its release for a reviewed reason;
@@ -170,7 +170,3 @@ def hold_lapse(hold, pinned, latest, today):
     if hold.holding != latest:
         return SUPERSEDED
     return LAPSED if today > hold.until else None
-
-
-def hold_applies(hold, pinned, latest, today):
-    return hold is not None and hold_lapse(hold, pinned, latest, today) is None

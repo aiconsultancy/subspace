@@ -19,7 +19,7 @@ from engineer_decisions import DecisionsClient, Option, Question  # noqa: E402
 from engineer_git import run as git_run  # noqa: E402
 from engineer_plan_model import PlanState, StepState  # noqa: E402
 from engineer_plans import PlanStore, digest  # noqa: E402
-from engineer_releases import RecommendedStargate, Stream  # noqa: E402
+from engineer_releases import RecommendedStargate, Stream, release_candidates  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_update_fixture import RUNTIME, TAG_PATTERN, FakeDecisionsAPI, UpdateFixture, load_runtime  # noqa: E402
 from engineer_update_policy import Reason  # noqa: E402
@@ -65,8 +65,11 @@ class PlannerTestCase(unittest.TestCase):
 
     def resolve(self, base):
         stream = Stream(url(self.fx.subspace_oss), release_pattern(TAG_PATTERN))
-        return updates.release_target(self.cache, stream, lambda: RecommendedStargate(url(self.fx.stargate_oss)),
-                                      catalogue=GitTagCatalogue(self.cache))
+        catalogue = GitTagCatalogue(self.cache)
+        newest = next(release_candidates(self.cache, stream, catalogue=catalogue), None)
+        if newest is not None:
+            return updates.release_target(self.cache, newest, RecommendedStargate(url(self.fx.stargate_oss)),
+                                          catalogue=catalogue)
 
     def effective(self, base, target, answers):
         """The fixture installers' effective settings for the installed inputs, with changed defaults kept."""

@@ -19,7 +19,7 @@ from engineer_git import commit_file, run  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
 from engineer_inventory import COMPONENTS, LocalReport, Provenance  # noqa: E402
 from engineer_forge import MAX_REPLY  # noqa: E402
-from engineer_releases import (RUNTIME, Follows, GitHubReleases, Release, Stream, recommended_stargate,  # noqa: E402
+from engineer_releases import (RUNTIME, Follows, GitHubReleases, RecommendedStargate, Release, Stream, recommended_stargate,  # noqa: E402
                                release_candidates, release_stream)
 from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
 from stargate_pin import PinError, ordered_tags, parse_pin, release_pattern, version, write_pin  # noqa: E402
@@ -78,7 +78,10 @@ class ReleaseTests(unittest.TestCase):
     def test_a_stream_is_chosen_from_the_typed_provenance(self):
         pinned = declaration("pins.json", "deployment", "file:///example-oss/stargate.git", "a" * 40)
         oss = LocalReport({}, (pinned, pinned.repo), False, Provenance(None, "oss", None))
-        self.assertEqual(release_stream(COMPONENTS["stargate"], oss), Follows("recommendation", "subspace"))
+        self.assertEqual(release_stream(COMPONENTS["stargate"], oss), RecommendedStargate(pinned.repo))
+        fork = declaration("pins.json", "deployment", "file:///example-fork/stargate.git", "b" * 40)
+        forked = LocalReport({}, (fork, pinned.repo), False, Provenance(fork.repo, "private-fork", None))
+        self.assertEqual(release_stream(COMPONENTS["stargate"], forked), RecommendedStargate(pinned.repo))
         self.assertEqual(release_stream(COMPONENTS["irc"], LocalReport({}, None, True, None)),
                          Follows("parent", "subspace"))
         # A non-derived report with no remote is not silently treated as a payload.
@@ -192,6 +195,7 @@ class ReleaseTests(unittest.TestCase):
                 (302, {"Location": "https://redirect.example.invalid/releases"}, b"", "HTTP 302"),
                 (200, {}, b"[malformed", "Could not read"),
                 (403, {"X-RateLimit-Remaining": "4"}, b"", "repository and its releases are public"),
+                (403, {"X-RateLimit-Remaining": "4"}, b'{"message":"You exceeded a secondary rate limit"}', "rate limited"),
                 (403, {"X-RateLimit-Remaining": "0"}, b"", "rate limited"),
                 (403, {"Retry-After": "60"}, b"", "rate limited"),
                 (404, {}, b"", "HTTP 404"), (429, {}, b"", "rate limited")):

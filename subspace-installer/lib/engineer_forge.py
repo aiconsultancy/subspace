@@ -71,7 +71,25 @@ def direct_opener():
     return build_opener(ProxyHandler({}), NoRedirect()).open
 
 
-def github_json(repository, method, path, *, token=None, opener: GitHubOpener | None = None, query=None, data=None):
+def github_rate_limited(code, headers, response):
+    """Classify throttling from headers or a bounded 403 error body, without exposing the body."""
+    if code == 429:
+        return True
+    if code != 403:
+        return False
+    headers = headers or {}
+    if headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After") is not None:
+        return True
+    try:
+        raw = response.read(8193)
+        row = json.loads(raw) if len(raw) <= 8192 else None
+    except (OSError, ValueError, RecursionError, AttributeError, http.client.HTTPException):
+        return False
+    message = row.get("message") if isinstance(row, dict) else None
+    return isinstance(message, str) and "rate limit" in message.lower()
+
+
+def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None):
     """The bounded GitHub REST transport for a proved owner/repository, public or authenticated."""
     if not is_pins_repository(repository):
         raise ForgeError("expected a GitHub owner/repository name")
@@ -84,16 +102,16 @@ def github_json(repository, method, path, *, token=None, opener: GitHubOpener | 
         headers["Authorization"] = f"Bearer {token}"
     request = Request(url, method=method, data=json.dumps(data).encode() if data is not None else None, headers=headers)
     try:
-        with (opener or direct_opener())(request, timeout=30) as reply:
+        with opener(request, timeout=30) as reply:
             raw = reply.read(MAX_REPLY + 1)
             if len(raw) > MAX_REPLY:
                 raise ValueError
             return json.loads(raw)
     except HTTPError as error:
-        headers = error.headers or {}
-        limited = error.code == 429 or (error.code == 403 and (headers.get("X-RateLimit-Remaining") == "0"
-                                                              or headers.get("Retry-After") is not None))
-        error.close()
+        try:
+            limited = github_rate_limited(error.code, error.headers, error)
+        finally:
+            error.close()
         raise (RateLimited if limited else HTTPFailure)(error.code) from None
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise NoAnswer("GitHub did not return a readable response") from None

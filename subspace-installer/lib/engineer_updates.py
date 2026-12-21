@@ -36,7 +36,7 @@ from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_s
                                 question_record)
 from engineer_plan_model import FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
-from engineer_releases import RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
+from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
 
@@ -479,19 +479,18 @@ def status(db):
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
-def release_target(cache, stream, stargate_source: Callable[[], RecommendedStargate | Stream], *,
+def release_target(cache, newest: Release, stargate_source: RecommendedStargate | Stream, *,
                    catalogue: ReleaseCatalogue):
-    """Resolve only the chosen streams; admission needs the proved pins, not an unused hold diagnosis."""
-    newest = next(release_candidates(cache, stream, catalogue=catalogue), None)
-    if newest is None:
-        return None
-    match stargate_source():
+    """Resolve the Stargate source for an already proved Subspace release."""
+    match stargate_source:
         case RecommendedStargate(repo):
             stargate = recommended_stargate(cache, newest, repo)
         case Stream() as independent:
             stargate = next(release_candidates(cache, independent, catalogue=catalogue), None)
             if stargate is None:
                 return None
+        case _:
+            raise ValueError("Invalid Stargate release source")
     return {name: {"repository": release.repo, "tag": release.tag, "commit": release.commit}
             for name, release in (("subspace", newest), ("stargate", stargate))}
 
