@@ -275,8 +275,7 @@ class Supervisor:
         self.directory = self.root / spec["record"]["officer"]
         self.record = dict(spec["record"])
         self.child = None
-        self.destination = None  # The checked push URL, as git push takes it.
-        self.read_url = None  # The same URL as the reads name it (ls-remote, fetch).
+        self.destination = None  # The checked push URL, as git push takes it and the reads name it.
         self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
@@ -361,19 +360,17 @@ class Supervisor:
         return env
 
     def adopt(self, destination):
-        """Take the checked destination for the reads, the push and the rule file: a relative local path made
-        absolute from the top of the worktree, where git resolves it, so that no read takes it for a remote's
-        name (git reads no remote whose name begins with `/`; push_destination() refused one named as written)."""
-        self.destination = self.read_url = destination
-        local = transport(destination) == "file" and not destination.startswith("file:")
-        if local and not os.path.isabs(destination):
-            self.read_url = os.path.join(self.lines("rev-parse", "--show-toplevel")[0], destination)
+        """Take the checked destination for the reads, the push and the rule file. The reads name it exactly as
+        checked, from the push's own directory, so a relative path or `~` resolves as the push resolves it, and
+        push_destination() refused a URL that is also a remote's name. The rule file is written as bytes: a URL
+        holds its path's bytes as os.fsdecode() gave them."""
+        self.destination = destination
         if transport(destination) == "https":
-            quoted = destination.replace("\\", "\\\\").replace('"', '\\"')
+            quoted = os.fsencode(destination).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
             rules = Path(self.record["log"]).with_suffix(".gitconfig")
             fd = os.open(rules, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as rule:
-                rule.write(f'[http "{quoted}"]\n\tfollowRedirects = false\n')
+            with os.fdopen(fd, "wb") as rule:
+                rule.write(b'[http "' + quoted + b'"]\n\tfollowRedirects = false\n')
             self.redirect_rules = rules
 
     def lines(self, *args):
@@ -403,7 +400,7 @@ class Supervisor:
 
     def remote_sha(self):
         ref = f"refs/heads/{self.record['branch']}"
-        out = self.lines("ls-remote", "--heads", "--end-of-options", self.read_url, ref)
+        out = self.lines("ls-remote", "--heads", "--end-of-options", self.destination, ref)
         return next((line.split("\t")[0] for line in out if line.endswith(f"\t{ref}")), None)
 
     def remote_check(self):
@@ -416,7 +413,7 @@ class Supervisor:
         if remote is None:
             return None
         if self.git("cat-file", "-e", "--end-of-options", commit(remote), check=False).returncode:
-            self.git("fetch", "--quiet", "--no-tags", "--end-of-options", self.read_url,
+            self.git("fetch", "--quiet", "--no-tags", "--end-of-options", self.destination,
                      f"refs/heads/{self.record['branch']}", check=False)
         if self.git("merge-base", "--is-ancestor", "--end-of-options", commit(remote), commit(head),
                     check=False).returncode:

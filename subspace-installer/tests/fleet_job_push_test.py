@@ -604,16 +604,48 @@ sys.exit(status)
         self.assertEqual(self.fleet.record("alpha")["reason"], "push-destination-names-a-remote")
         self.assertFalse((self.base / "ran").exists())
         self.git(self.work, "config", "--remove-section", "remote.../relative.git")
-        # The reads name a relative path as an absolute one, which no remote's name can be: git reads none that
-        # begins with `/`.
-        absolute = f"{self.work}/../relative.git"
-        self.git(self.work, "config", f"remote.{absolute}.url", "../relative.git")
-        self.git(self.work, "config", f"remote.{absolute}.vcs", "ssh")
-        self.assertNotIn(absolute, self.git(self.work, "remote").split("\n"))
         # Without the colliding remote, the relative path itself is pushed to.
         completed = self.push(head, extra=path)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(self.head_of(self.base / "relative.git"), head)
+
+    def test_a_relative_push_url_is_read_as_written_not_by_a_rewritable_absolute_form(self):
+        head = self.commit("one")
+        release, mirror = self.bare("release"), self.bare("mirror")
+        self.git(self.work, "push", "--quiet", str(mirror), f"{head}:refs/heads/feature")
+        self.git(self.work, "config", "remote.origin.pushurl", "../release.git")
+        # A rule for the absolute form only: a read by that form would find the head on the mirror and skip.
+        self.git(self.work, "config", f"url.{mirror}.insteadOf", f"{self.work}/../release.git")
+        completed = self.push(head)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        record = self.fleet.record("alpha")
+        self.assertEqual((record["state"], record["reason"], record["remoteSha"]), ("finished", None, head))
+        self.assertEqual(self.head_of(release), head)
+
+    def test_a_home_relative_push_url_is_read_and_pushed_in_one_place(self):
+        head = self.commit("one")
+        # HOME is the officer's test home (Fleet.env), where git expands `~` for the reads and the push alike.
+        release = self.base / "home-alpha" / "release.git"
+        self.git(self.base, "init", "--quiet", "--bare", str(release))
+        self.git(self.work, "config", "remote.origin.pushurl", "~/release.git")
+        first = self.push(head)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.head_of(release), head)
+        # The read finds the head where the push put it.
+        again = self.push(head)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        states = sorted((record["state"], record["reason"]) for record in self.fleet.records("alpha"))
+        self.assertEqual(states, [("finished", None), ("skipped", "already-landed")])
+
+    def test_a_url_that_is_not_utf8_gets_its_redirect_rule(self):
+        raw = b"https://example.com/caf\xe9.git"
+        url = os.fsdecode(raw)
+        subprocess.run(["git", "config", b"http." + raw + b".followRedirects", "true"], cwd=self.work, check=True,
+                       env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+        supervisor = self.supervisor(url)
+        self.assertEqual(supervisor.redirect_rules.read_bytes(),
+                         b'[http "' + raw + b'"]\n\tfollowRedirects = false\n')
+        self.assertEqual(supervisor.git("config", "--get-urlmatch", "http.followRedirects", url).stdout, b"false\n")
 
     def test_only_a_leading_helper_prefix_counts_as_a_remote_helper(self):
         for url, expected in (("ssh://[2001:db8::1]/repo.git", "ssh"), ("/srv/repos/a::b.git", "file"),
