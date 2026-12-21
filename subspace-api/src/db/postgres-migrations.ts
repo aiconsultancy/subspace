@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { migrate } from "drizzle-orm/effect-postgres/migrator";
-import { Effect, Result } from "effect";
+import { Cause, Effect, Result } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
 import { fileURLToPath } from "node:url";
 import type { Database } from "../db";
@@ -41,6 +41,29 @@ export class MigrationLocksBusy extends Error {
     );
     this.name = "MigrationLocksBusy";
   }
+}
+
+/** Retry only a PostgreSQL lock timeout, never a defect or a different failure in a combined cause. */
+export function isMigrationLockTimeout(error: unknown): boolean {
+  const visiting = new Set<object>();
+  function walk(value: unknown): boolean {
+    if (typeof value !== "object" || value === null || visiting.has(value)) return false;
+    visiting.add(value);
+    try {
+      if (value instanceof EffectDrizzleQueryError) return walk(value.cause);
+      if (Cause.isCause(value))
+        return (
+          value.reasons.length > 0 &&
+          value.reasons.every((reason) => Cause.isFailReason(reason) && walk(reason.error))
+        );
+      if (isSqlError(value)) return walk(value.reason.cause);
+      if ("code" in value) return value.code === "55P03";
+      return value instanceof Error && walk(value.cause);
+    } finally {
+      visiting.delete(value);
+    }
+  }
+  return walk(error);
 }
 
 function acquireMigrationLocks(db: Db, locks: ReadonlyMap<string, MigrationLockMode>) {
@@ -89,11 +112,8 @@ function acquireMigrationLocks(db: Db, locks: ReadonlyMap<string, MigrationLockM
       );
       if (Result.isSuccess(acquired)) return;
       const error = acquired.failure;
-      const cause = error instanceof EffectDrizzleQueryError ? error.cause : error;
-      // @effect/sql-pg classifies SQLSTATE 55P03 as LockTimeoutError. The nested transaction has
-      // rolled back its savepoint (and released every partial lock) before returning this error.
-      if (!isSqlError(cause) || cause.reason._tag !== "LockTimeoutError")
-        return yield* Effect.fail(error);
+      // The nested transaction has rolled back its savepoint and released its partial locks.
+      if (!isMigrationLockTimeout(error)) return yield* Effect.fail(error);
       if (attempt === LOCK_ATTEMPTS) return yield* Effect.fail(new MigrationLocksBusy());
       yield* Effect.sleep("100 millis");
     }
