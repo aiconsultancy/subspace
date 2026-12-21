@@ -5,7 +5,9 @@ from dataclasses import replace
 import fcntl
 import io
 import json
+import os
 from pathlib import Path
+import pwd
 import shutil
 import signal
 import sqlite3
@@ -1101,6 +1103,67 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
+    def test_checkout_verification_ignores_local_fsmonitor(self):
+        from engineer_acceptance_update import Failure, verify_checkout_inputs
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            prefix = ()
+            owner = None
+            if os.geteuid() == 0:
+                owner = pwd.getpwnam("nobody")
+                os.chown(repo, owner.pw_uid, owner.pw_gid)
+                prefix = ("/usr/bin/setpriv", f"--reuid={owner.pw_uid}", f"--regid={owner.pw_gid}", "--clear-groups", "--")
+
+            def setup_git(*args):
+                subprocess.run((*prefix, "/usr/bin/git", *args), cwd=repo, check=True, capture_output=True,
+                               env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
+                                    "GIT_CONFIG_GLOBAL": "/dev/null"})
+
+            setup_git("init", "--quiet")
+            table = repo / "subspace-installer/lib/payload.list"
+            table.parent.mkdir(parents=True, mode=0o755)
+            table.write_text("# fixture\n")
+            table.chmod(0o644)
+            setup_git("add", "--", str(table.relative_to(repo)))
+            setup_git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
+            monitor = repo / "fixture-monitor"
+            monitor.write_text("#!/bin/sh\nprintf 'monitor ran\\n' > fixture-monitor-called\n")
+            monitor.chmod(0o755)
+            setup_git("config", "--local", "core.fsmonitor", str(monitor))
+            verify_checkout_inputs(repo, ())
+            table.write_text("# changed fixture\n")
+            with self.assertRaisesRegex(Failure, "clean tracked inputs"):
+                verify_checkout_inputs(repo, ())
+            self.assertFalse((repo / "fixture-monitor-called").exists())
+
+    def test_root_checkout_verification_drops_privileges_for_every_git_read(self):
+        from engineer_acceptance_update import Failure, verify_checkout_inputs
+
+        repo = Path("/fixture-checkout")
+        with (patch.object(Path, "stat", return_value=SimpleNamespace(st_uid=2201)) as metadata,
+              patch("engineer_acceptance_update.os.geteuid", return_value=0),
+              patch("engineer_acceptance_update.pwd.getpwuid", return_value=SimpleNamespace(pw_gid=2301)),
+              patch("engineer_acceptance_update.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run):
+            verify_checkout_inputs(repo, (Path("fixture.py"),))
+            self.assertEqual(len(run.call_args_list), 2)
+            for call, operation in zip(run.call_args_list, ("ls-files", "diff"), strict=True):
+                argv, = call.args
+                self.assertEqual(argv[:5], ("/usr/bin/setpriv", "--reuid=2201", "--regid=2301", "--clear-groups",
+                                             "--no-new-privs"))
+                self.assertLess(argv.index("--"), argv.index("/usr/bin/git"))
+                self.assertIn(operation, argv)
+                self.assertEqual(call.kwargs["cwd"], repo)
+                self.assertEqual(call.kwargs["env"]["GIT_CONFIG_NOSYSTEM"], "1")
+                self.assertEqual(call.kwargs["env"]["GIT_CONFIG_GLOBAL"], "/dev/null")
+                self.assertTrue({"core.fsmonitor=false", "core.hooksPath=/dev/null"} <= set(argv))
+                self.assertFalse(any(str(arg).startswith("safe.directory") for arg in argv))
+            metadata.return_value = SimpleNamespace(st_uid=0)
+            run.reset_mock()
+            with self.assertRaisesRegex(Failure, "unprivileged-owned checkout"):
+                verify_checkout_inputs(repo, ())
+            run.assert_not_called()
+
     def test_fixture_unit_replacement_keeps_the_registered_path_on_error(self):
         from engineer_acceptance_update import emit_unit
 

@@ -96,7 +96,7 @@ def report_changes(journal, room, found, *, partial=False):
                                        **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
 
 
-def collect_snapshot(config, host):
+def collect_snapshot(config, host, *, plans=None):
     failure = None
     if repo := config.get("deploymentRepositoryUrl"):
         config = {**config, "deploymentRepository": str(Path(config["stateDir"]) / "deployment.git")}
@@ -106,7 +106,7 @@ def collect_snapshot(config, host):
             host.cache.refresh_deployment(repo)
         except FetchError as error:
             failure = inventory.redact(str(error))
-    return inventory.inventory_snapshot(config, host, deployment_failure=failure), failure
+    return inventory.inventory_snapshot(config, host, deployment_failure=failure, plans=plans), failure
 
 
 def collect(config, host, now):

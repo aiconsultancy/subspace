@@ -48,6 +48,7 @@ lib/engineer_update_policy.py lib/engineer_update_policy.py 0644
 lib/engineer_decisions.py lib/engineer_decisions.py 0644
 lib/engineer_checks.py lib/engineer_checks.py 0644
 lib/engineer_pair.py lib/engineer_pair.py 0644
+lib/engineer_scratch.py lib/engineer_scratch.py 0644
 lib/engineer_pair_stage.py lib/engineer_pair_stage.py 0644
 lib/stargate_pin.py lib/stargate_pin.py 0644
 lib/engineer_credentials.py lib/engineer_credentials.py 0644

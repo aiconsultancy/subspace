@@ -62,6 +62,13 @@ class WorkStore(NamedTuple):
     objects: Callable[..., Result]  # The offline reader; only valid inside work_store().
 
 
+class FetchedHistory(NamedTuple):
+    base: str | None
+    pin: str
+    upstream: str
+    objects: Callable[..., Result]  # Only valid while history() holds the cache lock.
+
+
 def credential_config(directory=None):
     """Git's helper can read the systemd credential; only its path goes in Git's arguments. Entries match by
     repository, not host (credential.useHttpPath), so each is written with its repository's path, as
@@ -114,10 +121,16 @@ class SourceCache:
             raise FetchError(f"could not compact the cache: Git exit {compacted.returncode}")
 
     def merge_base(self, repo, commit, oss, *, inspect_pin=None):
-        """The unique merge base with oss's default branch, or None if they share no history, once
-        repo itself has proved it serves commit. Under the cache's lock for oss, taken first so that a busy cache
-        fetches nothing, it proves the pin and requests the history of the commit and the OSS default branch with a
-        blob filter, then asks Git for their merge base. Raises FetchError."""
+        with self.history(repo, commit, oss, inspect_pin=inspect_pin) as history:
+            return history.base
+
+    @contextmanager
+    def history(self, repo, commit, oss, *, inspect_pin=None):
+        """Yield the verified pin, OSS default head and their unique Git base (or None), plus offline objects.
+
+        Hold the OSS cache lock for fetching both histories and all uses of the returned object reader.
+        A busy cache fetches nothing. Raises FetchError.
+        """
         if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
             raise FetchError("the commit is not a full 40-character commit SHA")
         if not isinstance(repo, str) or not repo.strip():
@@ -141,14 +154,16 @@ class SourceCache:
                 raise FetchError("the cache history is shallow or its completeness is unknown")
             self.compact(dest)
             base = self.git(dest, "merge-base", "--all", pin, upstream)
-        if base.returncode == 1:
-            return None
-        candidates = base.stdout.splitlines()
-        if not base.ok or not candidates or not all(COMMIT_SHA.fullmatch(item) for item in candidates):
-            raise FetchError(f"could not read the merge base: Git exit {base.returncode}")
-        if len(candidates) != 1:
-            raise FetchError("the upstream merge base is ambiguous")
-        return candidates[0]
+            if base.returncode == 1:
+                candidate = None
+            else:
+                candidates = base.stdout.splitlines()
+                if not base.ok or not candidates or not all(COMMIT_SHA.fullmatch(item) for item in candidates):
+                    raise FetchError(f"could not read the merge base: Git exit {base.returncode}")
+                if len(candidates) != 1:
+                    raise FetchError("the upstream merge base is ambiguous")
+                candidate = candidates[0]
+            yield FetchedHistory(candidate, pin, upstream, self.local_objects(dest))
 
     def refresh_deployment(self, repo):
         """Publish the deployment repo's freshly fetched HEAD in its own bare store, recording which repository it came

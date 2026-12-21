@@ -83,18 +83,42 @@ def fixture_sources(repo):
     return (*libs, *tests, Path("deployment-repo/template/scripts/update-pins.py"))
 
 
+def verify_checkout_inputs(repo, sources):
+    """Git may use checkout-local configuration. Run every read without root privileges."""
+    uid = repo.stat().st_uid
+    if uid == 0:
+        raise Failure("use an unprivileged-owned checkout or a clean source archive")
+    prefix = ()
+    if os.geteuid() == 0:
+        try:
+            gid = pwd.getpwuid(uid).pw_gid
+        except KeyError:
+            raise Failure("the fixture checkout owner has no local account") from None
+        if gid == 0:
+            raise Failure("the fixture checkout owner must have a non-root primary group")
+        prefix = ("/usr/bin/setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "--no-new-privs",
+                  "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all", "--")
+    elif os.geteuid() != uid or os.getuid() != uid:
+        raise Failure("the fixture checkout must belong to the unprivileged caller")
+    git = (*prefix, "/usr/bin/git", "--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+           "-c", "core.hooksPath=/dev/null")
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0"}
+    paths = ("--", "subspace-installer/lib/payload.list", *sources)
+    for operation in (("ls-files", "--error-unmatch"),
+                      ("diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "HEAD")):
+        if subprocess.run((*git, *operation, *paths), cwd=repo, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False).returncode:
+            raise Failure("the fixture needs clean tracked inputs or a clean source archive")
+
+
 def fixture_tree(root):
     """Stage from a clean archive or checkout; no ignored, untracked or local configuration trees are copied."""
     repo = root / "fixture"
     installer = repo / "subspace-installer"
     sources = fixture_sources(REPO)
-    if (REPO / ".git").exists():
-        git = ("/usr/bin/git", "-c", f"safe.directory={REPO}", "-C", REPO)
-        paths = ("--", "subspace-installer/lib/payload.list", *sources)
-        for operation in (("ls-files", "--error-unmatch"), ("diff", "--quiet", "--no-ext-diff", "--no-textconv", "HEAD")):
-            if subprocess.run((*git, *operation, *paths), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=30, check=False).returncode:
-                raise Failure("the fixture needs clean tracked inputs or a clean source archive")
+    if os.path.lexists(REPO / ".git"):
+        verify_checkout_inputs(REPO, sources)
     for source in sources:
         path = REPO / source
         if not stat.S_ISREG(path.lstat().st_mode) or any((REPO / parent).is_symlink() for parent in source.parents):

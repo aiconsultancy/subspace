@@ -181,7 +181,7 @@ class UpdateFixture(Host):
         self.base = self.releases["1.0.0"]
         self.fork, self.private = self.fork_repository(self.subspace_oss, "example-org/subspace.git", self.base, {
             "policy/rules.py": LOCAL_RULES, "tests/local_rule_test.py": LOCAL_TEST,
-            CHECKS: checks_file(("local rule", ("python3", "-B", "tests/local_rule_test.py")),
+            CHECKS: checks_file(("local-rule", ("python3", "-B", "tests/local_rule_test.py")),
                                 ("upstream", ("python3", "-B", "tests/upstream_test.py")))},
             "feat: example-org administrator rule")
 
@@ -357,7 +357,7 @@ class LocalForge:
         self.update(repo, number, ci=[*pull["ci"], run])
         return run
 
-    def merge(self, repo, number, method="merge", message=None):
+    def merge(self, repo, number, method="merge", message=None, *, omit=()):
         """Merge the pull request into its base with a merge commit or a squash (whose message lists the head's
         commit messages, trailers included, unless message replaces it). Returns the merged commit."""
         pull = self.find_number(repo, number)
@@ -374,6 +374,8 @@ class LocalForge:
             if done.returncode:
                 raise Conflict(done.stdout + done.stderr)
             if method == "squash":
+                if omit:
+                    git("rm", "--quiet", "-f", "--", *omit, cwd=work)
                 git("commit", "--quiet", "-m", message or f"{pull['title']} (#{number})\n\n{body}", cwd=work)
             git("push", "--quiet", "origin", f"HEAD:{pull['base']}", cwd=work)
             merged = git("rev-parse", "HEAD", cwd=work)
