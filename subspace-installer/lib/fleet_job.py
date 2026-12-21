@@ -86,13 +86,21 @@ NO_REDIRECTS = ("-c", "http.followRedirects=false")  # For every URL; git_enviro
 HELPER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*::")  # git's `<helper>::<address>`, at the start only
 SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 # The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
-# own path so that it finds what sits beside it (prek's pre-push.legacy).
+# own path so that it finds what sits beside it (prek's pre-push.legacy), with the caller's own
+# GIT_ALLOW_PROTOCOL (or none), as the push's allowlist is the push's alone.
 GUARD_HOOK = """#!/bin/sh
 if [ "$2" != "$FLEET_JOB_PUSH_URL" ]; then
     echo "fleet-job: refused a push to a URL other than the checked one" >&2
     : > "$FLEET_JOB_REFUSED"
     exit 1
 fi
+if [ -n "${FLEET_JOB_CALLER_ALLOW_PROTOCOL+set}" ]; then
+    GIT_ALLOW_PROTOCOL=$FLEET_JOB_CALLER_ALLOW_PROTOCOL
+    export GIT_ALLOW_PROTOCOL
+else
+    unset GIT_ALLOW_PROTOCOL
+fi
+unset FLEET_JOB_CALLER_ALLOW_PROTOCOL
 if [ -x "$FLEET_JOB_PRE_PUSH" ]; then
     exec "$FLEET_JOB_PRE_PUSH" "$@"
 fi
@@ -325,14 +333,14 @@ class Supervisor:
                                      "--no-optional-locks", *args],
                                     cwd=self.spec["cwd"], stdin=subprocess.DEVNULL, capture_output=True,
                                     timeout=GIT_TIMEOUT,
-                                    env=self.git_environment({**os.environ, "GIT_TERMINAL_PROMPT": "0"}))
+                                    env=self.git_environment({**os.environ, "GIT_TERMINAL_PROMPT": "0"}, probe=True))
         except subprocess.TimeoutExpired as error:
             raise JobError(f"git {args[0]} timed out") from error
         if check and result.returncode:
             raise JobError(f"git {args[0]} failed")
         return result
 
-    def git_environment(self, base):
+    def git_environment(self, base, probe=False):
         """base for a git command of the push: GIT_ALLOW_PROTOCOL, and the settings that name the checked URL as
         GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> entries, which keep the key apart from its value (a URL may
         hold `=`) and the URL out of argv. Today that is one: no HTTP redirect for the checked URL by its own
@@ -341,6 +349,10 @@ class Supervisor:
         settings wins; an inherited GIT_CONFIG_PARAMETERS (a caller's `git -c`) is dropped, as it would outrank
         them. The command's own -c options still apply, above all of these."""
         env = {key: value for key, value in base.items() if key != "GIT_CONFIG_PARAMETERS"}
+        if probe:
+            # GIT_CONFIG moves `git config` alone to another file, so a probe would read other settings than the
+            # push; the other GIT_CONFIG_* variables apply to every git command alike.
+            env.pop("GIT_CONFIG", None)
         env.update(ALLOW_PROTOCOL)
         if transport(self.destination) != "https":
             return env
@@ -355,12 +367,16 @@ class Supervisor:
 
     def push_destination(self):
         """The one URL a push to the remote goes to (pushurl, pushInsteadOf and insteadOf applied once, as git
-        push applies them), and why it cannot serve: none or several, or one that rewriting would change again
-        when the checks read it directly."""
+        push applies them), and why it cannot serve: none or several, a remote helper (`<helper>::` or any
+        remote.<name>.vcs, whatever it names), a configuration that cannot be read, a transport other than
+        https, ssh or file, or one that rewriting would change again when the checks read it directly."""
         urls = self.lines("remote", "get-url", "--push", "--all", "--end-of-options", self.spec["remote"])
         if len(urls) != 1:
             return None, "push-destination-ambiguous"
-        if HELPER.match(urls[0]) or self.lines("config", "--get", f"remote.{self.spec['remote']}.vcs"):
+        vcs = self.git("config", "--get-all", "--end-of-options", f"remote.{self.spec['remote']}.vcs", check=False)
+        if vcs.returncode not in (0, 1):  # 1 is a setting that is not there; anything else, a probe that failed.
+            return None, "push-config-unreadable"
+        if HELPER.match(urls[0]) or vcs.returncode == 0:
             return None, "push-destination-helper"
         if transport(urls[0]) is None:
             return None, "push-destination-transport"
@@ -442,8 +458,10 @@ class Supervisor:
             script.write(GUARD_HOOK)
         refused = Path(self.record["log"]).with_suffix(".refused")
         refused.unlink(missing_ok=True)
+        caller = self.spec["env"].get("GIT_ALLOW_PROTOCOL")
         return hooks, {"FLEET_JOB_PUSH_URL": self.destination, "FLEET_JOB_PRE_PUSH": str(original / "pre-push"),
-                       "FLEET_JOB_REFUSED": str(refused)}
+                       "FLEET_JOB_REFUSED": str(refused),
+                       **({} if caller is None else {"FLEET_JOB_CALLER_ALLOW_PROTOCOL": caller})}
 
     def push_command(self, hooks):
         """The push of exactly the checked head and nothing else: git pushes the commit itself, by the remote's
@@ -559,12 +577,14 @@ class Supervisor:
 
 
 def transport(url):
-    """The transport git takes for url, as it decides (transport.c, connect.c): https, ssh (`ssh://` or scp-like
-    `[user@]host:path`), file (`file://` or a local path), or None for any other, a remote helper among them."""
+    """The transport git takes for url, as it decides (transport.c, connect.c): https, ssh (`ssh://`, the older
+    `git+ssh://` and `ssh+git://`, or scp-like `[user@]host:path`), file (`file://` or a local path), or None for
+    any other, a remote helper among them."""
     if url is None or HELPER.match(url):
         return None
     if scheme := SCHEME.match(url):
-        return {"https": "https", "ssh": "ssh", "file": "file"}.get(scheme[1].lower())
+        return {"https": "https", "ssh": "ssh", "git+ssh": "ssh", "ssh+git": "ssh", "file": "file"}.get(
+            scheme[1].lower())
     colon, slash = url.find(":"), url.find("/")
     return "file" if colon < 0 or 0 <= slash < colon else "ssh"
 

@@ -4396,8 +4396,9 @@ records it in a job ledger:
   says: no following tags, submodules, signed push, push options, mirror,
   configured `receivepack` command or remote helper, and only over HTTPS, SSH
   or local paths (`GIT_ALLOW_PROTOCOL`, whatever `protocol.*` says), following
-  no HTTP redirect. The URL check reads the URL, not the network: the
-  officer's SSH configuration (`Host` mappings, `core.sshCommand`,
+  no HTTP redirect; the checkout's own pre-push hook runs with the caller's
+  `GIT_ALLOW_PROTOCOL`, or none. The URL check reads the URL, not the network:
+  the officer's SSH configuration (`Host` mappings, `core.sshCommand`,
   `GIT_SSH_COMMAND`) is trusted, and where SSH really connects is not checked.
   Do not change a checkout while a push from it runs. The checkout's lock,
   taken before the others, only keeps a second `fleet-job push` from that

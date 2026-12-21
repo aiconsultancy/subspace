@@ -878,6 +878,56 @@ sys.exit(status)
         self.assertIn(b"transport 'name' not allowed", refused.stderr)
         self.assertFalse((self.base / "ran").exists())
 
+    def test_a_helper_named_like_an_allowed_transport_is_refused_whatever_git_config_is_pointed_at(self):
+        head = self.commit("one")
+        stubs = self.base / "stubs"
+        stubs.mkdir()
+        (stubs / "git-remote-ssh").write_text(f'#!/bin/sh\ntouch "{self.base}/ran"\nexit 1\n')
+        (stubs / "git-remote-ssh").chmod(0o755)
+        self.git(self.work, "config", "remote.origin.vcs", "ssh")
+        empty = self.base / "empty.gitconfig"
+        empty.touch()
+        path = {"PATH": f"{stubs}:{os.environ['PATH']}"}
+        for inherited in ({}, {"GIT_CONFIG": str(empty)}):
+            with self.subTest(inherited=inherited):
+                completed = self.push(head, extra={**path, **inherited})
+                self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+                self.assertEqual(self.fleet.record("alpha")["reason"], "push-destination-helper")
+        self.assertFalse((self.base / "ran").exists())
+        self.assertEqual(self.remote_refs(), [])
+
+    def test_a_configuration_probe_that_fails_is_refused(self):
+        supervisor = self.supervisor()
+        real = supervisor.git
+
+        def failing(*args, **options):
+            if args[0] == "config":
+                return subprocess.CompletedProcess(args, 128, b"", b"fatal: bad config")
+            return real(*args, **options)
+
+        supervisor.git = failing
+        self.assertEqual(supervisor.push_destination(), (None, "push-config-unreadable"))
+
+    def test_the_checkouts_own_hook_sees_the_callers_allowlist_or_none(self):
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        (hooks / "pre-push").write_text(
+            f'#!/bin/sh\necho "${{GIT_ALLOW_PROTOCOL-unset}}|${{FLEET_JOB_CALLER_ALLOW_PROTOCOL-unset}}" '
+            f'>> "{self.base}/seen"\n')
+        (hooks / "pre-push").chmod(0o755)
+        self.git(self.work, "config", "core.hooksPath", str(hooks))
+        for inherited in ({}, {"GIT_ALLOW_PROTOCOL": "file:https:ssh:git"}, {"GIT_ALLOW_PROTOCOL": ""}):
+            with self.subTest(inherited=inherited):
+                head = self.commit(f"for {inherited}")
+                env = {key: value for key, value in self.fleet.env("alpha", extra=inherited).items()
+                       if inherited or key != "GIT_ALLOW_PROTOCOL"}
+                completed = subprocess.run([sys.executable, str(SCRIPT), "push", "--repo", "demo", "--branch",
+                                            "feature", "--head", head], env=env, cwd=self.work, capture_output=True,
+                                           text=True, timeout=60)
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual((self.base / "seen").read_text().splitlines(),
+                         ["unset|unset", "file:https:ssh:git|unset", "|unset"])
+
     def test_every_git_command_refuses_redirects_for_the_checked_url_too(self):
         # A URL that holds `=`, which a -c option would split there, with a URL-specific setting that would beat
         # a general one: the checked URL's own setting, an environment entry, outranks it.
@@ -924,6 +974,7 @@ sys.exit(status)
     def test_only_a_leading_helper_prefix_counts_as_a_remote_helper(self):
         for url, expected in (("ssh://[2001:db8::1]/repo.git", "ssh"), ("/srv/repos/a::b.git", "file"),
                               ("git@github.com:example/demo.git", "ssh"), ("../demo.git", "file"),
+                              ("git+ssh://example.com/demo.git", "ssh"), ("ssh+git://example.com/demo.git", "ssh"),
                               ("file:///srv/demo.git", "file"), ("https://github.com/example/demo.git", "https"),
                               ("fake::https://github.com/example/demo.git", None), ("http://example.com/x", None),
                               ("git://example.com/x", None), ("name://example/demo", None)):
