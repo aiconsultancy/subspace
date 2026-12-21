@@ -34,7 +34,7 @@ from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
-from engineer_forge import ForgeError  # noqa: E402
+from engineer_forge import ForgeError, NoAnswer  # noqa: E402
 from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 
@@ -478,14 +478,14 @@ class InputTests(unittest.TestCase):
         seen = []
 
         def integrate(plan, component, context, *, forge):
-            seen.append((component, forge))
+            seen.append((component, forge.client))
 
         @dataclass(frozen=True)
         class Deploy:
             forge: object
 
             def __call__(self, plan, selected, context):
-                seen.append(("deployment", self.forge))
+                seen.append(("deployment", self.forge.client))
                 self_repository = plan.base["deployment"]["repository"]
                 return runner.Outcome(runner.StepState.DONE, {"selected": {"deployment": {"repository": self_repository}}})
 
@@ -511,6 +511,33 @@ class InputTests(unittest.TestCase):
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check", side_effect=check):
             production.run(None, deploy_url)
         self.assertEqual(seen, [("stargate", resources[fork]), ("deployment", resources[deployment])])
+
+    def test_prepare_does_not_mint_and_publication_stays_scoped_during_app_outage(self):
+        repo = "example-org/fork"
+        requests = []
+
+        def mint(directory, permissions, names, **proof):
+            requests.append((permissions, names, proof["repository_owner"]))
+            raise github_app.GitHubAppError("fixture service unavailable")
+
+        def integrate(plan, component, context, *, forge):
+            if context == "prepare":
+                self.assertEqual(forge.repository, repo)
+                return "local preparation completed"
+            return forge.default_branch()
+
+        credentials = PublicationCredentials("app", [repo], "/fixture", mint=mint)
+        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
+                                       publication=credentials, integrate=integrate)
+        production.forges = dict.fromkeys(credentials.repositories)
+        plan = SimpleNamespace(base={"forks": {"stargate": f"https://github.com/{repo}.git"}})
+        self.assertEqual(production.integrate_with_forge(plan, "stargate", "prepare"), "local preparation completed")
+        self.assertEqual(requests, [])
+        with self.assertRaisesRegex(ForgeError, "No scoped publication credential"):
+            production.forge_for("https://github.com/example-org/unrelated.git")
+        with self.assertRaises(NoAnswer):
+            production.integrate_with_forge(plan, "stargate", "publish")
+        self.assertEqual(requests, [(PUBLICATION_PERMISSIONS, ["fork"], "example-org")])
 
 
 if __name__ == "__main__":

@@ -412,11 +412,11 @@ class StepApiTest(Store):
         other = self.plans.create("stargate", target("c" * 40), BASE)
         self.assertEqual([plan.id for plan in self.plans.unfinished()], [self.plan, queued.id, other.id])
         self.assertEqual([plan.id for plan in self.plans.queued(SCOPE)], [queued.id])
+        self.plans.ask(self.plan, "retention")
+        self.plans.ask(self.plan, "irc-auth")
         self.assertTrue(self.plans.transition(self.plans.get(self.plan), PlanState.READY, selected={"a": 1}))
         self.assertTrue(self.plans.transition(other, PlanState.READY, selected={"c": 1}))
         self.assertEqual([plan.id for plan in self.plans.latest_ready()], [self.plan, other.id])
-        self.plans.ask(self.plan, "retention")
-        self.plans.ask(self.plan, "irc-auth")
         self.assertEqual([item.key for item in self.plans.plan_decisions(self.plan)], ["irc-auth", "retention"])
         self.assertEqual(self.plans.plan_decisions(queued.id), [])
 
@@ -562,6 +562,45 @@ class StepApiTest(Store):
 
 
 class DecisionTest(Store):
+    def test_missing_and_final_plans_cannot_acquire_steps_or_decisions(self):
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE)
+        key = digest("input")
+        self.plans.evaluate(plan.id, {"resolve": key})
+        self.plans.ask(plan.id, "choice")
+        claim = self.plans.start_step(plan.id, "resolve", key)
+        self.assertTrue(self.plans.transition(self.plans.get(plan.id), PlanState.ABANDONED))
+        for plan_id in (plan.id, plan.id + 1):
+            with self.assertRaisesRegex(ValueError, "Unknown or final"):
+                self.plans.evaluate(plan_id, {"compare": key})
+            with self.assertRaisesRegex(ValueError, "Unknown or final"):
+                self.plans.ask(plan_id, "another")
+            self.assertFalse(self.plans.answer(plan_id, "choice", "keep"))
+        self.assertFalse(self.plans.checkpoint_step(plan.id, "resolve", key, {}, claim=claim.token))
+        self.assertFalse(self.plans.finish_step(plan.id, "resolve", key, StepState.DONE, claim=claim.token))
+        with self.assertRaises(sqlite3.IntegrityError), self.db:
+            self.db.execute("INSERT INTO plan_decisions (plan, key) VALUES (?, 'orphan')", (plan.id + 1,))
+
+    def test_decision_fields_are_byte_bounded_without_truncating_ids(self):
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
+        self.plans.ask(plan, "choice")
+        oversized = "é" * 101
+        for identifier, label in ((oversized, "D-123"), ("fixture-id", oversized)):
+            with self.assertRaisesRegex(ValueError, "Invalid decision field"):
+                self.plans.attach(plan, "choice", identifier, label)
+        with self.assertRaisesRegex(ValueError, "Invalid decision field"):
+            self.plans.answer(plan, "choice", oversized)
+        decision = self.plans.decision(plan, "choice")
+        self.assertEqual((decision.decision_id, decision.identifier, decision.answer), (None, None, None))
+
+    def test_standing_answer_uses_write_order_not_plan_id_or_time(self):
+        older = self.plans.create(SCOPE, target("a" * 40), BASE).id
+        newer = self.plans.create(SCOPE, target("b" * 40), BASE).id
+        for plan in (older, newer):
+            self.plans.ask(plan, "choice", standing=True)
+        self.plans.answer(newer, "choice", "first")
+        self.plans.answer(older, "choice", "second")
+        self.assertEqual(self.plans.standing_answer("choice").answer, "second")
+
     def test_a_question_is_asked_attached_and_answered_once(self):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
         first = self.plans.ask(plan, "irc-auth")

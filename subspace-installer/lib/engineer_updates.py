@@ -34,7 +34,7 @@ import time
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
-from engineer_plan_model import FINAL, PlanState, StepState
+from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
@@ -98,6 +98,7 @@ class Steps:
     pair_test: Callable[[dict], Outcome]  # selected -> the pair test's receipts
     integrate: Callable[[object, str, StepContext], Outcome] | None = None
     deploy_repo: Callable[[object, dict, StepContext], Outcome] | None = None  # (plan, selected, context)
+    owns_tested_pair_choice: bool = False  # Only an adapter that tested both options may delegate answer handling.
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,7 @@ class Planner:
         if state is not plan.state:
             self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
-        if plan.state in FINAL:
+        if plan.state in PLAN_FINAL:
             self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value}
 
@@ -280,7 +281,7 @@ class Planner:
             asked = question_from(question)
             decision = decide_step(asked.key)
             inputs = [plan.base, plan.target, question]
-            if tested_behaviour_choice(asked):
+            if self.steps.owns_tested_pair_choice and tested_behaviour_choice(asked):
                 inputs.append("keep-holds-installation")  # Re-evaluate an older settled decision under this rule.
             wanted[decision] = digest(inputs)
             if not ok(decision):
@@ -296,18 +297,19 @@ class Planner:
 
     def effective_inputs(self, plan, candidate, previous):
         answers = self.answers(plan)
-        if previous is not None and previous.state is StepState.DONE:
+        ownership = ["tested-pair-choice-v1"] if self.steps.owns_tested_pair_choice else []
+        if ownership and previous is not None and previous.state is StepState.DONE:
             saved = (previous.result or {}).get("question")
             if saved is not None:
                 question = question_from(saved)
                 if tested_behaviour_choice(question):
                     before_answer = {key: value for key, value in answers.items() if key != question.key}
-                    recorded = digest([plan.base, candidate, before_answer])
+                    recorded = digest([plan.base, candidate, before_answer, *ownership])
                     if recorded == previous.input_digest:
                         # The tested pair is unchanged. Keep the pending question (including a pre-pair-key tag)
                         # and its tested settings. Decide applies the answer without re-running effective.
                         return recorded
-        return digest([plan.base, candidate, answers])
+        return digest([plan.base, candidate, answers, *ownership])
 
     def effective_candidate(self, plan, steps):
         """Only completed fork integration steps can replace a candidate's upstream pins."""
@@ -415,7 +417,7 @@ class Planner:
             result = {**record, "answer": option}
             if option not in record["options"]:
                 return Outcome(StepState.BLOCKED, {**result, "action": "verify the recorded decision answer"}, external)
-            if tested_behaviour_choice(question) and option == "keep":
+            if self.steps.owns_tested_pair_choice and tested_behaviour_choice(question) and option == "keep":
                 return Outcome(StepState.BLOCKED, {**result, "action": "the administrator kept the current installation"},
                                external)
             return done(result, external)

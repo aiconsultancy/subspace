@@ -34,7 +34,7 @@ from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
-from engineer_update_credentials import DecisionsSigner, PublicationCredentials
+from engineer_update_credentials import DecisionsSigner, DeferredForge, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
 from engineer_updates import (Decisions, Outcome, Steps, check, compared, error_text, fork_inputs, kept_defaults,
@@ -269,7 +269,7 @@ class Production:
             raise ForgeError("No scoped publication credential for the recorded repository")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
-            self.forges[repo] = self.publication.forge(repo)
+            self.forges[repo] = DeferredForge(repo, self.publication)
         return self.forges[repo]
 
     def integrate_with_forge(self, plan, component, context):
@@ -312,7 +312,7 @@ class Production:
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
                      integrate=self.integrate_with_forge if self.publication and self.integrate else self.integrate,
-                     deploy_repo=self.deploy)
+                     deploy_repo=self.deploy, owns_tested_pair_choice=True)
 
     def run(self, db, deployment=None, *, clock=time.time):
         base = base_from_inventory(self.snapshot, self.inputs, deployment)

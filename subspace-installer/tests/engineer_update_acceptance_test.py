@@ -4,6 +4,7 @@ preservation, with the steps of unmerged pull requests (integration, deployment 
 Local only: file:// remotes, a loopback Decisions API and a temporary journal."""
 
 from contextlib import closing
+from dataclasses import replace
 import fcntl
 import json
 from pathlib import Path
@@ -418,6 +419,26 @@ class DecisionTests(PlannerTestCase):
         PlanStore(self.db).answer(result["plan"], QUESTION.key, "keep-release")  # a local answer
         self.assertEqual(self.check()["state"], "blocked")
         self.assertIsNone(updates.show(self.db, result["plan"])["selected"])
+
+    def test_prepare_keep_labels_do_not_make_an_unrelated_adapter_skip_evaluation(self):
+        question = replace(QUESTION, reason=Reason.BEHAVIOUR_CHOICE, recommended="keep",
+                           options=(Option("prepare", "Prepare", "Needs evaluation"),
+                                    Option("keep", "Keep", "Installed pair")))
+        answers_seen = []
+
+        def custom(base, target, answers):
+            answers_seen.append(dict(answers))
+            if answers.get(question.key) == "prepare":
+                return Outcome(StepState.BLOCKED, {"action": "adapter validation refused preparation"})
+            return done({"question": question})
+
+        steps = self.steps(effective=custom)
+        first = self.check(steps=steps)
+        self.assertEqual(first["state"], "blocked")
+        PlanStore(self.db).answer(first["plan"], question.key, "prepare")
+        self.assertEqual(self.check(steps=steps)["state"], "blocked")
+        self.assertEqual(answers_seen, [{}, {question.key: "prepare"}])
+        self.assertIsNone(updates.show(self.db, first["plan"])["selected"])
 
 
 class ShowTests(PlannerTestCase):
