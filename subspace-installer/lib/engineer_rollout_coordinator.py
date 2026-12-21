@@ -21,9 +21,9 @@ result cannot pass after a retry. A member never retries: a retry is a repair, m
 The coordinator holds the document's lease: it takes it when free (the standby only once it has expired) and renews
 it with every write. Taking over from another holder, it first takes on the document's state. Each tick moves the
 rollout at most one step, on the verdict of the step it is in. A failed verdict halts it, and it returns to that step
-once the step no longer fails. The scope's controls defer and resume it. A finished rollout never moves again,
-whatever its key, and recovering one is an explicit operator action; a lost final write is republished. When the
-exchange is unavailable a tick stops where it is and says so. Standard library only.
+once the step no longer fails. The scope's controls defer and resume it. A finished rollout is never written or moved
+again, whatever its key: recovering one is an explicit operator action. When the exchange is unavailable, or its
+rollout or controls document is INVALID, a tick stops where it is and says so. Standard library only.
 """
 
 from dataclasses import dataclass

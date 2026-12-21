@@ -6,8 +6,8 @@
 
 Each returns a new document holding only the fields listed below, each type-checked and bounded, and drops every
 other field, so no observed text, decision detail, health string or raw component record reaches the exchange. A
-listed field out of its type or bounds raises Refused, naming the field's path and never its value. The coordinator
-(engineer_rollout_coordinator.py) reads only fields kept here.
+listed field out of its type or bounds (an integer is at most LARGEST) raises Refused, naming the field's path and
+never its value. The coordinator (engineer_rollout_coordinator.py) reads only fields kept here.
 
     status         fleet, at, rollout, health {at, ok}, components {name: {running}},
                    targets {target: {state, key, run}}, checkRun, checkNow (a verification)
@@ -20,7 +20,8 @@ listed field out of its type or bounds raises Refused, naming the field's path a
 
 A rollout's lease and failedAttempts entries, which a takeover imports, carry no other field. Its shared:<component>
 targets name a component of its shared list, and a failed pipeline component's key is the pins pull request record
-the coordinator stores: the sorted-key JSON of {repository, number, branch}. Standard library only.
+the coordinator stores: the sorted-key JSON of {repository, number, branch}. The coordinator imports no failed
+pipeline entry; the shape is checked so a forged one stops the tick. Standard library only.
 """
 
 import json
@@ -35,6 +36,7 @@ ITEMS = 256  # entries in any map or list: at most one per fleet, component, tar
 KEY = re.compile(r"(?:shared:)?[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")  # a fleet, component or target name
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 PULL_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+LARGEST = 2**63 - 1  # the largest integer the stores keep
 
 
 class Refused(ValueError):
@@ -52,7 +54,14 @@ def text(value, path):
 
 
 def count(value, path):
-    if type(value) is not int or value < 0:
+    if type(value) is not int or not 0 <= value <= LARGEST:
+        refuse(path)
+    return value
+
+
+def attempt(value, path):
+    """A failed attempt's number: the coordinator imports only 1 to LARGEST."""
+    if count(value, path) < 1:
         refuse(path)
     return value
 
@@ -137,7 +146,7 @@ ROLLOUT = record({"key": text, "scope": text, "targetDigest": text, "waves": lis
                                            "host": text}, required=("component", "kind"), strict=True)),
                   "state": ROLLOUT_STATE, "wave": count, "haltedIn": maybe(ROLLOUT_STATE),
                   "deferredFrom": maybe(ROLLOUT_STATE), "sharedAt": maybe(count), "targets": keyed(TARGET_STATE),
-                  "failedAttempts": keyed(record({"key": text, "attempt": count, "driftAt": count},
+                  "failedAttempts": keyed(record({"key": text, "attempt": attempt, "driftAt": count},
                                                  required=("key", "attempt"), strict=True)),
                   "lease": maybe(record({"holder": text, "expires": count, "adopting": flag},
                                         required=("holder", "expires"), strict=True))})

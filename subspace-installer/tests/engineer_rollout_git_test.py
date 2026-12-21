@@ -314,7 +314,8 @@ class DocumentTest(Exchange):
         for failures in ([], {"fleet-a": {**entry, "attempt": -1}}, {"fleet-a": {**entry, "attempt": True}},
                          {"fleet-a": {**entry, "key": 7}}, {"fleet-a": {"key": "e" * 64}},
                          {"x" * 201: entry}, {"fleet-a": {**entry, "extra": 1}}, {"fleet-a": {**entry, "driftAt": -1}},
-                         {"fleet-a": {**entry, "driftAt": "40"}}, {"fleet-a": {**entry, "driftAt": False}}):
+                         {"fleet-a": {**entry, "driftAt": "40"}}, {"fleet-a": {**entry, "driftAt": False}},
+                         {"fleet-a": {**entry, "attempt": 0}}, {"fleet-a": {**entry, "attempt": 2**63}}):
             with self.subTest(failures=failures):
                 with self.assertRaisesRegex(Unavailable, r": document\.failedAttempts.* is not publishable$"):
                     a.write_rollout(SCOPE, {**document, "failedAttempts": failures}, None)
