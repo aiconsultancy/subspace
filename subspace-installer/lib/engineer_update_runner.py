@@ -11,14 +11,14 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 import time
 
 from durable_file import sync_directory
 from engineer_decisions import Option, Question
 from engineer_git import run as git_run
 from engineer_model import ENGINEER_CONFIG, SUDO, SURVEY, UPDATE_SCRATCH
-from engineer_pair import (PairSources, PlanInputs, _bounded_scratch, effective_settings, projection_check, run_pair)
+from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_releases import STABLE, Stream, release_candidates
@@ -208,12 +208,11 @@ def check_installation(config_path):
     projection = read_object(config_path.parent / "engineer/update-check-inputs.json", frozenset({0}))
     if not isinstance(projection.get("fleet"), Mapping) or not isinstance(projection.get("fixtureSecrets"), Mapping):
         raise ValueError("A trusted credential-free compatibility projection is required")
-    parent, _ = _bounded_scratch(UPDATE_SCRATCH, state)
+    scratch = bounded_scratch(UPDATE_SCRATCH, state)
     base = base_from_inventory(inventory, digest(projection))
     if config.get("deploymentRepositoryUrl"):
         raise ValueError("Deployment repository preparation is not wired")
-    with TemporaryDirectory(prefix="engineer-update-", dir=parent) as directory:
-        work = Path(directory)
+    with scratch.tempdir("engineer-update-") as work:
         cache, _ = source_cache(work / "sources", git_run, credentials=credential_config())
         if cache is None:
             raise ValueError("A verified source cache is required")
