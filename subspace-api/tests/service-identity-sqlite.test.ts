@@ -12,7 +12,7 @@ test("a service identity is enrolled and confined on SQLite", async () => {
   const { fixture, audience, request, asOwner, owner, own, other, key, close } =
     await sqliteServiceStack();
   try {
-    // Off until the deployment turns it on (service-identity-rollout.test.ts).
+    // Migrated off; tests alone turn it on (service-identity-stack.ts).
     const switchFile = new SqliteFile(fixture.path);
     switchFile.query("UPDATE service_identity_switch SET enabled = 1").run();
     switchFile.close();

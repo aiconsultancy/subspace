@@ -101,10 +101,16 @@ describe("service identity rules", () => {
       tokenExpiresAt: 0,
     } as unknown as Caller;
     const store = {
-      transaction: <A, E>(_member: Member, work: (tx: ServiceAgentEdits) => Effect.Effect<A, E>) =>
-        work({
-          recheck: recheck({ active: true, role: "member", credential: true }),
-        } as unknown as ServiceAgentEdits),
+      transaction: <A, E>(
+        _member: Member,
+        work: (tx: ServiceAgentEdits, switchOn: boolean) => Effect.Effect<A, E>,
+      ) =>
+        work(
+          {
+            recheck: recheck({ active: true, role: "member", credential: true }),
+          } as unknown as ServiceAgentEdits,
+          true,
+        ),
     };
     const refused = await Effect.runPromise(
       Effect.flip(

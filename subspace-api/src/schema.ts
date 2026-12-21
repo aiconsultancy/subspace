@@ -2322,9 +2322,11 @@ export const serviceAgents = pgTable(
 );
 
 /**
- * The installation's service identity switch: one row, off until the deployment that runs every API
- * instance at this version turns it on (`scripts/service-identities.ts`). While it is off, no service
- * identity is enrolled, reactivated or given a key, and no service key signs in.
+ * The installation's service identity switch: one row, migrated off. Nothing in this release turns
+ * it on: that needs proof that no older or unverified API listener can serve this database or its
+ * copies (the API README's "Enabling service identities, and rolling back"). While it is off, no
+ * service identity is enrolled, reactivated or given a key, and no service key signs in;
+ * `scripts/service-identities.ts disable` retires any that exist.
  */
 export const serviceIdentitySwitch = pgTable(
   "service_identity_switch",

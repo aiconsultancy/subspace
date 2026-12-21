@@ -46,7 +46,6 @@ export interface AgentShip {
  */
 export interface AgentAdministrationEdits extends AgentCatalogueEdits {
   readonly reads: (organisationId: string) => AgentReadStore;
-  readonly lockOrganisation: (organisationId: string) => Query<void>;
   /** The organisation's sign-in provider, which sets the form a service token subject takes. */
   readonly signupProvider: (organisationId: string) => Query<string | undefined>;
   /** A fleet by ID or slug, with its row locked for the rest of the transaction. */
@@ -65,8 +64,6 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
   readonly agentById: (organisationId: string, id: string) => Query<AgentRow | undefined>;
   /** Whether the agent is a service identity (`service-identity.ts`). */
   readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
-  /** Whether service identities are enabled, read so that a concurrent `disable` serialises. */
-  readonly serviceSwitchOn: () => Query<boolean>;
   /** Lets this transaction reactivate the service identity, which the database otherwise refuses. */
   readonly markServiceReactivation: (agentId: string) => Query<void>;
   /** Revokes the agent's active credentials and returns the ones it revoked. */
@@ -79,7 +76,17 @@ export interface AgentAdministrationEdits extends AgentCatalogueEdits {
 }
 
 export interface AgentAdministrationStore {
+  /** Runs a change in one transaction; PostgreSQL first takes the organisation's lock. */
   readonly transaction: <A, E>(
+    organisationId: string,
     work: (edits: AgentAdministrationEdits) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
+  /**
+   * Runs a reactivation, which may reactivate a service identity, under `serviceGuardedTransaction`:
+   * the switch, then the organisation's lock. The work gets the switch.
+   */
+  readonly reactivation: <A, E>(
+    organisationId: string,
+    work: (edits: AgentAdministrationEdits, switchOn: boolean) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }

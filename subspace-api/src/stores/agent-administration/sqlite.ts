@@ -7,7 +7,10 @@ import { recordAuditSqlite } from "../audit/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
 import { placeShipSqlite } from "../ship-placement/sqlite";
 import { credentialReadsSqlite } from "../credential-management/sqlite";
-import { markServiceReactivationSqlite, serviceSwitchOnSqlite } from "../service-switch/sqlite";
+import {
+  markServiceReactivationSqlite,
+  serviceGuardedTransactionSqlite,
+} from "../service-switch/sqlite";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -24,9 +27,7 @@ export function agentAdministrationEditsSqlite(
     ...publishingAgentEditsSqlite(tx, accessChanged),
     reads: (organisationId) => agentReadsSqlite(tx, organisationId),
     isServiceAgent: credentialReadsSqlite(tx).isServiceAgent,
-    serviceSwitchOn: () => serviceSwitchOnSqlite(tx),
     markServiceReactivation: (agentId) => markServiceReactivationSqlite(tx, agentId),
-    lockOrganisation: () => Effect.void,
     signupProvider: (organisationId) =>
       tx
         .select({ provider: sqlite.organisations.provider })
@@ -87,7 +88,11 @@ export function agentAdministrationEditsSqlite(
 export function agentAdministrationSqlite(activity: SqliteIssueActivity): AgentAdministrationStore {
   const accessChanged = activity.publishAccessChanged;
   return {
-    transaction: (work) =>
+    transaction: (_organisationId, work) =>
       activity.db.transaction((tx) => work(agentAdministrationEditsSqlite(tx, accessChanged))),
+    reactivation: (_organisationId, work) =>
+      serviceGuardedTransactionSqlite(activity.db, (switchOn, tx) =>
+        work(agentAdministrationEditsSqlite(tx, accessChanged), switchOn),
+      ),
   };
 }

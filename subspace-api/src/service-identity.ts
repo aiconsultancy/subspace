@@ -21,13 +21,14 @@ import { Line, Uuid } from "./validation";
  * - the bearer middleware refuses it every endpoint not annotated with `ServiceAccess`;
  * - the decision reads see its project's decisions only, and no linked issues (`decisionQueries`);
  * - it may only propose decisions of its own (`creationRules`);
- * - the agent listener never resolves it, and agent edits cannot change its rank, fleet, ship or
- *   IRC nick (its key's sign-in also refuses any other placement);
+ * - a compatible agent listener never resolves it, and agent edits cannot change its rank, fleet,
+ *   ship or IRC nick (its key's sign-in also refuses any other placement);
  * - the database refuses, whatever code writes, any key for it but a `decisions` one, any change of
  *   its placement, and its reactivation unless this code marks it (the `service_agents` triggers);
  * - none is enrolled, reactivated or given a key, and no service key signs in, while the
- *   installation's switch is off (`scripts/service-identities.ts`), which it is until a deployment
- *   that runs every API instance at this version turns it on.
+ *   installation's switch is off. It is migrated off, and nothing in this release turns it on: that
+ *   needs proof that no older or unverified API listener can serve this database or its copies
+ *   (the API README's "Enabling service identities, and rolling back").
  */
 
 const ServiceEnrolmentPayload = Schema.Struct({

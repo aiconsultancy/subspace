@@ -2,14 +2,25 @@
  * The installation's service identity switch, for the deployment workflow, never an API route.
  * See "Enabling service identities, and rolling back" in the API README.
  */
-import { runServiceSwitch } from "../src/service-switch";
-import { disableServiceIdentities, serviceSwitchStatus } from "../src/stores/service-switch/policy";
+import { Effect } from "effect";
+import { Database, databaseLayer } from "../src/db";
+import { openSqlite } from "../src/db/sqlite";
+import { databaseSelection } from "../src/db/settings";
+import {
+  disableServiceIdentities,
+  type ServiceSwitchStore,
+  serviceSwitchStatus,
+} from "../src/stores/service-switch/policy";
+import { serviceSwitchStorePostgres } from "../src/stores/service-switch/postgres";
+import { serviceSwitchStoreSqlite } from "../src/stores/service-switch/sqlite";
 
 const usage = `Use: service-identities.ts status | disable | enable
 
-  status    print {"available", "enabled", "identities", "active", "activeKeys"} as JSON
+  status    print {"available", "enabled", "identities", "active", "activeKeys"} as JSON;
+            "enabled": null, and exit 1, when the switch's row is missing
   disable   turn service identities off, revoke every service key and deactivate every
-            service identity, in one transaction; a retry records nothing new
+            service identity, in one transaction; a retry records nothing new. A missing
+            switch row is put back off, everything is retired, and it exits 1
   enable    refused in this release
 
 Keep service identities off unless every older or unverified API listener is proven unable
@@ -35,11 +46,43 @@ if (name !== "status" && name !== "disable") {
   process.exit(2);
 }
 
-try {
-  const result = await runServiceSwitch<unknown>(process.env, (store) =>
-    name === "status" ? serviceSwitchStatus(store) : disableServiceIdentities(store, new Date()),
+/** Runs work on the switch of the database the environment selects, as db:migrate does. */
+const run = <A>(work: (store: ServiceSwitchStore) => Effect.Effect<A, unknown>) => {
+  const database = databaseSelection(process.env);
+  if (database.backend === "sqlite")
+    return Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(openSqlite(database.path), (db) =>
+          db.transaction((tx) => work(serviceSwitchStoreSqlite(tx))),
+        ),
+      ),
+    );
+  return Effect.runPromise(
+    Effect.flatMap(Database, (db) =>
+      db.transaction((tx) => work(serviceSwitchStorePostgres(tx))),
+    ).pipe(Effect.provide(databaseLayer(database.url, 1))),
   );
-  console.log(JSON.stringify(result));
+};
+
+const missingRow = "the service identity switch row is missing";
+try {
+  if (name === "status") {
+    const status = await run(serviceSwitchStatus);
+    console.log(JSON.stringify(status));
+    if (status.available && status.enabled === null) {
+      console.error(`service-identities status: ${missingRow}. Run disable to restore it, off.`);
+      process.exitCode = 1;
+    }
+  } else {
+    const disabled = await run((store) => disableServiceIdentities(store, new Date()));
+    console.log(JSON.stringify(disabled));
+    if ("restoredSwitchRow" in disabled) {
+      console.error(
+        `service-identities disable: ${missingRow}. It was put back off and every service identity retired; check how it went missing.`,
+      );
+      process.exitCode = 1;
+    }
+  }
 } catch (error) {
   console.error(
     `service-identities ${name} failed: ${error instanceof Error ? error.message : "see the database settings"}`,

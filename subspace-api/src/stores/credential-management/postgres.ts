@@ -6,7 +6,7 @@ import { lockOrganisation } from "../../organisation-lock";
 import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
-import { serviceSwitchOnPostgres } from "../service-switch/postgres";
+import { serviceGuardedTransaction } from "../service-switch/postgres";
 import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
 
 export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
@@ -48,7 +48,6 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
           ),
         (rows) => rows.length > 0,
       ),
-    serviceSwitchOn: () => serviceSwitchOnPostgres(db),
     isServiceAgent: (organisationId, agentId) =>
       Effect.map(
         db
@@ -124,12 +123,12 @@ export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
   return {
     reads: credentialReadsPostgres(db),
     transaction: (work, organisationId) =>
-      // The switch before the organisation, the order `disable` takes them (service-switch/policy.ts).
       db.transaction((tx) =>
-        serviceSwitchOnPostgres(tx).pipe(
-          Effect.andThen(lockOrganisation(tx, organisationId)),
-          Effect.andThen(work(credentialEditsPostgres(tx))),
-        ),
+        Effect.andThen(lockOrganisation(tx, organisationId), work(credentialEditsPostgres(tx))),
+      ),
+    keyTransaction: (work, organisationId) =>
+      serviceGuardedTransaction(db, organisationId, (switchOn, tx) =>
+        work(credentialEditsPostgres(tx), switchOn),
       ),
   };
 }

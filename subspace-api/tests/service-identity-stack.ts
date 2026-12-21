@@ -1,13 +1,13 @@
 import { expect } from "bun:test";
+import { Database as SqliteFile } from "bun:sqlite";
 import { dirname, join } from "node:path";
+import pg from "pg";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { config } from "../src/config";
 import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
-import { runServiceSwitch } from "../src/service-switch";
 import { storage } from "../src/storage";
-import { enableServiceIdentities } from "../src/stores/service-switch/policy";
 import { agentKey, deviceToken } from "./certificates";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -35,11 +35,33 @@ export function serviceIdentitiesCommand(
 }
 
 /**
- * Turns the switch on as a deployment with validated proof would: through the store, since the
- * command refuses `enable` in this release.
+ * Turns the switch on, for tests only. The shipped code has no operation that does
+ * (service-identity-artifact.test.ts): turning it on needs proof this release cannot validate.
+ * Fails when the row is missing.
  */
-export const enableServiceIdentitiesForTest = (env: Record<string, string>) =>
-  runServiceSwitch(env, (store) => enableServiceIdentities(store, new Date()));
+export async function enableServiceIdentitiesForTest(env: Record<string, string>) {
+  const statement =
+    "UPDATE service_identity_switch SET enabled = true WHERE id = 1 AND NOT enabled";
+  const present = "SELECT enabled FROM service_identity_switch WHERE id = 1";
+  if (env.DATABASE_BACKEND === "sqlite") {
+    const file = new SqliteFile(env.SQLITE_DATABASE_PATH!);
+    try {
+      file.run(statement.replace("true", "1"));
+      if (!file.query(present).get()) throw new Error("The switch row is missing.");
+    } finally {
+      file.close();
+    }
+    return;
+  }
+  const client = new pg.Client({ connectionString: env.DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(statement);
+    if (!(await client.query(present)).rowCount) throw new Error("The switch row is missing.");
+  } finally {
+    await client.end();
+  }
+}
 
 /**
  * An API on a fresh SQLite file, paired to its owner's device, with the fleet "example" and the

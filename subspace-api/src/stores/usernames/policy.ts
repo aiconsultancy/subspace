@@ -93,6 +93,13 @@ export function setUsernameWith(
       return yield* Effect.fail(
         new UsernameRefused("No member or agent has that organisation and subject."),
       );
+    // The database refuses it too, whatever writes it; this says why.
+    if (record.service)
+      return yield* Effect.fail(
+        new UsernameRefused(
+          "That is a service identity: its username and IRC nick never change. Deactivate it and enrol another.",
+        ),
+      );
     const key = canonicalName(name);
     // A name the record already has may be set again, even where it already matches another
     // agent's name: names an organisation shares that way stay until one of them changes.

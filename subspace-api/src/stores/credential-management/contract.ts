@@ -33,8 +33,6 @@ export interface CredentialReads {
   readonly agentExists: (organisationId: string, agentId: string) => Query<boolean>;
   /** Whether the agent is a service identity, confined to one project (`service-identity.ts`). */
   readonly isServiceAgent: (organisationId: string, agentId: string) => Query<boolean>;
-  /** Whether service identities are enabled, read so that a concurrent `disable` serialises. */
-  readonly serviceSwitchOn: () => Query<boolean>;
   readonly listCredentials: (
     organisationId: string,
     agentId: string,
@@ -62,6 +60,14 @@ export interface CredentialStore {
   /** Runs the work in one transaction; PostgreSQL first takes the organisation's lock. */
   readonly transaction: <A, E>(
     work: (tx: CredentialEdits) => Effect.Effect<A, E>,
+    organisationId: string,
+  ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
+  /**
+   * Runs a key's registration, which may add a service identity's key, in one transaction under
+   * `serviceGuardedTransaction`: the switch, then the organisation's lock. The work gets the switch.
+   */
+  readonly keyTransaction: <A, E>(
+    work: (tx: CredentialEdits, switchOn: boolean) => Effect.Effect<A, E>,
     organisationId: string,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }

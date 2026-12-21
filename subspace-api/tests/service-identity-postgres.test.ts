@@ -41,7 +41,7 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       roles: [adminRole],
     });
     member = await tenant.sign(crypto.randomUUID(), { given_name: "Morwen" });
-    // The deployment has every instance at this version (service-identity-rollout.test.ts).
+    // On, as tests alone can turn it (service-identity-stack.ts, service-identity-rollout.test.ts).
     await database.client.query("UPDATE service_identity_switch SET enabled = true");
     const me = await api.call("/api/v1/me", admin);
     expect(me.status).toBe(200);

@@ -20,8 +20,6 @@ export interface ServiceProject {
 export interface ServiceAgentEdits {
   readonly agents: AgentAdministrationEdits;
   readonly credentials: CredentialEdits;
-  /** Whether service identities are enabled, read so that a concurrent `disable` serialises. */
-  readonly serviceSwitchOn: () => Query<boolean>;
   /** The enrolling administrator as they stand under the lock. */
   readonly recheck: CallerRecheck;
   /** What decides whether a person can be assigned the project's decisions (`validateAssignee`). */
@@ -41,11 +39,12 @@ export interface ServiceAgentEdits {
 
 export interface ServiceAgentStore {
   /**
-   * Runs an enrolment in one transaction. PostgreSQL first takes the organisation's lock;
-   * SQLite's `BEGIN IMMEDIATE` already holds the write lock for the whole transaction.
+   * Runs an enrolment in one transaction under `serviceGuardedTransaction`: the switch, then the
+   * organisation's lock (SQLite's `BEGIN IMMEDIATE` holds the write lock throughout). The work gets
+   * the switch as it read it.
    */
   readonly transaction: <A, E>(
     member: Member,
-    work: (tx: ServiceAgentEdits) => Effect.Effect<A, E>,
+    work: (tx: ServiceAgentEdits, switchOn: boolean) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | SqlError | EffectDrizzleQueryError>;
 }

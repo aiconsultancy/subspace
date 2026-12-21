@@ -26,6 +26,12 @@ export interface CertificateRegistration {
   readonly createdById?: string | null;
   readonly enrolmentTokenId?: string | null;
   readonly pairingInviteId?: string | null;
+  /**
+   * The service identity switch, as the caller's `serviceGuardedTransaction` read it. A service
+   * identity's key is registered only with it on: never without it, so no caller that already holds
+   * the organisation's lock reads the switch after it.
+   */
+  readonly switchOn?: boolean;
 }
 
 /** A certificate read strictly, or a 400 naming the field. */
@@ -69,7 +75,7 @@ export function registerCertificate(edits: CredentialEdits, values: CertificateR
     const { certificate } = values;
     const scopes = [...new Set(values.scopes)].sort();
     const service = yield* edits.isServiceAgent(values.organisationId, values.userId);
-    if (service && !(yield* edits.serviceSwitchOn()))
+    if (service && values.switchOn !== true)
       return yield* Effect.fail(
         problem(409, "Service identities are disabled for this installation."),
       );
@@ -157,8 +163,8 @@ export function addCredentialWith(
   return Effect.gen(function* () {
     yield* adminOnly(member);
     const certificate = yield* readCertificate(payload.certificate);
-    return yield* store.transaction(
-      (tx) =>
+    return yield* store.keyTransaction(
+      (tx, switchOn) =>
         Effect.gen(function* () {
           if (!(yield* tx.agentExists(member.organisationId, agentId)))
             return yield* Effect.fail(agentNotFound());
@@ -169,6 +175,7 @@ export function addCredentialWith(
             scopes: payload.scopes,
             label: payload.label,
             createdById: member.id,
+            switchOn,
           });
           return credentialDto(row);
         }),

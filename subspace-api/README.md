@@ -164,7 +164,25 @@ docker run --rm -i --network none --user 0 --entrypoint tar \
   subspace-api-local -C /app/.data --numeric-owner -xpf - < subspace-api-backup.tar
 ```
 
-Start a replacement container with `subspace-api-restored`, the same
+Before anything serves the restored database, retire any service identities
+it brings back: a backup taken while they were enabled restores them active,
+with their keys (see [Enabling service identities, and rolling
+back](#enabling-service-identities-and-rolling-back)). Run the switch
+command on the restored volume, with the same settings, and check that
+`status` then reports `"enabled": false, "active": 0, "activeKeys": 0`, or
+`"available": false` for a backup from before service identities:
+
+```sh
+for command in disable status; do
+  docker run --rm --network none --env-file api.env \
+    -e DATABASE_BACKEND=sqlite \
+    -e SQLITE_DATABASE_PATH=/app/.data/subspace.sqlite \
+    --mount type=volume,source=subspace-api-restored,target=/app/.data \
+    --entrypoint bun subspace-api-local run service-identities "$command"
+done
+```
+
+Then start a replacement container with `subspace-api-restored`, the same
 absolute database path and the original API settings. Check `/health`,
 then sign in and read an existing issue and attachment. Keep the original
 volume until those checks pass.
@@ -1829,10 +1847,12 @@ writes an older API could make to one.
   migrated. While it is off, no service identity is enrolled or reactivated
   (409), no key is added to one (409), and no service key signs in (401).
   Only `bun run service-identities` changes it, run like `db:migrate` with
-  the API's database settings; no route does.
+  the API's database settings, and it only turns it off; no route changes
+  it.
   - `status` prints one JSON line: `{"available", "enabled", "identities",
     "active", "activeKeys"}`, with `{"available": false}` on a database
-    without the switch.
+    without the switch. When the switch's row is missing, `enabled` is
+    `null` and it exits 1: such a database is neither on nor retired.
   - `enable` is refused in this release (exit 2), whatever its arguments:
     see the activation boundary below. Turning service identities on needs
     proof this release cannot yet validate.
@@ -1841,19 +1861,23 @@ writes an older API could make to one.
     audited (`agentCredentialRevoked`, `agentDeactivated`, and
     `serviceIdentitiesDisabled` in each organisation). Run it before any
     instance is rolled back past this version. It does nothing on a database
-    without the switch. Run again, it revokes and deactivates only what is
-    left and audits only those changes; the switch's own change is recorded
-    once. It exits 1, changing nothing, if the switch's row is missing.
+    without the switch, and holds no organisation when the switch is already
+    off and no service identity exists. Run again, it revokes and
+    deactivates only what is left and audits only those changes; the
+    switch's own change is recorded once. If the switch's row is missing, it
+    puts it back, off, retires everything as usual, and then exits 1.
   - After `disable`, the old keys stay revoked: re-enabling needs, for each
     identity, a reactivation by an administrator and a new `decisions` key
     added with the credential route.
-  - Enrolment, reactivation and a service key's registration read the switch
-    row `FOR SHARE` before their organisation lock, and `disable` locks it
-    first, so one in progress either finishes before `disable` sweeps or sees
-    the switch off. `disable` then locks every organisation before any agent
-    or key, the order proposals, comments and agent changes take, so it
-    neither deadlocks with one in flight nor slips between an agent change's
-    version check and its write.
+  - Only enrolment, reactivation and a key's registration can activate a
+    service identity or give it a key. Each reads the switch row `FOR SHARE`
+    and then takes its organisation lock (`serviceGuardedTransaction`), and
+    `disable` locks the switch first, so one in progress either finishes
+    before `disable` sweeps or sees the switch off. No other path reads the
+    switch. `disable` then locks every organisation `FOR NO KEY UPDATE`
+    before any agent or key, the lock proposals, comments and agent changes
+    take first, so it neither deadlocks with one in flight nor slips between
+    an agent change's version check and its write.
 - **What the database refuses, whichever version writes** (triggers on
   `users` and `agent_credentials`, both engines):
   - any key for a service identity but one of the scope `decisions` alone,
@@ -1864,12 +1888,22 @@ writes an older API could make to one.
   - reactivating a service identity, unless this API marked the transaction
     for that one identity (the mark is consumed by the update).
 
-  An older API's re-key, edit, fleet move, username command or reactivation
-  of a service identity therefore fails with a server error and changes
-  nothing. Its deactivation is never refused: it sticks, as this API reads
+  These guards protect the identity and its keys. An older API's re-key,
+  placement edit (rank, fleet, ship or IRC nick), fleet move, username
+  command or reactivation of a service identity therefore fails with a
+  server error and changes nothing; its edit of the name or model alone
+  succeeds. Its deactivation is never refused: it sticks, as this API reads
   `users.active` as it does for any agent. Its revoke of a service key
   commits, then answers 500, because its response cannot name the
-  `decisions` scope; list the agent's keys with this API to confirm.
+  `decisions` scope; list the agent's keys with this API to confirm. This
+  version's username command refuses a service identity with its own
+  message.
+
+  They do not guard the data an identity writes. An older API's agent
+  listener that resolves an active service identity (below) acts as an
+  ordinary crew agent, so it can write decisions, comments and anything
+  else such an agent may, outside the project confinement; the triggers
+  do not cover those rows.
 
 - **The activation boundary.** An API from before service identities still
   has one way in: its agent listener resolves an active service identity by

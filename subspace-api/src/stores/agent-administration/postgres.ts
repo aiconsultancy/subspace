@@ -13,7 +13,7 @@ import { placeShipPostgres } from "../ship-placement/postgres";
 import { credentialReadsPostgres } from "../credential-management/postgres";
 import {
   markServiceReactivationPostgres,
-  serviceSwitchOnPostgres,
+  serviceGuardedTransaction,
 } from "../service-switch/postgres";
 import type { AgentAdministrationEdits, AgentAdministrationStore } from "./contract";
 
@@ -25,9 +25,7 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
     ...agentEditsPostgres(tx),
     reads: (organisationId) => agentReadsPostgres(tx, organisationId),
     isServiceAgent: credentialReadsPostgres(tx).isServiceAgent,
-    serviceSwitchOn: () => serviceSwitchOnPostgres(tx),
     markServiceReactivation: (agentId) => markServiceReactivationPostgres(tx, agentId),
-    lockOrganisation: (organisationId) => Effect.asVoid(lockOrganisation(tx, organisationId)),
     signupProvider: (organisationId) =>
       tx
         .select({ provider: organisations.provider })
@@ -78,11 +76,16 @@ export function agentAdministrationEditsPostgres(tx: Db): AgentAdministrationEdi
 
 export function agentAdministrationPostgres(db: Db): AgentAdministrationStore {
   return {
-    // The switch before the organisation, which every change then locks: the order `disable` takes
-    // them (service-switch/policy.ts), for a service identity's reactivation.
-    transaction: (work) =>
+    transaction: (organisationId, work) =>
       db.transaction((tx) =>
-        Effect.andThen(serviceSwitchOnPostgres(tx), work(agentAdministrationEditsPostgres(tx))),
+        Effect.andThen(
+          lockOrganisation(tx, organisationId),
+          work(agentAdministrationEditsPostgres(tx)),
+        ),
+      ),
+    reactivation: (organisationId, work) =>
+      serviceGuardedTransaction(db, organisationId, (switchOn, tx) =>
+        work(agentAdministrationEditsPostgres(tx), switchOn),
       ),
   };
 }

@@ -100,28 +100,57 @@ const registrationFields = (
   });
 
 /**
- * A service identity stays a crew agent of its fleet with no ship or IRC nick, which keeps it from
- * officer powers, fleet enrolment and IRC (`service-identity.ts`).
+ * A service identity's edit. It stays a crew agent of its fleet with no ship or IRC nick, which keeps
+ * it from officer powers, fleet enrolment and IRC (`service-identity.ts`), so its placement must come
+ * back unchanged (409 otherwise). Once checked, the placement is never written again: only the
+ * profile is, since its cached fleet slug, say, may differ from a renamed fleet's, which the
+ * database would refuse to change.
  */
-const servicePlacementKept = (
-  old: AgentRow,
-  registration: Pick<AgentRow, "agentRank" | "agentFleetId" | "agentShipId"> & {
-    readonly agentIrcNick?: string | null;
-  },
-) =>
+type Registration = Effect.Success<ReturnType<typeof registrationFields>>;
+
+const serviceAgentChange = (old: AgentRow, registration: Registration) =>
   registration.agentRank === old.agentRank &&
   registration.agentFleetId === old.agentFleetId &&
   registration.agentShipId === old.agentShipId &&
-  (registration.agentIrcNick ?? null) === old.agentIrcNick;
+  (registration.agentIrcNick ?? null) === old.agentIrcNick
+    ? Effect.succeed({
+        displayName: registration.displayName,
+        agentModel: registration.agentModel,
+        subject: registration.subject,
+      })
+    : Effect.fail(
+        problem(
+          409,
+          "A service identity's rank, fleet, ship and IRC nick cannot change. Deactivate it and enrol another.",
+        ),
+      );
 
+/**
+ * A service identity's reactivation, only while service identities are enabled, as the guarded
+ * transaction read the switch (`serviceGuardedTransaction`). The database refuses it unless this code
+ * marks it, which it does only here.
+ */
+const serviceReactivation = (
+  edits: AgentAdministrationEdits,
+  old: AgentRow,
+  switchOn: boolean | undefined,
+) =>
+  switchOn === true
+    ? edits.markServiceReactivation(old.id)
+    : Effect.fail(problem(409, "Service identities are disabled for this installation."));
+
+/**
+ * One change, in the transaction the store opened with the organisation's lock. `switchOn` is the
+ * service identity switch when the store took it first, as it does for a reactivation only.
+ */
 function changeAgentIn(
   edits: AgentAdministrationEdits,
   member: Member,
   change: AgentChange,
   id: string | undefined,
+  switchOn?: boolean,
 ) {
   return Effect.gen(function* () {
-    yield* edits.lockOrganisation(member.organisationId);
     const old = id ? yield* edits.agentById(member.organisationId, id) : undefined;
     if (id && !old)
       return yield* Effect.fail(
@@ -140,15 +169,7 @@ function changeAgentIn(
     if (old && active === old.active)
       return yield* getAgentWith(edits.reads(member.organisationId), old.id);
     const service = old ? yield* edits.isServiceAgent(member.organisationId, old.id) : false;
-    // The database refuses to reactivate a service identity unless this code marks it, and only
-    // while service identities are enabled (`scripts/service-identities.ts`).
-    if (old && service && active) {
-      if (!(yield* edits.serviceSwitchOn()))
-        return yield* Effect.fail(
-          problem(409, "Service identities are disabled for this installation."),
-        );
-      yield* edits.markServiceReactivation(old.id);
-    }
+    if (old && service && active) yield* serviceReactivation(edits, old, switchOn);
     const registration =
       "registration" in change
         ? yield* registrationFields(edits, member, change.registration, old)
@@ -157,25 +178,10 @@ function changeAgentIn(
       return yield* Effect.fail(
         problem(409, "Register a new agent to bind a different account subject."),
       );
-    if (registration && old && service && !servicePlacementKept(old, registration))
-      return yield* Effect.fail(
-        problem(
-          409,
-          "A service identity's rank, fleet, ship and IRC nick cannot change. Deactivate it and enrol another.",
-        ),
-      );
+    const profile =
+      registration && old && service ? yield* serviceAgentChange(old, registration) : registration;
     if (registration)
       yield* catalogue.checkAgentNames(edits, member.organisationId, registration, old);
-    // A service identity's placement is never written again, once checked unchanged: its cached fleet
-    // slug, say, may differ from a renamed fleet's, which the database would refuse to change.
-    const profile =
-      registration && old && service
-        ? {
-            displayName: registration.displayName,
-            agentModel: registration.agentModel,
-            subject: registration.subject,
-          }
-        : registration;
     const saved = old
       ? yield* catalogue.updateRegistration(edits, old, {
           ...profile,
@@ -243,6 +249,11 @@ export function changeAgentWith(
       return yield* Effect.fail(
         problem(403, "Agent registration changes require an organisation administrator."),
       );
-    return yield* store.transaction((edits) => changeAgentIn(edits, member, change, id));
+    const organisationId = member.organisationId;
+    return yield* change.kind === "activate"
+      ? store.reactivation(organisationId, (edits, switchOn) =>
+          changeAgentIn(edits, member, change, id, switchOn),
+        )
+      : store.transaction(organisationId, (edits) => changeAgentIn(edits, member, change, id));
   });
 }

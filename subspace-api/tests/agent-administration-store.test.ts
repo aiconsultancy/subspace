@@ -117,8 +117,14 @@ const registration = (values: Partial<AgentRegistration> & Pick<AgentRegistratio
 
 /** The store with its audit writes failing, so the change must roll back with them. */
 const failingAudit = (store: AgentAdministrationStore): AgentAdministrationStore => ({
-  transaction: (work) =>
-    store.transaction((edits) => work({ ...edits, audit: () => Effect.die("audit failed") })),
+  transaction: (organisationId, work) =>
+    store.transaction(organisationId, (edits) =>
+      work({ ...edits, audit: () => Effect.die("audit failed") }),
+    ),
+  reactivation: (organisationId, work) =>
+    store.reactivation(organisationId, (edits, switchOn) =>
+      work({ ...edits, audit: () => Effect.die("audit failed") }, switchOn),
+    ),
 });
 
 interface Engine {

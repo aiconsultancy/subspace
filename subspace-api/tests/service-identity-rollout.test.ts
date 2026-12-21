@@ -9,7 +9,11 @@ import { Database as SqliteFile } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import type { Provider } from "../src/config";
+import { openSqlite } from "../src/db/sqlite";
+import { setUsernameSqlite } from "../src/stores/usernames/sqlite";
+import { UsernameRefused } from "../src/usernames";
 import { migrationLineage, migrationPlan } from "../src/db/migration-lineage";
 import { agentKey, agentToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -152,7 +156,6 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     );
     expect(audited.rows.map(({ action }) => action)).toEqual(
       expect.arrayContaining([
-        "serviceIdentitiesEnabled",
         "agentDeactivated",
         "agentCredentialRevoked",
         "serviceIdentitiesDisabled",
@@ -173,23 +176,6 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     expect((await addKey(agentId, second)).status).toBe(201);
     expect(await decisions(second)).toBe(200);
     expect(command("status").output).toMatchObject({ enabled: true, active: 1, activeKeys: 1 });
-  });
-
-  test("disable waits for an enrolment holding the switch, and that enrolment is swept", async () => {
-    await enableServiceIdentitiesForTest(env());
-    // An enrolment in progress holds the switch row FOR SHARE until it commits.
-    await sql("BEGIN");
-    await sql("SELECT enabled FROM service_identity_switch WHERE id = 1 FOR SHARE");
-    const disabling = Bun.spawn(["bun", "scripts/service-identities.ts", "disable"], {
-      cwd: join(import.meta.dir, ".."),
-      env: { PATH: process.env.PATH ?? "", ...env() },
-      stdout: "pipe",
-    });
-    await Bun.sleep(500);
-    expect(disabling.exitCode).toBeNull(); // still waiting for the switch row
-    await sql("COMMIT");
-    expect(await disabling.exited).toBe(0);
-    expect(command("status").output).toMatchObject({ enabled: false, active: 0, activeKeys: 0 });
   });
 
   test("older code's writes to a service identity fail, and its deactivation sticks", async () => {
@@ -291,19 +277,6 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     );
   });
 
-  const spawnDisable = () =>
-    Bun.spawn(["bun", "scripts/service-identities.ts", "disable"], {
-      cwd: join(import.meta.dir, ".."),
-      env: { PATH: process.env.PATH ?? "", ...env() },
-      stdout: "pipe",
-    });
-  const within = <A>(promise: Promise<A>, ms: number) =>
-    Promise.race([
-      promise,
-      Bun.sleep(ms).then(() => {
-        throw new Error(`still waiting after ${ms} ms`);
-      }),
-    ]);
   const enrolled = async (name: string) => {
     await enableServiceIdentitiesForTest(env());
     const response = await enrol(name, agentKey());
@@ -315,50 +288,11 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     return { agentId, organisationId: organisationId as string };
   };
 
-  test("disable and a proposal or comment in flight take their locks in one order", async () => {
-    const { agentId, organisationId } = await enrolled("Engineer-in-flight");
-    // A comment write in flight: the organisation FOR UPDATE, then its author's standing FOR SHARE.
-    await sql("BEGIN");
-    await sql("SELECT id FROM organisations WHERE id = $1 FOR UPDATE", [organisationId]);
-    const disabling = spawnDisable();
-    await Bun.sleep(500);
-    expect(disabling.exitCode).toBeNull(); // waiting for the organisation, holding no agent row
-    const standing = await within(
-      sql("SELECT active FROM users WHERE id = $1 FOR SHARE", [agentId]),
-      2000,
-    );
-    expect(standing.rows).toEqual([{ active: true }]);
-    await sql(
-      `INSERT INTO audit_logs (organisation_id, action, "actorType", source, entity_type, summary, changes)
-       VALUES ($1, 'decisionCommentAdded', 'integration', 'cli', 'DecisionComment', 'In flight.', '{}')`,
-      [organisationId],
-    );
-    await sql("COMMIT");
-    expect(await within(disabling.exited, 10_000)).toBe(0);
-    expect(command("status").output).toMatchObject({ enabled: false, active: 0 });
-  });
-
-  test("disable waits for an administrator's agent change, so their versions stay distinct", async () => {
-    const { agentId, organisationId } = await enrolled("Engineer-versioned");
-    const [{ version }] = (await sql("SELECT version FROM users WHERE id = $1", [agentId])).rows;
-    // An agent change in flight: the switch FOR SHARE, the organisation, then its versioned write.
-    await sql("BEGIN");
-    await sql("SELECT enabled FROM service_identity_switch WHERE id = 1 FOR SHARE");
-    await sql("SELECT id FROM organisations WHERE id = $1 FOR NO KEY UPDATE", [organisationId]);
-    const disabling = spawnDisable();
-    await Bun.sleep(500);
-    expect(disabling.exitCode).toBeNull();
-    await sql("UPDATE users SET agent_model = 'next-model', version = $2 WHERE id = $1", [
-      agentId,
-      version + 1,
-    ]);
-    await sql("COMMIT");
-    expect(await within(disabling.exited, 10_000)).toBe(0);
-    const [row] = (await sql("SELECT version, active FROM users WHERE id = $1", [agentId])).rows;
-    expect(row).toEqual({ version: version + 2, active: false });
-  });
+  // disable racing real proposals, comments, enrolments, re-keys and an older agent change:
+  // service-identity-races.test.ts.
 
   test("a repeated disable changes and audits only what it changes", async () => {
+    expect(command("disable").exit).toBe(0); // the earlier tests' identities
     const { agentId } = await enrolled("Engineer-retried");
     // Already deactivated by an administrator: disable revokes its key but records no deactivation.
     expect((await lifecycle(agentId, "deactivate")).status).toBe(200);
@@ -456,20 +390,28 @@ describe.skipIf(!testDatabase)("service identity rollout on PostgreSQL", () => {
     );
   });
 
-  test("enable and disable report an error when the switch row is missing", async () => {
-    const [row] = (await sql("SELECT * FROM service_identity_switch")).rows;
+  test("a missing switch row: status fails, and disable retires everything, restores it off and fails", async () => {
+    const { agentId } = await enrolled("Engineer-unswitched");
     await sql("DELETE FROM service_identity_switch");
-    try {
-      await expect(enableServiceIdentitiesForTest(env())).rejects.toThrow(/switch row is missing/u);
-      const disabled = command("disable");
-      expect([disabled.exit, disabled.output]).toEqual([1, null]);
-      expect(disabled.error).toContain("switch row is missing");
-    } finally {
-      await sql(
-        "INSERT INTO service_identity_switch (id, enabled, changed_at) VALUES ($1, $2, $3)",
-        [row.id, row.enabled, row.changed_at],
-      );
-    }
+    const status = command("status");
+    expect([status.exit, status.output]).toEqual([
+      1,
+      expect.objectContaining({ available: true, enabled: null }),
+    ]);
+    expect(status.error).toContain("switch row is missing");
+    const disabled = command("disable");
+    expect(disabled.exit).toBe(1);
+    expect(disabled.output).toMatchObject({ restoredSwitchRow: true });
+    expect(disabled.output.deactivated).toBeGreaterThanOrEqual(1);
+    expect(disabled.output.revoked).toBeGreaterThanOrEqual(1);
+    expect(disabled.error).toContain("switch row is missing");
+    const [row] = (await sql("SELECT active FROM users WHERE id = $1", [agentId])).rows;
+    expect(row).toEqual({ active: false });
+    expect(command("status")).toMatchObject({
+      exit: 0,
+      output: { available: true, enabled: false, active: 0, activeKeys: 0 },
+    });
+    expect(command("disable")).toMatchObject({ exit: 0, output: { deactivated: 0, revoked: 0 } });
   });
 });
 
@@ -536,6 +478,28 @@ describe("service identity rollout on SQLite", () => {
         "UPDATE users SET agent_irc_nick = 'engineer', username = 'engineer' WHERE id = ?",
         agentId,
       );
+      // This version's username command refuses it with its own message.
+      const { provider, external_id: org } = file
+        .query("SELECT provider, external_id FROM organisations WHERE id = ?")
+        .get(organisationId) as { provider: string; external_id: string };
+      const { subject } = file.query("SELECT subject FROM users WHERE id = ?").get(agentId) as {
+        subject: string;
+      };
+      const renamed = await Effect.runPromise(
+        Effect.scoped(
+          Effect.flatMap(openSqlite(stack.fixture.path), (db) =>
+            Effect.flip(
+              setUsernameSqlite(
+                db,
+                { provider: provider as Provider, externalOrganisation: org, subject },
+                "engineer",
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(renamed).toBeInstanceOf(UsernameRefused);
+      expect(renamed.message).toContain("That is a service identity");
       refused("UPDATE agent_credentials SET scopes = '[\"api\"]' WHERE id = ?", credentialId);
       file.query("UPDATE agent_credentials SET last_used_at = 1 WHERE id = ?").run(credentialId);
 
@@ -649,18 +613,40 @@ describe("service identity rollout on SQLite", () => {
     }
   });
 
-  test("enable and disable report an error when the switch row is missing on SQLite", async () => {
+  test("a missing switch row on SQLite: status fails, and disable retires everything and fails", async () => {
     const stack = await sqliteServiceStack();
     try {
+      await enableServiceIdentitiesForTest(stack.env);
+      const enrolled = await stack.asOwner("/service-identities", {
+        name: "Engineer",
+        model: "example-model",
+        fleet: "example",
+        projectId: stack.own,
+        certificate: agentKey().certificate,
+      });
+      expect(enrolled.status).toBe(201);
+      const { agentId } = (await enrolled.json()) as { agentId: string };
       const file = new SqliteFile(stack.fixture.path);
       file.query("DELETE FROM service_identity_switch").run();
-      file.close();
-      await expect(enableServiceIdentitiesForTest(stack.env)).rejects.toThrow(
-        /switch row is missing/u,
-      );
+      const status = serviceIdentitiesCommand("status", stack.env);
+      expect([status.exit, status.output]).toEqual([
+        1,
+        expect.objectContaining({ available: true, enabled: null, active: 1 }),
+      ]);
       const disabled = serviceIdentitiesCommand("disable", stack.env);
-      expect([disabled.exit, disabled.output]).toEqual([1, null]);
+      expect([disabled.exit, disabled.output]).toEqual([
+        1,
+        { available: true, deactivated: 1, revoked: 1, restoredSwitchRow: true },
+      ]);
       expect(disabled.error).toContain("switch row is missing");
+      expect(file.query("SELECT active FROM users WHERE id = ?").get(agentId)).toEqual({
+        active: 0,
+      });
+      file.close();
+      expect(serviceIdentitiesCommand("status", stack.env)).toMatchObject({
+        exit: 0,
+        output: { enabled: false, active: 0, activeKeys: 0 },
+      });
     } finally {
       await stack.close();
     }
