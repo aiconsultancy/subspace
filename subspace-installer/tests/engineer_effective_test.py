@@ -7,7 +7,7 @@ import unittest
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
-from engineer_effective import monitoring_presence, redacted_report  # noqa: E402
+from engineer_effective import monitoring_summary, redacted_report  # noqa: E402
 
 
 class EffectiveSettingsTests(unittest.TestCase):
@@ -32,7 +32,7 @@ class EffectiveSettingsTests(unittest.TestCase):
         watch = {"id": "web", "mode": "observe", "service": "web", "environment": "0123456789abcdef0123456789abcdef",
                  "pollIntervalSeconds": 123456,
                  "source": {"type": "datadog", "site": "datadoghq.eu", "fixture-key-as-name": "x"}}
-        self.assertEqual(monitoring_presence([watch]), [{"mode": "observe", "sourceType": "datadog"}])
+        self.assertEqual(monitoring_summary([watch]), [{"mode": "observe", "sourceType": "datadog"}])
 
 if __name__ == "__main__":
     unittest.main()

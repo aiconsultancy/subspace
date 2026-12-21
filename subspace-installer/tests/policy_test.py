@@ -170,6 +170,62 @@ class EffectiveConfigTests(unittest.TestCase):
                          [{"mode": "observe", "sourceType": "module"}, {"mode": "observe", "sourceType": "sentry"}])
 
 
+    @staticmethod
+    def featured():
+        """A fleet that sets every credential effective-config redacts that a remote IRC fleet can set: agent
+        dispatch, AgentsView on PostgreSQL, incident monitoring and two sites, one with each kind of credential."""
+        config = example_config()
+        private = {**officer_secrets(), "apiToken": ADMIN_JWT, "rearAdmiralApiToken": FIXTURE_JWT}
+        config.update(api={"url": "https://subspace.example.com"}, agentDispatch={"enabled": True},
+                      stargate={"api": {}},
+                      repositories=[{"id": "project", "url": "https://github.com/example/project.git"}],
+                      incidentMonitoring=[{"id": "errors", "mode": "observe", "service": "web",
+                                           "environment": "production",
+                                           "source": {"type": "sentry", "organization": "example-org",
+                                                      "project": "example-web",
+                                                      "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN"}}])
+        site = {"address": "10.20.0.6", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"]}
+        config["sites"] = [
+            {**site, "name": "sessions", "hosts": ["sessions.fleet.example.com"], "upstream": "agentsview",
+             "readGateway": {"sources": ["10.20.1.5/32"], "credential": "sessions-token"}},
+            {**site, "name": "fleet-api", "hosts": ["stargate.fleet.example.com"], "upstream": "stargate",
+             "port": 8443, "fleetRead": {"fleetId": "00000000-0000-4000-8000-000000000001",
+                                         "apiOrigin": "https://api.example.com",
+                                         "origin": "https://stargate.fleet.example.com:8443",
+                                         "credential": "fleet-token"}}]
+        private.update(
+            agentsviewDatabaseUrl="postgresql://writer:fixture-db@db.example.com/agentsview?sslmode=verify-full",
+            agentsviewReaderUrl="postgresql://reader:fixture-reader@db.example.com/agentsview?sslmode=verify-full",
+            incidentMonitoringEnv={"STARGATE_MONITOR_SENTRY_TOKEN": "fixture-sentry-token"})
+        return config, private
+
+    def test_every_private_path_names_a_setting_validate_returns(self):
+        # A renamed or moved setting would leave a stale path and an unredacted credential.
+        config, private = self.featured()
+        settings = validate(config, private, check_files=False)
+
+        def found(value, path):
+            if not path:
+                return True
+            if isinstance(value, list):
+                return any(found(item, path) for item in value)
+            return isinstance(value, dict) and path[0] in value and found(value[path[0]], path[1:])
+
+        for path in sorted(runtime.EFFECTIVE_PRIVATE_PATHS):
+            with self.subTest(path=path):
+                self.assertTrue(found(settings, path))
+
+    def test_effective_config_redacts_site_credentials_even_when_they_are_tokens(self):
+        config, private = self.featured()
+        tokens = ("fixture-read-gateway-token-4f2a", "fixture-fleet-read-token-9c1e")  # file-name shaped
+        config["sites"][0]["readGateway"]["credential"], config["sites"][1]["fleetRead"]["credential"] = tokens
+        completed = self.effective_config(config, private)
+        for token in tokens:
+            self.assertNotIn(token, completed.stdout)
+        sessions, fleet_api = json.loads(completed.stdout)["settings"]["sites"]
+        self.assertEqual((sessions["readGateway"]["credential"], fleet_api["fleetRead"]["credential"]),
+                         ("[redacted]", "[redacted]"))
+
 class CrewMappingPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_gets_the_tool_when_the_fleet_api_is_enabled(self):
         config = example_config()

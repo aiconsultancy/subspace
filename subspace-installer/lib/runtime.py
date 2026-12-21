@@ -1661,6 +1661,8 @@ def checkout_registry(*, allow_unreadable=False):
 EFFECTIVE_PRIVATE_PATHS = frozenset({
     ("proxy", "key"), ("passwords",), ("operatorPassword",), ("historyPassword",), ("token",),
     ("agentDispatch", "token"), ("incidentMonitoringEnv",), ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
+    # File names in the secrets directory, but a pasted token would otherwise print.
+    ("sites", "readGateway", "credential"), ("sites", "fleetRead", "credential"),
 })
 
 
@@ -6955,12 +6957,12 @@ def print_effective_config(options):
 
     try:
         # Silence what reading and validating print: it may quote an input.
-        with open(os.devnull, "w", encoding="utf-8") as quiet, contextlib.redirect_stdout(quiet), \
-                contextlib.redirect_stderr(quiet):
+        with (open(os.devnull, "w", encoding="utf-8") as devnull, contextlib.redirect_stdout(devnull),
+              contextlib.redirect_stderr(devnull)):
             credentials = read_json(options.secrets, private=True)
             # Only the supplied files: not the host's checkout registry.
             cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
-            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_presence(cfg["incidentMonitoring"])}
+            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_summary(cfg["incidentMonitoring"])}
             result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.
