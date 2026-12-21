@@ -223,7 +223,9 @@ class IntegrationTests(unittest.TestCase):
             self.step()
         self.queued = True
         with patch("engineer_integration.WAIT_SECONDS", 0):
-            self.assertIs(self.step(), IntegrationResult.STOPPED)
+            self.assertIsNone(self.step())
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
         self.assertEqual([args[0] for args in self.calls],
                          ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm"])
 
