@@ -209,6 +209,12 @@ def projected(seen, entry, generation, writes):
     return record
 
 
+def handover(record):
+    """(previous, recovery) the applying transition commits for a capture record."""
+    return record["revisions"], {key: record[key] for key in ("handle", "deployment", "artefacts", "configDigest",
+                                                              "dataPoint") if key in record}
+
+
 def owned(seen):
     """seen is exactly an Owned with a well-formed generation: nothing a port object could override."""
     return type(seen) is Owned and type(seen.generation) is str and GENERATION.fullmatch(seen.generation) is not None
@@ -279,10 +285,19 @@ class Driver:
         if state is not StepState.RUNNING:
             self.mark(name, entry, StepState.RUNNING)
 
+    def recorded(self, name, entry):
+        """A done step's evidence, read without writing (no transaction, no row created); None otherwise."""
+        row = self.db.execute("SELECT state, evidence FROM deploy_steps WHERE deploy=? AND step=?",
+                              (self.id, f"{name}:{entry}")).fetchone()
+        try:
+            return json.loads(row[1]) if row and row[0] == StepState.DONE.value and row[1] else None
+        except ValueError:
+            return None
+
     def generation(self, entry):
         """The generation the entry's done quiesce step recorded, or None."""
-        state, row = self.step("quiesce", entry)
-        generation = (row["evidence"] or {}).get("generation") if state is StepState.DONE else None
+        evidence = self.recorded("quiesce", entry)
+        generation = evidence.get("generation") if isinstance(evidence, dict) else None
         return generation if isinstance(generation, str) and GENERATION.fullmatch(generation) else None
 
     def fenced(self, entry, generation):
@@ -332,10 +347,8 @@ class Driver:
         if proof(observe(self.ports.capture, entry), entry, generation, writes) != record:
             raise Unknown("capture-changed")
         self.fenced(entry, generation)  # Last; the apply consumer checks again (revalidate) before any effect.
-        recovery = {key: record[key] for key in ("handle", "deployment", "artefacts", "configDigest", "dataPoint")
-                    if key in record}
-        return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=record["revisions"],
-                                             recovery=recovery) else None
+        previous, recovery = handover(record)
+        return Outcome.APPLYING if self.move(deploy, S.APPLYING, previous=previous, recovery=recovery) else None
 
     def unwind(self, entry, reason, then):
         """Record the decision to unwind before undoing anything."""
@@ -348,13 +361,17 @@ class Driver:
         state, row = self.step("unwind", entry)
         if state is StepState.PENDING:
             return False
-        if state is StepState.RUNNING:
+        if state is not StepState.DONE:  # Running, or failed or skipped by another hand: confirm the release first.
             if observe(self.ports.quiesce, entry) is not Pause.NONE:  # Observe first: never undo twice.
                 attempt(self.ports.quiesce.undo, entry)
                 if observe(self.ports.quiesce, entry) is not Pause.NONE:
                     return Outcome.BLOCKED
-            self.mark("unwind", entry, StepState.DONE)
-        if (row["evidence"] or {}).get("then") == DEFERRED:
+            if state is StepState.FAILED:
+                self.mark("unwind", entry, StepState.RUNNING)
+            if state is not StepState.SKIPPED:  # A skipped step never moves: it is confirmed again on every pass.
+                self.mark("unwind", entry, StepState.DONE)
+        evidence = row["evidence"]
+        if isinstance(evidence, dict) and evidence.get("then") == DEFERRED:
             if self.move(deploy, S.DEFERRED):  # The requested state; deferred if the request was withdrawn.
                 return Outcome.HONOURED if self.read()["state"] in (S.HELD.value, S.SUPERSEDED.value) else None
             return None
@@ -413,18 +430,19 @@ class Driver:
         return None
 
     def revalidate(self):
-        """True only for a deploy at applying whose entry's pause is the same uninterrupted generation and whose
-        recovery point is observed as journalled: what the apply consumer checks before its first effect."""
+        """True only for a deploy at applying whose recovery point is observed as its capture step and its applying
+        transition journalled it, and whose entry's pause is then still the same uninterrupted generation: what the
+        apply consumer checks before its first effect. It only reads the journal."""
         deploy = self.read()
         entry, writes = entry_of(deploy), write_set(deploy, self.config)
         if deploy["state"] != S.APPLYING.value or entry is None or writes is None:
             return False
-        state, row = self.step("capture", entry)
+        record, generation = self.recorded("capture", entry), self.generation(entry)
         try:
-            generation = self.generation(entry)
-            self.fenced(entry, generation)
-            return state is StepState.DONE and proof(observe(self.ports.capture, entry), entry, generation,
-                                                     writes) == row["evidence"]
+            seen = proof(observe(self.ports.capture, entry), entry, generation, writes)
+            committed = handover(seen) == (deploy["previous"], deploy["recovery"])
+            self.fenced(entry, generation)  # Last, after the recovery point is observed, as at the handover.
+            return record is not None and seen == record and committed
         except Unknown:
             return False
 

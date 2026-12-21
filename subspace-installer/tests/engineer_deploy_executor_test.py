@@ -417,6 +417,48 @@ class Driver(unittest.TestCase):
                 self.assertIs(self.advance(deploy_id), Outcome.FAILED)
                 self.assertFalse(self.quiesce.paused)
 
+    def test_malformed_or_unconfirmed_unwind_steps_release_the_pause_before_failing(self):
+        for evidence, state in ((["then", "deferred"], "running"), ("deferred", "running"), ({"then": "deferred"},
+                                "failed"), ({"then": "deferred"}, "skipped"), (7, "skipped")):
+            with self.subTest(evidence=evidence, state=state):
+                self.setUp()
+                deploy_id, key = self.submit()
+                self.quiesce.drains = True
+                self.assertIs(self.advance(deploy_id), Outcome.DRAINING)
+                entry = self.entry(deploy_id)
+                deploys.hold(self.db, key, clock=self.clock)
+                deploys.step(self.db, deploy_id, f"unwind:{entry}", clock=self.clock)
+                deploys.mark_step(self.db, deploy_id, f"unwind:{entry}", state, evidence=evidence, clock=self.clock)
+                self.quiesce.stuck = True
+                self.assertIs(self.advance(deploy_id), Outcome.BLOCKED, "nothing settles before the release")
+                self.assertEqual(self.get(deploy_id)["state"], "quiescing")
+                self.quiesce.stuck = False
+                expected = Outcome.HONOURED if isinstance(evidence, dict) else Outcome.FAILED
+                self.assertIs(self.advance(deploy_id), expected)
+                self.assertEqual((self.quiesce.paused, self.capture.applied), (False, []))
+
+    def test_revalidate_fences_after_observing_and_matches_the_committed_handover(self):
+        deploy_id, _ = self.submit()
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertTrue(self.revalidate(deploy_id))
+        before = self.snapshot()
+        original = self.capture.observe
+
+        def interrupting(entry):
+            seen = original(entry)
+            self.quiesce.interrupt(entry)  # Replaced while the recovery point is observed.
+            return seen
+        self.capture.observe = interrupting
+        self.assertFalse(self.revalidate(deploy_id))
+        self.assertEqual(self.snapshot(), before, "revalidate only reads the journal")
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.db.execute("UPDATE deploys SET recovery=json_set(recovery, '$.dataPoint', 'dp-elsewhere-01') WHERE id=?",
+                        (deploy_id,))
+        self.db.commit()
+        self.assertFalse(self.revalidate(deploy_id), "the applying record no longer matches the proof")
+
     def test_a_capture_must_be_a_verified_typed_proof_of_the_write_set(self):
         for shape in ({"verified": False}, {"revisions": {"subspace": "b" * 40}}, {"data_point": None},
                       {"handle": "/var/lib/example/receipt-fixture"}, {"artefacts": ()},
