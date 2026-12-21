@@ -38,8 +38,8 @@ record, including every attempt count, backoff and due time.
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
-The update plan (PLAN_SCHEMA) and rollout (ROLLOUT_SCHEMA) tables extend version 2 without changing its existing
-records.
+The update plan (PLAN_SCHEMA), deploy (DEPLOY_SCHEMA) and rollout (ROLLOUT_SCHEMA) tables extend version 2
+without changing its existing records.
 Standard library only.
 """
 
@@ -48,6 +48,8 @@ from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
+from engineer_deploy_model import EXPECTED_OBJECTS as DEPLOY_EXPECTED_OBJECTS
+from engineer_deploy_model import DEPLOY_SCHEMA
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
 from engineer_plan_model import PLAN_SCHEMA, PlanState
 from engineer_rollout_model import EXPECTED_OBJECTS as ROLLOUT_EXPECTED_OBJECTS
@@ -125,7 +127,7 @@ JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
 JOB_EXPECTED_OBJECTS = (("table", "model_jobs"), ("index", "model_job_identity"))
 EXPECTED_OBJECTS = (*CORE_EXPECTED_OBJECTS, *JOB_EXPECTED_OBJECTS, *PLAN_EXPECTED_OBJECTS,
-                    *ROLLOUT_EXPECTED_OBJECTS)
+                    *DEPLOY_EXPECTED_OBJECTS, *ROLLOUT_EXPECTED_OBJECTS)
 SCHEMA_CHECK_ARGS = tuple(value for item in EXPECTED_OBJECTS for value in item)
 SCHEMA_CHECK_SQL = ("SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES "
                     + ", ".join("(?, ?)" for _ in EXPECTED_OBJECTS) + ")")
@@ -152,7 +154,7 @@ def prepare(db, *, create=True):
         version, = db.execute("PRAGMA user_version").fetchone()
         if not supported(version, create):
             raise ValueError("Unsupported Engineer journal schema")
-        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *ROLLOUT_SCHEMA):
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *DEPLOY_SCHEMA, *ROLLOUT_SCHEMA):
             db.execute(statement)
         if version == 0:
             db.execute(f"PRAGMA user_version={VERSION}")
