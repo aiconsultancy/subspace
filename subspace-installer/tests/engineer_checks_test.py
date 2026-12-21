@@ -78,8 +78,8 @@ class RunnerTests(unittest.TestCase):
         check = Check("fixture", ("python3", "tests/example.py", "$PASSWORD", "a b"), 12)
         with patch.dict(os.environ, {"PASSWORD": "fictional-secret"}):
             receipt = run_check(check, worktree, spawn=vm.spawn)
-        self.assertEqual(receipt["exitCode"], 0)
-        self.assertEqual(receipt["outcome"], "exited")
+        self.assertEqual(receipt.exit_code, 0)
+        self.assertEqual(receipt.outcome, "exited")
         [(argv, options)] = vm.launches
         self.assertNotIn("PASSWORD", options["env"])
         self.assertNotIn("sudo", argv)
@@ -146,9 +146,9 @@ class RunnerTests(unittest.TestCase):
             return subprocess.Popen((sys.executable, "-B", "-c", source), **kwargs)
 
         result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=spawn)
-        self.assertEqual(result["sha256"], hashlib.sha256(b"".join(chunks)).hexdigest())
-        self.assertLessEqual(len(result["tail"].encode()), LIMIT)
-        self.assertEqual((result["outcome"], result["exitCode"]), ("exited", 1))
+        self.assertEqual(result.sha256, hashlib.sha256(b"".join(chunks)).hexdigest())
+        self.assertLessEqual(len(result.tail.encode()), LIMIT)
+        self.assertEqual((result.outcome, result.exit_code), ("exited", 1))
 
     def test_exit_codes_and_diagnostics_are_recorded_without_classification(self):
         for code, output in ((124, b"timeout"), (125, b""), (127, b""), (1, b"connection refused"),
@@ -156,16 +156,16 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(code=code, output=output):
                 vm = FleetVM((output,), code)
                 result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=vm.spawn)
-                self.assertEqual((result["outcome"], result["exitCode"]), ("exited", code))
-                self.assertEqual(result["tail"], output.decode())
-                self.assertNotIn("failure", result)
+                self.assertEqual((result.outcome, result.exit_code), ("exited", code))
+                self.assertEqual(result.tail, output.decode())
+                self.assertNotIn("failure", result.wire())
 
     def test_launcher_oserror_has_no_exit_code(self):
         def missing(*args, **kwargs):
             raise FileNotFoundError("fixture launcher unavailable")
 
         result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=missing)
-        self.assertEqual((result["outcome"], result["exitCode"]), ("launchFailed", None))
+        self.assertEqual((result.outcome, result.exit_code), ("launchFailed", None))
 
     def test_client_timeout_requests_cleanup_of_the_same_named_unit(self):
         stops = []
@@ -173,12 +173,12 @@ class RunnerTests(unittest.TestCase):
             stops.append((argv, timeout))
 
         vm = FleetVM()
-        with patch("engineer_systemd.time.monotonic", side_effect=[0, 20, 20]):
+        with patch("engineer_systemd._read_output", side_effect=subprocess.TimeoutExpired([], 1)):
             result = run_check(Check("fixture", ("true",), 1), Path("/srv"), spawn=vm.spawn, run=run)
         [(args, _)] = vm.launches
         unit = next(arg.removeprefix("--unit=") for arg in args if arg.startswith("--unit="))
         self.assertEqual(stops, [(("/usr/bin/systemctl", "stop", "--", unit), 10)])
-        self.assertEqual((result["outcome"], result["exitCode"]), ("timedOut", None))
+        self.assertEqual((result.outcome, result.exit_code), ("timedOut", None))
 
 
 if __name__ == "__main__":

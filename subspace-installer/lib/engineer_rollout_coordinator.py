@@ -31,7 +31,7 @@ import json
 import time
 from typing import Callable, Protocol
 
-from engineer_plans import PlanState, PlanStore, digest
+from engineer_plans import PlanStore, digest
 from engineer_report import rollout_line
 from engineer_rollout_model import FINAL, Role, RolloutState, SharedKind, TargetState
 from engineer_rollouts import (SHARED_PREFIX, Resume, RolloutStore, after, checked_shared, checked_waves,
@@ -171,8 +171,7 @@ class Rollouts:
     def ready_plan(self, target_digest=None):
         """This fleet's own ready plan for its scope: the newest, or the one whose selected inputs have
         target_digest."""
-        ready = self.plans.plans("WHERE scope=? AND state=? ORDER BY id DESC", self.settings.scope,
-                                 PlanState.READY.value)
+        ready = self.plans.ready_for_scope(self.settings.scope)
         return next((plan for plan in ready if target_digest is None or digest(plan.selected) == target_digest), None)
 
     def trusted(self, document):

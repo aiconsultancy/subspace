@@ -1,8 +1,8 @@
 """The Engineer's command execution and systemd boundary."""
 
-from dataclasses import dataclass
 import os
 import selectors
+import stat
 import subprocess
 import time
 from typing import Callable, Literal, NamedTuple
@@ -13,8 +13,20 @@ from engineer_model import ENGINEER_PATH
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
 STOPPED_UNIT_STATES = {"inactive", "failed"}
-BOUNDED_UNIT = ("KillMode=control-group", "TimeoutStopSec=5s", "MemorySwapMax=0", "TasksMax=256", "NoNewPrivileges=yes")
+BOUNDED_UNIT = ("KillMode=control-group", "TimeoutStopSec=5s", "SendSIGKILL=yes", "MemorySwapMax=0",
+                "TasksMax=256", "NoNewPrivileges=yes")
+UNIT_PROPERTIES = frozenset({
+    "User", "Group", "DynamicUser", "MemoryMax", "CapabilityBoundingSet", "ProtectSystem", "ProtectHome",
+    "PrivateTmp", "PrivateDevices", "ProtectProc", "ProtectKernelTunables", "ProtectKernelModules",
+    "ProtectControlGroups", "RestrictNamespaces", "RestrictSUIDSGID", "UMask", "ReadOnlyPaths",
+    "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
+    "PrivateNetwork", "IPAddressDeny",
+})
+# The baseline every transient unit gets (BOUNDED_UNIT and its RuntimeMaxSec), which no caller may set.
 MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
+if UNIT_PROPERTIES & MANAGED_LIMITS:
+    raise RuntimeError("An allowlisted unit property would override the transient unit baseline.")
+ATTEMPT_PREFIX = "subspace-fleet-engineer"
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -35,39 +47,78 @@ def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
 
-def unit_state(unit, run):
-    shown = show(unit, "ActiveState,LoadState", run)
+def unit_activity(unit, run):
+    """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
+    shown = show(unit, "ActiveState,LoadState,Job", run)
     fields = flags(shown.stdout) if shown.returncode == 0 else {}
-    # --collect can remove a finished unit before a restarted worker queries it.
-    return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    job = fields.get("Job")
+    if job is None:
+        return "unknown"
+    if job not in {"", "0"}:
+        return "queued"
+    state = "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    return state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"
 
 
-def transient(root, unit, argv, *properties):
-    stderr = () if any(prop.startswith("StandardError=") for prop in properties) else ("--property=StandardError=journal",)
+class UnitWaitTimeout(OSError):
+    """The unit did not stop within the supervisor's wait window."""
+
+
+def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
+    deadline = None if timeout is None else clock() + timeout
+    while (state := unit_activity(unit, run)) in ACTIVE_UNIT_STATES | {"queued"}:
+        if deadline is not None and clock() >= deadline:
+            raise UnitWaitTimeout("Timed out waiting for unit to stop")
+        sleep(1)
+    if state not in STOPPED_UNIT_STATES:
+        raise OSError("Could not confirm unit stopped")
+
+
+def stop_unit(unit, root, run):
+    """Replace queued starts with a stop, then confirm the unit has no job and is stopped."""
+    if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+        root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
+        if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+            raise OSError("Could not confirm unit stopped")
+
+
+def receipt_file(path, mode):
+    def open_regular(name, flags):
+        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError("Invalid receipt file")
+        return fd
+
+    return open(path, mode, opener=open_regular)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def literal_argv(argv):
+    # systemd expands dollar variables even without a shell; double dollars to pass the arguments unchanged.
+    return tuple(str(arg).replace("$", "$$") for arg in argv)
+
+
+def transient(root, unit, argv, *properties, stderr, timeout=None):
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
-                "--property=LogNamespace=subspace-fleet", *stderr,
-                *(f"--property={prop}" for prop in properties), *argv, timeout=None)
+                "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
+                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
+
+
+LaunchStatus = Literal["launchFailed", "timedOut", "exited"]
 
 
 class Outcome(NamedTuple):
-    status: Literal["launchFailed", "timedOut", "exited", "notRun"]
+    status: LaunchStatus
     exit_code: int | None
     duration: float
-
-
-@dataclass(frozen=True)
-class Receipt:
-    name: str
-    outcome: Outcome
-    tail: str | None = None
-    sha256: str | None = None
-    reason: str | None = None
-
-    def wire(self) -> dict:
-        detail = {key: value for key, value in (("tail", self.tail), ("sha256", self.sha256), ("reason", self.reason))
-                  if value is not None}
-        return {"name": self.name, "outcome": self.outcome.status, "exitCode": self.outcome.exit_code,
-                "durationSeconds": round(self.outcome.duration, 3), **detail}
 
 
 def _read_output(child, argv, deadline, timeout, capture):
@@ -89,14 +140,16 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
     output as chunks to the caller, or discard it without opening a pipe.
     """
     properties = tuple(properties)
-    if any(prop.partition("=")[0] in MANAGED_LIMITS for prop in properties):
-        raise ValueError("The transient unit baseline limits cannot be overridden.")
+    names = [prop.partition("=")[0] if "=" in prop else None for prop in properties]
+    if any(name in MANAGED_LIMITS for name in names):
+        raise ValueError("The transient unit property overrides the baseline limits.")
+    if any(name not in UNIT_PROPERTIES for name in names):
+        raise ValueError("The transient unit property is not allowlisted.")
     unit = f"{prefix}-{uuid4().hex}.service"
     settings = (*BOUNDED_UNIT, *properties, f"RuntimeMaxSec={timeout}s")
     # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
-    literal_argv = tuple(str(arg).replace("$", "$$") for arg in argv)
     launch = ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={unit}",
-              *(f"--property={prop}" for prop in settings), "--", *literal_argv)
+              *(f"--property={prop}" for prop in settings), "--", *literal_argv(argv))
     # RuntimeMaxSec stops the unit; this separate deadline bounds its client.
     client_timeout = timeout + 15
     start = time.monotonic()
@@ -107,17 +160,21 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
                       env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
     except OSError:
         return Outcome("launchFailed", None, time.monotonic() - start)
-
     try:
-        with child:
-            try:
-                if capture is not None:
-                    _read_output(child, launch, deadline, client_timeout, capture)
-                code = child.wait(timeout=max(0, deadline - time.monotonic()))
-            except BaseException:
-                child.kill()
-                raise
+        code = _wait(child, launch, deadline, client_timeout, capture)
     except subprocess.TimeoutExpired:
         run(SYSTEMCTL, "stop", "--", unit, timeout=10)
         return Outcome("timedOut", None, time.monotonic() - start)
     return Outcome("exited", code, time.monotonic() - start)
+
+
+def _wait(child, launch, deadline, timeout, capture):
+    """The unit's exit status once its client ends, killing the client if the deadline passes first."""
+    with child:
+        try:
+            if capture is not None:
+                _read_output(child, launch, deadline, timeout, capture)
+            return child.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            child.kill()
+            raise

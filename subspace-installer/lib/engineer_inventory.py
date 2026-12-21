@@ -63,12 +63,14 @@ from fleet_validate import Invalid, plain_absolute
 from git_source import display_url, redact_urls, remote_key
 
 
-class Component(namedtuple("Component", "fleet answer optional deployed live remote",
-                           defaults=(None, None, False, None, containers, lambda: None))):
+class Component(namedtuple("Component", "fleet answer optional deployed live remote stable_tag derived_parent recommended_by",
+                           defaults=(None, None, False, None, containers, lambda: None, None, None, None))):
     """A component: fleet is its fleet.json decoder and answer its setup answers engineer_declare.Answer;
     deployed(host, evidence), its deployed evidence, (the Deployed record, its Observed), if any; and live(name, spec,
     roster, runner, repositories, evidence), its live evidence's Observed, roster being the gateway Roster.
-    remote() supplies the built-in source, if any, using the current installer constants."""
+    remote() supplies the built-in source, if any, using the current installer constants. stable_tag is the default
+    release pattern; derived_parent supplies the payload for a derived component, and recommended_by supplies the
+    installer recommendation for an OSS component that does not select independent releases."""
 
 
 def payload_record(host, evidence):
@@ -76,11 +78,14 @@ def payload_record(host, evidence):
     return observe_deployed(BOOTSTRAP_CHECKOUT, host.trusted, evidence)
 
 
+SUBSPACE_STABLE_TAG = "subspace-desktop-v*"
 COMPONENTS = {
-    "subspace": Component(deployed=payload_record, remote=lambda: fleet_sections.SUBSPACE_REPO),
+    "subspace": Component(deployed=payload_record, remote=lambda: fleet_sections.SUBSPACE_REPO,
+                          stable_tag=SUBSPACE_STABLE_TAG),
     "stargate": Component(stargate_fleet, STARGATE_ANSWER, live=observe_gateway,
-                          remote=lambda: fleet_sections.STARGATE_REPO),
-    "irc": Component(irc_fleet, IRC_ANSWER, optional=True, remote=lambda: fleet_sections.SUBSPACE_REPO),
+                          remote=lambda: fleet_sections.STARGATE_REPO, stable_tag="v*", recommended_by="subspace"),
+    "irc": Component(irc_fleet, IRC_ANSWER, optional=True, remote=lambda: fleet_sections.SUBSPACE_REPO,
+                     stable_tag=SUBSPACE_STABLE_TAG, derived_parent="subspace"),
 }
 CUSTOM = Component(optional=True)
 Host = namedtuple("Host", "runner trusted cache notes process")
@@ -105,7 +110,8 @@ Decision = namedtuple("Decision", "expect desired conflicts unknown by reference
 Assessment = namedtuple("Assessment", "status drift unknown")
 # The organisation's own remote, the source model, and why upstream cannot be checked, if it cannot.
 Provenance = namedtuple("Provenance", "organisation model why")
-LocalReport = namedtuple("LocalReport", "report upstream")  # The report before network I/O; optional (pin, OSS remote).
+# The report before network I/O, with explicit release-selection facts outside its wire format.
+LocalReport = namedtuple("LocalReport", "report upstream derived provenance")
 
 
 def redact(value):
@@ -445,15 +451,15 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
                                if desired is not None and commit != desired.commit else ""))
     evidence += [f"drift: {reason}" for reason in assessed.drift]
     evidence += [f"unknown: {reason}" for reason in assessed.unknown]
-    source = Provenance(None, "unknown", None) if derived else provenance(desired, oss)
-    if source.why:
+    source = None if derived else provenance(desired, oss)
+    if source is not None and source.why:
         evidence.append(f"{name}: {source.why}")
     revision = None
     if live.observations:
         revision = {"commit": consensus(live), "imageIds": live.images,
                     "observedBy": [seen.by for seen in live.observations]}
     report = {"component": name, "ossOrigin": display_url(oss),
-            "organisationRepository": display_url(source.organisation),
+            "organisationRepository": display_url(source.organisation if source else None),
             "incorporatedUpstream": None,
             "desiredPin": {"repo": display_url(desired.repo),
                            **{key: getattr(desired, key) for key in ("commit", "release", "source", "kind")}}
@@ -464,9 +470,11 @@ def component_report(name, component, spec, oss, declared, decision, roster, hos
             if deployed else None,
             "observations": [{"by": seen.by, "commit": seen.commit, "localChanges": seen.local_changes}
                              for seen in live.observations],
-            "runningRevision": revision, "sourceModel": source.model, "status": assessed.status, "evidence": evidence,
+            "runningRevision": revision, "sourceModel": source.model if source else "unknown",
+            "status": assessed.status, "evidence": evidence,
             "findings": {"drift": list(assessed.drift), "unknown": list(assessed.unknown)}}
-    return LocalReport(report, None if derived or source.why else (desired, oss))
+    upstream = (desired, oss) if source is not None and source.why is None else None
+    return LocalReport(report, upstream, derived, source)
 
 
 def irc_parent(subspace):
@@ -547,7 +555,7 @@ def inventory(config, host, *, deployment_failure=None):
         if local is not None:
             reports[name] = local.report
             # Known drift needs no attribution: no proof work, and no unknown finding beside it.
-            if name == "irc" and derived_pin(decision.desired, declared) and local.report["status"] != "drift":
+            if name == "irc" and local.derived and local.report["status"] != "drift":
                 derived_irc = True
             if local.upstream is not None:
                 fetches[name] = local.upstream

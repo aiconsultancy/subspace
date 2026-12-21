@@ -8,9 +8,10 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+from typing import Literal
 
 from engineer_model import ENGINEER_PATH
-from engineer_systemd import Receipt, command, run_transient
+from engineer_systemd import LaunchStatus, Outcome, command, run_transient
 
 
 LIMIT = 64 * 1024
@@ -47,6 +48,31 @@ class Check:
             raise ValueError("Engineer check network must be a boolean.")
         if type(self.memory_mib) is not int or not 1 <= self.memory_mib <= MAX_MEMORY_MIB:
             raise ValueError(f"Engineer check memoryMiB must be between 1 and {MAX_MEMORY_MIB}.")
+
+
+@dataclass(frozen=True)
+class CheckReceipt:
+    name: str
+    outcome: LaunchStatus | Literal["notRun"]  # the wire key's name
+    exit_code: int | None
+    duration: float
+    tail: str | None = None
+    sha256: str | None = None
+    reason: str | None = None
+
+    @classmethod
+    def of(cls, name: str, outcome: Outcome, *, tail: str | None = None, sha256: str | None = None) -> "CheckReceipt":
+        return cls(name, outcome.status, outcome.exit_code, outcome.duration, tail=tail, sha256=sha256)
+
+    @classmethod
+    def not_run(cls, name: str, reason: str) -> "CheckReceipt":
+        return cls(name, "notRun", None, 0, reason=reason)
+
+    def wire(self) -> dict:
+        detail = {key: value for key, value in (("tail", self.tail), ("sha256", self.sha256), ("reason", self.reason))
+                  if value is not None}
+        return {"name": self.name, "outcome": self.outcome, "exitCode": self.exit_code,
+                "durationSeconds": round(self.duration, 3), **detail}
 
 
 def _read_manifest(worktree):
@@ -140,7 +166,7 @@ class _Log:
         return self.tail.decode("utf-8", "replace").encode("utf-8")[-LIMIT:].decode("utf-8", "ignore")
 
 
-def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subprocess.Popen, run=command) -> dict:
+def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subprocess.Popen, run=command) -> CheckReceipt:
     """Run from a trusted supervisor, not sudo. The caller provisions an isolated
     checkout writable by the dynamic user and includes no credentials in it.
     Worktree writes must be bounded by a caller-provisioned quota or dedicated
@@ -159,4 +185,4 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
     log = _Log()
     outcome = run_transient("subspace-engineer-check", _unit_properties(check, worktree), argv, check.timeout_seconds,
                             spawn=spawn, run=run, capture=log.append)
-    return Receipt(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest()).wire()
+    return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
