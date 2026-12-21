@@ -4,10 +4,10 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_systemd import Outcome, SYSTEMCTL, run_transient  # noqa: E402
+from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient  # noqa: E402
 
 
 class TransientTests(unittest.TestCase):
@@ -16,14 +16,17 @@ class TransientTests(unittest.TestCase):
         child.wait.return_value = 125
         spawn = Mock(return_value=child)
         stop = Mock()
-        result = run_transient("fixture", ("MemoryMax=1G",), ("/usr/bin/echo", "${HOME}", "a b"), 2,
-                               spawn=spawn, run=stop)
+        with patch("engineer_systemd.time.monotonic", side_effect=[10, 11, 12.25]):
+            result = run_transient("fixture", ("MemoryMax=1G",), ("/usr/bin/echo", "${HOME}", "a b"), 2,
+                                   spawn=spawn, run=stop)
         args, options = spawn.call_args
         (argv,) = args
-        self.assertEqual(result, Outcome("exited", 125))
+        self.assertEqual(result, Outcome("exited", 125, 2.25))
         self.assertEqual(argv[-3:], ("/usr/bin/echo", "$${HOME}", "a b"))
         self.assertIn("--property=RuntimeMaxSec=2s", argv)
         self.assertIn("--property=MemoryMax=1G", argv)
+        for prop in BOUNDED_UNIT:
+            self.assertIn(f"--property={prop}", argv)
         self.assertEqual((options["stdout"], options["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))
         self.assertEqual(set(options["env"]), {"PATH", "LANG"})
         stop.assert_not_called()
@@ -36,7 +39,7 @@ class TransientTests(unittest.TestCase):
             return subprocess.Popen((sys.executable, "-B", "-c", script), **kwargs)
 
         result = run_transient("fixture", (), ("true",), 2, spawn=spawn, capture=chunks.append)
-        self.assertEqual(result, Outcome("exited", 0))
+        self.assertEqual((result.status, result.exit_code), ("exited", 0))
         self.assertEqual(b"".join(chunks), b"outerr")
 
     def test_timeout_stops_the_same_unit_but_launch_failure_does_not(self):
@@ -44,7 +47,7 @@ class TransientTests(unittest.TestCase):
         child.wait.side_effect = subprocess.TimeoutExpired([], 17)
         spawn, stop = Mock(return_value=child), Mock()
         result = run_transient("fixture", (), ("true",), 2, spawn=spawn, run=stop)
-        self.assertEqual(result, Outcome("timedOut"))
+        self.assertEqual((result.status, result.exit_code), ("timedOut", None))
         child.kill.assert_called_once_with()
         unit = next(arg.removeprefix("--unit=") for arg in spawn.call_args.args[0] if arg.startswith("--unit="))
         stop.assert_called_once_with(SYSTEMCTL, "stop", "--", unit, timeout=10)
@@ -52,8 +55,14 @@ class TransientTests(unittest.TestCase):
         spawn.side_effect = FileNotFoundError()
         stop.reset_mock()
         result = run_transient("fixture", (), ("true",), 2, spawn=spawn, run=stop)
-        self.assertEqual(result, Outcome("launchFailed"))
+        self.assertEqual((result.status, result.exit_code), ("launchFailed", None))
         stop.assert_not_called()
+
+    def test_caller_cannot_override_the_baseline(self):
+        spawn = Mock()
+        with self.assertRaisesRegex(ValueError, "cannot be overridden"):
+            run_transient("fixture", ("MemorySwapMax=infinity",), ("true",), 2, spawn=spawn)
+        spawn.assert_not_called()
 
 
 if __name__ == "__main__":
