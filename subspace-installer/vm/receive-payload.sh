@@ -153,7 +153,6 @@ check_payload() {
     require_file "$root/vm/setup.sh"
     [[ -x $stage/$root/vm/setup.sh ]] || die "The payload's setup.sh is not executable."
     require_file "$lists/lines.sh"
-    require_file "$lists/lines.awk"
     require_file "$root/lib/payload.list"
     require_file "$lists/required"
     require_file "$lists/run-by-path"

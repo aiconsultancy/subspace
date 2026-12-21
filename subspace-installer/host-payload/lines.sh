@@ -11,4 +11,12 @@ trap 'exit 1' HUP INT TERM
 tr '\000' '\001' < "$1" > "$work/raw" || die 'Could not read the list bytes.'
 # GNU iconv's UTF-8 identity conversion accepts out-of-range code points; UTF-16 does not.
 iconv -f UTF-8 -t UTF-16LE < "$work/raw" > /dev/null || die 'Invalid UTF-8 in the list.'
-awk -f "${0%/*}/lines.awk" "$work/raw" || die 'Invalid byte-order mark or control character in the list.'
+awk '
+    NR == 1 && /^\357\273\277/ { exit 21 }
+    { sub(/\r$/, ""); if (/[[:cntrl:]]|\302[\200-\237]/) exit 22 }
+    length && !/^#/ { print }
+' "$work/raw" || case $? in
+    21) die 'Invalid byte-order mark in the list.' ;;
+    22) die 'Invalid control character in the list.' ;;
+    *) die 'Could not parse the list.' ;;
+esac

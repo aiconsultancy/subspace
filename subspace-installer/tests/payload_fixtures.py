@@ -65,7 +65,8 @@ INVALID_LISTS = {
     b"#\xf4\x90\x80\x80": "encoding",  # Above U+10FFFF.
     b"#\xf8\x88\x80\x80\x80": "encoding",  # Obsolete five-byte sequence.
 }
-SHELL_LIST_ERRORS = {"control": b"control character", "bom": b"byte-order mark", "encoding": b"Invalid UTF-8"}
+SHELL_LIST_ERRORS = {"control": b"Invalid control character in the list.",
+                     "bom": b"Invalid byte-order mark in the list.", "encoding": b"Invalid UTF-8 in the list."}
 EXECUTABLES = LISTS / "executables"
 sys.path.insert(0, str(REPO / "subspace-installer/lib"))
 from payload import list_lines, parse as parse_manifest
