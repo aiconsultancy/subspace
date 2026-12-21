@@ -126,6 +126,17 @@ class RenderRootTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return root, json.loads((root / ".render.json").read_text())
 
+    def test_validate_captain_merge_targets_in_preview(self):
+        config, _ = self.fleets["no-api"]
+        config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
+        targets = {"example/project": "release/main"}
+        config["githubPolicy"] = {"captainMergeTargets": targets}
+        self.rendered("no-api")
+        targets["example/project"] = "release/*"
+        result = self.preview("no-api", self.work / "bad-ref")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must name exact Git branches", result.stderr)
+
     def test_sites_render_without_host_secrets_or_caddy(self):
         config, _ = self.fleets["no-api"]
         config["officerCode"] = {"address": "10.20.0.8", "domain": "code.fleet.example.com",
