@@ -173,7 +173,7 @@ class RunnerTests(unittest.TestCase):
             stops.append((argv, timeout))
 
         vm = FleetVM()
-        with patch("engineer_checks.time.monotonic", side_effect=[0, 0, 20, 20]):
+        with patch("engineer_systemd.time.monotonic", side_effect=[0, 0, 20, 20]):
             result = run_check(Check("fixture", ("true",), 1), Path("/srv"), spawn=vm.spawn, run=run)
         [(args, _)] = vm.launches
         unit = next(arg.removeprefix("--unit=") for arg in args if arg.startswith("--unit="))

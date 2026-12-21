@@ -4763,9 +4763,9 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                  ("uninstall", ["--no-systemd"], "Would remove installed programs and units."),
                  ("install", [], "Would install packages"), ("upgrade", [], "Would install packages"))
         for action, flags, plan in cases:
-            # Do not paste an inherited TMPDIR or shell settings into the fixture's Bash process.
-            with self.subTest(action=action, flags=flags), tempfile.TemporaryDirectory(prefix="subspace-dryrun-", dir="/tmp") as folder:
-                self.assertRegex(folder, r"\A/tmp/subspace-dryrun-[a-z0-9_]+\Z")
+            # Use the caller's temporary filesystem, but only pass our own scratch path to Bash.
+            with self.subTest(action=action, flags=flags), tempfile.TemporaryDirectory(prefix="subspace-dryrun-") as folder:
+                self.assertRegex(Path(folder).name, r"\Asubspace-dryrun-[a-z0-9_]+\Z")
                 root = Path(folder)
                 source = (installer / "install.sh").read_text()
                 # Keep the caller's fixture-only PATH instead of the installer's real system search path.
