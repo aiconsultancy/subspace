@@ -336,9 +336,10 @@ systemd; it does not fall back to a repair credential.
 Decisions project and its intended administrator by Subspace UUID. Set them
 together. These settings do not grant any access or provision credentials.
 
-Root and existing `engineer.requestUsers` can use `engineer_requests.py
-update-check`. With no planner it reports unavailable. Otherwise a queued
-reply means systemd accepted a start, not that any update or plan completed.
+Root and existing `engineer.requestUsers` can run
+`/opt/subspace-fleet/lib/engineer_requests.py update-check`. With no planner it
+reports unavailable. Otherwise a queued reply means systemd accepted a start,
+not that any update or plan completed.
 `engineer.py status --json` reports planner availability and plan-state counts
 under `update`, without printing configuration or plan inputs. Local decision
 answers are not available through this command.

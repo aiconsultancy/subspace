@@ -9,7 +9,6 @@ from engineer_plan_model import PlanState
 from engineer_systemd import SYSTEMCTL, command
 
 APP = Path("/opt/subspace-fleet")
-FORGE_CREDENTIAL = "engineer-forge-token"
 DECISIONS_CREDENTIAL = "engineer-decisions-key"
 
 

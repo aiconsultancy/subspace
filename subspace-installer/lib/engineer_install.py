@@ -10,11 +10,12 @@ import stat
 import sys
 from uuid import uuid4
 
+from engineer_forge import CREDENTIAL as FORGE_CREDENTIAL
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
 from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS, UPDATE
 from engineer_trust import walk
-from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, planner
+from engineer_update_entry import DECISIONS_CREDENTIAL, planner
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
