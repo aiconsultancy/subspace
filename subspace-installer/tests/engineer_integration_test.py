@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, MOUNT_GUARD,
+from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, Launch, MOUNT_GUARD,
                                   WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import Action, COMMAND_TIMEOUT, Fault, GATEWAY, Request  # noqa: E402
@@ -52,6 +52,9 @@ class IntegrationTests(unittest.TestCase):
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
         self.shown += 1
+        if self.active == "inactive" and not self.queued:
+            return subprocess.CompletedProcess(args, 4, f"Id={self.attempt.unit}\nLoadState=not-found\n"
+                                                        "ActiveState=inactive\nJob=0\n")
         return subprocess.CompletedProcess(args, 0, f"ActiveState={self.active}\nJob={'42' if self.queued else ''}\n"
                                            f"SubState={self.substate}\nResult={self.result}\n"
                                            f"ExecMainCode=1\nExecMainStatus={self.exit_code}\n")
@@ -147,7 +150,8 @@ class IntegrationTests(unittest.TestCase):
             self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.RUNNING)
             self.journal.enqueue_request(Request("example", "request-id", "Check the fixture"))
             self.assertIsNotNone(self.journal.claim(self.journal.due_job()))
-            return IntegrationResult.COMPLETED
+            self.active = "active"
+            return Launch.STARTED
 
         self.assertIs(self.step(launch), IntegrationResult.COMPLETED)
         self.assertEqual(len(self.journal.running_jobs()), 1)
@@ -289,12 +293,13 @@ class IntegrationTests(unittest.TestCase):
     def test_stale_claim_reclaims_without_handoff_or_settlement(self):
         def launch(*args, **kwargs):
             self.plans.evaluate(self.plan.id, {STEP: digest({"base": 2})})
-            return IntegrationResult.COMPLETED
+            self.active = "active"
+            return Launch.STARTED
 
         self.assertIsNone(self.step(launch))
         self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.PENDING)
         self.assertEqual(self.handoffs, [])
-        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"])
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemctl", "/usr/bin/rm"])
 
     def test_nonzero_process_exit_reclaims_without_handoff(self):
         self.exit_code = 1
@@ -372,6 +377,25 @@ class IntegrationTests(unittest.TestCase):
         self.assertIs(self.step(), IntegrationResult.COMPLETED)
         self.assertEqual(self.handoffs, [self.attempt])
         self.assertEqual(self.plans.step(self.plan.id, STEP).failures, 0)
+
+    def test_launcher_timeout_cancels_even_when_the_first_result_query_times_out(self):
+        self.launch_code = COMMAND_TIMEOUT
+        self.launch_queued = True
+
+        def systemd(*args, **kwargs):
+            if any("ExecMainStatus" in arg for arg in args):
+                return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
+            return self.systemd(*args, **kwargs)
+
+        def root(*args, **kwargs):
+            if args[0] == "/usr/bin/systemctl":
+                self.assertIs(AttemptRecord.load(self.attempt.record_path(self.state)).status, IntegrationResult.STOPPED)
+            return self.root(*args, **kwargs)
+
+        worker = IntegrationWorker(self.plans, self.state, root, run=systemd)
+        self.assertIs(worker.step(self.plan.id, STEP, lambda _: ("/bin/true",), self.handoff), IntegrationResult.STOPPED)
+        self.assertFalse(self.queued)
+        self.assertFalse(self.mounted)
 
     def test_running_unit_is_polled_until_the_manager_reports_runtime_timeout(self):
         self.substate = "running"

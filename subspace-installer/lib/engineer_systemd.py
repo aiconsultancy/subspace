@@ -93,8 +93,19 @@ def show(unit, properties, run):
 
 def unit_activity(unit, run):
     """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
-    shown = show(unit, "ActiveState,LoadState,Job", run)
-    return activity(flags(shown.stdout) if shown.returncode == 0 else {})
+    return activity(unit_fields(unit, run))
+
+
+def unit_fields(unit, run, extra=""):
+    shown = show(unit, "Id,ActiveState,LoadState,Job" + extra, run)
+    fields = flags(shown.stdout)
+    if shown.returncode == 0:
+        return fields
+    # A missing unit may make show exit 4 (or 1). Require the exact unit, complete absence and no queued job.
+    if (shown.returncode in {1, 4} and fields.get("Id") == unit and fields.get("LoadState") == "not-found"
+            and fields.get("ActiveState") == "inactive" and fields.get("Job") in {"", "0"}):
+        return fields
+    return {}
 
 
 def activity(fields):
@@ -120,8 +131,7 @@ def unit_result(unit, run, sleep, *, timeout, clock=time.monotonic):
     """Read a retained unit's terminal result, polling while active or queued within the caller's bound."""
     deadline = clock() + timeout
     while True:
-        shown = show(unit, "ActiveState,LoadState,Job,SubState,Result,ExecMainCode,ExecMainStatus", run)
-        fields = flags(shown.stdout) if shown.returncode == 0 else {}
+        fields = unit_fields(unit, run, ",SubState,Result,ExecMainCode,ExecMainStatus")
         state = activity(fields)
         if state == "inactive":
             return UnitResult("gone")

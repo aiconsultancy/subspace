@@ -37,6 +37,12 @@ class IntegrationResult(str, Enum):
     STOPPED = "stopped"  # Explicit stop, or a completed result whose workspace was lost.
 
 
+class Launch(Enum):
+    STARTED = "started"
+    REFUSED = "refused"
+    UNCONFIRMED = "unconfirmed"
+
+
 @dataclass(frozen=True)
 class Attempt:
     plan: int
@@ -118,7 +124,7 @@ def preflight_argv(argv):
         raise ValueError("Integration needs a trusted argument vector with an absolute executable")
 
 
-def run_attempt(attempt, state_dir, argv, root, *, run=command):
+def run_attempt(attempt, state_dir, argv, root, *, run=command) -> Launch:
     """Execute a trusted recipe without repair credentials or host IPC; the caller confirms the stop."""
     workspace = attempt.workspace
     launched = transient(root, attempt.unit,
@@ -137,8 +143,8 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command):
                          "Type=exec", "RemainAfterExit=yes", "TimeoutStopSec=5", "StandardOutput=null",
                          stderr="null", timeout=WAIT_SECONDS, retain_result=True)
     if launched.returncode == COMMAND_TIMEOUT:
-        return COMMAND_TIMEOUT  # The manager may have accepted the launch even though the client timed out.
-    return IntegrationResult.STOPPED if launched.returncode else None
+        return Launch.UNCONFIRMED
+    return Launch.REFUSED if launched.returncode else Launch.STARTED
 
 
 def reclaim(attempt, root):
@@ -230,7 +236,7 @@ class IntegrationWorker:
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
         record_path = attempt.record_path(self.state_dir)
-        fresh = launch_timeout = False
+        launched = None  # An existing record belongs to a previous worker's launch.
         if record_path.is_file():
             record = AttemptRecord.load(record_path)
         else:
@@ -247,30 +253,9 @@ class IntegrationWorker:
                 argv = self._prepare(attempt, record, prepare)
             except PreparationFailed as error:
                 return self._preparation_failed(attempt, record, error)
-            try:
-                launched = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
-            except UnitWaitTimeout:
-                launched = COMMAND_TIMEOUT
-            fresh, launch_timeout = True, launched == COMMAND_TIMEOUT
-            if not launch_timeout:
-                record = replace(record, status=launched)
+            launched = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
         if record.status is None:
-            try:
-                result = unit_result(attempt.unit, self.run, self.sleep, timeout=0 if launch_timeout else WAIT_SECONDS)
-            except UnitWaitTimeout:
-                if fresh:
-                    record = replace(record, status=IntegrationResult.STOPPED)
-                else:
-                    release_unit(attempt.unit, self.root, self.run)
-            else:
-                if result.state == "succeeded":
-                    record = replace(record, status=IntegrationResult.COMPLETED)
-                elif result.state == "failed":
-                    status = (IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED
-                              else IntegrationResult.FAILED)
-                    record = replace(record, status=status)
-                elif fresh:
-                    record = replace(record, status=IntegrationResult.STOPPED)
+            record = replace(record, status=self.outcome(attempt, launched))
         if record.status is not None:
             try:
                 record.save(record_path)
@@ -283,6 +268,25 @@ class IntegrationWorker:
             # A reboot loses tmpfs even though the receipt remains.
             record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
         return self.settle(attempt, record)
+
+    def outcome(self, attempt, launched):
+        if launched is Launch.REFUSED:
+            return IntegrationResult.STOPPED
+        try:
+            result = unit_result(attempt.unit, self.run, self.sleep,
+                                 timeout=0 if launched is Launch.UNCONFIRMED else WAIT_SECONDS)
+        except UnitWaitTimeout:
+            return IntegrationResult.STOPPED if launched is not None else None
+        except OSError:
+            if launched is Launch.UNCONFIRMED:
+                # With no usable result after a client timeout, journal STOPPED and cancel any queued start.
+                return IntegrationResult.STOPPED
+            raise
+        if result.state == "succeeded":
+            return IntegrationResult.COMPLETED
+        if result.state == "failed":
+            return IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED else IntegrationResult.FAILED
+        return IntegrationResult.STOPPED if launched is not None else None
 
     def _prepare(self, attempt, record, prepare):
         private = attempt.private(self.state_dir)
@@ -313,6 +317,7 @@ class IntegrationWorker:
     def requeue(self, attempt, record):
         """An attempt interrupted before its launch result was recorded: reclaim it and make its step pending again
         under the same claim and inputs, without a failure. Nothing is settled."""
+        release_unit(attempt.unit, self.root, self.run)
         reclaim(attempt, self.root)
         self.plans.requeue_step(attempt.plan, attempt.step, record.digest, record.claim)
         self.discard_receipt(attempt)
