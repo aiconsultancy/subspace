@@ -27,16 +27,11 @@ MOUNT_GUARD = Path(__file__).with_name("engineer_workspace_guard.py").resolve()
 
 
 class IntegrationResult(str, Enum):
-    UNRECORDED = "unrecorded"  # Receipt exists, but no launch result is durable yet.
     PREPARATION_FAILED = "preparation_failed"
     COMPLETED = "completed"  # Process exit only; a trusted importer still has to collect and test its changes.
     FAILED = "failed"
     WORKSPACE_REFUSED = "workspace_refused"
     STOPPED = "stopped"  # Explicit stop, or a completed result whose workspace was lost.
-
-
-class LaunchPreflightError(ValueError):
-    """The launcher refused its inputs before asking systemd to start anything."""
 
 
 @dataclass(frozen=True)
@@ -112,15 +107,25 @@ def stop_if_overdue(attempt, root, run, sleep):
     return False
 
 
-def run_attempt(attempt, state_dir, argv, root, *, run=command):
-    """Execute a trusted recipe under systemd and turn its exit into a result; the caller confirms the unit stopped.
-    The runner gets no repair credentials or host IPC."""
+def preflight_state(attempt, state_dir):
     workspace = attempt.workspace
     if (not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir))
             or workspace.is_relative_to(state_dir) or state_dir.is_relative_to(workspace)):
-        raise LaunchPreflightError("Integration state must be separate from the disposable workspace")
-    if not argv or not Path(argv[0]).is_absolute():
-        raise LaunchPreflightError("Integration needs a trusted absolute executable")
+        raise ValueError("Integration state must be separate from the disposable workspace")
+
+
+def preflight_argv(argv):
+    if (not isinstance(argv, (list, tuple)) or not argv
+            or any(not isinstance(arg, (str, Path)) or "\0" in str(arg) for arg in argv)
+            or not Path(argv[0]).is_absolute()):
+        raise ValueError("Integration needs a trusted argument vector with an absolute executable")
+
+
+def run_attempt(attempt, state_dir, argv, root, *, run=command):
+    """Execute a trusted recipe without repair credentials or host IPC; the caller confirms the stop."""
+    preflight_state(attempt, state_dir)
+    preflight_argv(argv)
+    workspace = attempt.workspace
     launched = transient(root, attempt.unit,
                          ("/usr/bin/env", "-i", f"HOME={workspace}", f"TMPDIR={workspace}", f"PATH={ENGINEER_PATH}",
                           "/usr/bin/python3", "-I", "-B", str(MOUNT_GUARD), str(workspace), str(WORKSPACE_BYTES),
@@ -158,11 +163,8 @@ def reclaim(attempt, root):
 class AttemptRecord:
     claim: str
     digest: str
-    status: IntegrationResult = IntegrationResult.UNRECORDED
+    status: IntegrationResult | None = None
     handoff: dict | None = None
-
-    def result(self):
-        return {"status": self.status.value, "handoff": self.handoff}
 
     def lost(self):
         """The record once its outcome cannot be confirmed: final with a hand-off, otherwise STOPPED."""
@@ -181,12 +183,12 @@ class AttemptRecord:
             raise ValueError("Oversized integration receipt")
         row = json.loads(raw)
         status = row.get("status")
-        return cls(row["claim"], row["digest"], IntegrationResult.UNRECORDED if status is None else IntegrationResult(status),
+        return cls(row["claim"], row["digest"], None if status in (None, "unrecorded") else IntegrationResult(status),
                    row.get("handoff"))
 
     def save(self, path):
         text = json.dumps({"claim": self.claim, "digest": self.digest,
-                           "status": self.status.value,
+                           "status": self.status.value if self.status is not None else None,
                            "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":"))
         if len(text.encode()) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
@@ -197,8 +199,9 @@ class IntegrationWorker:
     """One plan step, under the caller's exclusive updates.lock, independent of the repair queue.
 
     Recover these receipts before requeuing bare running claims. `prepare(attempt)` stages a disposable checkout
-    and returns a trusted argv. `handoff(attempt)` imports its changes and returns bounded JSON metadata; it must
-    be idempotent on this plan and step. Neither callback is supplied by repository content.
+    and returns a trusted argv; it reports known preparation errors with OSError or ValueError.
+    `handoff(attempt)` imports its changes and returns bounded JSON metadata; it must be idempotent on this plan
+    and step. Neither callback is supplied by repository content.
     """
 
     def __init__(self, plans, state_dir, root, *, run=command, sleep=time.sleep, launch=run_attempt):
@@ -217,7 +220,6 @@ class IntegrationWorker:
 
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
-        private = attempt.private(self.state_dir)
         record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
             record = AttemptRecord.load(record_path)
@@ -229,20 +231,13 @@ class IntegrationWorker:
             if claim is None:
                 return None
             record = AttemptRecord(claim.token, step.input_digest)
-            try:
-                private.mkdir(mode=0o700, parents=True, exist_ok=True)
-                private.parent.chmod(0o700)
-                sync_directory(self.state_dir)
-                sync_directory(private.parent)
-                record.save(record_path)  # Durable before staging or asking systemd to start.
-            except OSError:
-                # No workspace or unit has been started, and receipt storage may still be unwritable.
-                return self.finish(attempt, replace(record, status=IntegrationResult.PREPARATION_FAILED))
-            record = replace(record, status=self._launch_prepared(attempt, prepare))
+            argv, failure = self._prepare(attempt, record, prepare)
+            if argv is None:
+                return failure
+            status = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
+            record = replace(record, status=status)
             record.save(record_path)
         overdue = stop_if_overdue(attempt, self.root, self.run, self.sleep)
-        if record.status is IntegrationResult.UNRECORDED:
-            return self.requeue(attempt, record)
         if overdue and record.handoff is None and record.status is IntegrationResult.COMPLETED:
             record = record.lost()
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
@@ -250,17 +245,37 @@ class IntegrationWorker:
             record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
         return self.settle(attempt, record)
 
-    def _launch_prepared(self, attempt, prepare):
+    def _prepare(self, attempt, record, prepare):
+        private = attempt.private(self.state_dir)
+        phase = "preflight"
         try:
+            preflight_state(attempt, self.state_dir)
+            phase = "receipt"
+            private.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private.parent.chmod(0o700)
+            sync_directory(self.state_dir)
+            sync_directory(private.parent)
+            record.save(attempt.record_path(self.state_dir))
+            phase = "allocation"
             allocate(attempt, self.root)
+            phase = "recipe"
             argv = prepare(attempt)
-        except Exception:
-            # A staging exception is a known failure, not an ambiguous launch or process interruption.
-            return IntegrationResult.PREPARATION_FAILED
-        try:
-            return self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
-        except LaunchPreflightError:
-            return IntegrationResult.PREPARATION_FAILED
+            preflight_argv(argv)
+        except Exception as error:
+            # A broken recipe is a failed attempt too. Never classify an uncertain launch as preparation.
+            if phase != "recipe" and not isinstance(error, (OSError, ValueError)):
+                raise
+            status = IntegrationResult.PREPARATION_FAILED
+            # The journal owns the result before fallible cleanup. Keep the null receipt until then, so a restart
+            # retries the cleanup, not the failed launch. Its old claim can no longer requeue or settle a step.
+            failure = self.finish(attempt, record, status, error={"phase": phase, "type": type(error).__name__[:64]})
+            if phase in {"allocation", "recipe"}:
+                stop_if_overdue(attempt, self.root, self.run, self.sleep)
+                reclaim(attempt, self.root)
+            if private.is_dir():
+                self.discard_receipt(attempt)
+            return None, failure
+        return argv, None
 
     def requeue(self, attempt, record):
         """An attempt interrupted before its launch result was recorded: reclaim it and make its step pending again
@@ -274,17 +289,23 @@ class IntegrationWorker:
         return self.plans.owns_step_claim(attempt.plan, attempt.step, record.digest, record.claim)
 
     def settle(self, attempt, record):
-        encoded(record.result())  # Validate the journal's smaller limit before reclaiming the workspace.
+        if record.status is None:
+            return self.requeue(attempt, record)
+        encoded(self.result(record.status, record.handoff))  # Journal has a smaller limit than the receipt.
         record.save(attempt.record_path(self.state_dir))
         reclaim(attempt, self.root)
-        status = self.finish(attempt, record)
+        status = self.finish(attempt, record, record.status)
         self.discard_receipt(attempt)
         return status
 
-    def finish(self, attempt, record):
-        status = record.status
+    @staticmethod
+    def result(status, handoff, error=None):
+        return {"status": status.value, "handoff": handoff, **({"error": error} if error else {})}
+
+    def finish(self, attempt, record, status: IntegrationResult, *, error=None):
         state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
-        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state, record.result(), claim=record.claim)
+        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state,
+                                          self.result(status, record.handoff, error), claim=record.claim)
         return status if accepted else None
 
     def discard_receipt(self, attempt):
