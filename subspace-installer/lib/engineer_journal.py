@@ -38,7 +38,8 @@ record, including every attempt count, backoff and due time.
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
-The update plan tables (PLAN_SCHEMA) extend version 2 without changing its existing records.
+The update plan (PLAN_SCHEMA) and rollout (ROLLOUT_SCHEMA) tables extend version 2 without changing its existing
+records.
 Standard library only.
 """
 
@@ -48,6 +49,7 @@ from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
 from engineer_plan_model import PLAN_MARKER, PLAN_SCHEMA
+from engineer_rollout_model import ROLLOUT_MARKER, ROLLOUT_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
@@ -119,7 +121,7 @@ JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
 )""", f"""CREATE UNIQUE INDEX IF NOT EXISTS {JOB_MARKER[1]} ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
 # The markers are the last objects created in each additive group.
-SCHEMA_MARKERS = (JOB_MARKER, PLAN_MARKER)
+SCHEMA_MARKERS = (JOB_MARKER, PLAN_MARKER, ROLLOUT_MARKER)
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
@@ -146,7 +148,7 @@ def prepare(db, *, create=True):
         version, = db.execute("PRAGMA user_version").fetchone()
         if version not in (0, VERSION):
             raise ValueError("Unsupported Engineer journal schema")
-        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA):
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *ROLLOUT_SCHEMA):
             db.execute(statement)
         if version == 0:
             db.execute(f"PRAGMA user_version={VERSION}")
