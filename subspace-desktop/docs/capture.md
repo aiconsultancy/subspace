@@ -284,6 +284,21 @@ CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_API=1 CAPTURE_FLEET=1 \
   make capture OUT=dist/capture STEPS='wait:9000;shot:fleet-console'
 ```
 
+The Fleet Console Engineer section reads the fleet document's optional
+`engineer` field. `CAPTURE_FLEET_ENGINEER` sets the fictional Fleet API's
+status: `omitted` (the default: no field, as an older gateway sends),
+`healthy`, `canary`, `halted` or `deferred`. It needs `CAPTURE_FLEET_API=1`,
+and `CAPTURE_FLEET_TICK=0` keeps the fleet still between captures:
+
+```bash
+for state in omitted healthy canary halted deferred; do
+  CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_API=1 CAPTURE_FLEET=1 CAPTURE_FLEET_TICK=0 \
+    CAPTURE_FLEET_ENGINEER="$state" \
+    CAPTURE_STATE='{"app.dashboard":"fleet-console","app.window":"[40,40,1440,900]"}' \
+    make capture OUT="dist/capture/engineer-$state" STEPS='wait:9000;shot:fleet-console'
+done
+```
+
 For the Channels image, start `scripts/irc-test-server.sh`, then
 `scripts/irc-history-fixture.py`, which posts a fictional `#aurora-lark`
 conversation between people and captains that names fixture issues and links

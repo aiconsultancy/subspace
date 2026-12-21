@@ -44,16 +44,48 @@ The Rust fleet client (`clients/fleet`) has no `engineer` field, so native
 readers of the fleet document drop it. Fleet Console reads the Fleet API with
 its own `fetch`, so this does not affect it.
 
+The fictional Fleet API (`scripts/fleet_api_test_server.py --engineer`) serves
+the same states for app captures: `omitted` (the default, so the fleet keeps
+its old shape), `healthy`, `canary`, `halted` (the aurora fleet failed, fleet-b
+still pending) and `deferred` (an operator's defer and the fictional decision
+D-00042-FIX). Each state is the same document every run. `capture.sh` passes
+`CAPTURE_FLEET_ENGINEER` to it and refuses an unknown state or one without
+`CAPTURE_FLEET_API=1`.
+
 ## Evidence
 
 The section was rendered from the fixtures with the Space's stylesheet in a
 static page and captured with Playwright at 400 px wide, dark scheme, for
-review. Capn cards and app captures (`make capture` with `CAPTURE_FLEET_API=1`)
-follow once the fictional Fleet API serves an `engineer` fixture.
+review.
+
+App captures run on a capture runner with the desktop toolchain (macOS for
+the native web Space mirror, or Linux with Xvfb, D-Bus, xauth and a Vulkan
+driver), Twilight Two and the fictional Fleet API, one state at a time, as
+[Isolated desktop capture](../../capture.md) shows under the Fleet Console
+Engineer section. Each gives `dist/capture/engineer-<state>/fleet-console.png`:
+the fleet tier with the inspector's Engineer section, which follows System.
+If the section is below the inspector's fold at 1440 × 900, add a scroll step
+before the shot.
+
+The review cards then come from Capn, run from the repository root, with a
+spec per card beside the captures in `evidence/`:
+
+| Card | Panels | Shows |
+| --- | --- | --- |
+| `engineer-gateway.png` | `omitted` (before), `healthy` (after) | An older gateway shows no section; a gateway with the field shows a verified healthy fleet |
+| `engineer-canary.png` | `canary` | The running canary: applying, proposed revision, fleet-b pending, health unknown |
+| `engineer-halted.png` | `halted` | The halted canary: failing health, the health failure, drift, fleet-b untouched |
+| `engineer-deferred.png` | `deferred` | The operator's defer and the pending decision, with no control |
+
+```sh
+uv run tools/capn/capn.py subspace-desktop/docs/changes/fleet-console-engineer/evidence/engineer-gateway.json \
+  subspace-desktop/docs/changes/fleet-console-engineer/evidence/engineer-gateway.png
+```
 
 ## Tasks
 
 - [x] Read the optional field without affecting the fleet contract.
 - [x] Fleet inspector section for every wire form, in every universe.
 - [x] Fixture matrix and tests.
-- [ ] Capn review cards and app captures from the fictional Fleet API.
+- [x] Fictional Fleet API states and capture option.
+- [ ] App captures and Capn review cards on a capture runner.
