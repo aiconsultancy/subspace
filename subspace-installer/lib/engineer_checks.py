@@ -107,6 +107,13 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
         return ()
     except OSError:
         raise ValueError("Cannot open the Engineer check manifest safely.") from None
+    return parse_checks(data)
+
+
+def parse_checks(data: bytes | str) -> tuple[Check, ...]:
+    """Validate the common declaration format, including from a pinned Git blob."""
+    if len(data if isinstance(data, bytes) else data.encode()) > LIMIT:
+        raise ValueError("Engineer check manifest exceeds 64 KiB.")
     try:
         manifest = json.loads(data, object_pairs_hook=_object)
     except (ValueError, RecursionError):

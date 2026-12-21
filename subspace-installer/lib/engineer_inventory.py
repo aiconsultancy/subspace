@@ -377,15 +377,19 @@ def consensus(live):
     return next(iter(commits)) if len(commits) == 1 and None not in commits and clean and not live.unavailable else None
 
 
-def journal_base(objects, pin, base, records):
-    """Use a recorded integration only if the pin contains it and it advances the Git base."""
+def journal_base(history, records):
+    """Use a proven integration on both freshly fetched histories; return (base, evidence source)."""
+    base, pin, upstream_head, objects = history
+    if base is None:
+        return None, "git"
     for record in records:
         merged, upstream = record.get("mergedCommit"), record.get("incorporatedUpstream")
         if (all(isinstance(sha, str) and COMMIT_SHA.fullmatch(sha) for sha in (merged, upstream))
                 and upstream != base and objects("merge-base", "--is-ancestor", merged, pin).ok
-                and objects("merge-base", "--is-ancestor", base, upstream).ok):
-            return upstream
-    return base
+                and objects("merge-base", "--is-ancestor", base, upstream).ok
+                and objects("merge-base", "--is-ancestor", upstream, upstream_head).ok):
+            return upstream, "journal"
+    return base, "git"
 
 
 def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None):
@@ -393,25 +397,21 @@ def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None
     unknown, as the host's one note says."""
     if host.cache is None:
         return None
-    git_base = None
-
-    def refine(objects, verified_pin, base):
-        nonlocal git_base
-        git_base = base
-        return journal_base(objects, verified_pin, base, plans.incorporation_records(name, pin.repo))
-
+    source = "git"
     try:
         options = {"inspect_pin": inspect_pin} if inspect_pin is not None else {}
-        if plans is not None:
-            options["refine_base"] = refine
-        base = host.cache.merge_base(pin.repo, pin.commit, oss, **options)
+        if plans is None:
+            base = host.cache.merge_base(pin.repo, pin.commit, oss, **options)
+        else:
+            with host.cache.history(pin.repo, pin.commit, oss, **options) as history:
+                base, source = journal_base(history, plans.incorporation_records(name, pin.repo))
     except FetchError as error:
         evidence.append(f"{name}: {error}; incorporated upstream unknown")
         return None
     evidence.append(f"{name}: confirmed {pin.commit[:12]} at {display_url(pin.repo)}")
     if base is None:
         evidence.append(f"{name}: {pin.commit[:12]} shares no history with {display_url(oss)}")
-    elif git_base is not None and git_base != base:
+    elif source == "journal":
         evidence.append(f"{name}: a verified integration records upstream {base[:12]}")
     elif base == pin.commit:
         evidence.append(f"{name}: {pin.commit[:12]} is on the OSS default branch")

@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_pair as pair  # noqa: E402
 import engineer_pair_stage as stage  # noqa: E402
+import engineer_scratch as scratch_module  # noqa: E402
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
@@ -117,7 +118,7 @@ class PairTests(unittest.TestCase):
         self.state_dir = self.root / "state"
         self.state_dir.mkdir()
         self.devices = {Path("/"): 1, self.state_dir: 2, self.root: 3}
-        self.filesystem = SimpleNamespace(f_blocks=pair.MAX_SCRATCH_BYTES // 4096, f_frsize=4096)
+        self.filesystem = SimpleNamespace(f_blocks=scratch_module.MAX_SCRATCH_BYTES // 4096, f_frsize=4096)
         self.fstype = "tmpfs"
         self.mount_id = 22
         self.switched_prefix = None
@@ -145,7 +146,7 @@ class PairTests(unittest.TestCase):
 
     @property
     def probe(self):
-        return pair.Probe(self.mountinfo, lambda fd: self.mount_id, self.stat, lambda _: self.filesystem)
+        return scratch_module.Probe(self.mountinfo, lambda fd: self.mount_id, self.stat, lambda _: self.filesystem)
 
     def run_pair(self, **overrides):
         return pair.run_pair(overrides.pop("sources", self.sources), self.inputs, self.root,
@@ -158,14 +159,14 @@ class PairTests(unittest.TestCase):
         for device, extra_blocks in ((1, 0), (2, 0), (3, 1)):
             with self.subTest(device=device, extra_blocks=extra_blocks):
                 self.devices[self.root] = device
-                self.filesystem.f_blocks = pair.MAX_SCRATCH_BYTES // 4096 + extra_blocks
+                self.filesystem.f_blocks = scratch_module.MAX_SCRATCH_BYTES // 4096 + extra_blocks
                 with self.assertRaisesRegex(ValueError, "dedicated tmpfs of at most 8 GiB"):
                     self.run_pair()
         self.assertEqual(self.vm.launches, [])
         self.assertEqual(self.vm.checked, [])
 
     def test_accepts_a_separate_filesystem_at_the_size_limit(self):
-        scratch = pair.bounded_scratch(self.root, self.state_dir, self.probe)
+        scratch = scratch_module.bounded_scratch(self.root, self.state_dir, self.probe)
         self.assertEqual((scratch.path, scratch.device), (self.root, 3))
         self.vm.results["stage-pins"] = 1
         [result] = self.run_pair()
@@ -194,18 +195,18 @@ class PairTests(unittest.TestCase):
         contents = (b"1 0 0:1 / / rw - ext4 fixture rw\n"
                     + "3 1 0:4 / /mnt/Office\u2028Backup rw - ext4 fixture rw\n".encode()
                     + b"2 1 0:3 / /mnt/sample\\040space\\012line\xff rw shared:1 - tmpfs tmpfs rw,size=8g\n")
-        self.assertEqual(pair._mount(contents, 2), pair.Mount("0:3", "tmpfs",
-                                                              Path(os.fsdecode(b"/mnt/sample space\nline\xff"))))
-        self.assertEqual(pair._mount(contents, 3).target, Path("/mnt/Office\u2028Backup"), "U+2028 is no separator")
+        self.assertEqual(scratch_module._mount(contents, 2), scratch_module.Mount(
+            "0:3", "tmpfs", Path(os.fsdecode(b"/mnt/sample space\nline\xff"))))
+        self.assertEqual(scratch_module._mount(contents, 3).target, Path("/mnt/Office\u2028Backup"), "U+2028 is no separator")
         for broken, message in ((b"2 1 0:3 / /x rw tmpfs\n", "malformed"), (contents + contents, "more than once"),
                                 (b"x 1 0:3 / /x rw - tmpfs t rw\n", "malformed")):
             with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, message):
-                pair._mount(broken, 2)
+                scratch_module._mount(broken, 2)
 
     def test_the_mount_id_comes_from_the_open_directory(self):
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
         self.addCleanup(os.close, fd)
-        mount = pair._mount(pair._read_mountinfo(), pair._mount_id(fd))
+        mount = scratch_module._mount(scratch_module._read_mountinfo(), scratch_module._mount_id(fd))
         self.assertTrue(self.root.is_relative_to(mount.target))
 
     def test_refuses_replaced_root_and_check_scope_devices(self):
@@ -213,7 +214,7 @@ class PairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "moved off"):
             self.run_pair()
         self.assertEqual(self.vm.launches, [])
-        self.switched_prefix = "engineer-pair-checks-"
+        self.switched_prefix = "engineer-checks-"
         with self.assertRaisesRegex(ValueError, "moved off"):
             self.run_pair()
         self.assertEqual(len(self.vm.launches), 3)

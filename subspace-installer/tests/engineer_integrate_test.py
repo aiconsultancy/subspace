@@ -10,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import CheckReceipt  # noqa: E402
@@ -21,18 +22,19 @@ from engineer_integration import IntegrationResult  # noqa: E402
 from engineer_inventory import Host, incorporated  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
+from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
-from engineer_update_fixture import (LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture, run_checks)  # noqa: E402
+from engineer_update_fixture import LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture  # noqa: E402
 
 
 class LocalPublication:
-    def __init__(self, forge, fork):
-        self.forge, self.fork = forge, fork
+    def __init__(self, forge, fork, mirror):
+        self.forge, self.fork, self.mirror = forge, fork, mirror
 
-    def publish(self, checkout, branch, commit, title, body):
+    def publish(self, branch, commit, title, body):
         repo = self.fork.repository
-        if self.forge.push(checkout, repo, branch) != commit:
+        if self.forge.push_commit(self.mirror, repo, branch, commit) != commit:
             raise AssertionError("publication differed from the tested head")
         row = self.forge.find(repo, branch) or self.forge.create(repo, branch, self.fork.branch, title, body)
         return self.status(row["number"])
@@ -45,9 +47,17 @@ class LocalPublication:
         return self.forge.ref(self.fork.repository, self.fork.branch)
 
 
-def checks(checkout):
-    return [CheckReceipt.of(row["name"], Outcome("exited", row["exit"], 0), tail=row["output"])
-            for row in run_checks(checkout)]
+@contextmanager
+def check_workspace(source, scope):
+    checkout = scope / "fixture"
+    assert not (source / ".git").exists()
+    shutil.copytree(source, checkout, symlinks=True)
+    yield checkout
+
+
+def run_check(check, checkout):
+    result = subprocess.run(check.run, cwd=checkout, capture_output=True, text=True, timeout=check.timeout_seconds)
+    return CheckReceipt.of(check.name, Outcome("exited", result.returncode, 0), tail=(result.stdout + result.stderr)[-4096:])
 
 
 class LocalWorker:
@@ -118,12 +128,13 @@ class IntegrationTests(unittest.TestCase):
         return Fork("subspace", self.fixture.fork.as_uri(), "main", self.fixture.private, self.fixture.base, candidate)
 
     @contextmanager
-    def integration(self, fork, repair, *, verify=None):
+    def integration(self, fork, repair, *, check_runner=run_check):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
-        verify = verify or (lambda path, _: (path, path.stat().st_dev))
-        with self.cache.work_store(fork.repository, pins=[(self.fixture.subspace_oss.as_uri(), fork.upstream)]) as store:
-            yield Integrator(self.plans, store, self.scratch, state_dir=self.state, checks=checks,
-                             repair=repair, verify_scratch=verify)
+        verify = lambda path, _: Scratch(path, path.stat().st_dev, Path.stat)
+        with (self.cache.work_store(fork.repository, pins=[(self.fixture.subspace_oss.as_uri(), fork.upstream)]) as store,
+              patch("engineer_integrate.default_checks", return_value=())):
+            yield Integrator(self.plans, store, self.scratch, state_dir=self.state, check_workspace=check_workspace,
+                             check_runner=check_runner, repair=repair, verify_scratch=verify)
 
     def test_conflicting_merge_repairs_once_then_passes_and_cleans_the_projection(self):
         fork = self.fork(self.fixture.conflicting_release())
@@ -149,15 +160,16 @@ class IntegrationTests(unittest.TestCase):
         fork = self.fork(self.fixture.breaking_release())
         plan = fork.plan(self.plans, "example-fork")
         repair = self.repair(PORT)
-        publication = LocalPublication(self.forge, fork)
         with self.integration(fork, repair) as integration:
+            publication = LocalPublication(self.forge, fork, integration.mirror.path)
             prepared = integration.prepare(plan, fork)
             self.assertEqual(prepared.get("repairs"), 1, prepared)
             self.assertEqual([batch["failed"] for batch in prepared["checks"]], [1, 0])
             self.assertEqual(self.repaired[0].kind, "check")
+            self.assertFalse((self.scratch / f"plan-{plan.id}-subspace").exists())
             published = integration.publish(plan, fork, publication)
             self.assertEqual(integration.publish(plan, fork, publication), published)
-            self.assertEqual(integration.follow(plan, fork, publication, retest=self.fail)["state"], "open")
+            self.assertEqual(integration.follow(plan, fork, publication)["state"], "open")
         self.assertEqual(len(self.forge.pulls()), 1)
         self.assertEqual(self.forge.run_ci(fork.repository, published["number"])["conclusion"], "success")
         merged = self.forge.merge(fork.repository, published["number"], method="squash",
@@ -165,7 +177,7 @@ class IntegrationTests(unittest.TestCase):
         # A due poll may start now.
         self.plans.clock = lambda: 10**12
         with self.integration(fork, repair) as integration:
-            merged_record = integration.follow(plan, fork, publication, retest=self.fail)
+            merged_record = integration.follow(plan, fork, publication)
         self.assertEqual((merged_record["mergedCommit"], merged_record["incorporatedUpstream"],
                           merged_record["upstreamEvidence"]), (merged, fork.upstream, "trailer"))
         self.assertEqual(self.plans.get(plan.id).selected["subspace"]["commit"], merged)
@@ -179,6 +191,13 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(next_plan.target["subspace"]["commit"], new_release)
         self.assertEqual(self.plans.get(plan.id).selected["subspace"]["commit"], merged)
         self.assertEqual(self.plans.get(plan.id).target["subspace"]["commit"], fork.upstream)
+        self.assertTrue(self.plans.transition(self.plans.get(plan.id), PlanState.READY))
+        self.assertEqual(self.plans.promote(plan.scope).id, next_plan.id)
+        with self.integration(next_fork, self.fail) as integration:
+            prepared = integration.prepare(self.plans.get(next_plan.id), next_fork)
+            self.assertEqual([batch["failed"] for batch in prepared["checks"]], [0], prepared)
+            parents = integration.mirror.objects("show", "-s", "--format=%P", prepared["testedHead"]).stdout.split()
+            self.assertEqual(parents, [merged, new_release])
 
         pin = declaration("fixture", "deployment", fork.repository, merged)
         host = Host(run, frozenset(), self.cache, (), None)
@@ -196,8 +215,9 @@ class IntegrationTests(unittest.TestCase):
         fork = self.fork(self.fixture.conflicting_release())
         with self.cache.work_store(fork.repository, pins=[(self.fixture.subspace_oss.as_uri(), fork.upstream)]) as store:
             # This fixture's state and scratch are ordinary directories on one filesystem.
-            with self.assertRaisesRegex(ValueError, "dedicated filesystem"):
-                Integrator(self.plans, store, self.scratch, state_dir=self.state, checks=checks, repair=self.fail)
+            with self.assertRaisesRegex(ValueError, "size-capped tmpfs|dedicated tmpfs"):
+                Integrator(self.plans, store, self.scratch, state_dir=self.state,
+                           check_workspace=check_workspace, repair=self.fail)
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.forge.pulls(), [])
 
@@ -227,9 +247,9 @@ class IntegrationTests(unittest.TestCase):
         with self.integration(fork, stale) as integration:
             with self.assertRaisesRegex(IntegrationError, "step claim was retired"):
                 integration.prepare(plan, fork)
-        checkout = self.scratch / f"plan-{plan.id}-subspace"
-        original = git("show", f"{fork.upstream}:api/route.py", cwd=self.fixture.subspace_oss)
-        self.assertEqual((checkout / "api/route.py").read_text().rstrip("\n"), original)
+            original = git("show", f"{fork.upstream}:api/route.py", cwd=self.fixture.subspace_oss)
+            recorded = integration.mirror.objects("show", f"refs/heads/{fork.integration_branch}:api/route.py").stdout
+            self.assertEqual(recorded.rstrip("\n"), original)
         self.assertFalse(self.repaired[0].worktree.parent.exists())
 
 
