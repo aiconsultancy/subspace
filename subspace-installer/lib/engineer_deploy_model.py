@@ -1,4 +1,4 @@
-"""State vocabulary and additive journal schema for the Engineer's deploys on this VM (SUB-DOC-10 rev 3 §2)."""
+"""State vocabulary and additive journal schema for the Engineer's deploys on this VM (SUB-DOC-10 revision 4 §2)."""
 
 from enum import Enum
 
@@ -45,25 +45,35 @@ class StepState(str, Enum):
 
 S = DeployState
 ENDING = frozenset({S.DONE, S.RESTORED, S.FAILED, S.SUPERSEDED})
-REOPENABLE = frozenset({S.RESTORED, S.FAILED})  # only on retry
-# Not yet applying: a new target supersedes a run in one of these, and a hold may pause it.
-BEFORE_APPLY = frozenset({S.QUEUED, S.DEFERRED, S.HELD, S.QUIESCING, S.CAPTURING})
-PAUSABLE = BEFORE_APPLY - {S.HELD}
-# Every allowed change of state. Recovery starts only once something was applied; before that, a run that cannot
-# continue fails with the reason. Restored and failed reopen only through retry (REOPENED), never a transition.
-ALLOWED = {
-    S.QUEUED: frozenset({S.QUIESCING, S.DEFERRED, S.HELD, S.SUPERSEDED, S.FAILED}),
-    S.DEFERRED: frozenset({S.QUEUED, S.QUIESCING, S.HELD, S.SUPERSEDED, S.FAILED}),
-    S.HELD: frozenset({S.QUEUED, S.SUPERSEDED}),
-    S.QUIESCING: frozenset({S.CAPTURING, S.DEFERRED, S.HELD, S.SUPERSEDED, S.FAILED}),
-    S.CAPTURING: frozenset({S.APPLYING, S.DEFERRED, S.HELD, S.SUPERSEDED, S.FAILED}),
-    S.APPLYING: frozenset({S.MIGRATING, S.RECOVERING}),
-    S.MIGRATING: frozenset({S.VERIFYING, S.RECOVERING}),
-    S.VERIFYING: frozenset({S.RESUMING, S.RECOVERING}),
-    S.RESUMING: frozenset({S.DONE, S.RECOVERING}),
-    S.RECOVERING: frozenset({S.RESTORED, S.VERIFYING, S.FAILED}),
+# How a change of state is made: STEP or HONOUR by the executor (transition), the others only by their own store
+# function. HONOUR carries out the request recorded for that state (control["request"]), and only it.
+STEP, HONOUR, RETRY, REOPEN, HOLD, RELEASE, SUPERSEDE = ("step", "honour", "retry", "reopen", "hold", "release",
+                                                         "supersede")
+# Every allowed change of state, and how it is made. Recovery starts only once something was applied; before that,
+# a run that cannot continue fails with the reason. hold and a new target move a run only while it is queued or
+# deferred: once it is quiescing or capturing they are recorded as requests, which the executor honours at a step
+# boundary, after undoing its quiesce. A held run resumes only through release (or its hold's expiry). Restored and
+# failed reopen only on retry; superseded, which the executor leaves before applying anything, on any submit.
+EDGES = {
+    S.QUEUED: {S.QUIESCING: STEP, S.DEFERRED: STEP, S.FAILED: STEP, S.HELD: HOLD, S.SUPERSEDED: SUPERSEDE},
+    S.DEFERRED: {S.QUEUED: STEP, S.QUIESCING: STEP, S.FAILED: STEP, S.HELD: HOLD, S.SUPERSEDED: SUPERSEDE},
+    S.HELD: {S.QUEUED: RELEASE, S.DEFERRED: RELEASE, S.SUPERSEDED: SUPERSEDE},
+    S.QUIESCING: {S.CAPTURING: STEP, S.DEFERRED: STEP, S.FAILED: STEP, S.HELD: HONOUR, S.SUPERSEDED: HONOUR},
+    S.CAPTURING: {S.APPLYING: STEP, S.DEFERRED: STEP, S.FAILED: STEP, S.HELD: HONOUR, S.SUPERSEDED: HONOUR},
+    S.APPLYING: {S.MIGRATING: STEP, S.RECOVERING: STEP},
+    S.MIGRATING: {S.VERIFYING: STEP, S.RECOVERING: STEP},
+    S.VERIFYING: {S.RESUMING: STEP, S.RECOVERING: STEP},
+    S.RESUMING: {S.DONE: STEP, S.RECOVERING: STEP},
+    S.RECOVERING: {S.RESTORED: STEP, S.VERIFYING: STEP, S.FAILED: STEP},
+    S.RESTORED: dict.fromkeys((S.QUEUED, S.DEFERRED, S.HELD), RETRY),
+    S.FAILED: dict.fromkeys((S.QUEUED, S.DEFERRED, S.HELD), RETRY),
+    S.SUPERSEDED: dict.fromkeys((S.QUEUED, S.DEFERRED, S.HELD), REOPEN),
 }
-REOPENED = frozenset({S.QUEUED, S.DEFERRED})
+REQUESTABLE = frozenset({S.QUIESCING, S.CAPTURING})  # hold and supersede are requests here
+# A step's allowed changes: a done or skipped step never moves again.
+STEP_EDGES = {StepState.PENDING: frozenset({StepState.RUNNING, StepState.DONE, StepState.FAILED, StepState.SKIPPED}),
+              StepState.RUNNING: frozenset({StepState.DONE, StepState.FAILED}),
+              StepState.FAILED: frozenset({StepState.RUNNING, StepState.SKIPPED})}
 ENDING_SQL = ", ".join(f"'{state.value}'" for state in DeployState if state in ENDING)
 
 DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
@@ -81,6 +91,8 @@ DEPLOY_SCHEMA = ("""CREATE TABLE IF NOT EXISTS deploys (
 )""", """CREATE TABLE IF NOT EXISTS release_failures (
     target_digest TEXT PRIMARY KEY, failures INTEGER NOT NULL, last_deploy INTEGER, next_allowed INTEGER NOT NULL,
     reason TEXT
+)""", """CREATE TABLE IF NOT EXISTS deploy_controls (
+    deploy INTEGER PRIMARY KEY REFERENCES deploys(id), control TEXT NOT NULL
 )""")
 EXPECTED_OBJECTS = (("table", "deploys"), ("index", "deploys_rollout"), ("index", "active_deploy"),
-                    ("table", "deploy_steps"), ("table", "release_failures"))
+                    ("table", "deploy_steps"), ("table", "release_failures"), ("table", "deploy_controls"))
