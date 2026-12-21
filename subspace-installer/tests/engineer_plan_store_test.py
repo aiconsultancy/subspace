@@ -164,6 +164,14 @@ class PlanTest(Store):
             self.db.execute("UPDATE update_plans SET state='waiting' WHERE id=?", (queued.id,))
         self.db.rollback()
 
+    def test_a_transition_writes_its_report_in_the_same_transaction_only_when_it_moves(self):
+        plan = self.plans.create(SCOPE, target("a" * 40), BASE)
+        reported = []
+        self.assertTrue(self.plans.transition(plan, PlanState.WAITING,
+                                              report=lambda db: reported.append(db.in_transaction)))
+        self.assertFalse(self.plans.transition(plan, PlanState.FAILED, report=reported.append), "a stale version")
+        self.assertEqual(reported, [True])
+
     def test_a_finished_plan_lets_the_next_start_and_never_moves_again(self):
         first = self.plans.create(SCOPE, target("a" * 40), BASE)
         queued = self.plans.create(SCOPE, target("b" * 40), BASE)
