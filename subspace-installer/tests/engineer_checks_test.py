@@ -106,6 +106,13 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(guard("build/verify"))
         self.assertTrue(protected_paths((Check("direct", ("./tools/verify",), 30),))("tools/verify"))
 
+    def test_inline_make_recipe_protects_the_verifier(self):
+        files = {"Makefile": "verify: ; @bash verify\n", "verify": "exit 1\n"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),),
+                                included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        self.assertTrue(guard("verify"))
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

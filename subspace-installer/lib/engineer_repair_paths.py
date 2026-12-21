@@ -234,9 +234,15 @@ def shell_helpers(roots, paths, read, directories):
         found.add(path)
         if len(found) > 128:
             raise ValueError("Too many check helpers to verify for repair")
-        for line in read(path).splitlines():
-            if ((path not in roots or not makefile_path(path) or line.startswith("\t")) and
-                    not line.lstrip().startswith("#") and
+        for line in read(path).replace("\\\n", " ").splitlines():
+            if makefile_path(path) and not line.startswith("\t"):
+                if line.lstrip().startswith(".RECIPEPREFIX"):
+                    raise ValueError("Custom recipe prefixes need independent repair review")
+                rule, separator, command = line.partition(";")
+                if not separator or ":" not in rule or rule.lstrip().startswith("#"):
+                    continue
+                line = "\t" + command
+            if (not line.lstrip().startswith("#") and
                     re.search(r"""(?:^|[;&|()\s])["']?[^\s;&|()]*[$`]""", line)):
                 raise ValueError("Dynamic verifier commands need independent repair review")
             recipe = makefile_path(path) and line.startswith("\t")
