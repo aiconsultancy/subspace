@@ -5,7 +5,9 @@ It records; the planner decides what to record.
     plans = PlanStore(db, clock)                  the journal's additive schema is prepared
     plans.create(scope, target, base)             the plan for target, created once: in flight, or queued by plan ID
     plans.get(plan_id) / plans.find(scope, target) / plans.active(scope)
-    plans.transition(plan, state, selected=None)  a guarded change of state; False if the plan changed or may not move
+    plans.transition(plan, state, selected=None, report=None)
+                                                  a guarded change of state, reported with it; False if the plan
+                                                  changed or may not move
     plans.promote(scope)                          the oldest queued plan starts once nothing is in flight
     plans.evaluate(plan_id, {step: input_digest}) record what each step reads; a changed digest resets that step and
                                                   every step of a later stage, and returns their names
@@ -174,15 +176,19 @@ class PlanStore:
                            "VALUES (?, ?, ?, ?, ?, ?)", (*key, encoded(base), state.value, now, now))
         return self.find(scope, target)
 
-    def transition(self, plan, state, selected=None):
+    def transition(self, plan, state, selected=None, report=None):
         """Move plan to state, recording its selected build inputs if given, unless ALLOWED refuses the move or the
-        plan changed since it was read."""
+        plan changed since it was read. report(db), if given, writes the change's report in the same transaction, so
+        the two commit together, once."""
         if state not in ALLOWED.get(plan.state, ()):
             return False
         with self.write() as db:
-            return db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
-                              "version=version+1 WHERE id=? AND version=?",
-                              (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+            moved = db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
+                               "version=version+1 WHERE id=? AND version=?",
+                               (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+            if moved and report is not None:
+                report(db)
+            return moved
 
     def promote(self, scope):
         """Start the scope's oldest queued plan if nothing is in flight: that plan, or None."""
