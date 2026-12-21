@@ -609,6 +609,52 @@ sys.exit(status)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(self.head_of(self.base / "relative.git"), head)
 
+    def legacy_release(self, kind):
+        """origin pushing to `release.git`, a bare repository in the worktree (ignored) whose feature has a
+        commit the checkout has not, and a legacy remote file of that name whose refspec would write a local
+        branch; returns the head to push, that commit and the local refs."""
+        head = self.commit("one")
+        release = self.work / "release.git"
+        self.git(self.base, "init", "--quiet", "--bare", str(release))
+        with open(self.work / ".git" / "info" / "exclude", "a") as exclude:
+            exclude.write("/release.git\n")
+        theirs = self.base / "theirs"
+        self.git(self.base, "clone", "--quiet", str(release), str(theirs))
+        self.git(theirs, "commit", "--quiet", "--allow-empty", "-m", "theirs")
+        self.git(theirs, "push", "--quiet", "origin", "HEAD:refs/heads/feature")
+        self.git(self.work, "branch", "victim")  # Which the remotes file would force; branches/ would add release.git.
+        self.git(self.work, "config", "remote.origin.pushurl", "release.git")
+        legacy = self.work / ".git" / kind / "release.git"
+        legacy.parent.mkdir(exist_ok=True)
+        legacy.write_text("URL: release.git\nPull: +refs/heads/feature:refs/heads/victim\n" if kind == "remotes"
+                          else "release.git#feature\n")
+        return head, self.git(theirs, "rev-parse", "HEAD"), self.git(self.work, "for-each-ref")
+
+    def test_a_destination_named_by_a_legacy_remote_file_is_refused_before_any_read(self):
+        for kind in ("remotes", "branches"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                head, theirs, refs = self.legacy_release(kind)
+                completed = self.push(head)
+                self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+                self.assertEqual(self.fleet.record("alpha")["reason"], "push-destination-names-a-remote")
+                self.assertEqual(self.git(self.work, "for-each-ref"), refs)
+                # Nothing was fetched: the release's own commit never reached the checkout.
+                self.assertNotEqual(self.git(self.work, "cat-file", "-t", theirs, check=False), "commit")
+
+    def test_the_fallback_fetch_updates_no_local_ref_whatever_the_remote_files_say(self):
+        for kind in ("remotes", "branches"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                head, theirs, refs = self.legacy_release(kind)
+                # Past the refusal, straight to the read and the fallback fetch of a remote that has moved on.
+                supervisor = self.supervisor("release.git")
+                supervisor.record["head"] = head
+                self.assertEqual(supervisor.remote_check(), 1)
+                self.assertEqual(supervisor.record["reason"], "remote-diverged")
+                self.assertEqual(self.git(self.work, "cat-file", "-t", theirs), "commit")
+                self.assertEqual(self.git(self.work, "for-each-ref"), refs)
+
     def test_a_relative_push_url_is_read_as_written_not_by_a_rewritable_absolute_form(self):
         head = self.commit("one")
         release, mirror = self.bare("release"), self.bare("mirror")

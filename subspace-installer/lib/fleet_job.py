@@ -392,11 +392,21 @@ class Supervisor:
         if transport(urls[0]) is None:
             return None, "push-destination-transport"
         # A URL that is also a remote's name would read as that remote, with its URL, helper and settings.
-        if urls[0] in self.lines("remote"):
+        if urls[0] in self.lines("remote") or self.legacy_remote(urls[0]):
             return None, "push-destination-names-a-remote"
         if self.lines("ls-remote", "--get-url", "--end-of-options", urls[0]) != urls:
             return None, "push-destination-rewritten"
         return urls[0], None
+
+    def legacy_remote(self, name):
+        """Whether name, when git would take it for a remote's nickname (no `/`), has a legacy remote file:
+        $GIT_DIR/remotes/<name> or branches/<name>, in a linked worktree's common directory, which git reads as
+        that remote, refspecs and all, though `git remote` does not list it."""
+        if name in ("", ".", "..") or "/" in name:
+            return False
+        return any(os.path.lexists(os.fsdecode(self.git("rev-parse", "--path-format=absolute", "--git-path",
+                                                        f"{kind}/{name}").stdout.rstrip(b"\n")))
+                   for kind in ("remotes", "branches"))
 
     def remote_sha(self):
         ref = f"refs/heads/{self.record['branch']}"
@@ -413,7 +423,8 @@ class Supervisor:
         if remote is None:
             return None
         if self.git("cat-file", "-e", "--end-of-options", commit(remote), check=False).returncode:
-            self.git("fetch", "--quiet", "--no-tags", "--end-of-options", self.destination,
+            # Objects only: an empty --refmap keeps any configured or legacy refspec from updating a local ref.
+            self.git("fetch", "--quiet", "--no-tags", "--refmap=", "--end-of-options", self.destination,
                      f"refs/heads/{self.record['branch']}", check=False)
         if self.git("merge-base", "--is-ancestor", "--end-of-options", commit(remote), commit(head),
                     check=False).returncode:
