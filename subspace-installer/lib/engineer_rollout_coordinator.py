@@ -183,7 +183,8 @@ class Rollouts:
             waves = checked_waves(document["waves"])
             shared = checked_shared(document["shared"], [fleet for wave in waves for fleet in wave])
             failures = document.get("failedAttempts", {})
-            if not isinstance(failures, dict) or not all(
+            pipelines = {SHARED_PREFIX + i["component"] for i in shared if i["kind"] == SharedKind.PIPELINE.value}
+            if not isinstance(failures, dict) or pipelines.intersection(failures) or not all(
                     document["targets"].get(name) == TargetState.FAILED.value and isinstance(value, dict)
                     and isinstance(value.get("key"), str) and type(value.get("attempt")) is int
                     for name, value in failures.items()):
@@ -415,7 +416,14 @@ class Rollouts:
             failed = [t.name for t in self.store.targets(rollout.id)
                       if t.state is TargetState.FAILED or published.get(t.name) == TargetState.FAILED.value]
             verdict = self.verdict(rollout, rollout.halted_in)
-            if verdict is Verdict.PASSED or (verdict is Verdict.WAITING and failed and all(
+            if verdict is Verdict.WAITING and rollout.halted_in is RolloutState.ROLLING:
+                # A peer may still be pending because a previously successful member drifted.
+                # Revalidate every settled member before releasing that peer.
+                active = [name for name in rollout.waves[rollout.wave]
+                          if self.store.target(rollout.id, name).state in (TargetState.HEALTHY, TargetState.FAILED)]
+                if active:
+                    verdict = worst(self.fleet_verdict(rollout, name) for name in active)
+            if verdict is Verdict.PASSED or (verdict is Verdict.WAITING and rollout.halted_in is not RolloutState.ROLLING and failed and all(
                     self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed)):
                 self.move(rollout, rollout.halted_in, "resumed after repair", "continue")
         else:
@@ -458,9 +466,21 @@ class Rollouts:
         state = self.settle(rollout, fleet, fleet)
         if state is TargetState.HEALTHY:
             status = self.fresh(fleet, rollout)
-            if not status or not self.recent((status.get("health") or {}).get("at")) or not running_target(
-                    self.plans.get(rollout.plan).selected, status):
+            if not status:
                 return Verdict.WAITING
+            entries = status.get("targets")
+            entry = entries.get(fleet) if isinstance(entries, dict) else None
+            run = entry.get("run") if isinstance(entry, dict) else None
+            target = self.store.target(rollout.id, fleet)
+            if accepted(target, run) is TargetState.FAILED:
+                return Verdict.FAILED
+            if not self.recent(status["health"].get("at")):
+                return Verdict.WAITING
+            if not running_target(self.plans.get(rollout.plan).selected, status):
+                verified = (target.verification or {}).get("at")
+                if type(verified) is int and status["health"]["at"] <= verified:
+                    return Verdict.WAITING
+                return Verdict.FAILED
         return passed(state)
 
     def settle(self, rollout, name, fleet):
@@ -533,8 +553,12 @@ class Rollouts:
                     return Verdict.WAITING
                 revisions = run["verification"].get("revisions")
                 revision = revisions.get(item["component"]) if isinstance(revisions, dict) else None
-                if not status or not revision or not self.recent(status["health"].get("at")) or not running_target(
-                        {"components": {item["component"]: {"commit": revision}}}, status):
+                if not status or not revision or not self.recent(status["health"].get("at")):
+                    return Verdict.WAITING
+                if not running_target({"components": {item["component"]: {"commit": revision}}}, status):
+                    verified = run["verification"].get("at")
+                    if type(verified) is int and status["health"]["at"] > verified:
+                        return Verdict.FAILED
                     return Verdict.WAITING
             return passed(state)
         if self.pins is None:

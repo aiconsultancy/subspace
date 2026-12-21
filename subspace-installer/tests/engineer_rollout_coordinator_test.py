@@ -310,6 +310,18 @@ class LeaseTest(Rollout):
         self.assertEqual(b.local().state, S.HALTED)
         self.assertEqual(b.store.target(b.local().id, "fleet-a").state, TargetState.FAILED)
 
+    def test_remote_drift_halts_pending_wave_until_observed_repair(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+        self.offline.add("fleet-c")
+        self.run_until(lambda: self.document() and self.document()["targets"]["fleet-b"] == "healthy")
+        fleet["fleet-b"].deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.clear()
+        self.round()
+        self.assertEqual(self.submits("fleet-c"), [])
+        fleet["fleet-b"].deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_local_repair_releases_a_pending_peer_in_the_same_wave(self):
         fleet = self.fleets(waves=(("fleet-b",), ("fleet-a", "fleet-c")), shared=(),
                             outcomes={"fleet-a": ["failed", "done"]})
