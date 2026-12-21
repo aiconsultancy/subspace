@@ -167,8 +167,9 @@ class Planner:
             self.store.transition(plan, PlanState.SUPERSEDED,
                                   report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
-        if (plan.state is PlanState.FAILED and plan.base == base and self.store.queued(scope)
-                and any(step.state is StepState.FAILED and step.due == HELD for step in self.store.steps(plan.id))):
+        if (plan.state in (PlanState.FAILED, PlanState.BLOCKED) and plan.base == base and self.store.queued(scope)
+                and any(step.state in (StepState.FAILED, StepState.BLOCKED) and step.due == HELD
+                        for step in self.store.steps(plan.id))):
             self.store.transition(plan, PlanState.SUPERSEDED,
                                   report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             plan = self.store.active(scope) or self.store.promote(scope)

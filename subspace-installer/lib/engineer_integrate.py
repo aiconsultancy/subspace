@@ -23,7 +23,7 @@ from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, 
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_plan_model import PlanState, StepState
-from engineer_plans import digest
+from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from engineer_updates import Outcome, StepContext, fork_inputs
 from git_source import remote_key
@@ -426,10 +426,16 @@ class Integrator:
         roots = {path for _, selected in invocations for path in selected}
         directories = {directory for directory, _ in invocations}
         for commit in (fork.head, fork.upstream):
-            listed = objects("ls-tree", "-r", "--name-only", "-z", commit, binary=True)
+            listed = objects("ls-tree", "-r", "-z", commit, binary=True)
             if not listed.ok:
                 raise IntegrationError("Could not list pinned makefile definitions")
-            paths = tuple(os.fsdecode(path) for path in listed.stdout.split(b"\0") if path)
+            entries = [item.split(b"\t", 1) for item in listed.stdout.split(b"\0") if item]
+            for meta, raw_path in entries:
+                if meta.startswith(b"120000 "):
+                    link = os.fsdecode(raw_path)
+                    if any(link == directory or directory.startswith(link + "/") for directory in directories):
+                        raise IntegrationError("A symbolic make directory needs independent repair review")
+            paths = tuple(os.fsdecode(path) for _, path in entries)
 
             def read(path, commit=commit):
                 text, why = commit_file(objects, commit, path, LIMIT)
@@ -553,6 +559,14 @@ class Integrator:
         saved = Checkpoint.load(context.previous.external)
         if saved and saved.matches(fork):
             return saved
+        # A base refresh can revisit an earlier pin. Recover its tested head or PR, never republish a new head.
+        history = (context.previous.external or {}).get("earlier", {})
+        if fork.pins in history:
+            earlier = Checkpoint.load({"integration": history[fork.pins]})
+            if earlier and earlier.matches(fork):
+                if saved:
+                    self._retire_owner(saved, fork)
+                return earlier
         predecessor = plan.target[fork.component].get("replacesPlan")
         previous = None
         if type(predecessor) is int and 0 < predecessor < plan.id:
@@ -586,7 +600,8 @@ class Integrator:
             if path.resolve(strict=True) != path or _checked(self._git(path, "symbolic-ref", "HEAD"), "owner branch") != ref:
                 raise IntegrationError("The retired integration checkout needs reconciliation")
             _checked(objects("worktree", "remove", "--force", "--", str(path)), "retiring the old checkout")
-        _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
+        if saved.phase is not Phase.PREPARE:
+            _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
 
     def __call__(self, plan, component, context) -> Outcome:
         """Planner's integrate hook: advance one phase and let the planner settle its claim."""
@@ -629,7 +644,22 @@ class Integrator:
                 details["checks"] = result["checks"]
             if details:
                 result["firstFailure"] = details
-        return replace(outcome, result=result, external=checkpoint.external() if checkpoint else None, backoff=True)
+        external = context.previous.external or {}
+        if checkpoint:
+            earlier = dict(external.get("earlier", {}))
+            saved = external.get("integration")
+            if saved and saved["pins"] != checkpoint.pins:
+                earlier[saved["pins"]] = saved
+            earlier.pop(checkpoint.pins, None)
+            external = checkpoint.external()
+            if earlier:
+                external["earlier"] = earlier
+                try:
+                    encoded(external)
+                except ValueError:
+                    return Outcome(StepState.BLOCKED, {"reason": "Fork checkpoint history needs reconciliation"},
+                                   context.previous.external, backoff=True)
+        return replace(outcome, result=result, external=external or None, backoff=True)
 
     def _publish(self, plan, fork, publication, prepared):
         commit = prepared.tested_head

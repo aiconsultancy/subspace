@@ -370,6 +370,17 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.plans.step(old.id, STEP).external, self.plans.step(replacement.id, STEP).external)
         self.assertEqual(len(self.forge.pulls()), 1)
 
+    def test_symbolic_make_directory_requires_review(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            mirror = integration.mirror.path
+            link = git("hash-object", "-w", "--stdin", input=".", cwd=mirror)
+            tree = git("mktree", input=f"120000 blob {link}\tbuild-root\n", cwd=mirror)
+            head = git("commit-tree", tree, "-p", fork.head, "-m", "Fixture symlink", cwd=mirror)
+            check = Check("verify", ("make", "-C", "build-root", "-f", "Rules"), 30)
+            with self.assertRaisesRegex(IntegrationError, "symbolic make directory"):
+                integration._repair_guard(replace(fork, head=head), (("fork", check),))
+
     def test_changed_fork_pin_retires_old_owner_without_writing_the_old_publication(self):
         fork = self.fork(self.fixture.newer_release())
         plan = self.plan(fork)
@@ -389,6 +400,13 @@ class IntegrationTests(unittest.TestCase):
         [pull] = self.forge.pulls()
         self.assertEqual(pull["number"], published["number"])
         self.assertEqual(self.forge.ref(fork.repository, fork.integration_branch), prepared["testedHead"])
+
+        self.plans.refresh_base(self.plans.get(plan.id), plan.base)
+        with self.integration(fork, self.fail) as integration:
+            resumed = self.phase(integration, plan)
+            self.assertEqual(resumed["number"], published["number"])
+            self.assertEqual(resumed["testedHead"], prepared["testedHead"])
+        self.assertEqual(len(self.forge.pulls()), 1)
 
     def changed_squash(self, omit):
         fork = self.fork(self.fixture.release("1.2.0", {"README.md": "Fixture release.\n", "NEWS.md": "An upstream change.\n"}))

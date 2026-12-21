@@ -201,6 +201,16 @@ class StepTests(PlannerTestCase):
         self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale.token))
         self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
 
+    def test_a_held_blockage_does_not_freeze_a_new_release(self):
+        self.fx.clean_release()
+        self.pair = Outcome(StepState.BLOCKED, {"reason": "unavailable"}, backoff=True)
+        for advance in (0, 3600, 6 * 3600):
+            self.clock.now += advance
+            self.assertEqual(self.check()["state"], "blocked")
+        self.fx.newer_release()
+        self.pair = done({})
+        self.assertEqual(self.check()["state"], "ready")
+
     def test_a_failed_step_backs_off_then_waits_for_new_inputs(self):
         self.fx.clean_release()
         self.pair = Outcome(StepState.FAILED, {"receipts": [{"exitCode": 1}]})

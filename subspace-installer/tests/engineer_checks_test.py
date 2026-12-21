@@ -73,6 +73,9 @@ class ManifestTests(unittest.TestCase):
         for path in ("local.rules", "extra/new.conf", "helpers/a", "helpers/b"):
             self.assertTrue(guard(path), path)
         self.assertFalse(guard("src/main.py"))
+        wrap = protected_paths((Check("verify", ("tools/python3", "tools/verify.py"), 30),))
+        self.assertTrue(wrap("tools/python3"))
+        self.assertTrue(wrap("tools/verify.py"))
         files["helpers/a"] = 'source "$RUNNER"'
         with self.assertRaises(ValueError):
             protected_paths(checks, sources=[(files, files.__getitem__)])

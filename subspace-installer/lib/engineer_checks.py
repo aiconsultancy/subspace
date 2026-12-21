@@ -231,13 +231,13 @@ def protected_paths(checks, *, included=(), sources=()):
         interpreter = Path(command).name
         if "/" in command and _in_tree(normpath(command)):
             executables.add(normpath(command))
-        elif interpreter in INTERPRETER_FLAGS:
+        if interpreter in INTERPRETER_FLAGS:
             script = _interpreter_script(interpreter, args)
             if script is not None:
                 executables.add(script)
         elif interpreter in {"make", "gmake"}:
             executables.update(makefile_arguments(check))
-        elif interpreter not in INPUT_CHECKS:
+        elif "/" not in command and interpreter not in INPUT_CHECKS:
             raise ValueError("Unidentified check code needs independent repair review")
 
     for paths, read in sources:
