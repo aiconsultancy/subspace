@@ -27,7 +27,8 @@ LEASE, STALE = 600, 300
 class Fleet:
     """One fake fleet: its journal with a ready plan, its stream A and its Rollouts."""
 
-    def __init__(self, case, name, waves, shared, coordinator, standby, outcomes=(), owned=(), running=PREVIOUS):
+    def __init__(self, case, name, waves, shared, coordinator, standby, outcomes=(), owned=(), running=PREVIOUS,
+                 check_delay=0):
         self.name = name
         self.db = sqlite3.connect(Path(case.folder.name) / f"{name}.sqlite3")
         case.addCleanup(self.db.close)
@@ -35,7 +36,8 @@ class Fleet:
         plan = plans.create(SCOPE, SELECTED, {"subspace": {"commit": "0" * 40}})
         plans.transition(plan, PlanState.READY, selected=SELECTED)
         self.plan = plans.get(plan.id)
-        self.deploy = FakeDeploy(name, outcomes, owned=owned, running=running, clock=case.clock)
+        self.deploy = FakeDeploy(name, outcomes, owned=owned, running=running, clock=case.clock,
+                                 check_delay=check_delay)
         settings = Settings(name, SCOPE, waves, shared, coordinator, standby, "#fixture-engineer", LEASE, STALE)
         self.rollouts = Rollouts(self.db, settings, self.deploy, case.exchange, case.pins, case.clock)
         self.store = self.rollouts.store
@@ -59,10 +61,10 @@ class Rollout(unittest.TestCase):
         return self.time
 
     def fleets(self, waves=WAVES, shared=API, coordinator="fleet-a", standby="fleet-b", outcomes=None, owned=None,
-               running=None):
+               running=None, check_delay=0):
         names = [name for wave in waves for name in wave]
         self.fleet = {name: Fleet(self, name, waves, shared, coordinator, standby, (outcomes or {}).get(name, ()),
-                                  (owned or {}).get(name, ()), (running or {}).get(name, PREVIOUS))
+                                  (owned or {}).get(name, ()), (running or {}).get(name, PREVIOUS), check_delay)
                       for name in names}
         return self.fleet
 
@@ -123,8 +125,10 @@ class AcceptanceTest(Rollout):
         self.assertEqual(self.pins.opened, 1, "the shared service is deployed once")
         self.assertEqual(self.submits("fleet-a"), [("submit", False), ("submit", True)])
         self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([("submit", False)], [("submit", False)]))
-        self.assertEqual([len(f.deploy.rows) for f in fleet.values()], [1, 1, 1])
-        self.assertIn(("check-now", False), fleet["fleet-c"].deploy.calls, "compat checks the fleets still behind")
+        self.assertEqual([len(f.deploy.deploys()) for f in fleet.values()], [1, 1, 1])
+        for name in ("fleet-b", "fleet-c"):  # compat checks each fleet still behind, once
+            self.assertEqual(fleet[name].deploy.calls.count(("check-now", False)), 1)
+        self.assertNotIn(("check-now", False), fleet["fleet-a"].deploy.calls)
         self.assertEqual(set(self.document()["targets"].values()), {TargetState.HEALTHY.value})
         self.assertGreater(self.document()["sharedAt"], 0)
         self.quiet()  # a rerun is a no-op
@@ -135,8 +139,8 @@ class AcceptanceTest(Rollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         a = fleet["fleet-a"].deploy
         self.assertEqual(a.components, [None, ["irc"]])
-        self.assertEqual(sorted(row["scope"] for row in a.rows.values()), ["fleet", "shared:irc"])
-        self.assertEqual(len({row["key"] for row in a.rows.values()}), 2)
+        self.assertEqual(sorted(row["scope"] for row in a.deploys()), ["fleet", "shared:irc"])
+        self.assertEqual(len({row["key"] for row in a.deploys()}), 2)
         self.assertEqual(self.submits("fleet-b"), [("submit", False)])
         with self.assertRaises(ValueError):
             fleet["fleet-b"].deploy.submit(None, 1, DIGEST, components=["irc"])
@@ -147,6 +151,33 @@ class AcceptanceTest(Rollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.submits("fleet-c"), [])
         self.assertEqual(self.document()["targets"]["fleet-c"], TargetState.HEALTHY.value)
+
+    def test_a_pending_check_holds_compat_until_it_ends_and_is_never_asked_twice(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), check_delay=2)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.exchange.read_status("fleet-b").document.get("checkRun") is not None)
+        status = self.exchange.read_status("fleet-b").document
+        self.assertIsNone(status["checkNow"], "admitted, not yet a result")
+        self.assertEqual(self.state(), S.COMPAT.value)
+        self.round()
+        self.assertEqual(self.state(), S.COMPAT.value, "the check is still pending")
+        self.run_until(lambda: self.state() == S.DONE.value)
+        b = fleet["fleet-b"].deploy
+        self.assertEqual(b.calls.count(("check-now", False)), 1)
+        check = self.exchange.read_status("fleet-b").document["checkNow"]
+        self.assertGreater(check["at"], self.document()["sharedAt"])
+        self.assertEqual(sorted(check), ["at", "checks", "healthy", "revisions"])
+
+    def test_a_pipeline_component_needs_a_pins_port(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        settings = Settings("fleet-a", SCOPE, WAVES, API, "fleet-a")
+        with self.assertRaisesRegex(ValueError, "pins pull request port"):
+            Rollouts(db, settings, FakeDeploy("fleet-a"), self.exchange, pins=None, clock=self.clock)
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        Rollouts(db, Settings("fleet-a", SCOPE, WAVES, irc, "fleet-a"), FakeDeploy("fleet-a"), self.exchange,
+                 pins=None, clock=self.clock)
 
     def test_held_with_a_decision_halts(self):
         self.fleets(outcomes={"fleet-a": ["held-decision"]})

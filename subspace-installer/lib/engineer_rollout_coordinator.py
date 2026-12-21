@@ -47,7 +47,7 @@ class DeployPort(Protocol):
 
     def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False): ...
     def get(self, db, key=None, id=None): ...
-    def check_now(self, db): ...
+    def check_now(self, db): ...  # (run id, result id): admitted; the run's verification is the result
     def snapshot(self, db): ...
 
 
@@ -144,6 +144,8 @@ class Rollouts:
         self.db, self.settings, self.deploy, self.exchange, self.pins = db, settings, deploy, exchange, pins
         self.clock = clock
         self.store, self.plans = RolloutStore(db, clock), PlanStore(db, clock)
+        if pins is None and any(item.get("kind") == SharedKind.PIPELINE.value for item in settings.shared):
+            raise ValueError("A rollout with a pipeline shared component needs a pins pull request port")
 
     def now(self):
         return int(self.clock())
@@ -235,11 +237,22 @@ class Rollouts:
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
                                "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
-        check = previous.get("checkNow") if previous.get("rollout") == document["key"] else None
-        if document["state"] == RolloutState.COMPAT.value and not checked_since(check, document["sharedAt"]) and \
-                published[self.settings.fleet]["state"] != TargetState.HEALTHY.value:
-            check = self.deploy.check_now(self.db)
-        return {"rollout": document["key"], "targets": published, "checkNow": check}
+        return {"rollout": document["key"], "targets": published,
+                **self.compat_check(document, published[self.settings.fleet]["state"], previous)}
+
+    def compat_check(self, document, own, previous):
+        """{"checkRun", "checkNow"} to publish for document: in the compatibility step, a fleet not yet healthy asks
+        stream A for one check (after the shared components were confirmed, so its result is too), keeps the check
+        run's id, and publishes the run's verification once the run has ended. Never two checks for one rollout."""
+        same = previous.get("rollout") == document["key"]
+        run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
+        if run_id is None and document["state"] == RolloutState.COMPAT.value and \
+                own != TargetState.HEALTHY.value and self.now() > (document["sharedAt"] or 0):
+            run_id, _ = self.deploy.check_now(self.db)
+        run = self.deploy.get(self.db, id=run_id) if run_id is not None and check is None else None
+        if isinstance(run, dict) and run.get("state") in ENDING and isinstance(run.get("verification"), dict):
+            check = run["verification"]
+        return {"checkRun": run_id, "checkNow": check}
 
     # Coordinator.
 

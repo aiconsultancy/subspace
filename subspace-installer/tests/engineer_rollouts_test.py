@@ -544,7 +544,9 @@ class CanaryTest(Store):
                                               TargetState.STARTED))
         self.assertTrue(self.store.confirm_shared(self.store.get(self.rollout.id), 1500))
         self.move(S.COMPAT)
-        self.assertTrue(all(api.check_now(None)["healthy"] for name, api in self.fleets.items() if name != "fleet-a"))
+        checks = {name: api.check_now(None)[0] for name, api in self.fleets.items() if name != "fleet-a"}
+        self.assertTrue(all(self.fleets[name].get(None, id=run)["verification"]["healthy"]
+                            for name, run in checks.items()))
         self.move(S.ROLLING)
         self.assertEqual(self.deploy("fleet-b"), TargetState.HEALTHY)
         self.move(S.ROLLING)
