@@ -1008,6 +1008,9 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         grant_path.write_text('{"0":"root"}')
         self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
         self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        getpwnam = runtime.pwd.getpwnam
+        self.start(patch.object(runtime.pwd, "getpwnam", side_effect=lambda name: (
+            SimpleNamespace(pw_uid=2190) if name == runtime.engineer_install.USER else getpwnam(name))))
         publish = runtime.installer_io.publish
 
         def record_publish(staged, path, *, durable):

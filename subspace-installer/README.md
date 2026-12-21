@@ -3365,7 +3365,7 @@ exit
 | `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
 | `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
 | `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
-| `prepare-update` | Records redacted update status and skips the update exercise until the synthetic planner scenario is available. |
+| `prepare-update --yes` | From a repository checkout on a marked disposable VM, uses temporary systemd units, a capped mount, synthetic accounts, local Git fixtures and fake Decisions. Checks the gate, credentials, requester grant, shared mount and timeout recovery. It does not install a fleet or exercise live integrations. |
 
 Every destructive scenario refuses without both `--yes` and the marker and
 locks out other destructive acceptance runs through cleanup. Recovery

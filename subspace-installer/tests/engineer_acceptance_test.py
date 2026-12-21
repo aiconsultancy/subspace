@@ -125,19 +125,26 @@ class AcceptanceDryRun(unittest.TestCase):
         return next(path for path in self.paths.out.with_name(self.paths.out.name + "-private").iterdir()
                     if path.is_dir())
 
-    def test_prepare_update_skeleton_exports_only_counts_without_starting_units(self):
-        settings = json.loads(self.config_path.read_text())
-        settings["components"]["irc"] = {"derivedFrom": "subspace", "ref": "a" * 40}
-        self.config_path.write_text(json.dumps(settings))
-        self.marker.unlink()
-        with patch.object(acceptance, "current_payload", return_value={"fixture": True}), \
+    def test_prepare_update_uses_its_fixture_without_loading_installed_settings(self):
+        self.config_path.unlink()
+        with patch("engineer_acceptance_update.require_disposable") as marker, \
+                patch("engineer_acceptance_update.exercise", return_value={"sharedDevice": True}) as fixture, \
                 patch.object(acceptance, "survey_inventory", side_effect=AssertionError("started a live survey")):
-            code, outcome, text = self.run_scenario("prepare-update")
+            code, outcome, text = self.run_scenario("prepare-update", "--yes")
         self.assertEqual(code, 0)
-        self.assertIn("skipped", outcome.lower())
-        self.assertIn('"plannerInstalled"', text)
-        self.assertFalse(any("start" in argv and "subspace-fleet-engineer-update.service" in argv
-                             for argv in self.fake.commands))
+        self.assertEqual(outcome, "passed")
+        self.assertIn('"sharedDevice"', text)
+        marker.assert_called_once_with(self.marker)
+        fixture.assert_called_once_with(self.marker, self.runner)
+
+    def test_prepare_update_requires_both_disposable_marker_and_yes(self):
+        with patch("engineer_acceptance_update.exercise") as fixture:
+            with self.assertRaisesRegex(SystemExit, "pass --yes"):
+                acceptance.main(["prepare-update"], self.paths, require_root=False, run=self.runner)
+            self.marker.unlink()
+            with self.assertRaisesRegex(SystemExit, "not marked disposable"):
+                acceptance.main(["prepare-update", "--yes"], self.paths, require_root=False, run=self.runner)
+            fixture.assert_not_called()
 
     def baseline_then_reboot(self):
         with contextlib.redirect_stdout(io.StringIO()):
