@@ -4395,13 +4395,16 @@ records it in a job ledger:
   The push sends that one ref and nothing else, whatever the configuration
   says: no following tags, submodules, signed push, push options, mirror,
   configured `receivepack` command or remote helper, and only over HTTPS, SSH
-  or local paths. Do not change a checkout while a push from it runs. The
-  checkout's lock, taken before the others, only keeps a second `fleet-job
-  push` from that checkout waiting (or exiting 75 with `--no-wait`); it does
-  not stop edits, commits or other Git commands there. `--signed` is refused
-  for now: Stargate's signed adapter publishes the checkout's HEAD, not an
-  expected head, so use `subspace-github-officer push` directly until it takes
-  one.
+  or local paths (`GIT_ALLOW_PROTOCOL`, whatever `protocol.*` says), following
+  no HTTP redirect. The URL check reads the URL, not the network: the
+  officer's SSH configuration (`Host` mappings, `core.sshCommand`,
+  `GIT_SSH_COMMAND`) is trusted, and where SSH really connects is not checked.
+  Do not change a checkout while a push from it runs. The checkout's lock,
+  taken before the others, only keeps a second `fleet-job push` from that
+  checkout waiting (or exiting 75 with `--no-wait`); it does not stop edits,
+  commits or other Git commands there. `--signed` is refused for now:
+  Stargate's signed adapter publishes the checkout's HEAD, not an expected
+  head, so use `subspace-github-officer push` directly until it takes one.
 - `fleet-job status [--json]` shows the running job, then the waiting jobs in
   the order they joined the queue, then jobs that left the queue, were refused
   or were interrupted. The rear admiral may run only this verb.

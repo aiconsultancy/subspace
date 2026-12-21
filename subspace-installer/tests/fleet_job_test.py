@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "lib" / "fleet_job.py"
@@ -533,8 +534,8 @@ class FleetJobPushTests(unittest.TestCase):
                           "--receive-pack=git-receive-pack", "--end-of-options", "origin",
                           f"{head}^{{commit}}:refs/heads/feature"])
         self.assertEqual(command[:command.index("push")],
-                         ["git", *fleet_job.TRANSPORTS, "-c", "core.hooksPath=/hooks", "-c", "push.pushOption=",
-                          "-c", "remote.origin.mirror=false"])
+                         ["git", "-c", "http.followRedirects=false", "-c", "core.hooksPath=/hooks",
+                          "-c", "push.pushOption=", "-c", "remote.origin.mirror=false"])
 
     def slow_hook(self):
         """A pre-push hook that says it started, then waits for the test to release it; returns the head of a
@@ -837,6 +838,83 @@ sys.exit(status)
                 else:
                     self.git(self.work, "config", "--unset", setting[0])
         self.assertEqual(self.remote_refs(), [])
+
+    def supervisor(self, destination=None):
+        supervisor = fleet_job.Supervisor({
+            "root": str(self.fleet.root), "timeout": None, "remote": "origin", "cwd": str(self.work), "env": {},
+            "record": {"officer": "alpha", "branch": "feature", "head": "a" * 40, "repository": "demo",
+                       "log": str(self.base / "job.log")}})
+        supervisor.destination = destination
+        return supervisor
+
+    def test_plain_http_is_refused_whatever_the_protocol_configuration_allows(self):
+        head = self.commit("one")
+        self.git(self.work, "config", "protocol.http.allow", "always")
+        self.git(self.work, "remote", "set-url", "origin", "http://127.0.0.1:9/demo.git")
+        for inherited in ({}, {"GIT_ALLOW_PROTOCOL": "http:https"}):
+            with self.subTest(inherited=inherited):
+                completed = self.push(head, extra=inherited)
+                self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+                self.assertEqual(self.fleet.record("alpha")["reason"], "push-destination-transport")
+        # Every git command it runs refuses the transport too, an inherited GIT_ALLOW_PROTOCOL notwithstanding.
+        with mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "http:https"}):
+            refused = self.supervisor().git("ls-remote", "http://127.0.0.1:9/demo.git", check=False)
+        self.assertIn(b"transport 'http' not allowed", refused.stderr)
+
+    def test_a_scheme_served_by_a_remote_helper_is_refused_and_the_helper_never_runs(self):
+        head = self.commit("one")
+        stubs = self.base / "stubs"
+        stubs.mkdir()
+        (stubs / "git-remote-name").write_text(f'#!/bin/sh\ntouch "{self.base}/ran"\nexit 1\n')
+        (stubs / "git-remote-name").chmod(0o755)
+        self.git(self.work, "config", "protocol.name.allow", "always")
+        self.git(self.work, "remote", "set-url", "origin", "name://example/demo")
+        path = {"PATH": f"{stubs}:{os.environ['PATH']}"}
+        completed = self.push(head, extra=path)
+        self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
+        self.assertEqual(self.fleet.record("alpha")["reason"], "push-destination-transport")
+        with mock.patch.dict(os.environ, path):
+            refused = self.supervisor().git("ls-remote", "name://example/demo", check=False)
+        self.assertIn(b"transport 'name' not allowed", refused.stderr)
+        self.assertFalse((self.base / "ran").exists())
+
+    def test_every_git_command_refuses_redirects_for_the_checked_url_too(self):
+        url = "https://github.com/example/demo.git"
+        # A URL-specific setting beats a general one, so the checked URL gets its own, which nothing outranks.
+        self.git(self.work, "config", "http.https://github.com/.followRedirects", "true")
+        supervisor = self.supervisor(url)
+        effective = supervisor.git("config", "--get-urlmatch", "http.followRedirects", url).stdout
+        self.assertEqual(effective, b"false\n")
+        with mock.patch.object(fleet_job.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, b"", b"")) as run:
+            supervisor.remote_sha()
+            supervisor.git("fetch", "--quiet", url)
+        for call in run.call_args_list:
+            argv = call.args[0]
+            self.assertIn("http.followRedirects=false", argv)
+            self.assertIn(f"http.{url}.followRedirects=false", argv)
+            self.assertEqual(call.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "file:https:ssh")
+        command = supervisor.push_command(Path("/hooks"))
+        self.assertIn(f"http.{url}.followRedirects=false", command[:command.index("push")])
+
+    def test_only_a_leading_helper_prefix_counts_as_a_remote_helper(self):
+        for url, expected in (("ssh://[2001:db8::1]/repo.git", "ssh"), ("/srv/repos/a::b.git", "file"),
+                              ("git@github.com:example/demo.git", "ssh"), ("../demo.git", "file"),
+                              ("file:///srv/demo.git", "file"), ("https://github.com/example/demo.git", "https"),
+                              ("fake::https://github.com/example/demo.git", None), ("http://example.com/x", None),
+                              ("git://example.com/x", None), ("name://example/demo", None)):
+            with self.subTest(url=url):
+                self.assertEqual(fleet_job.transport(url), expected)
+        self.git(self.work, "remote", "set-url", "origin", "ssh://[2001:db8::1]/repo.git")
+        self.assertEqual(self.supervisor().push_destination(), ("ssh://[2001:db8::1]/repo.git", None))
+        self.git(self.work, "remote", "set-url", "origin", "fake::https://github.com/example/demo.git")
+        self.assertEqual(self.supervisor().push_destination(), (None, "push-destination-helper"))
+        head = self.commit("one")
+        colons = self.bare("a::b")
+        self.git(self.work, "remote", "set-url", "origin", str(colons))
+        completed = self.push(head)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(self.head_of(colons), head)
 
     def test_a_branch_or_tag_named_after_the_head_does_not_change_what_is_pushed(self):
         for kind in ("branch", "tag"):

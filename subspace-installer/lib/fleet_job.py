@@ -29,6 +29,9 @@ index, tracked or untracked files) differs from the snapshot when the push ends 
 (`checkout-changed-during-push`) with the remote SHA it read back: its hooks did not check that commit, so run
 them again.
 
+The URL check reads the URL, not the network: it cannot see where SSH really connects, as the officer's SSH
+configuration (Host mappings, core.sshCommand, GIT_SSH_COMMAND) is trusted and used as it is.
+
 When a job ends or is stopped, its supervisor stops the job's whole process group, waits until none of it is
 left, and only then exits and so releases its locks. A process that left the group (setsid) is not tracked, and a
 supervisor killed with SIGKILL stops only the job itself (PR_SET_PDEATHSIG).
@@ -76,9 +79,11 @@ SHOWN_ENDED = ("left-queue", "refused", "interrupted")
 EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
 POLL = 0.2
 GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
-# The transports any git command of a push may use: no remote helper (`vcs::url`, remote.<name>.vcs) or ext.
-TRANSPORTS = ("-c", "protocol.allow=never",
-              *(item for name in ("https", "ssh", "file") for item in ("-c", f"protocol.{name}.allow=always")))
+# The transports any git command of a push may use, in the one setting that overrides every protocol.* one:
+# no plain HTTP, git:// or remote helper (`name::url`, `name://`, remote.<name>.vcs).
+ALLOW_PROTOCOL = {"GIT_ALLOW_PROTOCOL": "file:https:ssh"}
+HELPER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*::")  # git's `<helper>::<address>`, at the start only
+SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
 # The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
 # own path so that it finds what sits beside it (prek's pre-push.legacy).
 GUARD_HOOK = """#!/bin/sh
@@ -315,15 +320,23 @@ class Supervisor:
         """One git command in the checkout, its output as raw bytes: no input or prompt, every untracked file
         shown whatever the configuration, no optional index write, and never longer than GIT_TIMEOUT."""
         try:
-            result = subprocess.run(["git", *TRANSPORTS, "-c", "status.showUntrackedFiles=all", "--no-optional-locks",
-                                     *args],
+            result = subprocess.run(["git", *self.no_redirects(), "-c", "status.showUntrackedFiles=all",
+                                     "--no-optional-locks", *args],
                                     cwd=self.spec["cwd"], stdin=subprocess.DEVNULL, capture_output=True,
-                                    timeout=GIT_TIMEOUT, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                                    timeout=GIT_TIMEOUT,
+                                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **ALLOW_PROTOCOL})
         except subprocess.TimeoutExpired as error:
             raise JobError(f"git {args[0]} timed out") from error
         if check and result.returncode:
             raise JobError(f"git {args[0]} failed")
         return result
+
+    def no_redirects(self):
+        """No HTTP redirect, so smart-HTTP discovery cannot move a read or the push to another repository: for
+        every URL, and for the checked one by its own name, which a URL-specific setting could otherwise beat."""
+        exact = ["-c", f"http.{self.destination}.followRedirects=false"] if transport(self.destination) == "https" \
+            else []
+        return ["-c", "http.followRedirects=false", *exact]
 
     def lines(self, *args):
         return [os.fsdecode(line) for line in self.git(*args, check=False).stdout.splitlines()]
@@ -335,8 +348,10 @@ class Supervisor:
         urls = self.lines("remote", "get-url", "--push", "--all", "--end-of-options", self.spec["remote"])
         if len(urls) != 1:
             return None, "push-destination-ambiguous"
-        if "::" in urls[0] or self.lines("config", "--get", f"remote.{self.spec['remote']}.vcs"):
+        if HELPER.match(urls[0]) or self.lines("config", "--get", f"remote.{self.spec['remote']}.vcs"):
             return None, "push-destination-helper"
+        if transport(urls[0]) is None:
+            return None, "push-destination-transport"
         if self.lines("ls-remote", "--get-url", "--end-of-options", urls[0]) != urls:
             return None, "push-destination-rewritten"
         return urls[0], None
@@ -425,9 +440,10 @@ class Supervisor:
         configuration that would send more, or send it otherwise, is overridden here: tags that follow
         (push.followTags), submodules (push.recurseSubmodules, submodule.recurse), a signed push (push.gpgSign),
         push options for the server (push.pushOption), a mirror (remote.<name>.mirror) and a command run for
-        the push (remote.<name>.receivepack). TRANSPORTS rules out a remote helper (remote.<name>.vcs)."""
+        the push (remote.<name>.receivepack). ALLOW_PROTOCOL, in its environment, rules out a remote helper
+        (remote.<name>.vcs) and no_redirects() any HTTP redirect."""
         branch, head, remote = self.record["branch"], self.record["head"], self.spec["remote"]
-        return ["git", *TRANSPORTS, "-c", f"core.hooksPath={hooks}", "-c", "push.pushOption=",
+        return ["git", *self.no_redirects(), "-c", f"core.hooksPath={hooks}", "-c", "push.pushOption=",
                 "-c", f"remote.{remote}.mirror=false",
                 "push", "--no-follow-tags", "--recurse-submodules=no", "--no-signed",
                 "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
@@ -487,7 +503,7 @@ class Supervisor:
         hooks, guard = self.guard_hooks()
         self.save(step="push")
         try:
-            status = self.execute(self.push_command(hooks), guard, baseline)
+            status = self.execute(self.push_command(hooks), {**guard, **ALLOW_PROTOCOL}, baseline)
         finally:
             shutil.rmtree(hooks, ignore_errors=True)
         return status
@@ -526,6 +542,17 @@ class Supervisor:
         step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
         if step and step != self.record.get("step"):
             self.save(step=step)
+
+
+def transport(url):
+    """The transport git takes for url, as it decides (transport.c, connect.c): https, ssh (`ssh://` or scp-like
+    `[user@]host:path`), file (`file://` or a local path), or None for any other, a remote helper among them."""
+    if url is None or HELPER.match(url):
+        return None
+    if scheme := SCHEME.match(url):
+        return {"https": "https", "ssh": "ssh", "file": "file"}.get(scheme[1].lower())
+    colon, slash = url.find(":"), url.find("/")
+    return "file" if colon < 0 or 0 <= slash < colon else "ssh"
 
 
 def commit(sha):
