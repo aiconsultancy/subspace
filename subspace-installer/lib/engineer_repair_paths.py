@@ -204,19 +204,16 @@ def shell_helpers(roots, paths, read):
                     not line.lstrip().startswith("#") and
                     re.search(r"""(?:^|[;&|()\s])["']?[^\s;&|()]*[$`]""", line)):
                 raise ValueError("Dynamic verifier commands need independent repair review")
-            if line.startswith("\t"):
+            recipe = makefile_path(path) and line.startswith("\t")
+            if recipe:
                 line = line.lstrip().lstrip("@+-")
-                # A recipe runs from the Make invocation directory. Also cover nested Makefiles.
+            # Interpreter arguments can be bare filenames, including extensionless scripts at the root.
+            if recipe or not makefile_path(path):
                 for word in re.findall(r"[a-zA-Z0-9._+@/-]+", line):
                     for base in (Path("."), Path(path).parent):
                         helper = normpath(str(base / word))
                         if _in_tree(helper) and helper in available and helper not in found:
                             pending.add(helper)
-            # Literal executables and interpreter arguments can name other helpers too.
-            for token in re.findall(r"""(?:^|[;&|() \t])['"]?([a-zA-Z0-9._+@-]+/[a-zA-Z0-9._/+@-]+)""", line):
-                helper = normpath(token)
-                if _in_tree(helper) and helper in available and helper not in found:
-                    pending.add(helper)
             for match in re.finditer(r"""(?:^|[;&|() \t])(?:source|\.)[ \t]+([^ \t;&|()]+)""", line):
                 name = match[1].strip("'\"")
                 if not re.fullmatch(r"[a-zA-Z0-9._/+@-]+", name):

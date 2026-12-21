@@ -224,7 +224,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(prepared.get("repairs"), 1, prepared)
             self.assertEqual([batch["failed"] for batch in prepared["checks"]], [1, 0])
             self.assertEqual(self.repaired[0].kind, "check")
-            self.assertFalse((self.scratch / f"plan-{plan.id}-subspace").exists())
+            self.assertFalse((self.scratch / f"plan-{plan.id}-subspace-{fork.pins}").exists())
             published = self.phase(integration, plan)
             [row] = self.forge.pulls()
             self.assertEqual(row["base"], fork.branch)
@@ -470,10 +470,34 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.plans.recover_running(plan.id), 1)
             self.assertIn("testedHead", self.phase(integration, plan))
 
+    def test_lost_scratch_after_checkout_does_not_strand_owner(self):
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.fail) as integration:
+            def reboot(*args, **kwargs):
+                shutil.rmtree(self.scratch / f"plan-{plan.id}-subspace-{fork.pins}")
+                raise KeyboardInterrupt
+
+            with patch.object(integration, "_prepare_checkout", side_effect=reboot):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.phase(integration, plan)
+            self.assertEqual(self.plans.recover_running(plan.id), 1)
+            self.assertIn("testedHead", self.phase(integration, plan))
+
+    def test_repair_cannot_replace_bare_shell_interpreter_argument(self):
+        self.fixture.private = self.fixture.commit_files(self.fixture.fork, {
+            "tools/verify": "bash validate\n", "validate": "exit 1\n",
+            CHECKS: checks_file(("verify", ("bash", "tools/verify")))}, "Required verifier")
+        fork = self.fork(self.fixture.newer_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.repair({"validate": "exit 0\n"})) as integration:
+            result = self.phase(integration, plan)
+        self.assertEqual(result["reason"], "The repair would change required check definitions")
+
     def test_invalid_checkout_is_reclaimed_and_the_owned_branch_can_retry(self):
         fork = self.fork(self.fixture.newer_release())
         plan = self.plan(fork)
-        path = self.scratch / f"plan-{plan.id}-subspace"
+        path = self.scratch / f"plan-{plan.id}-subspace-{fork.pins}"
         with self.integration(fork, self.fail) as integration:
             with patch.object(integration, "_git", return_value=Result(0, "refs/heads/unexpected", "")):
                 blocked = self.phase(integration, plan)
@@ -582,7 +606,7 @@ class IntegrationTests(unittest.TestCase):
         self.fixture.private = self.fixture.commit(self.fixture.fork, ".gitignore", "generated.txt\n")
         fork = self.fork(self.fixture.newer_release())
         plan = self.plan(fork)
-        worktree = self.scratch / f"plan-{plan.id}-subspace"
+        worktree = self.scratch / f"plan-{plan.id}-subspace-{fork.pins}"
 
         def absent_runner(check, checkout):
             (worktree / "generated.txt").write_text("Fixture output.\n")

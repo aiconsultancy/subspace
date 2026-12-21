@@ -370,9 +370,15 @@ class Integrator:
                    env={**OFFLINE_ENV, "GIT_LITERAL_PATHSPECS": "1"},
                    grouped=True, binary=binary)
 
+    def _checkout_path(self, component, checkpoint):
+        # A successor may reclaim an earlier plan's preparation. A changed pin gets a separate
+        # directory even before its new checkpoint is durable.
+        owner_id = checkpoint.owner.rsplit("/", 2)[1]
+        return self.scratch.path / f"plan-{owner_id}-{component}-{checkpoint.pins}"
+
     def _worktree(self, plan, fork, checkpoint):
         self.scratch.require(self.scratch.path)
-        path = self.scratch.path / f"plan-{plan.id}-{fork.component}"
+        path = self._checkout_path(fork.component, checkpoint)
         objects = self.mirror.objects
         ref = f"refs/heads/{fork.integration_branch}"
         prefix = f"refs/engineer/preparation/{fork.integration_branch}/"
@@ -389,6 +395,9 @@ class Integrator:
                 raise IntegrationError("An interrupted integration checkout needs reconciliation")
             self.scratch.require(path)
             _checked(objects("worktree", "remove", "--force", "--", str(path)), "reclaiming a recorded failed checkout")
+        elif recorded:
+            # A reboot loses tmpfs but leaves Git's registration. Remove only this owner's missing path.
+            objects("worktree", "remove", "--force", "--", str(path))
         if previous.ok:
             if not recorded:
                 raise IntegrationError("An interrupted integration branch needs reconciliation")
@@ -597,8 +606,7 @@ class Integrator:
         marker = objects("rev-parse", "--verify", saved.owner)
         if not marker.ok or marker.stdout.strip() != saved.fork_head:
             return
-        plan_id = saved.owner.rsplit("/", 2)[1]
-        path = self.scratch.path / f"plan-{plan_id}-{fork.component}"
+        path = self._checkout_path(fork.component, saved)
         ref = f"refs/heads/{saved.branch}"
         if path.exists() or path.is_symlink():
             self.scratch.require(path)
