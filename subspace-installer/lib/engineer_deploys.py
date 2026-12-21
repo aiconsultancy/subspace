@@ -48,6 +48,9 @@ Choices the contract leaves open:
   without one, the fleet's and every held release (whose failure count restarts while its next_allowed is kept). A
   deploy held by no one starts again by start_state, keeping a back-off, the fleet hold and a due of its own still to
   come. The first write after the upgrade records a revision 3 hold's owner, before the call changes the fleet hold.
+- submit's authorised hook (revision 6), a callable with no arguments: when given, it is called exactly once, inside
+  the write transaction, after the plan, digest and scope checks and before any write (expiry included). False:
+  submit returns None and writes nothing; an exception rolls the transaction back and propagates.
 - Requests are honoured by the executor through transition, as HONOUR edges, in the same transaction as the check:
   while one is pending, the only steps are to the requested state, to deferred (which becomes the requested state:
   held, or superseded) and to failed (which clears it).
@@ -121,15 +124,20 @@ def deploy_key(fleet, scope, target_digest):
 
 
 @contextmanager
-def writing(db, clock):
+def writing(db, clock, housekeeping=True):
     """One IMMEDIATE transaction: every read and write in it happens under SQLite's writer lock, at one moment (the
-    clock is read once per call)."""
+    clock is read once per call). It records expired holds first, unless the caller does (housekeeping=False)."""
     stamp = int(clock())
     journal = Journal(db, lambda: stamp)
     with journal.transaction():
         db.execute("BEGIN IMMEDIATE")
-        expire(journal)
+        if housekeeping:
+            expire(journal)
         yield journal
+
+
+class Revoked(Exception):
+    """submit's authorised hook said no: the transaction rolls back."""
 
 
 def rows(db, clause, *args):
@@ -372,14 +380,21 @@ def make_room(journal, scope):
     return None
 
 
-def submit(db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, config=None,
-           clock=time.time):
+def submit(db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None,
+           config=None, clock=time.time):
     """(id, key, reused) for the deploy of ready plan's target_digest on this fleet (the module docstring); raises
-    DeployWaiting once a supersede request is committed."""
+    DeployWaiting once a supersede request is committed; None if authorised() said no, having written nothing."""
     fleet, shared = settings(read_inventory_config(CONFIG_PATH) if config is None else config)
     if rollout is not None:
         checked_name(rollout)
-    with writing(db, clock) as journal:
+    try:
+        return admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock)
+    except Revoked:
+        return None
+
+
+def admitted(db, plan, target_digest, components, rollout, retry, now, authorised, fleet, shared, clock):
+    with writing(db, clock, housekeeping=False) as journal:
         found = db.execute("SELECT state, selected FROM update_plans WHERE id=?", (plan,)).fetchone()
         if found is None or found[0] != PlanState.READY.value:
             raise DeployRefused("A deploy takes a ready plan")
@@ -388,6 +403,9 @@ def submit(db, plan, target_digest, components=None, rollout=None, retry=False, 
             raise DeployRefused("The target digest does not match the plan's selected inputs")
         scope = derive_scope(components, fleet, shared, selected)
         key = deploy_key(fleet, scope, target_digest)
+        if authorised is not None and not authorised():  # Once, before any write; an exception rolls back too.
+            raise Revoked
+        expire(journal)
         deploy = one(db, "key=?", key)
         kind = deploy and EDGES.get(S(deploy["state"]), {}).get(S.QUEUED)
         claim = "UPDATE deploys SET rollout=?, version=version+1 WHERE id=? AND rollout IS NULL AND ? IS NOT NULL"
