@@ -1,9 +1,11 @@
 """Exercise the forge contract without real credentials, GitHub or a running unit."""
 
 import base64
+import copy
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -199,15 +201,16 @@ class ForgeTests(unittest.TestCase):
         self.assertEqual(self.forge.default_head(), MERGED)
         del self.fake.replies[checks]["check_runs"][0]["conclusion"]  # GitHub may leave it out while queued.
         self.assertIsNone(self.forge.checks(SHA)["runs"][0]["conclusion"])
+        replies = copy.deepcopy(self.fake.replies)
         for listing, holder, key in ((checks, "check_runs", "head_sha"), (f"/commits/{SHA}/status", None, "sha")):
             for value in (["unhashable"], {"sha": SHA}, None, MERGED):
                 with self.subTest(listing=listing, value=value):
+                    self.fake.replies = copy.deepcopy(replies)  # A failed subtest leaves the next one intact.
                     reply = self.fake.replies[listing]
-                    target = reply[holder][0] if holder else reply
-                    original, target[key] = target[key], value
+                    (reply[holder][0] if holder else reply)[key] = value
                     with self.assertRaisesRegex(ForgeError, "different commit"):
                         self.forge.checks(SHA)
-                    target[key] = original
+        self.fake.replies = replies
         self.fake.replies[checks]["total_count"] = 101
         with self.assertRaisesRegex(ForgeError, "complete check listing"):
             self.forge.checks(SHA)
@@ -242,11 +245,12 @@ class ForgeTests(unittest.TestCase):
 
     @staticmethod
     def answer(argv, local=SHA, ancestor=True):
-        """A Git that has the local branch at local, previous as an ancestor (or not) and no remotes or URL rules."""
+        """A Git that makes its scratch directory, has the local branch at local and previous as an ancestor (or
+        not)."""
+        if "init" in argv:
+            return Result(0, "", "")
         if "rev-parse" in argv:
             return Result(0, f"{local}\n", "")
-        if "config" in argv:
-            return Result(1, "", "")
         if "merge-base" in argv:
             return Result(0 if ancestor else 1, "", "")
         raise AssertionError(argv)
@@ -274,6 +278,9 @@ class ForgeTests(unittest.TestCase):
                     self.assertEqual(argv[-2:], [URL, f"{SHA}^{{commit}}:refs/heads/{BRANCH}"])
                     self.assertIn(f"--force-with-lease=refs/heads/{BRANCH}:", argv)
                     self.assertIn("core.hooksPath=/dev/null", argv)
+                    self.assertIn("credential.helper=", argv)
+                    self.assertNotIn(f"--git-dir={repo}", argv)  # The scratch directory, over the store's objects.
+                    self.assertEqual(env["GIT_OBJECT_DIRECTORY"], str(repo / "objects"))
                     self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
                     self.assertFalse(Path(env["GIT_GRAFT_FILE"]).exists())
                     self.assertNotIn("--force", argv)
@@ -284,8 +291,9 @@ class ForgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ForgeError, "exit 1") as caught:
                 self.publication().push(repo, runner, SHA)
             self.assertNotIn(TOKEN, str(caught.exception))
-            self.assertEqual([next(word for word in ("rev-parse", "config", "push") if word in argv)
-                              for argv in calls], ["rev-parse", "config", "push"])
+            self.assertEqual([next(word for word in ("init", "rev-parse", "push") if word in argv)
+                              for argv in calls], ["init", "rev-parse", "rev-parse", "push"])
+            self.assertIn(f"--git-dir={repo}", calls[1])  # Only the branch's ref is read in the store itself.
             with self.assertRaisesRegex(StaleHead, "local Engineer branch"):
                 self.publication().push(repo, runner, MERGED)
 
@@ -301,13 +309,13 @@ class ForgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ForgeError, "current default branch"):
                 self.publication().push(repo, self.no_push, SHA)
 
-    def test_push_refuses_shallow_or_grafted_stores(self):
+    def test_push_refuses_a_store_that_shares_or_borrows_objects(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
-            for name in ("commondir", "shallow", "info/grafts"):
+            for name in ("commondir", "objects/info/alternates"):
                 with self.subTest(name=name):
-                    (repo / name).write_text(f"{SHA}\n")
-                    with self.assertRaisesRegex(ForgeError, "self-contained work store"):
+                    (repo / name).write_text(f"{temp}\n")
+                    with self.assertRaisesRegex(ForgeError, "work store"):
                         self.publication().push(repo, self.no_push, SHA)
                     (repo / name).unlink()
 
@@ -316,7 +324,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.fake.row["head"]["sha"] = MERGED
         with tempfile.TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(ForgeError, "already bound to another commit"):
+            with self.assertRaisesRegex(StaleHead, "a pull request from this branch does not name"):
                 self.publication().push(self.store(temp), self.no_push, SHA)
 
     def test_a_fast_forward_leases_the_published_tip_and_needs_a_descendant(self):
@@ -329,8 +337,12 @@ class ForgeTests(unittest.TestCase):
                     if "push" in argv:
                         pushes.append(argv)
                         return Result(0, "", "")
+                    if "merge-base" in argv and type(ancestor) is int:
+                        return Result(ancestor, "", "")
                     if "merge-base" in argv:
                         self.assertEqual(argv[-2:], [MERGED, SHA])
+                        self.assertNotIn(f"--git-dir={repo}", argv)
+                        self.assertEqual(env["GIT_OBJECT_DIRECTORY"], str(repo / "objects"))
                         self.assertIn("core.commitGraph=false", argv)
                         self.assertIn("protocol.allow=never", argv)
                         self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
@@ -343,6 +355,8 @@ class ForgeTests(unittest.TestCase):
             self.assertIn(f"--force-with-lease=refs/heads/{BRANCH}:{MERGED}", pushes[-1])
             with self.assertRaisesRegex(ForgeError, "does not descend"):
                 self.publication().push(repo, runner(False), SHA, previous=MERGED)
+            with self.assertRaisesRegex(ForgeError, "could not prove"):
+                self.publication().push(repo, runner(128), SHA, previous=MERGED)
             self.fake.branch_commit = "c" * 40
             with self.assertRaisesRegex(StaleHead, "remote Engineer branch"):
                 self.publication().push(repo, runner(True), SHA, previous=MERGED)
@@ -378,14 +392,16 @@ class ForgeTests(unittest.TestCase):
 
     @staticmethod
     def transport(remote, seen=None):
-        """Run Git as asked, but send the push to remote over file:// in place of GitHub: the exact refspec and
-        lease are kept. seen, if given, records the URL Git was asked to push to."""
+        """Run Git as asked, but send the push to remote over file:// in place of GitHub: the URL operand, refspec and
+        lease are kept, and a command-line insteadOf maps GitHub's URL to remote as Git resolves it. seen, if given,
+        records the URL Git was asked to push to."""
         def local(argv, env, **kwargs):
             if "--porcelain" in argv:
                 if seen is not None:
                     seen.append(argv[-2])
                 index = argv.index("push")
-                argv = [*argv[:index], "-c", "protocol.file.allow=always", *argv[index:-2], str(remote), argv[-1]]
+                argv = [*argv[:index], "-c", "protocol.file.allow=always", "-c",
+                        f"url.{remote.as_uri()}.insteadOf={URL}", *argv[index:]]
                 env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
             return run(argv, env, **kwargs)
         return local
@@ -478,75 +494,75 @@ class ForgeTests(unittest.TestCase):
             self.assertEqual(hardened_git(run, store, *proof, config=ISOLATED).returncode, 0, "plain Git is fooled")
             self.assertEqual(hardened_git(run, store, *proof, config=ISOLATED, env=ORIGINAL_OBJECTS).returncode, 1)
 
-    def test_real_git_refuses_store_http_routing_and_tls_overrides(self):
-        with tempfile.TemporaryDirectory() as temp:
-            repo, store, remote, tested, other = self.real_git(Path(temp))
-            self.fake.branch_commit = None
-            for key, value in (("http.proxy", "http://proxy.example:3128"),
-                               (f"http.{URL}.proxy", "http://proxy.example:3128"),
-                               ("http.https://github.com/.curloptResolve", "github.com:443:192.0.2.1"),
-                               (f"http.{URL}.sslVerify", "false"), ("http.sslCAInfo", "/tmp/elsewhere.pem"),
-                               ("http.https://github.com.followRedirects", "true")):
-                with self.subTest(key=key):
-                    git("config", key, value, cwd=store)
-                    seen = []
-                    with self.assertRaisesRegex(ForgeError, "HTTP proxy, host resolution, redirect or TLS"):
-                        self.publication().push(store, self.transport(remote, seen), tested)
-                    self.assertEqual(seen, [])
-                    git("config", "--unset-all", key, cwd=store)
-            git("config", f"http.{URL}.lowSpeedLimit", "1", cwd=store)  # Other HTTP settings stay allowed.
-            self.publication().push(store, self.transport(remote), tested)
-
-    def test_real_git_refuses_a_store_that_rewrites_the_publication_url(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            repo, store, remote, tested, other = self.real_git(root)
-            decoy = root / "decoy.git"
-            git("init", "--quiet", "--bare", str(decoy))
-            self.fake.branch_commit = None
-            for key, prefix in (("insteadOf", "https://github.com/"), ("pushInsteadOf", URL),
-                                ("pushInsteadOf", "https://github.com/example-org/")):
-                with self.subTest(key=key, prefix=prefix):
-                    git("config", f"url.{decoy.as_uri()}.{key}", prefix, cwd=store)
-                    seen = []
-                    with self.assertRaisesRegex(ForgeError, "rewrites the publication URL"):
-                        self.publication().push(store, self.transport(remote, seen), tested)
-                    self.assertEqual(seen, [])
-                    git("config", "--remove-section", f"url.{decoy.as_uri()}", cwd=store)
-            spaced = "https://elsewhere.example/a b/"  # Each config record is read whole, spaces and all.
-            git("config", f"url.{spaced}.pushInsteadOf", URL, cwd=store)
-            with self.assertRaisesRegex(ForgeError, "rewrites the publication URL"):
-                self.publication().push(store, self.transport(remote), tested)
-            git("config", "--remove-section", f"url.{spaced}", cwd=store)
-            # A remote with another name plays no part: publication names its URL directly.
-            git("config", "remote.engineer-forge.url", URL, cwd=store)
-            git("config", "remote.engineer-forge.pushurl", decoy.as_uri(), cwd=store)
-            seen = []
-            self.publication().push(store, self.transport(remote, seen), tested)
-            self.assertEqual(seen, [URL])
-            self.assertEqual(git("rev-parse", f"refs/heads/{BRANCH}", cwd=remote), tested)
-            self.assertEqual(git("for-each-ref", cwd=decoy), "")
-
-    def test_real_git_refuses_a_remote_named_after_the_publication_url(self):
+    def test_real_git_ignores_hostile_store_configuration_and_history_files(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             repo, store, remote, tested, other = self.real_git(root)
             decoy = root / "decoy.git"
             git("init", "--quiet", "--bare", str(decoy))
             ref = f"refs/heads/{BRANCH}"
-            for key in ("pushurl", "url"):
-                with self.subTest(key=key):
-                    git("config", f"remote.{URL}.{key}", decoy.as_uri(), cwd=store)
-                    # Git resolves the URL operand as that remote's name and pushes to the decoy, offline.
-                    git("-c", "protocol.file.allow=always", "push", "--quiet", URL, f"{tested}:{ref}", cwd=store)
-                    self.assertEqual(git("rev-parse", ref, cwd=decoy), tested)
-                    git("update-ref", "-d", ref, cwd=decoy)
-                    self.fake.branch_commit, seen = None, []
-                    with self.assertRaisesRegex(ForgeError, "remote named after the publication URL"):
-                        self.publication().push(store, self.transport(remote, seen), tested)
-                    self.assertEqual(seen, [])
-                    self.assertEqual(git("for-each-ref", cwd=decoy), "")
-                    git("config", "--remove-section", f"remote.{URL}", cwd=store)
+            git("config", f"remote.{URL}.pushurl", decoy.as_uri(), cwd=store)
+            # Plain Git takes the URL operand as that remote's name and pushes to the decoy, offline.
+            git("-c", "protocol.file.allow=always", "push", "--quiet", URL, f"{tested}:{ref}", cwd=store)
+            self.assertEqual(git("rev-parse", ref, cwd=decoy), tested)
+            git("update-ref", "-d", ref, cwd=decoy)
+            for key, value in ((f"url.{decoy.as_uri()}.insteadOf", "https://github.com/"),
+                               (f"url.{decoy.as_uri()}.pushInsteadOf", URL), ("protocol.file.allow", "always"),
+                               ("http.proxy", "http://proxy.example:3128"), (f"http.{URL}.sslVerify", "false"),
+                               ("http.https://github.com/.curloptResolve", "github.com:443:192.0.2.1"),
+                               ("http.followRedirects", "true"), ("credential.helper", f"!touch {root}/helper")):
+                git("config", key, value, cwd=store)
+            (store / "info").mkdir(exist_ok=True)
+            (store / "info/grafts").write_text(f"{other} {tested}\n")
+            self.fake.branch_commit, seen = None, []
+            self.publication().push(store, self.transport(remote, seen), tested)
+            self.assertEqual(seen, [URL])
+            self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
+            self.assertEqual(git("for-each-ref", cwd=decoy), "")
+            self.assertFalse((root / "helper").exists())
+
+    def test_real_git_preflight_of_a_partial_clone_fetches_nothing_and_runs_no_helper(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, store, remote, tested, other = self.real_git(root)  # other's parent is tested
+            git("commit", "--allow-empty", "-qm", "Newest", cwd=repo)
+            newest = git("rev-parse", "HEAD", cwd=repo)
+            ref = f"refs/heads/{BRANCH}"
+            git("push", "--quiet", str(remote), f"{tested}:{ref}", cwd=repo)
+            partial = root / "partial.git"  # A partial clone whose promisor serves everything it lacks.
+            git("init", "--quiet", "--bare", str(partial))
+
+            def add(sha, kind):
+                body = subprocess.run(["git", "cat-file", kind, sha], cwd=repo, env=GIT_ENV, check=True,
+                                      capture_output=True, text=True).stdout
+                git("hash-object", "-w", "-t", kind, "--stdin", cwd=partial, input=body)
+
+            add(git("rev-parse", f"{tested}^{{tree}}", cwd=repo), "tree")
+            add(tested, "commit")
+            (partial / ref).parent.mkdir(parents=True, exist_ok=True)
+            (partial / ref).write_text(f"{newest}\n")  # The branch names a commit the clone lacks.
+            for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                               ("remote.origin.url", repo.as_uri()), ("remote.origin.promisor", "true"),
+                               ("protocol.file.allow", "always"), ("credential.helper", f"!touch {root}/helper")):
+                git("config", key, value, cwd=partial)
+            partial.chmod(0o700)
+            packs = partial / "objects/pack"
+            lazy = subprocess.run(["git", f"--git-dir={partial}", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                                  env=GIT_ENV, capture_output=True, text=True)
+            self.assertEqual((lazy.returncode, lazy.stdout.strip()), (0, newest), "plain Git fetches what it lacks")
+            self.assertTrue(any(packs.iterdir()))
+            shutil.rmtree(packs)  # Forget what that fetched.
+            packs.mkdir()
+            self.fake.branch_commit = tested
+            with self.assertRaisesRegex(StaleHead, "local Engineer branch"):
+                self.publication().push(partial, self.transport(remote), newest, previous=tested)
+            add(newest, "commit")  # Now the head is present, but not other, the parent between it and tested.
+            with self.assertRaisesRegex(ForgeError, "does not descend|could not prove"):
+                self.publication().push(partial, self.transport(remote), newest, previous=tested)
+            self.assertEqual(list(packs.iterdir()), [], "publication fetched nothing")
+            self.assertFalse((partial / "objects" / other[:2] / other[2:]).exists())
+            self.assertFalse((root / "helper").exists())
+            self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
 
     def test_credential_wiring_only_loads_the_named_systemd_file(self):
         with tempfile.TemporaryDirectory() as temp:
