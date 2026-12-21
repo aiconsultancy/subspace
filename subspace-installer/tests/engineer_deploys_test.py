@@ -502,6 +502,46 @@ class RequestTest(Store):
             self.assertIsNone(deploys.get(empty, id=1, clock=self.clock))
 
 
+class AuthorisedTest(Store):
+    """submit's authorised hook: asked once, before any write, and a revoked turn writes nothing."""
+
+    def tables(self):
+        return [self.db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+                for table in ("deploys", "deploy_controls", "runs", "reports", "status")]
+
+    def revoked(self, plan=None, **options):
+        calls, before = [], self.tables()
+        self.assertIsNone(self.submit(plan, authorised=lambda: calls.append(1) or False, **options))
+        self.assertEqual((calls, self.tables()), ([1], before), "asked once, and nothing written")
+
+    def test_a_revoked_turn_writes_nothing(self):
+        self.revoked()  # A new row.
+        first, key, _ = self.submit()
+        deploys.hold(self.db, key, until=1500, clock=self.clock)
+        self.time = 1600  # An expired hold: its housekeeping is not written either.
+        self.revoked(rollout="rollout-r")  # A rollout claim.
+        self.assertEqual(self.db.execute("SELECT state FROM deploys").fetchone(), ("held",))
+        self.move(first, S.QUIESCING)
+        newer = self.ready(selected("b" * 40))
+        self.revoked(newer)  # A supersede request.
+        self.move(first, S.FAILED)
+        self.revoked(retry=True)  # A reopen.
+
+    def test_an_authorised_turn_proceeds_and_an_exception_rolls_back(self):
+        calls = []
+        deploy_id, _, reused = self.submit(authorised=lambda: calls.append(1) or True, rollout="rollout-r")
+        self.assertEqual((calls, reused, self.get(id=deploy_id)["rollout"]), ([1], False, "rollout-r"))
+        self.move(deploy_id, S.FAILED)
+        before = self.tables()
+
+        def fails():
+            raise RuntimeError("fixture")
+
+        with self.assertRaisesRegex(RuntimeError, "fixture"):
+            self.submit(retry=True, authorised=fails)
+        self.assertEqual(self.tables(), before, "the reopen rolled back")
+
+
 class ReopenTest(Store):
     def test_a_reopen_resets_every_step_but_migrations_and_clears_the_attempt(self):
         deploy_id, _, _ = self.submit()
