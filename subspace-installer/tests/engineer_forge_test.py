@@ -40,6 +40,8 @@ class FakeForge:
         self.fail_recovery_lookup = False
         self.commit_create = True
         self.replies = {}
+        self.branch_commit = SHA
+        self.default_branch = "main"
 
     def open(self, request, *, timeout):
         url = urlsplit(request.full_url)
@@ -47,13 +49,21 @@ class FakeForge:
         assert request.get_header("Authorization") == f"Bearer {TOKEN}"
         endpoint = url.path.removeprefix(f"/repos/{REPO}")
         self.calls.append((request.method, endpoint))
-        if endpoint in self.replies:
+        page = parse_qs(url.query).get("page", [None])[0]
+        if (endpoint, page) in self.replies:
+            value = self.replies[endpoint, page]
+        elif endpoint in self.replies:
             value = self.replies[endpoint]
+        elif endpoint == "":
+            value = {"default_branch": self.default_branch}
+        elif endpoint == "/git/ref/heads/engineer%2Fupstream-subspace-example":
+            if self.branch_commit is None:
+                raise HTTPError(request.full_url, 404, TOKEN, None, None)
+            value = {"ref": f"refs/heads/{BRANCH}", "object": {"type": "commit", "sha": self.branch_commit}}
         elif endpoint == "/pulls" and request.method == "GET":
             if self.fail_recovery_lookup and ("POST", "/pulls") in self.calls:
                 raise HTTPError(request.full_url, 502, TOKEN, None, None)
-            assert parse_qs(url.query) == {"state": ["all"], "head": [f"example-org:{BRANCH}"],
-                                           "base": ["main"], "per_page": ["100"]}
+            assert parse_qs(url.query) == {"state": ["all"], "head": [f"example-org:{BRANCH}"], "per_page": ["100"]}
             value = [self.row] if self.row else []
         elif endpoint == "/pulls" and request.method == "POST":
             assert json.loads(request.data)["head"] == BRANCH
@@ -82,8 +92,9 @@ class ForgeTests(unittest.TestCase):
     def test_create_recovers_lost_response_and_reuses_the_pr_even_after_merge(self):
         self.fake.lose_reply = True
         self.assertEqual(self.create(), Pull(17, SHA, "open", None))
-        self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls"),
-                                           ("GET", "/pulls/17")])
+        self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("GET", ""),
+                                           ("GET", "/git/ref/heads/engineer%2Fupstream-subspace-example"),
+                                           ("POST", "/pulls"), ("GET", "/pulls"), ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.assertEqual(self.create().merged_commit, MERGED)
         self.assertEqual(self.fake.calls.count(("POST", "/pulls")), 1)
@@ -94,7 +105,8 @@ class ForgeTests(unittest.TestCase):
         with self.assertRaises(Unconfirmed) as caught:
             self.create()
         self.assertNotIn(TOKEN, str(caught.exception))
-        self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+        self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
+                         [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
     def test_create_422_with_empty_lookup_is_a_definite_refusal(self):
         self.fake.commit_create = False
@@ -103,7 +115,8 @@ class ForgeTests(unittest.TestCase):
             self.create()
         self.assertEqual(caught.exception.code, 422)
         self.assertNotIn(TOKEN, str(caught.exception))
-        self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
+        self.assertEqual([call for call in self.fake.calls if call[1] == "/pulls"],
+                         [("GET", "/pulls"), ("POST", "/pulls"), ("GET", "/pulls")])
 
     def test_create_422_with_an_existing_pr_recovers_its_identity(self):
         self.fake.create_error = 422
@@ -138,14 +151,43 @@ class ForgeTests(unittest.TestCase):
             self.create()
         self.assertNotIn(("POST", "/pulls"), self.fake.calls)
 
+    def test_existing_retargeted_pr_blocks_a_second_create_in_any_state(self):
+        for state in ("open", "closed"):
+            with self.subTest(state=state):
+                self.fake.row = pull(state=state, base={"ref": "release", "repo": {"full_name": REPO}})
+                with self.assertRaisesRegex(ForgeError, "identity"):
+                    self.create()
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_malformed_pr_state_is_a_forge_error(self):
+        self.fake.row = pull(state=["open"])
+        with self.assertRaisesRegex(ForgeError, "unknown pull request state"):
+            self.create()
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
+    def test_post_refuses_a_moved_or_missing_branch_and_the_default_or_base(self):
+        for head in (MERGED, None):
+            with self.subTest(head=head):
+                self.fake.branch_commit = head
+                with self.assertRaises(ForgeError):
+                    self.create()
+        self.fake.branch_commit = SHA
+        self.fake.default_branch = BRANCH
+        with self.assertRaisesRegex(ForgeError, "default branch"):
+            self.create()
+        with self.assertRaisesRegex(ForgeError, "head and base must differ"):
+            self.forge.publication(BRANCH, BRANCH)
+        self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+
     def test_exact_head_checks_and_default_branch(self):
         checks = f"/commits/{SHA}/check-runs"
         self.fake.replies.update({checks: {"total_count": 1, "check_runs": [
-            {"head_sha": SHA, "name": "Project checks", "status": "completed", "conclusion": "success"}]},
+            {"id": 1, "head_sha": SHA, "name": "Project checks", "status": "completed", "conclusion": "success"}]},
             f"/commits/{SHA}/status": {"sha": SHA, "total_count": 1,
-                                       "statuses": [{"context": "Legacy check", "state": "pending"}]},
-            "": {"default_branch": "main"},
-            "/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"type": "commit", "sha": MERGED}}})
+                                       "statuses": [{"id": 2, "context": "Legacy check", "state": "pending"}]},
+            "": {"default_branch": "release/stable"},
+            "/git/ref/heads/release%2Fstable": {
+                "ref": "refs/heads/release/stable", "object": {"type": "commit", "sha": MERGED}}})
         self.assertEqual(self.forge.checks(SHA), {"commit": SHA, "runs": [
             {"name": "Project checks", "status": "completed", "conclusion": "success"}],
             "statuses": [{"context": "Legacy check", "state": "pending"}]})
@@ -154,7 +196,30 @@ class ForgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ForgeError, "complete check listing"):
             self.forge.checks(SHA)
 
+    def test_paginates_checks_and_statuses_and_refuses_incomplete_or_unbounded_results(self):
+        checks, statuses = (f"/commits/{SHA}/{endpoint}" for endpoint in ("check-runs", "status"))
+        for page, ids in (("1", range(1, 101)), ("2", range(101, 102))):
+            self.fake.replies[(checks, page)] = {"total_count": 101, "check_runs": [
+                {"id": number, "head_sha": SHA, "name": f"Run {number}", "status": "completed",
+                 "conclusion": "success"} for number in ids]}
+            self.fake.replies[(statuses, page)] = {"total_count": 101, "sha": SHA, "statuses": [
+                {"id": number, "context": f"Context {number}", "state": "pending"} for number in ids]}
+        result = self.forge.checks(SHA)
+        self.assertEqual((len(result["runs"]), len(result["statuses"])), (101, 101))
+        self.assertEqual(result["statuses"][-1]["context"], "Context 101")
+        item = self.fake.replies[(statuses, "2")]["statuses"][0]
+        item["state"] = {}
+        with self.assertRaisesRegex(ForgeError, "invalid check state"):
+            self.forge.checks(SHA)
+        item.update(state="pending", id=100)
+        with self.assertRaisesRegex(ForgeError, "complete check listing"):
+            self.forge.checks(SHA)
+        self.fake.replies[(checks, "1")]["total_count"] = 1001
+        with self.assertRaisesRegex(ForgeError, "complete check listing"):
+            self.forge.checks(SHA)
+
     def test_push_ref_is_pinned_and_token_is_passed_only_in_child_environment(self):
+        self.fake.branch_commit = None
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp) / "store.git"
             git("init", "--quiet", "--bare", str(repo))
@@ -168,7 +233,9 @@ class ForgeTests(unittest.TestCase):
                     credential = env["GIT_CONFIG_VALUE_0"].split()[-1]
                     self.assertEqual(base64.b64decode(credential).decode(), f"x-access-token:{TOKEN}")
                     self.assertNotIn(credential, " ".join(argv))
-                    self.assertEqual(argv[-1], f"{SHA}:refs/heads/{BRANCH}")
+                    self.assertEqual(argv[-1], f"{SHA}^{{commit}}:refs/heads/{BRANCH}")
+                    self.assertIn(f"--force-with-lease=refs/heads/{BRANCH}:", argv)
+                    self.assertIn("core.hooksPath=/dev/null", argv)
                     self.assertNotIn("--force", argv)
                     return Result(1, TOKEN, TOKEN)
                 self.assertNotIn("GIT_CONFIG_VALUE_0", env)
@@ -176,13 +243,71 @@ class ForgeTests(unittest.TestCase):
                         else Result(0, f"https://github.com/{REPO}.git\n", ""))
 
             with self.assertRaisesRegex(ForgeError, "exit 1") as caught:
-                self.forge.push(repo, runner, BRANCH, SHA)
+                self.forge.push(repo, runner, BRANCH, SHA, base="main")
             self.assertNotIn(TOKEN, str(caught.exception))
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 4)
             with self.assertRaisesRegex(ForgeError, "Engineer feature branch"):
-                self.forge.push(repo, runner, "main", SHA)
+                self.forge.push(repo, runner, "main", SHA, base="main")
             with self.assertRaisesRegex(ForgeError, "no longer names"):
-                self.forge.push(repo, runner, BRANCH, MERGED)
+                self.forge.push(repo, runner, BRANCH, MERGED, base="main")
+
+    def test_push_refuses_moved_default_and_base_heads_and_does_not_repeat_a_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "store.git"
+            git("init", "--quiet", "--bare", str(repo))
+            repo.chmod(0o700)
+
+            def no_push(argv, env, **kwargs):
+                self.assertNotIn("push", argv)
+                if "rev-parse" in argv:
+                    return Result(0, SHA)
+                return Result(0, f"https://github.com/{REPO}.git")
+
+            self.fake.branch_commit = MERGED
+            with self.assertRaisesRegex(ForgeError, "remote Engineer branch no longer names"):
+                self.forge.push(repo, no_push, BRANCH, SHA, base="main")
+            self.fake.branch_commit = SHA
+            self.forge.push(repo, no_push, BRANCH, SHA, base="main")
+            self.fake.default_branch = BRANCH
+            with self.assertRaisesRegex(ForgeError, "current default branch"):
+                self.forge.push(repo, no_push, BRANCH, SHA, base="main")
+            with self.assertRaisesRegex(ForgeError, "plan base"):
+                self.forge.push(repo, no_push, BRANCH, SHA, base=BRANCH)
+
+    def test_real_git_peels_the_source_and_the_creation_lease_cannot_replace_a_branch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, store, remote = (root / name for name in ("source", "store.git", "forge.git"))
+            git("init", "--quiet", "-b", "main", str(repo))
+            git("commit", "--allow-empty", "-qm", "Tested", cwd=repo)
+            tested = git("rev-parse", "HEAD", cwd=repo)
+            git("branch", BRANCH, tested, cwd=repo)
+            git("commit", "--allow-empty", "-qm", "Other", cwd=repo)
+            other = git("rev-parse", "HEAD", cwd=repo)
+            git("tag", tested, other, cwd=repo)
+            git("clone", "--quiet", "--bare", str(repo), str(store))
+            store.chmod(0o700)
+            git("init", "--quiet", "--bare", str(remote))
+            ref = f"refs/heads/{BRANCH}"
+            git("push", "--quiet", str(remote), f"HEAD:{ref}", cwd=repo)
+            self.fake.branch_commit = None  # The API's absent observation races with creation on the forge.
+
+            def local_transport(argv, env, **kwargs):
+                if "--porcelain" in argv:
+                    self.assertIn("core.hooksPath=/dev/null", argv)
+                    self.assertEqual(argv[-1], f"{tested}^{{commit}}:{ref}")
+                    # Preserve the exact refspec and lease; only replace transport in the fixture.
+                    index = argv.index("push")
+                    argv = [*argv[:index], "-c", "protocol.file.allow=always", *argv[index:-2], str(remote), argv[-1]]
+                    env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
+                return run(argv, env, **kwargs)
+
+            with self.assertRaisesRegex(ForgeError, "did not confirm publication"):
+                self.forge.push(store, local_transport, BRANCH, tested, base="main")
+            self.assertEqual(git("rev-parse", ref, cwd=remote), other)
+            git("update-ref", "-d", ref, cwd=remote)
+            self.forge.push(store, local_transport, BRANCH, tested, base="main")
+            self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
 
     def test_credential_wiring_only_loads_the_named_systemd_file(self):
         with tempfile.TemporaryDirectory() as temp:
