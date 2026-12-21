@@ -5,22 +5,24 @@ service loads it yet.
 
 The repository's scripts and checks are its own code: they run through the caller's sandboxed check runner
 (engineer_checks.run_check), in a scratch copy of files with no Git metadata. The Engineer's Git reads only its own
-bare store and an index outside the scratch area, so nothing a script writes can configure the Git that commits
-its result. Every input is a full commit and the commit is reproducible: a rerun of the same inputs makes the same
-commit on the same branch, so its pull request is found again, never made twice.
+bare store and an index outside the scratch area, so nothing a script writes can configure the Git that commits its
+result, and the scratch copy is checked to be the same directory after every script. Every input is a full commit
+and the commit is reproducible: a rerun of the same inputs makes the same commit on the same branch, so its pull
+request is found again, never made twice.
 """
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
 import re
 import stat
-from typing import Callable
+from typing import NamedTuple
 
 from engineer_checks import Check, CheckReceipt, read_checks
 from engineer_compare import TEMPLATE
-from engineer_git import MAX_BLOB, REGULAR, commit_entry, git, read_entry
+from engineer_git import MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, object_id, read_entry
 from engineer_plans import digest
 from fleet_validate import COMMIT_SHA
 
@@ -28,7 +30,8 @@ PINNED = ("subspace", "stargate")
 PINS = "pins.json"
 FLEET_INPUTS = "fleet/fleet.json"
 SCRIPT_SECONDS = 300
-REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+# OWNER/NAME, where NAME gives update-pins.py's variable name (pins_url_variable): no dots.
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)")
 
 
 class DeployRepoError(RuntimeError):
@@ -39,28 +42,33 @@ class DeployRepoError(RuntimeError):
         self.receipt = receipt
 
 
+class Pin(NamedTuple):
+    """A pin to move to: a full commit and the release tag that names it, "" for an untagged commit (such as a
+    fork's integrated commit), which moves by its commit."""
+    commit: str
+    release: str = ""
+
+
 @dataclass(frozen=True)
 class Move:
-    """The pins to move to, each with the release tag that names it (None for an untagged commit, such as a fork's
-    integrated commit)."""
-    subspace: str
-    stargate: str
-    releases: dict = field(default_factory=dict)  # {"subspace" | "stargate": tag}
+    """The pin each component moves to: {"subspace": Pin, "stargate": Pin}."""
+    pins: Mapping[str, Pin]
 
     def __post_init__(self):
-        if not all(isinstance(value, str) and COMMIT_SHA.fullmatch(value) for value in (self.subspace, self.stargate)):
-            raise DeployRepoError("pin moves need full commit SHAs")
-        if not set(self.releases) <= set(PINNED) or not all(isinstance(tag, str) for tag in self.releases.values()):
-            raise DeployRepoError("a release tag is named for an unknown pin")
-        # An empty tag names no release: that pin moves by its commit, as an untagged one does.
-        object.__setattr__(self, "releases", {name: tag for name, tag in self.releases.items() if tag})
+        if set(self.pins) != set(PINNED):
+            raise DeployRepoError("a move names a pin for exactly subspace and stargate")
+        pins = {name: Pin(*self.pins[name]) for name in PINNED}
+        if not all(isinstance(pin.commit, str) and COMMIT_SHA.fullmatch(pin.commit) and isinstance(pin.release, str)
+                   for pin in pins.values()):
+            raise DeployRepoError("pin moves need full commit SHAs and string release tags")
+        object.__setattr__(self, "pins", pins)
 
 
 @dataclass(frozen=True)
 class Prepared:
     """What prepare() made: the Engineer branch and its head commit (None when nothing changed), the paths changed
-    since the base, the template files left for review and why, the settings made explicit, each check's receipt,
-    and the pull request's title and body."""
+    since the base, the template files left for review and why, the settings made explicit, each receipt (scripts,
+    then checks), and the pull request's title and body."""
     branch: str
     base: str
     commit: str | None
@@ -72,52 +80,86 @@ class Prepared:
     body: str = ""
 
 
+class Keep(NamedTuple):
+    reason: str
+
+
+class Write(NamedTuple):
+    data: bytes
+    executable: bool
+
+
+DELETE = "delete"
+
+
 def pins_url_variable(repository):
     """The variable update-pins.py reads a repository's URL from: UPDATE_PINS_URL_ and its name, upper case, with
     "-" as "_" (deployment-repo/template/scripts/update-pins.py, remote_tags)."""
-    if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or "." in repository.split("/")[1]:
+    match = REPOSITORY.fullmatch(repository) if isinstance(repository, str) else None
+    if match is None:
         raise DeployRepoError("the deployment's pins.json names a repository update-pins.py cannot address")
-    return "UPDATE_PINS_URL_" + repository.split("/")[1].upper().replace("-", "_")
+    return "UPDATE_PINS_URL_" + match["name"].upper().replace("-", "_")
 
 
 def read_pins(text):
-    """{name: {repository, commit, release}} of the pinned components in pins.json's text."""
+    """{name: {repository, pin}} of the pinned components in pins.json's text."""
     try:
         pins = json.loads(text)
-        return {name: {"repository": pins[name]["repository"], "commit": pins[name]["commit"],
-                       "release": pins[name].get("release", "")} for name in PINNED}
+        return {name: {"repository": pins[name]["repository"],
+                       "pin": Pin(pins[name]["commit"], pins[name].get("release", "") or "")} for name in PINNED}
     except (TypeError, ValueError, KeyError, AttributeError):
         raise DeployRepoError("the deployment's pins.json does not name both repositories and commits") from None
 
 
-def is_executable(path):
-    return bool(path.lstat().st_mode & stat.S_IXUSR)
-
-
 def inside(root, relative):
-    """root/relative, refused if any of its components, the file and every directory above it, is a link, or if
-    it would reach outside root."""
+    """root/relative, refused if root or any component below it, the file and every directory above it, is a link,
+    or if it would reach outside root."""
     parts = Path(relative).parts
     if not parts or Path(relative).is_absolute() or ".." in parts:
         raise DeployRepoError(f"{relative} is not a path inside the deployment repository")
-    for depth in range(1, len(parts) + 1):
-        if (root.joinpath(*parts[:depth])).is_symlink():
+    for depth in range(len(parts) + 1):
+        if root.joinpath(*parts[:depth]).is_symlink():
             raise DeployRepoError(f"{relative} passes through a link in the deployment repository")
     return root / relative
 
 
-def blocked(root, relative):
-    """Why a template file cannot be written at relative: a directory where the file goes, or a file where one of
-    its directories goes; None when the path is clear."""
-    target = root / relative
+def obstacle(root, relative):
+    """Why a template file cannot be written at relative, or None: a link refuses it (inside), a directory where
+    the file goes or a file where one of its directories goes keeps it for review."""
+    target = inside(root, relative)
     if target.is_dir():
         return "a directory is where the template file goes"
-    parent = target.parent
-    while parent != root:
-        if parent.exists() and not parent.is_dir():
-            return f"{parent.relative_to(root)} is a file where the template needs a directory"
-        parent = parent.parent
+    for parent in reversed(target.relative_to(root).parents[:-1]):
+        if (root / parent).exists() and not (root / parent).is_dir():
+            return f"{parent} is a file where the template needs a directory"
     return None
+
+
+def read_regular(root, relative, limit=MAX_BLOB):
+    """The bytes of a regular file at relative, opened without following a link or blocking on a pipe, or None when
+    it is absent."""
+    path = inside(root, relative)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise DeployRepoError(f"{relative} cannot be opened safely") from None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise DeployRepoError(f"{relative} is not a regular file")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise DeployRepoError(f"{relative} is larger than {limit} bytes")
+    return data
+
+
+def write_utf8(path, text):
+    try:
+        path.write_bytes(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise DeployRepoError(f"{path.name} cannot be written as UTF-8") from None
 
 
 def check_files(tree):
@@ -129,19 +171,27 @@ def check_files(tree):
                 raise DeployRepoError(f"{os.path.relpath(os.path.join(folder, name), tree)} is not a regular file")
 
 
+def canonical(value):
+    """value with every object's keys in sorted order, so equal settings write equal bytes."""
+    return json.loads(json.dumps(value, sort_keys=True))
+
+
 def merge_settings(data, settings):
-    """Set each {path: value} that data does not already set, in canonical order; (added, not added) dotted paths."""
+    """Set each {path: value} that data does not already set, in canonical order; the dotted paths added. A path
+    data cannot hold refuses the whole update, naming every such path."""
     added, missed = [], []
     for path, value in sorted(settings.items()):
         into = data
         for key in path[:-1]:
             into = into.setdefault(key, {}) if isinstance(into, dict) else None
-        if isinstance(into, dict) and path[-1] not in into:
-            into[path[-1]] = value
-            added.append(".".join(path))
-        elif not isinstance(into, dict):
+        if not isinstance(into, dict):
             missed.append(".".join(path))
-    return tuple(added), tuple(missed)
+        elif path[-1] not in into:
+            into[path[-1]] = canonical(value)
+            added.append(".".join(path))
+    if missed:
+        raise DeployRepoError(f"{FLEET_INPUTS} cannot hold " + ", ".join(missed))
+    return tuple(added)
 
 
 def json_like(text, data):
@@ -151,192 +201,245 @@ def json_like(text, data):
     return json.dumps(data, indent=indent, ensure_ascii=False) + ("\n" if text.endswith("\n") else "")
 
 
+def template_action(old, new, current, new_text):
+    """What the refresh does with one changed template file. old and new are the template's Entries at the two
+    Subspace pins (None when absent), current the deployment's (object ID, mode) (None when absent) and new_text
+    (text, why) the new template's contents. A file still as scaffolded follows the template; anything else is kept
+    for review."""
+    if any(entry is not None and entry.mode not in REGULAR for entry in (old, new)):
+        return Keep("the template file is not a regular file")
+    if new is not None and new_text[1]:
+        return Keep(new_text[1])
+    if new is not None and "@@" in new_text[0]:
+        return Keep("the template file has placeholders to fill")
+    if current != ((old.oid, old.mode) if old is not None else None):
+        return Keep("locally modified since it was scaffolded")
+    if new is None:
+        return DELETE
+    return Write(new_text[0].encode("utf-8"), new.mode == "100755")
+
+
 def message(move, kept, settings):
     """(title, body) of the update's commit and pull request, every list in canonical order."""
-    title = f"chore(pins): move Subspace to {move.subspace[:12]} and Stargate to {move.stargate[:12]}"
+    subspace, stargate = (move.pins[name].commit[:12] for name in PINNED)
+    title = f"chore(pins): move Subspace to {subspace} and Stargate to {stargate}"
     lines = ["Prepared by the Chief Engineer with this repository's own update-pins.py and agent kit."]
     lines += [f"Made explicit: {key}." for key in sorted(settings)]
     lines += [f"Left for review: {path} ({why})." for path, why in sorted(kept.items())]
     return title, "\n".join(lines) + "\n"
 
 
+def checked(objects, *args, what, **options):
+    """Run Git through an objects reader and return its output, or DeployRepoError."""
+    result = objects(*args, **options)
+    if not result.ok:
+        raise DeployRepoError(f"could not {what}: Git exit {result.returncode}")
+    return result.stdout
+
+
 @dataclass(frozen=True)
 class DeploymentStore:
     """A deployment repository's private bare store and the services that update it: the Engineer's Git runner, the
     sandboxed check runner, the Subspace and Stargate stores holding the commits to pin ({"subspace", "stargate"}),
-    the commit identity (name, email) and a private directory (index and Engineer-owned checkouts) the sandbox cannot
-    write. Call under the caller's lock on store."""
-    runner: Callable
-    run_check: Callable
+    the commit identity (name, email) and a private directory (indexes) the sandbox cannot write. Call under the
+    caller's lock on store.
+
+    The caller provisions workdir, the scratch area the check runner may write, owned by the Engineer and not
+    writable by the sandbox user at its top, so a script cannot rename what is in it; prepare() makes only
+    deployment/ in it for the scripts to change (the check runner's caller grants that access)."""
+    runner: Callable[..., Result]
+    run_check: Callable[..., CheckReceipt]
     store: Path
-    sources: dict
-    identity: tuple
+    sources: Mapping[str, Path]
+    identity: tuple[str, str]
     private: Path
 
-    def objects(self, store):
-        """A reader of store's objects, as engineer_git's helpers take one."""
-        return lambda *args, **options: git(self.runner, store, *args, **options)
-
-    def git(self, *args, store=None, work_tree=None, index=None, env=None, what):
-        environment = {**(env or {}), **({"GIT_INDEX_FILE": str(index)} if index else {})}
-        result = git(self.runner, store or self.store, *args, work_tree=work_tree, env=environment)
-        if not result.ok:
-            raise DeployRepoError(f"could not {what}: Git exit {result.returncode}")
-        return result.stdout
+    def objects(self, store=None, *, work_tree=None, index=None):
+        """A reader of store's objects (the deployment store by default), as engineer_git's helpers take one."""
+        environment = {"GIT_INDEX_FILE": str(index)} if index else {}
+        return lambda *args, env=None, **options: git(self.runner, store or self.store, *args, work_tree=work_tree,
+                                                      env={**environment, **(env or {})}, **options)
 
     def export(self, commit, tree, index):
-        """commit's files in a new directory tree, with no Git metadata there: the index stays private."""
+        """commit's files in a new directory tree, with no Git metadata there: the index stays private. The tree's
+        (device, inode), which every later step checks it still has."""
         try:
             tree.mkdir(mode=0o700)
         except OSError:
             raise DeployRepoError(f"{tree.name} already exists in the scratch area") from None
-        self.git("read-tree", commit, work_tree=tree, index=index, what=f"read {commit[:12]}")
-        self.git("checkout-index", "--all", work_tree=tree, index=index, what=f"export {commit[:12]}")
+        objects = self.objects(work_tree=tree, index=index)
+        checked(objects, "read-tree", commit, what=f"read {commit[:12]}")
+        checked(objects, "checkout-index", "--all", what=f"export {commit[:12]}")
+        info = os.lstat(tree)
+        return info.st_dev, info.st_ino
+
+    @staticmethod
+    def require_tree(tree, identity):
+        """Refuse a scratch tree a script has replaced, by a link or another directory."""
+        info = os.lstat(tree)
+        if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != identity:
+            raise DeployRepoError("the deployment scratch copy was replaced while the scripts ran")
 
     def branch_for(self, base, move, settings):
-        """The deterministic Engineer branch for an update of base: the same inputs always name the same branch."""
-        explicit = sorted([list(path), value] for path, value in (settings or {}).items())
-        inputs = [base, move.subspace, move.stargate, move.releases, explicit, list(self.identity)]
-        return f"engineer/pins-{digest(inputs)[:12]}"
+        """The deterministic Engineer branch for an update of base: the same inputs always name the same branch. The
+        template baseline comes from the base's pins.json, so base binds it."""
+        explicit = sorted([list(path), canonical(value)] for path, value in (settings or {}).items())
+        pins = {name: list(pin) for name, pin in move.pins.items()}
+        return f"engineer/pins-{digest([base, pins, explicit, list(self.identity)])[:12]}"
 
-    def script(self, workdir, name, path, *args, env=()):
-        """Run one of the deployment's scripts from workdir; a non-zero exit fails the update."""
+    def script(self, workdir, name, path, *args, env=(), held=None):
+        """Run one of the deployment's scripts from workdir; a non-zero exit fails the update, and so does a scratch
+        tree that was replaced meanwhile (held: the tree and its identity)."""
         receipt = self.run_check(Check(name, ("/usr/bin/env", *env, "python3", "-B", path, *args), SCRIPT_SECONDS),
                                  workdir)
+        if held is not None:
+            self.require_tree(*held)
         if receipt.status != "exited" or receipt.exit_code != 0:
             outcome = receipt.status if receipt.status != "exited" else f"exit {receipt.exit_code}"
             raise DeployRepoError(f"the deployment's {path} ({name}) did not succeed: {outcome}", receipt)
         return receipt
 
-    def tag_mirror(self, workdir, name, commit, tag):
-        """A bare repository in workdir holding only commit, tagged tag, for update-pins.py to resolve offline."""
+    def tag_mirror(self, workdir, name, pin):
+        """A bare repository in workdir holding only the pin's commit, tagged with its release, for update-pins.py
+        to resolve offline."""
         mirror = workdir / "tags" / f"{name}.git"
-        mirror.parent.mkdir(mode=0o700, exist_ok=True)
-        self.git("init", "--quiet", "--bare", store=mirror, what=f"start the {name} tag mirror")
-        self.git("fetch", "--quiet", "--no-tags", "--", str(self.sources[name]), commit, store=mirror,
-                 what=f"fetch {commit[:12]}")
-        self.git("tag", "--", tag, commit, store=mirror, what=f"tag {name} {tag}")
+        mirror.parent.mkdir(mode=0o755, exist_ok=True)
+        objects = self.objects(mirror)
+        checked(objects, "init", "--quiet", "--bare", what=f"start the {name} tag mirror")
+        checked(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources[name]), pin.commit,
+                what=f"fetch {pin.commit[:12]}")
+        checked(objects, "tag", "--", pin.release, pin.commit, what=f"tag {name} {pin.release}")
         return f"tags/{name}.git"
 
-    def move_pins(self, workdir, tree, move, mirrors):
+    def move_pins(self, workdir, held, move, mirrors):
         """Run update-pins.py once per pin, each in its own environment: a tagged pin by its tag, against its own
         mirror (mirrors), so pins.json keeps the release label; an untagged one by its commit. Then check pins.json
         records exactly the move."""
-        receipts = []
-        for name in PINNED:
-            tag = move.releases.get(name)
-            receipts.append(self.script(workdir, f"update-pins-{name}", "deployment/scripts/update-pins.py",
-                                        f"--{name}", tag or getattr(move, name), env=mirrors.get(name, ())))
-        moved = read_pins(inside(tree, PINS).read_text())
-        if any((moved[name]["commit"], moved[name]["release"]) != (getattr(move, name), move.releases.get(name, ""))
-               for name in PINNED):
-            wrong = [name for name in PINNED if (moved[name]["commit"], moved[name]["release"])
-                     != (getattr(move, name), move.releases.get(name, ""))]
+        receipts = {}
+        for name, pin in move.pins.items():
+            receipts[name] = self.script(workdir, f"update-pins-{name}", "deployment/scripts/update-pins.py",
+                                         f"--{name}", pin.release or pin.commit, env=mirrors.get(name, ()), held=held)
+        moved = read_pins(read_regular(held[0], PINS) or b"")
+        wrong = [name for name in PINNED if moved[name]["pin"] != move.pins[name]]
+        if wrong:
             raise DeployRepoError("update-pins.py did not record the requested pins for " + ", ".join(wrong),
-                                  receipts[-1])
-        return receipts
+                                  receipts[wrong[0]])
+        return list(receipts.values())
 
     def refresh_templates(self, previous, move, tree):
         """Bring each template file that changed between the Subspace pins up to date where the deployment still
-        holds it as scaffolded: the old template's bytes and mode, or absent from both. Anything else is kept for
-        review, with why."""
-        source = self.sources["subspace"]
-        objects = self.objects(source)
-        listed = self.git("diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous, move.subspace, "--",
-                          TEMPLATE, store=source, what="list the template changes")
+        holds it as scaffolded (template_action); the files kept for review, with why."""
+        objects = self.objects(self.sources["subspace"])
+        listed = checked(objects, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous,
+                         move.pins["subspace"].commit, "--", TEMPLATE, what="list the template changes")
         kept = {}
         for path in sorted(filter(None, listed.split("\0"))):
             relative = path.removeprefix(TEMPLATE)
-            entries = [commit_entry(objects, commit, path) for commit in (previous, move.subspace)]
-            texts = [read_entry(objects, entry, commit, MAX_BLOB) if entry else (None, why)
-                     for (entry, why), commit in zip(entries, (previous, move.subspace))]
-            (old, _), (new, _) = entries
-            target = inside(tree, relative)
-            if reason := blocked(tree, relative):
+            (old, why_old), (new, why_new) = (commit_entry(objects, commit, path)
+                                              for commit in (previous, move.pins["subspace"].commit))
+            if why_old or why_new:
+                kept[relative] = why_old or why_new
+                continue
+            if reason := obstacle(tree, relative):
                 kept[relative] = reason
                 continue
-            current = (target.read_bytes(), "100755" if is_executable(target) else "100644") if target.is_file() \
-                else None
-            why = next((reason for _, reason in texts if reason), None)
-            if why or any(entry and entry.mode not in REGULAR for entry in (old, new)):
-                kept[relative] = why or "the template file is not a regular file"
-            elif "@@" in "".join(text or "" for text, _ in texts):
-                kept[relative] = "the template file has placeholders to fill"
-            elif current != ((texts[0][0].encode(), old.mode) if old else None):
-                kept[relative] = "locally modified since it was scaffolded"
-            elif new is None:
+            target = tree / relative
+            data = read_regular(tree, relative) if target.is_file() else None
+            current = None if data is None else (object_id("blob", data), "100755" if os.lstat(target).st_mode
+                                                 & stat.S_IXUSR else "100644")
+            new_text = (read_entry(objects, new, move.pins["subspace"].commit, MAX_BLOB)
+                        if new is not None and new.mode in REGULAR else (None, None))
+            action = template_action(old, new, current, new_text)
+            if isinstance(action, Keep):
+                kept[relative] = action.reason
+            elif action == DELETE:
                 target.unlink(missing_ok=True)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(texts[1][0])
-                target.chmod(0o755 if new.mode == "100755" else 0o644)
+                target.write_bytes(action.data)
+                target.chmod(0o755 if action.executable else 0o644)
         return kept
 
     def subspace_checkout(self, workdir, move):
         """A checkout of the new Subspace pin in workdir for the agent kit to read."""
-        source = workdir / "subspace"
-        source.mkdir(mode=0o700)
-        self.git("init", "--quiet", store=source / ".git", work_tree=source, what="start the Subspace checkout")
-        self.git("fetch", "--quiet", "--no-tags", "--", str(self.sources["subspace"]), move.subspace,
-                 store=source / ".git", work_tree=source, what=f"fetch {move.subspace[:12]}")
-        self.git("checkout", "--quiet", "--detach", move.subspace, store=source / ".git", work_tree=source,
-                 what=f"check out {move.subspace[:12]}")
+        source, commit = workdir / "subspace", move.pins["subspace"].commit
+        source.mkdir(mode=0o755)
+        objects = self.objects(source / ".git", work_tree=source)
+        checked(objects, "init", "--quiet", what="start the Subspace checkout")
+        checked(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources["subspace"]), commit,
+                what=f"fetch {commit[:12]}")
+        checked(objects, "checkout", "--quiet", "--detach", commit, what=f"check out {commit[:12]}")
         return source
 
-    def sync_kit(self, workdir, source):
+    def sync_kit(self, workdir, source, held):
         """Run the deployment's agent-kit.py sync against the Subspace checkout."""
         # The runner's user does not own the checkout, which Git otherwise refuses to read.
         return self.script(workdir, "agent-kit", "deployment/scripts/agent-kit.py", "sync", "--source", "subspace",
                            env=("GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory",
-                                f"GIT_CONFIG_VALUE_0={source.resolve()}"))
+                                f"GIT_CONFIG_VALUE_0={source.resolve()}"), held=held)
 
     def make_explicit(self, tree, settings):
         """Write settings, as engineer_update_policy.preserve_defaults returns them, where fleet/fleet.json does not
         already set them; every requested setting must be writable."""
         if not settings:
             return ()
-        inputs = inside(tree, FLEET_INPUTS)
         try:
-            text = inputs.read_text()
+            text = (read_regular(tree, FLEET_INPUTS) or b"").decode("utf-8")
             data = json.loads(text)
-        except (OSError, UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError):
             data = None
         if not isinstance(data, dict):
             raise DeployRepoError(f"settings to keep need a {FLEET_INPUTS} JSON object: "
                                   + ", ".join(".".join(path) for path in sorted(settings)))
-        added, missed = merge_settings(data, settings)
-        if missed:
-            raise DeployRepoError(f"{FLEET_INPUTS} cannot hold " + ", ".join(missed))
+        added = merge_settings(data, settings)
         if added:
-            inputs.write_text(json_like(text, data))
+            write_utf8(tree / FLEET_INPUTS, json_like(text, data))
         return added
 
-    def commit_staged(self, tree, index, parent, branch, title, body):
+    def branch_tip(self, branch):
+        """The commit refs/heads/<branch> names in the store, or None when it does not exist."""
+        result = self.objects()("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
+        return result.stdout.strip() if result.ok else None
+
+    def descends(self, ancestor, commit):
+        return self.objects()("merge-base", "--is-ancestor", ancestor, commit).ok
+
+    def commit_tree(self, tree, index, parent, title, body):
         """Stage tree's files and commit them on parent; (commit, paths changed from parent), or (None, ()) when
-        nothing changed. The branch advances only by fast-forward; when its tip already descends from this commit,
-        as after add_fix, the tip is kept. parent's date and the identity make the commit reproducible."""
+        nothing changed. Only regular files are staged, never a link or a nested repository. parent's date and the
+        identity make the commit reproducible."""
         check_files(tree)
-        self.git("add", "--all", "--", ".", work_tree=tree, index=index, what="stage the update")
-        changed = tuple(filter(None, self.git("diff", "--cached", "--name-only", "-z", parent, work_tree=tree,
-                                              index=index, what="list the update").split("\0")))
+        objects = self.objects(work_tree=tree, index=index)
+        checked(objects, "add", "--all", "--", ".", what="stage the update")
+        staged = filter(None, checked(objects, "ls-files", "--stage", "-z", what="list the staged files").split("\0"))
+        if any(entry.split(" ", 1)[0] not in REGULAR for entry in staged):
+            raise DeployRepoError("the update stages something other than regular files")
+        changed = tuple(filter(None, checked(objects, "diff", "--cached", "--name-only", "-z", parent,
+                                             what="list the update").split("\0")))
         if not changed:
             return None, ()
-        written = self.git("write-tree", index=index, what="write the update tree").strip()
-        when = self.git("log", "-1", "--format=%cI", parent, what="read the parent date").strip()
+        written = checked(objects, "write-tree", what="write the update tree").strip()
+        when = checked(self.objects(), "log", "-1", "--format=%cI", parent, what="read the parent date").strip()
         name, email = self.identity
         stamp = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": when,
                  "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, "GIT_COMMITTER_DATE": when}
-        commit = self.git("commit-tree", written, "-p", parent, "-m", title, *(("-m", body) if body else ()),
-                          env=stamp, what="commit the update").strip()
-        tip = git(self.runner, self.store, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
-        resumed = tip.stdout.strip()
-        if tip.ok and resumed != commit and git(self.runner, self.store, "merge-base", "--is-ancestor", commit,
-                                                resumed).ok:
-            listed = self.git("diff", "--name-only", "-z", parent, resumed, what="list the resumed branch")
-            return resumed, tuple(filter(None, listed.split("\0")))
-        self.git("update-ref", f"refs/heads/{branch}", commit, *((tip.stdout.strip(),) if tip.ok else ("",)),
-                 what=f"advance {branch}")
+        commit = checked(self.objects(), "commit-tree", written, "-p", parent, "-m", title,
+                         *(("-m", body) if body else ()), env=stamp, what="commit the update").strip()
         return commit, changed
+
+    def advance(self, branch, commit, parent):
+        """Point branch at commit by fast-forward only, and return the branch's head with the paths it changes from
+        parent. A branch that already descends from commit (a rerun after add_fix) is resumed as it is; a branch
+        that has diverged from commit is refused and left unchanged."""
+        tip = self.branch_tip(branch)
+        if tip is not None and tip != commit and self.descends(commit, tip):
+            listed = checked(self.objects(), "diff", "--name-only", "-z", parent, tip, what="list the resumed branch")
+            return tip, tuple(filter(None, listed.split("\0")))
+        if tip is not None and tip != commit and not self.descends(tip, commit):
+            raise DeployRepoError(f"{branch} has diverged from this update; it is left as it is")
+        if tip != commit:
+            checked(self.objects(), "update-ref", f"refs/heads/{branch}", commit, tip or "", what=f"advance {branch}")
+        return commit, None
 
     def checks(self, commit, workdir):
         """The repository's checks, run in a fresh copy of exactly commit's files; a check that needs the network is
@@ -350,33 +453,43 @@ class DeploymentStore:
         return tuple(CheckReceipt.not_run(check.name, "A deployment update check runs offline.") if check.network
                      else self.run_check(check, tree) for check in checks)
 
-    def prepare(self, base, move, workdir, *, settings=None):
-        """Prepare the update of the deployment repository from base. workdir is a private, empty directory the caller
-        provisions for the check runner; the deployment's scripts run there. The head is published in the store as
-        refs/heads/<branch>, ready for engineer_forge.Forge.push."""
-        branch = self.branch_for(base, move, settings)
-        entry, why = commit_entry(self.objects(self.store), base, PINS)
-        if entry is None or entry.mode not in REGULAR:
+    def baseline(self, base):
+        """The base's pins, read as a regular file, with the Subspace commit its templates came from checked to be a
+        full SHA the Subspace store holds."""
+        text, why = commit_file(self.objects(), base, PINS)
+        if text is None:
             raise DeployRepoError(f"the base has no {PINS} as a regular file" + (f": {why}" if why else ""))
-        pins = read_pins(self.git("show", f"{base}:{PINS}", what="read the base pins"))
+        pins = read_pins(text)
+        previous = pins["subspace"]["pin"].commit
+        if (not isinstance(previous, str) or not COMMIT_SHA.fullmatch(previous)
+                or not self.objects(self.sources["subspace"])("cat-file", "-e", f"{previous}^{{commit}}").ok):
+            raise DeployRepoError(f"the base's {PINS} pins Subspace to a commit the Subspace store does not hold")
+        return pins
+
+    def prepare(self, base, move, workdir, *, settings=None):
+        """Prepare the update of the deployment repository from base. workdir is the scratch area (see the class);
+        the deployment's scripts run there. The head is published in the store as refs/heads/<branch>, ready for
+        engineer_forge.Forge.push."""
+        branch = self.branch_for(base, move, settings)
+        pins = self.baseline(base)
         tree, index = workdir / "deployment", self.private / "update.index"
-        self.export(base, tree, index)
+        held = (tree, self.export(base, tree, index))
         # The Engineer's Git writes in workdir only before any of the repository's code runs there.
-        mirrors = {name: (f"{pins_url_variable(pins[name]['repository'])}="
-                          f"{self.tag_mirror(workdir, name, getattr(move, name), move.releases[name])}",)
-                   for name in PINNED if move.releases.get(name)}
+        mirrors = {name: (f"{pins_url_variable(pins[name]['repository'])}={self.tag_mirror(workdir, name, pin)}",)
+                   for name, pin in move.pins.items() if pin.release}
         source = self.subspace_checkout(workdir, move)
-        receipts = self.move_pins(workdir, tree, move, mirrors)
-        kept = self.refresh_templates(pins["subspace"]["commit"], move, tree)
+        receipts = self.move_pins(workdir, held, move, mirrors)
+        kept = self.refresh_templates(pins["subspace"]["pin"].commit, move, tree)
         if (tree / "scripts/agent-kit.py").is_file():
-            receipts.append(self.sync_kit(workdir, source))
+            receipts.append(self.sync_kit(workdir, source, held))
         added = self.make_explicit(tree, settings)
         title, body = message(move, kept, added)
-        commit, changed = self.commit_staged(tree, index, base, branch, title, body)
+        commit, changed = self.commit_tree(tree, index, base, title, body)
         if commit is None:
             return Prepared(branch, base, None, kept=kept, receipts=tuple(receipts))
+        commit, resumed = self.advance(branch, commit, base)
         receipts += self.checks(commit, workdir)
-        return Prepared(branch, base, commit, changed, kept, added, tuple(receipts), title, body)
+        return Prepared(branch, base, commit, resumed or changed, kept, added, tuple(receipts), title, body)
 
     def add_fix(self, prepared, workdir, change, summary):
         """Add a commit on top of the prepared branch, made by change(tree) in a fresh copy of its head, and run the
@@ -387,20 +500,19 @@ class DeploymentStore:
         tree, index = workdir / "fix", self.private / "fix.index"
         self.export(prepared.commit, tree, index)
         change(tree)
-        commit, changed = self.commit_staged(tree, index, prepared.commit, prepared.branch, summary, "")
+        commit, changed = self.commit_tree(tree, index, prepared.commit, summary, "")
         if commit is None:
             return prepared
+        commit, _ = self.advance(prepared.branch, commit, prepared.commit)
         return replace(prepared, commit=commit, changed=tuple(sorted({*prepared.changed, *changed})),
                        receipts=self.checks(commit, workdir))
 
     def publish(self, forge, prepared, base_branch):
-        """Push the prepared branch and find or create its one pull request (engineer_forge)."""
+        """Push the prepared branch and find or create its one pull request against base_branch (engineer_forge).
+        Forge.push checks that the branch still names the prepared commit and is neither the base nor the default
+        branch."""
         if prepared.commit is None:
             raise DeployRepoError("nothing was prepared to publish")
-        ref = f"refs/heads/{prepared.branch}^{{commit}}"
-        tip = git(self.runner, self.store, "rev-parse", "--verify", "--quiet", ref)
-        if not tip.ok or tip.stdout.strip() != prepared.commit:
-            raise DeployRepoError(f"{prepared.branch} in the work store no longer names the prepared commit")
-        forge.push(self.store, self.runner, prepared.branch, prepared.commit)
+        forge.push(self.store, self.runner, prepared.branch, prepared.commit, base=base_branch)
         return forge.publication(prepared.branch, base_branch).find_or_create(prepared.commit, prepared.title,
                                                                               prepared.body)

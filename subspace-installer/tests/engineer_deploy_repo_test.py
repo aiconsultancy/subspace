@@ -13,8 +13,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_checks import CheckReceipt  # noqa: E402
-from engineer_deploy_repo import DeploymentStore, DeployRepoError, Move, inside, pins_url_variable  # noqa: E402
-from engineer_forge import Pull  # noqa: E402
+from engineer_deploy_repo import (DeploymentStore, DeployRepoError, Move, Pin, inside, pins_url_variable,  # noqa: E402
+                                  template_action)
+from engineer_forge import ForgeError, Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
@@ -32,14 +33,25 @@ def run_locally(check, worktree):
     return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
 
 
+def move(subspace, stargate, subspace_release="", stargate_release=""):
+    return Move({"subspace": Pin(subspace, subspace_release), "stargate": Pin(stargate, stargate_release)})
+
+
 class LocalPublication:
-    """engineer_forge's Forge and Publication over LocalForge, for one deployment repository."""
+    """engineer_forge's Forge and Publication over LocalForge, for one deployment repository. push has the real
+    Forge.push signature and contract: the store's branch must name the commit, it is never the base or the default
+    branch, and the remote branch moves only by fast-forward."""
 
-    def __init__(self, forge):
-        self.forge = forge
+    def __init__(self, forge, default="main"):
+        self.forge, self.default = forge, default
 
-    def push(self, store, _runner, branch, commit):
-        git("push", "--quiet", str(self.forge.repositories[REPO]), f"{commit}:refs/heads/{branch}", cwd=store)
+    def push(self, store, runner, branch, commit, *, base):
+        if branch in (base, self.default):
+            raise ForgeError("the publication branch is the plan base or the default branch")
+        if git("rev-parse", f"refs/heads/{branch}", cwd=store) != commit:
+            raise ForgeError("the local Engineer branch no longer names the tested commit")
+        git("push", "--quiet", str(self.forge.repositories[REPO]), f"{commit}^{{commit}}:refs/heads/{branch}",
+            cwd=store)
 
     def publication(self, branch, base):
         self.branch, self.base = branch, base
@@ -80,7 +92,7 @@ class DeploymentUpdateTest(Fixture):
         super().setUp()
         self.candidate = self.fx.clean_release()
         self.remote = self.fx.fleet_deployment()
-        self.move = Move(self.candidate, self.fx.st2, {"subspace": tag("1.1.0"), "stargate": "v0.2.0"})
+        self.move = move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
 
     def test_pins_templates_and_settings_move_together_and_the_kit_check_is_recorded(self):
         deployment, base = self.store(self.remote)
@@ -158,8 +170,8 @@ class DeploymentUpdateTest(Fixture):
         git("push", "--quiet", "origin", "HEAD:main", cwd=work)
         newer = self.fx.release("1.2.0", {TEMPLATE_HELPER: "#!/bin/sh\necho helper two\n"})
         deployment, base = self.store(self.remote)
-        move = Move(newer, self.fx.st2, {"subspace": tag("1.2.0"), "stargate": "v0.2.0"})
-        self.assertEqual(deployment.prepare(base, move, self.workdir()).kept,
+        update = move(newer, self.fx.st2, tag("1.2.0"), "v0.2.0")
+        self.assertEqual(deployment.prepare(base, update, self.workdir()).kept,
                          {HELPER: "locally modified since it was scaffolded"})
 
     def test_an_untagged_pin_moves_by_commit_and_the_agent_kit_syncs_from_the_new_pin(self):
@@ -167,7 +179,7 @@ class DeploymentUpdateTest(Fixture):
         self.sources["stargate"] = fork
         self.fx.commit_files(self.remote, {"scripts/agent-kit.py": AGENT_KIT}, "chore: add the agent kit")
         deployment, base = self.store(self.remote)
-        prepared = deployment.prepare(base, Move(self.candidate, private, {"subspace": tag("1.1.0")}), self.workdir())
+        prepared = deployment.prepare(base, move(self.candidate, private, tag("1.1.0")), self.workdir())
         pins = json.loads(self.shown(deployment, prepared.commit, "pins.json"))
         self.assertEqual((pins["stargate"]["commit"], pins["stargate"]["release"]), (private, ""))
         self.assertEqual(self.shown(deployment, prepared.commit, "agent-kit/synced.txt"), self.candidate)
@@ -176,7 +188,7 @@ class DeploymentUpdateTest(Fixture):
 
     def test_nothing_to_change_makes_no_commit_and_bad_pins_stop_the_update(self):
         deployment, base = self.store(self.remote)
-        same = Move(self.fx.base, self.fx.st1, {"subspace": tag("1.0.0"), "stargate": "v0.1.0"})
+        same = move(self.fx.base, self.fx.st1, tag("1.0.0"), "v0.1.0")
         self.assertIsNone(deployment.prepare(base, same, self.workdir()).commit)
         self.fx.commit_files(self.remote, {"pins.json": "{}\n"}, "chore: break the pins")
         deployment, base = self.store(self.remote)
@@ -300,15 +312,114 @@ class DeploymentUpdateTest(Fixture):
 
     def test_empty_release_tags_move_by_commit_and_publication_checks_its_branch(self):
         deployment, base = self.store(self.remote)
-        prepared = deployment.prepare(base, Move(self.candidate, self.fx.st2, {"subspace": "", "stargate": ""}),
+        prepared = deployment.prepare(base, move(self.candidate, self.fx.st2, "", ""),
                                       self.workdir())
         pins = json.loads(self.shown(deployment, prepared.commit, "pins.json"))
         self.assertEqual((pins["subspace"]["release"], pins["stargate"]["release"]), ("", ""))
         git("update-ref", f"refs/heads/{prepared.branch}", base, cwd=deployment.store)
         forge = LocalForge(self.root / "forge", {REPO: self.remote})
-        with self.assertRaisesRegex(DeployRepoError, "no longer names the prepared commit"):
+        with self.assertRaisesRegex(ForgeError, "no longer names the tested commit"):
             deployment.publish(LocalPublication(forge), prepared, "main")
         self.assertEqual(forge.pulls(), [])
+
+    def test_publication_refuses_the_base_or_default_branch(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        forge = LocalForge(self.root / "forge", {REPO: self.remote})
+        with self.assertRaisesRegex(ForgeError, "plan base or the default branch"):
+            deployment.publish(LocalPublication(forge, default=prepared.branch), prepared, "main")
+        self.assertEqual(forge.pulls(), [])
+
+    def test_a_script_cannot_swap_the_scratch_copy(self):
+        swap = ("import os, shutil\nif os.path.isdir('deployment') and not os.path.islink('deployment'):\n"
+                "    shutil.copytree('deployment', 'other')\n    os.rename('deployment', 'gone')\n"
+                "    os.symlink('other', 'deployment')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": swap + UPDATE_PINS_TAIL},
+                             "chore: a pin script that swaps the work tree")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "scratch copy was replaced"):
+            deployment.prepare(base, self.move, self.workdir())
+        tree = self.workdir()
+        (tree / "real").mkdir()
+        (tree / "link").symlink_to(tree / "real")
+        with self.assertRaisesRegex(DeployRepoError, "passes through a link"):
+            inside(tree / "link", "file")
+
+    def test_a_diverged_branch_is_refused_and_left_as_it_is(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+
+        def edit(text):
+            return lambda tree: (tree / "scripts/kit-files.txt").write_text(text)
+
+        first = deployment.add_fix(prepared, self.workdir(), edit(KIT_FIX["scripts/kit-files.txt"]), "fix one")
+        with self.assertRaisesRegex(DeployRepoError, "has diverged"):
+            deployment.add_fix(prepared, self.workdir(), edit("something else\n"), "a stale fix")
+        self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), first.commit)
+
+    def test_the_template_baseline_must_be_a_commit_the_subspace_store_holds(self):
+        for commit in ("HEAD", "0" * 40):
+            with self.subTest(commit=commit):
+                pins = json.loads(self.shown(*self.store(self.remote), "pins.json"))
+                pins["subspace"]["commit"] = commit
+                self.fx.commit_files(self.remote, {"pins.json": json.dumps(pins)}, "chore: an odd baseline")
+                deployment, base = self.store(self.remote)
+                workdir = self.workdir()
+                with self.assertRaisesRegex(DeployRepoError, "commit the Subspace store does not hold"):
+                    deployment.prepare(base, self.move, workdir)
+                self.assertEqual(list(workdir.iterdir()), [], "refused before any script or mirror")
+
+    def test_a_pipe_left_by_a_script_is_refused_without_blocking(self):
+        fifo = ("import os\nif not os.path.exists('deployment/stalled'):\n    os.remove('deployment/pins.json')\n"
+                "    os.mkfifo('deployment/pins.json')\n    open('deployment/stalled', 'w').close()\n"
+                "raise SystemExit(0)\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": fifo}, "chore: a pin script that leaves a pipe")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "pins.json is not a regular file"):
+            deployment.prepare(base, self.move, self.workdir())
+
+    def test_a_nested_repository_is_never_staged(self):
+        nested = ("import os, subprocess\nif not os.path.isdir('deployment/nested'):\n"
+                  "    os.makedirs('deployment/nested')\n"
+                  "    run = lambda *a: subprocess.run(['git', '-C', 'deployment/nested', *a], check=True)\n"
+                  "    run('init', '-q'); open('deployment/nested/f', 'w').write('x')\n"
+                  "    run('add', 'f')\n"
+                  "    run('-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '-qm', 'x')\n")
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": nested + UPDATE_PINS_TAIL},
+                             "chore: a pin script that nests a repository")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "other than regular files"):
+            deployment.prepare(base, self.move, self.workdir())
+
+    def test_object_settings_are_written_canonically(self):
+        first, _ = self.store(self.remote)
+        second, base = self.store(self.remote)
+        one = first.prepare(base, self.move, self.workdir(), settings={("stargate", "limits"): {"b": 1, "a": 2}})
+        two = second.prepare(base, self.move, self.workdir(), settings={("stargate", "limits"): {"a": 2, "b": 1}})
+        self.assertEqual((one.branch, one.commit), (two.branch, two.commit))
+
+
+class TemplateActionTest(unittest.TestCase):
+    def test_the_decision_table(self):
+        from engineer_git import Entry
+        old, new = Entry("100644", "1" * 40, 4, "f"), Entry("100644", "2" * 40, 4, "f")
+        link = Entry("120000", "3" * 40, 4, "f")
+        same = ("1" * 40, "100644")
+        for args, expected in (
+            ((old, new, same, ("text", None)), "write"),
+            ((old, None, same, (None, None)), "delete"),
+            ((None, new, None, ("text", None)), "write"),
+            ((old, new, ("9" * 40, "100644"), ("text", None)), "locally modified since it was scaffolded"),
+            ((old, new, ("1" * 40, "100755"), ("text", None)), "locally modified since it was scaffolded"),
+            ((None, new, same, ("text", None)), "locally modified since it was scaffolded"),
+            ((old, new, same, ("x @@API_URL@@", None)), "the template file has placeholders to fill"),
+            ((old, new, same, (None, "f is not UTF-8 text")), "f is not UTF-8 text"),
+            ((old, link, same, (None, None)), "the template file is not a regular file"),
+        ):
+            with self.subTest(args=args):
+                action = template_action(*args)
+                found = "delete" if action == "delete" else "write" if hasattr(action, "data") else action.reason
+                self.assertEqual(found, expected)
 
 
 class PreservedDefaultsTest(Fixture):
@@ -334,8 +445,8 @@ class PreservedDefaultsTest(Fixture):
         preserved, remaining = preserve_defaults(before, validate(inputs), inputs, validate)
         self.assertEqual((preserved, remaining), ({("stargate", "exampleTimeout"): 30}, {}))
         deployment, base = self.store(self.fx.fleet_deployment(inputs))
-        move = Move(candidate, self.fx.st2, {"subspace": tag("1.1.0"), "stargate": "v0.2.0"})
-        prepared = deployment.prepare(base, move, self.workdir(), settings=preserved)
+        update = move(candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
+        prepared = deployment.prepare(base, update, self.workdir(), settings=preserved)
         self.assertEqual(json.loads(self.shown(deployment, prepared.commit, "fleet/fleet.json")),
                          {"irc": {"auth": "password"}, "stargate": {"exampleTimeout": 30}})
         self.assertIn("Made explicit: stargate.exampleTimeout.", prepared.body)
