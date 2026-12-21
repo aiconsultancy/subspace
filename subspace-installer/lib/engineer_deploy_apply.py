@@ -6,27 +6,36 @@ writes the journal another way. Nothing calls it outside tests: it is unwired.
     tick(db, deploy_id, ports, *, clock) -> Outcome
 
 The ports (Ports) are injected; their production adapters are not defined yet:
-- guard.lease() says whether this driver holds the VM's one-driver lease now. Without it, nothing happens.
+- guard.lease() gives the opaque token of the VM's one-driver lease while this driver holds it, else None. Without
+  it, nothing happens.
 - guard.handoff(deploy) gives the Handoff the pre-apply step left: the quiesce entry, the pause generation it holds,
-  the scope, the target digest, the components it captured and their previous revisions (a commit, or ABSENT for
-  confirmed not installed). It must match the deploy record exactly (entry, scope, target, previous, a recovery
-  handle); anything else is stale.
+  the scope, the target digest, the recovery-store ID of the recovery point, the components it captured and their
+  previous revisions (a commit, or ABSENT for confirmed not installed). It must match the deploy record exactly
+  (entry, scope, target, previous, and the recovery handle the record holds); anything else is stale. It is copied
+  into the driver's own immutable values once checked: nothing the port still holds is compared later.
 - guard.fenced(handoff) says whether that entry still owns the pause under that same generation now.
 - apply.observe(components) gives Installed: the current revision of each component (a commit, or ABSENT) and the
   intent ID of the last apply it completed, if any. Anything else is unknown.
-- apply.apply(intent) applies the intent's pins, only while intent.generation still owns the pause, checked
-  atomically with the effect, and records intent.id as its receipt when it completes.
+- apply.apply(intent) must, atomically with its first effect, check together that intent.lease is still the current
+  lease, that intent.generation still owns the pause and that every component is still at intent.baseline; if any
+  has changed it does nothing. It applies the intent's pins and records intent.id as its receipt when it completes.
+  The driver's own earlier checks are not enough: the lease, the pause and the baseline can change after them.
 
 The rules:
 - No effect without the lease, a deploy at applying, a handoff that matches the record, and the fence held. A
   denial or stale state moves nothing and writes nothing (DENIED, STALE). This step never fails a deploy terminally
   and never releases the pause: that is recovery's.
-- The intent is recorded first, as a running apply:<entry> step (its ID, generation, components and target digest),
-  and the pinned current state is observed before the one effect. An intent is applied at most once: after an
-  interruption, or a reopen of the journal, only a matching completion (every component at its target and the
-  intent's own receipt) moves on to migrating. The baseline, a partial state, a foreign receipt or a lost fence after
-  the effect goes to recovering (failure "apply"; "outside" when the state left its baseline before the effect). An
-  unknown observation moves nothing (BLOCKED).
+- The intent is recorded first, as a running apply:<entry> step (its ID, scope, generation, recovery ID, components
+  and target digest; the ID is derived from all of them), and the pinned current state is observed before the one
+  effect. An intent is applied at most once: after an interruption, or a reopen of the journal, only a matching
+  completion (every component at its target and the intent's own receipt) under a durable running or done record of
+  that same intent moves on to migrating; a matching-looking receipt with no such record is not adopted. The
+  baseline, a partial state, a foreign receipt, an effect the port refused or a lost fence after the effect goes to
+  recovering (failure "apply"; "outside" when the state left its baseline before the effect). An unknown
+  observation moves nothing (BLOCKED).
+- Runtime gates before wiring: a real lease (one driver per VM) whose token the apply adapter can check atomically
+  with its effect; a real pause whose generation it can check the same way; and the adapter itself, holding the
+  fence through the effect.
 - A target that selects the deployment repository or settings is not applied here: how those are applied is not
   defined yet, so such a deploy stays at applying (UNSUPPORTED).
 - Records hold component names, commits, digests and IDs only: never paths, commands, port text or secrets.
@@ -38,6 +47,7 @@ from enum import Enum
 import json
 import re
 import time
+from types import MappingProxyType
 from typing import Protocol
 
 import engineer_deploys as deploys
@@ -49,6 +59,8 @@ S = DeployState
 ENTRY = re.compile(r"[0-9a-f]{16}")
 GENERATION = re.compile(r"[A-Za-z0-9_-]{8,64}")
 RECEIPT = re.compile(r"[0-9a-f]{32}")  # an intent ID: the only receipt that is recognised
+STORE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{7,199}")  # a recovery-store ID: no path, host or URL
+LEASE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 COMPONENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
@@ -73,6 +85,7 @@ class Handoff:
     generation: str
     scope: str
     target: str  # digest of the deploy's target
+    recovery: str  # the recovery point's recovery-store ID, as the record's recovery handle
     components: tuple
     previous: Mapping  # {component: commit | Prior.ABSENT}
 
@@ -80,7 +93,9 @@ class Handoff:
 @dataclass(frozen=True)
 class Intent:
     id: str
-    generation: str
+    lease: str  # the lease token the effect must still find current
+    generation: str  # the pause generation the effect must still find owning the pause
+    baseline: Mapping  # {component: commit | Prior.ABSENT}: what the effect must still find installed
     pins: Mapping  # {component: commit}: what to apply
 
 
@@ -91,7 +106,7 @@ class Installed:
 
 
 class Guard(Protocol):
-    def lease(self) -> bool: ...
+    def lease(self) -> str | None: ...
     def handoff(self, deploy: Mapping) -> Handoff | None: ...
     def fenced(self, handoff: Handoff) -> bool: ...
 
@@ -117,7 +132,7 @@ def revision(value):
 
 
 def checked(handoff, deploy):
-    """handoff if it is a typed Handoff matching the deploy record exactly, else None."""
+    """A frozen copy of handoff if it is a typed Handoff matching the deploy record exactly, else None."""
     if type(handoff) is not Handoff:
         return None
     inputs, target = deploy["phase_inputs"], deploy["target"]
@@ -139,10 +154,14 @@ def checked(handoff, deploy):
                  and isinstance(recorded, dict) and set(recorded) == set(components)
                  and all(recorded[name] == (None if previous[name] is Prior.ABSENT else previous[name])
                          for name in components)
-                 and isinstance(deploy["recovery"], dict) and type(deploy["recovery"].get("handle")) is str)
+                 and plain(handoff.recovery, STORE_ID) and isinstance(deploy["recovery"], dict)
+                 and deploy["recovery"].get("handle") == handoff.recovery)
+        if not valid:
+            return None
+        return Handoff(str(handoff.entry), str(handoff.generation), str(handoff.scope), str(handoff.target),
+                       str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous))
     except Exception:  # noqa: BLE001 - port objects: a handoff that cannot be read is stale
         return None
-    return handoff if valid else None
 
 
 def installed(seen, components):
@@ -203,7 +222,8 @@ class Driver:
         deploy = deploys.get(self.db, id=self.id, clock=self.clock)
         if deploy is None or deploy["state"] != S.APPLYING.value:
             return Outcome.NOT_APPLYING
-        if self.ask(self.ports.guard.lease) is not True:
+        lease = self.ask(self.ports.guard.lease)
+        if not plain(lease, LEASE):
             return Outcome.DENIED
         handoff = checked(self.ask(self.ports.guard.handoff, deploy), deploy)
         if handoff is None or self.ask(self.ports.guard.fenced, handoff) is not True:
@@ -211,11 +231,12 @@ class Driver:
         target = deploy["target"]
         if "deployment" in target or target.get("settings"):
             return Outcome.UNSUPPORTED
-        pins = {name: target["components"][name]["commit"] for name in handoff.components}
-        intent = Intent(digest({"key": deploy["key"], "attempt": deploy["attempts"], "entry": handoff.entry,
-                                "target": handoff.target})[:32], handoff.generation, pins)
-        record = {"intent": intent.id, "generation": intent.generation, "components": list(handoff.components),
-                  "target": handoff.target}
+        pins = MappingProxyType({name: target["components"][name]["commit"] for name in handoff.components})
+        bound = {"scope": handoff.scope, "generation": handoff.generation, "recovery": handoff.recovery,
+                 "components": list(handoff.components), "target": handoff.target}
+        intent = Intent(digest({**bound, "key": deploy["key"], "attempt": deploy["attempts"], "entry": handoff.entry,
+                                "pins": dict(pins)})[:32], lease, handoff.generation, handoff.previous, pins)
+        record = {"intent": intent.id, **bound}
         state, evidence = self.step(handoff.entry)
         if state is not None and (state not in (StepState.RUNNING, StepState.DONE) or evidence != record):
             return self.recover(Failure.APPLY)  # Another intent's record, or one that cannot be read.
@@ -223,10 +244,10 @@ class Driver:
         if seen is None:
             return Outcome.BLOCKED
         revisions, receipt = seen
-        if revisions == pins and receipt == intent.id:
-            return self.complete(handoff, record, intent, revisions)
-        if state is not None:  # An intent already recorded is never applied again.
-            return self.recover(Failure.APPLY)
+        if state is not None:
+            if revisions == dict(pins) and receipt == intent.id:  # Completed under this durable intent.
+                return self.complete(handoff, record, intent, revisions)
+            return self.recover(Failure.APPLY)  # An intent already recorded is never applied again.
         if revisions != dict(handoff.previous):
             return self.recover(Failure.OUTSIDE)  # Changed since the recovery point, before any effect of ours.
         deploys.step(self.db, self.id, f"apply:{handoff.entry}", clock=self.clock)
@@ -235,19 +256,17 @@ class Driver:
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
         if seen is None:
             return Outcome.BLOCKED
-        if seen != (pins, intent.id):
-            return self.recover(Failure.APPLY)
+        if seen != (dict(pins), intent.id):
+            return self.recover(Failure.APPLY)  # Refused, partial or not ours.
         return self.complete(handoff, record, intent, seen[0])
 
     def complete(self, handoff, record, intent, revisions):
         """Record the matching completion, then move to migrating while the fence still holds."""
         if self.ask(self.ports.guard.fenced, handoff) is not True:
             return self.recover(Failure.APPLY)
-        state, _ = self.step(handoff.entry)
-        if state is None:
-            deploys.step(self.db, self.id, f"apply:{handoff.entry}", clock=self.clock)
-            self.mark(handoff.entry, StepState.RUNNING, record)
-            state = StepState.RUNNING
+        state, evidence = self.step(handoff.entry)
+        if state not in (StepState.RUNNING, StepState.DONE) or evidence != record:
+            return self.recover(Failure.APPLY)
         if state is StepState.RUNNING:
             self.mark(handoff.entry, StepState.DONE, record, intent.id)
         observed = {name: recorded(value) for name, value in revisions.items()}

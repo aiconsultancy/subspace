@@ -20,6 +20,7 @@ CONFIG = {"fleet": "fleet-a", "shared": {}}
 COMPONENTS = ("auth-proxy", "subspace")
 PREVIOUS = {"auth-proxy": Prior.ABSENT, "subspace": "b" * 40}
 ENTRY = "0123456789abcdef"
+RECOVERY_ID = "rp-fixture-0001"
 NOREPLY = object()
 
 
@@ -29,16 +30,18 @@ class Crash(BaseException):
 
 class FakeGuard:
     def __init__(self):
-        self.leased, self.generation, self.handoffs = True, "gen-0001", []
+        self.token, self.generation, self.handoffs, self.given = "lease-0001", "gen-0001", [], []
         self.shape = {}
 
     def lease(self):
-        return self.leased
+        return self.token
 
     def handoff(self, deploy):
         self.handoffs.append(deploy["id"])
-        return replace(Handoff(ENTRY, "gen-0001", deploy["scope"], digest(deploy["target"]), COMPONENTS,
-                               dict(PREVIOUS)), **self.shape)
+        given = replace(Handoff(ENTRY, "gen-0001", deploy["scope"], digest(deploy["target"]), RECOVERY_ID,
+                                COMPONENTS, dict(PREVIOUS)), **self.shape)
+        self.given.append(given)  # The port keeps its own objects, and may change them later.
+        return given
 
     def fenced(self, handoff):
         return self.generation == handoff.generation
@@ -48,7 +51,7 @@ class FakeApply:
     def __init__(self, guard):
         self.guard, self.revisions, self.receipt = guard, dict(PREVIOUS), None
         self.applied, self.observed, self.crash, self.only, self.reply = [], 0, None, None, NOREPLY
-        self.after = None
+        self.before = self.after = None
 
     def observe(self, components):
         self.observed += 1
@@ -57,10 +60,13 @@ class FakeApply:
         return Installed({name: self.revisions[name] for name in components}, self.receipt)
 
     def apply(self, intent):
+        if self.before:
+            self.before()
         if self.crash == "before":
             raise Crash
-        if self.guard.generation != intent.generation:
-            return  # Checked atomically with the effect: the pause is no longer this generation's.
+        if (self.guard.token != intent.lease or self.guard.generation != intent.generation
+                or self.revisions != dict(intent.baseline)):
+            return  # Checked together, atomically with the first effect: something changed, so nothing is applied.
         self.applied.append(intent)
         for name in self.only or intent.pins:
             self.revisions[name] = intent.pins[name]
@@ -101,7 +107,7 @@ class Tick(unittest.TestCase):
             deploys.transition(self.db, deploy_id, "capturing", clock=self.clock)
             deploys.transition(self.db, deploy_id, "applying", clock=self.clock,
                                previous={"auth-proxy": None, "subspace": "b" * 40},
-                               recovery={"handle": "rp-fixture-0001", "dataPoint": "dp-fixture-0001"})
+                               recovery={"handle": RECOVERY_ID, "dataPoint": "dp-fixture-0001"})
         return deploy_id
 
     def tick(self, deploy_id):
@@ -131,8 +137,10 @@ class Tick(unittest.TestCase):
         self.assertEqual((deploy["state"], deploy["observed"]), ("migrating", dict.fromkeys(COMPONENTS, "a" * 40)))
         state, evidence, receipt = self.step(deploy_id)
         self.assertEqual((state, receipt), ("done", intent.id))
-        self.assertEqual(json.loads(evidence), {"intent": intent.id, "generation": "gen-0001",
-                                                "components": list(COMPONENTS), "target": digest(deploy["target"])})
+        self.assertEqual(json.loads(evidence), {"intent": intent.id, "scope": "fleet", "generation": "gen-0001",
+                                                "recovery": RECOVERY_ID, "components": list(COMPONENTS),
+                                                "target": digest(deploy["target"])})
+        self.assertEqual((intent.lease, dict(intent.baseline)), ("lease-0001", PREVIOUS))
         before = self.snapshot()
         self.assertIs(self.tick(deploy_id), Outcome.NOT_APPLYING)
         self.assertEqual((self.snapshot(), len(self.port.applied)), (before, 1))
@@ -144,18 +152,21 @@ class Tick(unittest.TestCase):
         self.assertEqual((self.snapshot(), self.port.observed, self.guard.handoffs), (before, 0, []))
         self.setUp()
         deploy_id = self.applying()
-        self.guard.leased = False
-        before = self.snapshot()
-        self.assertIs(self.tick(deploy_id), Outcome.DENIED)
-        self.assertEqual((self.snapshot(), self.port.observed, self.port.applied, self.guard.handoffs),
-                         (before, 0, [], []))
+        for token in (None, True, "short"):
+            with self.subTest(token=token):
+                self.guard.token = token
+                before = self.snapshot()
+                self.assertIs(self.tick(deploy_id), Outcome.DENIED)
+                self.assertEqual((self.snapshot(), self.port.observed, self.port.applied, self.guard.handoffs),
+                                 (before, 0, [], []))
 
     def test_a_stale_handoff_or_a_lost_fence_has_no_effect(self):
         shapes = [{"entry": "fedcba9876543210"}, {"target": "0" * 64}, {"scope": "shared:irc"},
                   {"previous": {"auth-proxy": "b" * 40, "subspace": "b" * 40}},
                   {"previous": {"auth-proxy": None, "subspace": "b" * 40}},
                   {"components": ("subspace", "auth-proxy")}, {"components": ("auth-proxy", "irc", "subspace")},
-                  {"generation": "short"}, {"generation": 7}]
+                  {"generation": "short"}, {"generation": 7}, {"recovery": "rp-elsewhere-0001"},
+                  {"recovery": "/var/lib/example/recovery"}, {"recovery": None}]
         for shape in shapes:
             with self.subTest(shape=shape):
                 self.setUp()
@@ -164,6 +175,11 @@ class Tick(unittest.TestCase):
                 before = self.snapshot()
                 self.assertIs(self.tick(deploy_id), Outcome.STALE)
                 self.assertEqual((self.snapshot(), self.port.observed, self.port.applied), (before, 0, []))
+        self.setUp()
+        deploy_id = self.applying()
+        self.db.execute("UPDATE deploys SET recovery=json_remove(recovery, '$.handle') WHERE id=?", (deploy_id,))
+        self.db.commit()
+        self.assertIs(self.tick(deploy_id), Outcome.STALE, "a record without its recovery handle")
         self.setUp()
         deploy_id = self.applying()
         self.guard.generation = "gen-0002"  # The pause was lost and taken again.
@@ -264,6 +280,56 @@ class Tick(unittest.TestCase):
         self.assertEqual(len(self.port.applied), 1)
         self.port.observe = observe
         self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+
+    def test_the_handoff_is_frozen_once_checked(self):
+        deploy_id = self.applying()
+
+        def tamper():
+            given = self.guard.given[-1]
+            given.previous["subspace"] = "c" * 40  # The port changes its own object after handing it over.
+        self.port.before = tamper
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(dict(self.port.applied[0].baseline), PREVIOUS)
+
+    def test_a_matching_looking_receipt_without_its_durable_intent_is_not_adopted(self):
+        deploy_id = self.applying()
+        self.port.crash = "after"
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.port.crash = None
+        self.db.execute("DELETE FROM deploy_steps WHERE deploy=?", (deploy_id,))  # The record is missing.
+        self.db.commit()
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual((self.get(deploy_id)["failure"], len(self.port.applied)), ("outside", 1))
+        for field, value in (("generation", "gen-0009"), ("recovery", "rp-elsewhere-0001"), ("scope", "shared:x")):
+            with self.subTest(field=field):
+                self.setUp()
+                deploy_id = self.applying()
+                self.port.crash = "after"
+                with self.assertRaises(Crash):
+                    self.tick(deploy_id)
+                self.port.crash = None
+                evidence = json.loads(self.step(deploy_id)[1])
+                self.db.execute("UPDATE deploy_steps SET evidence=? WHERE deploy=?",
+                                (json.dumps({**evidence, field: value}), deploy_id))
+                self.db.commit()
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertNotEqual(self.get(deploy_id)["state"], "migrating")
+
+    def test_the_effect_refuses_a_lease_or_baseline_lost_after_the_drivers_checks(self):
+        for change in ("lease", "baseline", "generation"):
+            with self.subTest(change):
+                self.setUp()
+                deploy_id = self.applying()
+                self.port.before = {
+                    "lease": lambda: setattr(self.guard, "token", "lease-0002"),
+                    "baseline": lambda: self.port.revisions.__setitem__("subspace", "c" * 40),
+                    "generation": lambda: setattr(self.guard, "generation", "gen-0002")}[change]
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertEqual((self.port.applied, self.get(deploy_id)["failure"]), ([], "apply"))
+                self.port.before = None
+                self.assertIs(self.tick(deploy_id), Outcome.NOT_APPLYING, "a rejected effect is never retried")
+                self.assertEqual(self.port.applied, [])
 
     def test_a_foreign_or_unreadable_intent_record_is_never_applied(self):
         for evidence in (json.dumps({"intent": "0" * 32}), "not json"):
