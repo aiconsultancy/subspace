@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 from engineer_config import read_inventory_config
 from engineer_git import run
@@ -39,10 +40,28 @@ def latest(directory):
     """The latest stored summary, or None without a readable survey."""
     try:
         result = json.loads((directory / STORE).read_text())
-        return {"at": result["at"], "deploymentRepository": result.get("deploymentRepositoryFetch"),
+        return {"at": result["at"], "surveyId": result.get("surveyId"), "startedAtNs": result.get("startedAtNs"),
+                "deploymentRepository": result.get("deploymentRepositoryFetch"),
                 "components": {name: report["status"] for name, report in result["components"].items()}}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
+
+
+def wait_for_survey(directory, *, previous_id, started_after_ns, timeout=120, read=latest,
+                    clock=time.monotonic, sleep=time.sleep):
+    """Wait for a distinct, completed survey that began at or after the caller's wall-clock fence."""
+    deadline = clock() + timeout
+    while True:
+        result = read(directory) or {}
+        started = result.get("startedAtNs")
+        identity = result.get("surveyId")
+        if (type(started) is int and started >= started_after_ns and isinstance(identity, str)
+                and identity and identity != previous_id):
+            return result
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return None
+        sleep(min(1, remaining))
 
 
 def findings(result):
@@ -94,7 +113,7 @@ def collect(config, host, now):
 BUSY = "busy"  # Another survey holds the lock: nothing to do.
 
 
-def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=("https",)):
+def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=("https",), *, clock_ns=time.time_ns):
     """Refresh the inventory once, with its own lock and journal connection, which it creates if the first repair
     pass has not yet (Journal's idempotent initialiser). The result, BUSY, or None if it failed. Failures never stop
     repairs."""
@@ -107,12 +126,13 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return BUSY
+            started = clock_ns()
             with closing(sqlite3.connect(directory / "engineer.sqlite3")) as db:
                 journal = Journal(db, clock)
                 try:
                     host = inventory.host_for(config, runner, schemes=schemes,
                                               credentials=credential_config() if credentials is None else credentials)
-                    result = collect(config, host, journal.now)
+                    result = {**collect(config, host, journal.now), "surveyId": uuid4().hex, "startedAtNs": started}
                     store(directory, result)
                     # Without the deployment pins, what was reported before stays reported, not announced again.
                     report_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]))
