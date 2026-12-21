@@ -354,12 +354,15 @@ not enrol or grant access. Keep all credential files root-owned, mode `0400`
 or `0600`; only the enabled update unit loads them. Never put credential values
 in fleet settings. Repair, survey and the disposable fixture do not load them.
 
-The update supervisor has a private loopback network by default. A future
-enabled build can join an operator-provisioned `networkNamespace` under
-`/run/netns` and use the explicitly listed `dnsResolvers` IPs. The namespace
-must enforce UDP/TCP port 53 itself; systemd's `IPAddressAllow` filters
-addresses, not ports. It also needs its own `/etc/netns/<name>/resolv.conf`.
-This does not grant GitHub or Decisions access. Publication requires an active
+The update supervisor has a private loopback network by default. An enabled
+build can join an operator-provisioned `networkNamespace` under `/run/netns`
+and use the explicitly listed `dnsResolvers` IPs. The namespace allows only
+these DNS addresses unless `httpsEndpoints` also lists IPs for `api.github.com`,
+`github.com` and the configured Decisions HTTPS host, if present. The operator
+must enforce UDP/TCP 53 only for DNS and TCP 443 only for those endpoints in
+the namespace; systemd's `IPAddressAllow` filters addresses, not ports. The
+namespace needs its own `/etc/netns/<name>/resolv.conf`. The clients still
+verify the TLS hostnames. Publication requires an active
 rule restricting deletion of `engineer/*`, with no rule bypass for the publishing
 identity. The active branch rule also prevents automatic branch deletion after
 merge; checking it requires no repository administration permissions.
@@ -369,8 +372,11 @@ inode limit. Scratch and shared export directories are Engineer-owned,
 mode `0750`, in the dedicated static `ss-fleet-engineer-check` group. It
 has no permanent members; systemd joins the check processes to it for their
 lifetime. Checks get only their export, never access to the Engineer home.
-Pair writers keep the mount needed until they stop; systemd
-releases it when no unit needs it. The plan journal is not on that mount, so
+The pair build uses an Engineer-writable private copy of the Bun cache and
+puts bundle output within the same bounded scratch; it never writes the seed
+cache. On exit or timeout, the supervisor's only privileged stop command is
+the OS-supplied `systemctl`, targeting that invocation's writer slice. A
+separate check runs as the unit user and fails if a writer remains. The plan journal is not on that mount, so
 an interrupted claim can be recovered without keeping scratch data.
 
 Root and existing `engineer.requestUsers` can run
