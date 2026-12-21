@@ -340,9 +340,9 @@ class DeploymentStore:
         receipt = self.run_check(Check(name, ("/usr/bin/env", *env, "python3", "-B", path, *args), SCRIPT_SECONDS),
                                  copy.workdir)
         copy.require()
-        if receipt.status != "exited" or receipt.exit_code != 0:
-            outcome = receipt.status if receipt.status != "exited" else f"exit {receipt.exit_code}"
-            raise DeployRepoError(f"the deployment's {path} ({name}) did not succeed: {outcome}", receipt)
+        if receipt.outcome != "exited" or receipt.exit_code != 0:
+            result = receipt.outcome if receipt.outcome != "exited" else f"exit {receipt.exit_code}"
+            raise DeployRepoError(f"the deployment's {path} ({name}) did not succeed: {result}", receipt)
         return receipt
 
     def tag_mirror(self, workdir, name, pin):

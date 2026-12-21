@@ -242,7 +242,7 @@ class DeploymentUpdateTest(Fixture):
             {"name": "online", "run": ["true"], "timeoutSeconds": 10, "network": True}]})}, "chore: a network check")
         deployment, base = self.store(self.remote)
         receipt = deployment.prepare(base, self.move, self.workdir()).receipts[-1]
-        self.assertEqual((receipt.name, receipt.status), ("online", "notRun"))
+        self.assertEqual((receipt.name, receipt.outcome), ("online", "notRun"))
         self.fx.commit_files(self.remote, {CHECKS: "not json\n"}, "chore: a broken manifest")
         deployment, base = self.store(self.remote)
         with self.assertRaisesRegex(DeployRepoError, "check manifest"):
