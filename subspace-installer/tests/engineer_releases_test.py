@@ -3,9 +3,11 @@
 from datetime import date
 import json
 from pathlib import Path
+import runpy
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -15,7 +17,7 @@ from engineer_inventory import COMPONENTS, LocalReport, Provenance  # noqa: E402
 from engineer_releases import (HOLD, RUNTIME, Follows, Release, Stream, recommended_pair, release_candidates,  # noqa: E402
                                release_stream)
 from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
-from stargate_pin import PinError, ordered_tags, parse_pin, version, write_pin  # noqa: E402
+from stargate_pin import PinError, ordered_tags, parse_pin, release_pattern, version, write_pin  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 
 
@@ -88,6 +90,74 @@ class ReleaseTests(unittest.TestCase):
             write_pin(text + text, "v1.3.0", new)
         with self.assertRaises(PinError):
             write_pin(text, "v1.3.0", "main")
+
+    def test_only_top_level_pin_literals_count_and_rebindings_are_refused(self):
+        ref = "a" * 40
+        lines = f'STARGATE_RELEASE = "v1.2.3"\nSTARGATE_REF = "{ref}"\n'
+        docstring = f"'''historical example\n{lines}'''\n"
+        self.assertEqual(parse_pin(docstring + lines).ref, ref)
+        for invalid in (docstring, "if True:\n    " + lines.replace("\n", "\n    "),
+                        lines + 'STARGATE_REF += ""\n', lines + "import other as STARGATE_REF\n"):
+            with self.subTest(invalid=invalid), self.assertRaises(PinError):
+                parse_pin(invalid)
+        comment = 'description = "é"; STARGATE_RELEASE = "v1.2.3"  # unchanged comment\r\n'
+        text = comment + f'STARGATE_REF = "{ref}"\r\n'
+        self.assertEqual(write_pin(text, "v1.3.0", ref), text.replace("v1.2.3", "v1.3.0"))
+
+    def test_deployment_and_planner_share_literal_patterns_and_legacy_escapes(self):
+        script = Path(__file__).resolve().parents[2] / "deployment-repo/template/scripts/update-pins.py"
+        standalone = runpy.run_path(str(script))["version"]
+        for pattern in (r"product\+v*", "product+v*", "subspace-desktop-v*", "product.v*"):
+            for tag in ("product+v2.0.0", "product.v1.0.0", "productv2.0.0", "subspace-desktop-v1.2.3-rc.1",
+                        "subspace-desktop-v1.2.3", "product+v١.0.0"):
+                with self.subTest(pattern=pattern, tag=tag):
+                    self.assertEqual(version(tag, release_pattern(pattern)), standalone(tag, pattern))
+        self.assertEqual(version("product+v2.0.0", release_pattern(r"product\+v*")), (2, 0, 0))
+        with self.assertRaises(PinError):
+            release_pattern("(a+)+v*")
+
+    def test_only_published_stable_candidates_are_fetched_and_proved(self):
+        remote = "https://github.com/example/project.git"
+        repo = self.repo("catalogue")
+        commit = self.commit(repo, {"README": "Published candidate"})
+        for tag in ("v1.0.0", "v2.0.0", "v3.0.0", "v4.0.0"):
+            git("tag", tag, cwd=repo)
+        tags = self.cache.remote_tags(repo.as_uri())
+        rows = [{"tag_name": "v1.0.0", "draft": False, "prerelease": False},
+                {"tag_name": "v2.0.0", "draft": True, "prerelease": False},
+                {"tag_name": "v3.0.0", "draft": False, "prerelease": True}]
+        verify = self.cache.fetch_release
+        with (patch.object(self.cache, "remote_tags", return_value=tags),
+              patch.object(self.cache, "fetch_release", side_effect=lambda _, tag, sha: verify(repo.as_uri(), tag, sha)) as proof):
+            self.assertEqual(list(release_candidates(self.cache, Stream(remote, release_pattern("v*")),
+                                                     read=lambda *_: rows)), [Release(remote, "v1.0.0", commit)])
+            proof.assert_called_once_with(remote, "v1.0.0", commit)
+
+    def test_hold_uses_github_latest_not_an_unpublished_or_higher_git_tag(self):
+        subspace, stargate = self.repo("hold-subspace"), self.repo("hold-stargate")
+        pin = self.commit(stargate, {"README": "Pinned"})
+        for tag in ("v1.0.0", "v1.1.0", "v9.0.0"):
+            git("tag", tag, cwd=stargate)
+        hold = {"pinned": "v1.0.0", "holding": "v1.1.0", "until": "2026-12-20", "reason": "Fixture hold pending tests."}
+        head = self.commit(subspace, {RUNTIME: f'STARGATE_RELEASE = "v1.0.0"\nSTARGATE_REF = "{pin}"\n',
+                                      HOLD: json.dumps(hold)})
+        git("tag", "v1.0.0", cwd=subspace)
+        release = Release(subspace.as_uri(), "v1.0.0", head)
+        remote = "https://github.com/example/stargate.git"
+        original_tags, original_fetch = self.cache.remote_tags, self.cache.fetch_release
+
+        def fetch(repo, *args, **kwargs):
+            return original_fetch(stargate.as_uri() if repo == remote else repo, *args, **kwargs)
+
+        def read(repo, route):
+            self.assertEqual((repo, route), (remote, "/latest"))
+            return {"tag_name": "v1.1.0", "draft": False, "prerelease": False}
+
+        with (patch.object(self.cache, "remote_tags", side_effect=lambda _: original_tags(stargate.as_uri())),
+              patch.object(self.cache, "fetch_release", side_effect=fetch)):
+            pair = recommended_pair(self.cache, release, remote, today=date(2026, 12, 20), read=read)
+        self.assertEqual(pair.hold.as_json(), hold)
+        self.assertEqual(pair.stargate.commit, pin)
 
     def test_a_repointed_tag_cannot_use_an_old_target_already_in_the_cache(self):
         repo = self.repo("upstream")

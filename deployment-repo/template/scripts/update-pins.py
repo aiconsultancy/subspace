@@ -30,7 +30,15 @@ def die(message):
 
 
 def version(tag, pattern):
-    match = re.fullmatch(pattern.replace("*", r"(\d+)\.(\d+)\.(\d+)"), tag)
+    # This script is copied into standalone deployment repositories. Keep the literal grammar in stargate_pin.py
+    # in sync; the installer regression runs both parsers on the same fixtures.
+    if not isinstance(pattern, str) or len(pattern) > 160 or pattern.count("*") != 1:
+        die("a release tag pattern must contain exactly one version placeholder (*)")
+    parts = pattern.split("*")
+    if not all(re.fullmatch(r"(?:[A-Za-z0-9._+/\-]|\\[.+])*", part) for part in parts):
+        die("a release tag pattern needs literal tag text around its version placeholder")
+    prefix, suffix = (re.escape(re.sub(r"\\([.+])", r"\1", part)) for part in parts)
+    match = re.fullmatch(prefix + r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})" + suffix, tag)
     return tuple(int(part) for part in match.groups()) if match else None
 
 
