@@ -127,7 +127,7 @@ class DeployStepTestCase(PlannerTestCase):
         self.base["deployment"] = {"repository": REPO, "commit": git("rev-parse", "main", cwd=remote)}
         return remote
 
-    def run_check(self, check, worktree):
+    def run_check(self, check, worktree, *, private_copy=False):
         """Run the check locally, after checking the scratch area it sees is shared with the check group only."""
         self.checks_run.append(check.name)
         workdir = next(path for path in (worktree, *worktree.parents) if path.parent == self.scratch)
@@ -143,7 +143,7 @@ class DeployStepTestCase(PlannerTestCase):
         self.shared.add(workdir)
         mask = os.umask(0o077)  # The check unit's UMask: what a script writes is its own.
         try:
-            return run_locally(check, worktree)
+            return run_locally(check, worktree, private_copy=private_copy)
         finally:
             os.umask(mask)
 

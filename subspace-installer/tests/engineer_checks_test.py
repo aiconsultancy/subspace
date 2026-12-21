@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_checks import Check, LIMIT, read_checks, run_check  # noqa: E402
+from engineer_checks import COPY_IN, PRIVATE_COPY, Check, LIMIT, read_checks, run_check  # noqa: E402
 from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
 
 
@@ -270,6 +270,40 @@ class RunnerTests(unittest.TestCase):
             self.assertIn(arg, argv)
         self.assertNotIn("LoadCredential", " ".join(argv))
         self.assertEqual(argv[-len(check.run):], ("python3", "tests/example.py", "$$PASSWORD", "a b"))
+
+    def test_a_private_copy_runs_in_the_unit_s_own_tmpfs_and_leaves_the_tree_read_only(self):
+        vm = FleetVM()
+        check = Check("build", ("sh", "-c", "mkdir build"), 12, memory_mib=512)
+        run_check(check, Path("/srv"), private_copy=True, spawn=vm.spawn)
+        [(argv, _)] = vm.launches
+        self.assertIn("--property=TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M "
+                      f"{PRIVATE_COPY}:mode=1777,size=512M", argv)
+        self.assertFalse(any(arg.startswith(("--property=ReadWritePaths", "--property=WorkingDirectory"))
+                             for arg in argv), "the tree is never writable by the check")
+        command = argv[argv.index("--") + 1:]
+        self.assertEqual(command[command.index("/bin/sh"):],
+                         ("/bin/sh", "-c", COPY_IN.replace("$", "$$"), "/srv", "sh", "-c", "mkdir build"))
+
+    def test_a_private_copy_under_systemd_is_reachable_only_by_the_check(self):
+        # Needs a real system manager: run as root on a guest (see the deployment-repository follow-up PR).
+        if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir():
+            self.skipTest("needs root and systemd to run a transient check unit")
+        with tempfile.TemporaryDirectory(dir="/var") as parent:
+            tree = Path(parent) / "tree"
+            tree.mkdir(mode=0o755)
+            Path(parent).chmod(0o755)
+            (tree / "input").write_text("read only\n")
+            (tree / "input").chmod(0o644)
+            probe = (f"id -u; pwd; echo out > input.copy && mkdir build && test ! -w {tree / 'input'} "
+                     "&& echo export-read-only")
+            receipt = run_check(Check("private", ("sh", "-c", probe), 30), tree, private_copy=True)
+            self.assertEqual(receipt.exit_code, 0, receipt.tail)
+            uid, cwd, *rest = receipt.tail.split()
+            self.assertNotEqual(uid, "0")
+            self.assertEqual(cwd, PRIVATE_COPY)
+            self.assertIn("export-read-only", rest)
+            self.assertEqual(sorted(path.name for path in tree.iterdir()), ["input"], "the tree is unchanged")
+            self.assertFalse(Path(PRIVATE_COPY).exists(), "the copy exists only in the unit's mount namespace")
 
     def test_literal_dollars_use_execstart_escaping_supported_by_systemd_252(self):
         vm = FleetVM()
