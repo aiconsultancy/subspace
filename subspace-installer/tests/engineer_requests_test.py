@@ -857,7 +857,7 @@ class LocalAnswerTest(Fixture):
             plans.evaluate(self.plan, {step: digest})
             claim = plans.start_step(self.plan, step, digest)
             self.assertTrue(plans.finish_step(self.plan, step, digest, StepState.WAITING,
-                                              engineer_decisions.question_record(self.question), claim=claim))
+                                              engineer_decisions.question_record(self.question), claim=claim.token))
         registered = patch.dict(intake.OPERATIONS, answer=intake.ANSWER)
         registered.start()
         self.addCleanup(registered.stop)

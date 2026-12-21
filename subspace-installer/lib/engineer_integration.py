@@ -152,7 +152,7 @@ def reclaim(attempt, root):
 class AttemptRecord:
     claim: str
     digest: str
-    status: IntegrationResult = IntegrationResult.STOPPED
+    status: IntegrationResult | None = None  # None until the launch's result is recorded
     handoff: dict | None = None
 
     @classmethod
@@ -162,11 +162,13 @@ class AttemptRecord:
         if len(raw) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
         row = json.loads(raw)
-        return cls(row["claim"], row["digest"], IntegrationResult(row.get("status") or IntegrationResult.STOPPED),
+        status = row.get("status")
+        return cls(row["claim"], row["digest"], None if status is None else IntegrationResult(status),
                    row.get("handoff"))
 
     def save(self, path):
-        data = json.dumps({"claim": self.claim, "digest": self.digest, "status": self.status.value,
+        data = json.dumps({"claim": self.claim, "digest": self.digest,
+                           "status": None if self.status is None else self.status.value,
                            "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":")).encode()
         if len(data) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
@@ -224,7 +226,7 @@ class IntegrationWorker:
             private.parent.chmod(0o700)
             sync_directory(self.state_dir)
             sync_directory(private.parent)
-            record = AttemptRecord(claim, step.input_digest)
+            record = AttemptRecord(claim.token, step.input_digest)
             record.save(record_path)  # Durable before staging or asking systemd to start.
             allocate(attempt, self.root)
             record = replace(record, status=self.launch(attempt, self.state_dir, prepare(attempt), self.root,
@@ -242,10 +244,22 @@ class IntegrationWorker:
                 record = replace(record, handoff=patch)
         return self.settle(attempt, record)
 
+    def requeue(self, attempt, record):
+        """An attempt interrupted before its launch result was recorded: reclaim it and make its step pending again
+        under the same claim and inputs, without a failure. Nothing is settled."""
+        reclaim(attempt, self.root)
+        self.plans.requeue_step(attempt.plan, attempt.step, record.digest, record.claim)
+        private = attempt.private(self.state_dir)
+        shutil.rmtree(private)
+        sync_directory(private.parent)
+        return None
+
     def owns(self, attempt, record):
         return self.plans.owns_step_claim(attempt.plan, attempt.step, record.digest, record.claim)
 
     def settle(self, attempt, record):
+        if record.status is None:
+            return self.requeue(attempt, record)
         status = record.status
         result = {"status": status.value, "handoff": record.handoff}
         encoded(result)  # Validate the journal's smaller limit before reclaiming the workspace.
