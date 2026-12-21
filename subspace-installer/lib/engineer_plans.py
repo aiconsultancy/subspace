@@ -261,7 +261,13 @@ class PlanStore:
                               "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
                               "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
                               (state.value, encoded(result), encoded(external), due, plan_id, step,
-                               input_digest, plan_id, step, claim)).rowcount > 0
+                              input_digest, plan_id, step, claim)).rowcount > 0
+
+    def owns_step_claim(self, plan_id, step, input_digest, claim):
+        """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
+        return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "
+                               "WHERE s.plan=? AND s.step=? AND s.input_digest=? AND s.state='running' AND c.token=?",
+                               (plan_id, step, input_digest, claim)).fetchone() is not None
 
     def steps(self, plan_id):
         cursor = self.db.cursor()

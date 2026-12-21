@@ -7,10 +7,24 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient  # noqa: E402
+from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, attempt_diagnostic, retire_attempt, run_transient  # noqa: E402
 
 
 class TransientTests(unittest.TestCase):
+    def test_retirement_and_redacted_diagnostics_cover_both_attempt_types(self):
+        units = {"subspace-fleet-engineer-attempt-4.service": "repair",
+                 f"subspace-engineer-integration-4-{'a' * 24}.service": "integration"}
+        for unit, lane in units.items():
+            with self.subTest(lane=lane):
+                noisy = subprocess.CompletedProcess([], 0, "ActiveState=fixture secret\nUser=ignored\n")
+                stopped = subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")
+                self.assertEqual(attempt_diagnostic(unit, Mock(return_value=noisy)), {"lane": lane, "state": "unknown"})
+                root = Mock()
+                retire_attempt(unit, root, Mock(side_effect=[noisy, stopped]))
+                root.assert_called_once_with(SYSTEMCTL, "stop", "--", unit)
+        with self.assertRaisesRegex(ValueError, "Invalid Engineer attempt"):
+            retire_attempt("unrelated.service", self.fail, self.fail)
+
     def test_discarded_output_is_never_piped_and_actual_exit_codes_are_kept(self):
         child = MagicMock(spec=subprocess.Popen)
         child.wait.return_value = 125
