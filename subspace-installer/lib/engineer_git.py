@@ -380,13 +380,19 @@ def blob(snapshot, run_git, path, max_bytes=MAX_BLOB):
     return (None, None) if entry is None else read_entry(run_git, entry, snapshot.head.commit, max_bytes)
 
 
-def commit_file(run_git, commit, path, max_bytes=MAX_BLOB):
-    """blob()'s answer for one path in commit, listed alone rather than with the whole tree."""
+def commit_entry(run_git, commit, path):
+    """(Entry, None) of the one path in commit, listed alone rather than with the whole tree; (None, None) when commit
+    has no such path, or (None, why)."""
     entries, why = tree_entries(run_git, commit, [path])
     if why is not None:
         return None, why
-    entry = next((entry for entry in entries if entry.path == path), None)
-    return (None, None) if entry is None else read_entry(run_git, entry, commit, max_bytes)
+    return next((entry for entry in entries if entry.path == path), None), None
+
+
+def commit_file(run_git, commit, path, max_bytes=MAX_BLOB):
+    """blob()'s answer for one path in commit."""
+    entry, why = commit_entry(run_git, commit, path)
+    return (None, why) if entry is None else read_entry(run_git, entry, commit, max_bytes)
 
 
 def read_entry(run_git, entry, commit, max_bytes):
