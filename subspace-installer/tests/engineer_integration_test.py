@@ -1,5 +1,6 @@
 """Check isolated attempts and journal recovery with a fake systemd boundary."""
 
+import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -39,9 +40,11 @@ class IntegrationTests(unittest.TestCase):
         self.storage_exists = self.mounted = False
         self.exit_code = 0
         self.queued = False
+        self.shown = 0
 
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
+        self.shown += 1
         return subprocess.CompletedProcess(args, 0, f"ActiveState=inactive\nJob={'42' if self.queued else ''}\n")
 
     def root(self, *args, **kwargs):
@@ -120,6 +123,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
         self.assertFalse(self.storage_exists)
         self.assertEqual(list((self.state / "integration-attempts").iterdir()), [])
+        self.assertEqual(self.shown, 1, "a fresh run waits for its unit once")
 
     def test_repair_job_can_be_claimed_while_an_integration_step_is_running(self):
         def launch(*args, **kwargs):
@@ -151,6 +155,42 @@ class IntegrationTests(unittest.TestCase):
         step = self.plans.step(self.plan.id, STEP)
         self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
         self.assertFalse(self.attempt.private(self.state).exists())
+
+    def test_pre_launch_errors_settle_once_as_failures_without_starting_a_unit(self):
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+
+        def bad_recipe(_):
+            raise RuntimeError("could not prepare fixture checkout")
+
+        with patch("engineer_integration.allocate", side_effect=OSError("fixture allocation failed")):
+            self.assertIs(worker.step(self.plan.id, STEP, self.fail, self.handoff), IntegrationResult.PREPARATION_FAILED)
+        self.assertIs(worker.step(self.plan.id, STEP, bad_recipe, self.handoff), IntegrationResult.PREPARATION_FAILED)
+        self.assertIs(worker.step(self.plan.id, STEP, lambda _: ("relative-executable",), self.handoff),
+                      IntegrationResult.PREPARATION_FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.FAILED, 3, 3))
+        self.assertEqual(step.result, {"status": "preparation_failed", "handoff": None})
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"] * 3)
+        self.assertFalse(self.attempt.record_path(self.state).exists())
+
+    def test_legacy_null_result_requeues_without_charging(self):
+        step = self.plans.step(self.plan.id, STEP)
+        claim = self.plans.start_step(self.plan.id, STEP, step.input_digest)
+        path = self.attempt.record_path(self.state)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"claim": claim.token, "digest": step.input_digest, "status": None}))
+        self.assertIs(AttemptRecord.load(path).status, IntegrationResult.UNRECORDED)
+        self.assertIsNone(self.step())
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures), (StepState.PENDING, 0))
+
+    def test_receipt_write_failure_is_charged_without_touching_workspace_or_systemd(self):
+        with patch.object(AttemptRecord, "save", side_effect=OSError("fixture receipt unwritable")):
+            self.assertIs(self.step(), IntegrationResult.PREPARATION_FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures), (StepState.FAILED, 1))
+        self.assertFalse(self.calls)
+        self.assertFalse(self.storage_exists)
 
     def test_stale_claim_reclaims_without_handoff_or_settlement(self):
         def launch(*args, **kwargs):
@@ -194,7 +234,7 @@ class IntegrationTests(unittest.TestCase):
         marker = self.state / "launched"
         refused = subprocess.run((sys.executable, "-I", "-B", str(MOUNT_GUARD), str(self.state), str(WORKSPACE_BYTES),
                                   str(WORKSPACE_INODES), "/usr/bin/touch", str(marker)), check=False)
-        self.assertEqual(refused.returncode, 125)
+        self.assertEqual(refused.returncode, MOUNT_REFUSED)
         self.assertFalse(marker.exists())
 
     def test_workspace_guard_checks_type_bytes_and_inodes(self):
@@ -212,10 +252,18 @@ class IntegrationTests(unittest.TestCase):
 
     def test_launcher_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.queued = True
-        self.exit_code = 125
-        self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
+        self.exit_code = 125  # command()'s timeout: the launch's outcome is lost, not a workspace refusal.
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
         self.assertFalse(self.queued)
         self.assertFalse(self.mounted)
+        self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "stopped")
+
+    def test_a_launch_failure_is_not_a_workspace_refusal(self):
+        self.exit_code = 125  # sudo or systemd-run could not start.
+        self.assertNotEqual(MOUNT_REFUSED, 125)
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "stopped")
+        self.assertEqual(self.handoffs, [])
 
     def test_recovery_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.lose_reply = True
@@ -223,7 +271,9 @@ class IntegrationTests(unittest.TestCase):
             self.step()
         self.queued = True
         with patch("engineer_integration.WAIT_SECONDS", 0):
-            self.assertIs(self.step(), IntegrationResult.STOPPED)
+            self.assertIsNone(self.step())
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
         self.assertEqual([args[0] for args in self.calls],
                          ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm"])
 
