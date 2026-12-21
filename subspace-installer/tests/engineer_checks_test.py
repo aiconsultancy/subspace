@@ -14,9 +14,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import COPY_IN, PRIVATE_COPY, Check, LIMIT, read_checks, run_check  # noqa: E402
-from engineer_model import ENGINEER_CHECK_GROUP, UPDATE, UPDATE_SCRATCH, check_group_id  # noqa: E402
+from engineer_model import ENGINEER_CHECK_GROUP, STATE, UPDATE, UPDATE_SCRATCH, check_group_id  # noqa: E402
 from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
-from engineer_scratch import share_check_export  # noqa: E402
+from engineer_scratch import bounded_scratch, run_check_group  # noqa: E402
 
 
 class GuestExportTests(unittest.TestCase):
@@ -27,27 +27,58 @@ class GuestExportTests(unittest.TestCase):
         self.assertTrue(stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and not marker.st_mode & 0o022)
         group = check_group_id()
         self.assertIsNotNone(group, f"Provision {ENGINEER_CHECK_GROUP} on the disposable guest first")
-        owner = pwd.getpwnam("nobody").pw_uid
-        with tempfile.TemporaryDirectory(prefix="engineer-export-test-", dir="/var/lib") as directory:
-            scratch = Path(directory)
-            checkout = scratch / "checkout"
-            checkout.mkdir()
-            fixture = checkout / "fixture"
-            fixture.write_text("group fixture\n")
-            for path in (scratch, checkout, fixture):
-                os.chown(path, owner, 0)
-            share_check_export(scratch)
-            for path, mode in ((scratch, 0o750), (checkout, 0o750), (fixture, 0o640)):
-                info = path.stat()
-                self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)), (owner, group, mode))
-            script = ("import os, sys; from pathlib import Path; "
-                      "assert os.geteuid() not in (0, int(sys.argv[1])); "
-                      "assert int(sys.argv[2]) in os.getgroups(); "
-                      "assert Path('fixture').read_text() == 'group fixture\\n'")
-            check = Check("export-group", ("/usr/bin/python3", "-I", "-B", "-c", script, str(owner), str(group)), 30)
-            with patch("engineer_checks.UPDATE_SCRATCH", scratch):
-                receipt = run_check(check, checkout, private_copy=True)
-            self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 0), receipt.tail)
+        unit = subprocess.check_output(("systemctl", "show", "-p", "User", "-p", "SupplementaryGroups", UPDATE),
+                                       text=True)
+        properties = dict(line.split("=", 1) for line in unit.splitlines())
+        owner = pwd.getpwnam(properties["User"]).pw_uid
+        self.assertNotEqual(owner, 0)
+        self.assertIn(ENGINEER_CHECK_GROUP, properties["SupplementaryGroups"].split())
+        # Use the installed unit's user and groups without invoking its planner or loading any credentials.
+        # The synthetic state probe must be visible to the supervisor, but hidden from the check's namespace.
+        with tempfile.TemporaryDirectory(prefix="engineer-export-test-", dir=STATE) as directory:
+            state = Path(directory)
+            state.chmod(0o755)
+            probe = state / "probe"
+            probe.write_text("fixture state\n")
+            probe.chmod(0o644)
+            program = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                       "from engineer_checks_test import guest_export; "
+                       "guest_export(int(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4]))")
+            result = subprocess.run(("/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+                                     f"--property=User={properties['User']}",
+                                     f"--property=SupplementaryGroups={properties['SupplementaryGroups']}",
+                                     "--property=UMask=0077", f"--property=RequiresMountsFor={UPDATE_SCRATCH}",
+                                     "--property=RuntimeMaxSec=90s", "--",
+                                     "/usr/bin/python3", "-I", "-B", "-c", program, str(Path(__file__).resolve().parent),
+                                     str(owner), str(group), str(probe)), capture_output=True, text=True, timeout=100)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+def guest_export(owner, group, probe):
+    from engineer_update_runner import check_workspace, privileged, supervisor
+
+    assert os.geteuid() == owner != 0 and group in os.getgroups()
+    assert probe.read_text() == "fixture state\n"
+    scratch = bounded_scratch(UPDATE_SCRATCH, STATE)
+    script = ("import os, sys; from pathlib import Path; "
+              "assert os.geteuid() not in (0, int(sys.argv[1])); "
+              "assert int(sys.argv[2]) in os.getgroups(); "
+              "assert Path('fixture').read_text() == 'group fixture\\n'; "
+              "assert not os.access(sys.argv[3], os.R_OK)")
+    check = Check("export-group", ("/usr/bin/python3", "-I", "-B", "-c", script,
+                                   str(owner), str(group), str(probe)), 30)
+
+    def checked(spec, checkout):
+        assert stat.S_IMODE(checkout.parent.stat().st_mode) == 0o700
+        for path, mode in ((checkout, 0o750), (checkout / "fixture", 0o640)):
+            info = path.stat()
+            assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (owner, group, mode)
+        return run_check(spec, checkout, private_copy=True, spawn=supervisor, run=privileged)
+
+    with scratch.tempdir("export-source-") as source:
+        (source / "fixture").write_text("group fixture\n")
+        [receipt] = run_check_group(((check.name, check),), source, scratch, check_workspace, checked)
+        assert (receipt.outcome, receipt.exit_code) == ("exited", 0), receipt.tail
 
 
 class FleetVM:

@@ -21,8 +21,8 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import CredentialUnavailable, ForgeError, branch_ref, publication_failure
-from engineer_integrate import Fork, Integrator, RepairNotConfirmed
+from engineer_forge import CredentialUnavailable, ForgeError, PublicationPrerequisite, branch_ref
+from engineer_integrate import Fork, Integrator, RepairNotConfirmed, failure as integration_failure
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -273,31 +273,34 @@ class Production:
         url = remote_key(repository) or ""
         prefix = "https://github.com/"
         if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
-            raise ForgeError("No scoped publication credential for the recorded repository")
+            raise CredentialUnavailable("No scoped publication credential for the recorded repository")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
             self.forges[repo] = self.publication.forge(repo)
         return self.forges[repo]
 
-    def _publication_forge(self, repository, noun):
+    def _publication_inputs(self, repository, noun):
         if self.check_group is None:
             return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
         try:
             return self.resolve_forge(repository)
-        except ForgeError as error:
-            return publication_failure(CredentialUnavailable(str(error)), noun)
+        except PublicationPrerequisite as error:
+            return Outcome(StepState.BLOCKED, {"action": error.action(noun)})
 
     def fork_store(self, fork, upstream_repository):
-        """Refresh only mirror refs and pinned inputs; retain the Engineer's owned integration branches."""
+        """Under updates.lock, refresh inputs without replacing the Engineer's owned branches."""
         path = persistent(self.state, f"fork-{digest(remote_key(fork.repository))}.git")
         return self.cache.copy_work_store(fork.repository, path,
                                           pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
 
     def integrate(self, plan, component, context):
-        fork = Fork.preflight(plan, component)
+        try:
+            fork = Fork.preflight(plan, component)
+        except (ForgeError, ValueError) as error:
+            return integration_failure(error)
         if isinstance(fork, Outcome):
             return fork
-        forge = self._publication_forge(fork.repository, "fork")
+        forge = self._publication_inputs(fork.repository, "fork")
         if isinstance(forge, Outcome):
             return forge
         try:
@@ -331,7 +334,7 @@ class Production:
         Missing publication inputs block the step and say what to provide."""
         deployment = plan.base["deployment"]
         repository, base = deployment["repository"], deployment["commit"]
-        forge = self._publication_forge(repository, "deployment")
+        forge = self._publication_inputs(repository, "deployment")
         if isinstance(forge, Outcome):
             return forge
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),

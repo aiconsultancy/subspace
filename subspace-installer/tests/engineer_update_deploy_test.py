@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_deploy_repo import DeploymentStore  # noqa: E402
 from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
-from engineer_forge import Forge, ForgeError  # noqa: E402
+from engineer_forge import CredentialUnavailable, Forge  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
 from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
@@ -538,7 +538,7 @@ class ProductionDeployTests(DeployStepTestCase):
         self.remote()
 
         def unscoped(repository):
-            raise ForgeError("Repository is outside the Engineer publication scope")
+            raise CredentialUnavailable("Repository is outside the Engineer publication scope")
 
         minted = []
         publication = SimpleNamespace(repositories=frozenset({REPO}), forge=lambda repo: minted.append(repo))

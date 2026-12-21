@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from http.client import HTTPException
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -20,6 +21,10 @@ from github_policy import PolicyError, check_push, cli_permissions, merge_reposi
 
 class GitHubAppError(ValueError):
     pass
+
+
+class GitHubAppUnavailable(GitHubAppError):
+    """The authentication endpoint did not provide a usable transport response."""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -115,10 +120,13 @@ def installation_token(directory, permissions, repositories=None, opener=None, *
             token = json.load(response).get("token")
     except HTTPError as error:
         error.close()
-        raise GitHubAppError(f"GitHub App authentication returned HTTP {error.code}.") from None
+        kind = GitHubAppUnavailable if error.code == 429 or error.code >= 500 else GitHubAppError
+        raise kind(f"GitHub App authentication returned HTTP {error.code}.") from None
     except GitHubAppError:
         raise
-    except (URLError, OSError, ValueError, AttributeError):
+    except (URLError, OSError, HTTPException):
+        raise GitHubAppUnavailable("GitHub App authentication did not return a response.") from None
+    except (ValueError, AttributeError):
         raise GitHubAppError("GitHub App authentication failed.") from None
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{10,4096}", token):
         raise GitHubAppError("GitHub returned an invalid installation token.")

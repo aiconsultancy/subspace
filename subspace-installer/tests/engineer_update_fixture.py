@@ -324,7 +324,7 @@ class LocalForge:
             raise ValueError(f"{repo} has no branch {head}")
         state = self.load()
         pull = {"repo": repo, "number": len(state["pulls"]) + 1, "head": head, "base": base, "title": title,
-                "body": body, "state": "open", "ci": [], "merge_commit_sha": None}
+                "body": body, "state": "open", "ci": [], "merge_commit_sha": None, "tested_head": self.ref(repo, head)}
         state["pulls"].append(pull)
         self.save(state)
         if self.lose_next_create:
@@ -401,7 +401,8 @@ class LocalTransport(Forge):
 
     def _pull(self, row):
         return {**row, "state": "open" if row["state"] == "open" else "closed", "merged": row["state"] == "merged",
-                **{end: {"ref": row[end], "sha": self.local.ref(self.repo, row[end]),
+                **{end: {"ref": row[end], "sha": self.local.ref(self.repo, row[end]) or
+                         (row["tested_head"] if end == "head" else None),
                          "repo": {"full_name": self.repository}} for end in ("head", "base")}}
 
     def open(self, request, *, timeout):

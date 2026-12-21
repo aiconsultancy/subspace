@@ -20,7 +20,8 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record, publication_failure
+from engineer_forge import (ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull,
+                            branch_ref, commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
@@ -46,6 +47,10 @@ class IntegrationError(RuntimeError):
     """The supervisor cannot safely advance this integration."""
 
 
+class UnrecordedForkBranch(ForgeError):
+    """A changed fork has no configured base branch."""
+
+
 @dataclass(frozen=True)
 class Fork:
     component: str
@@ -58,10 +63,12 @@ class Fork:
     def __post_init__(self):
         if not COMPONENT.fullmatch(self.component):
             raise ValueError("Invalid integration component name")
-        if self.upstream != self.upstream_base:
-            branch_ref(self.branch)
         for value in (self.head, self.upstream_base, self.upstream):
             commit_sha(value)
+        if self.upstream != self.upstream_base:
+            if self.branch is None:
+                raise UnrecordedForkBranch()
+            branch_ref(self.branch)
 
     @property
     def pins(self):
@@ -83,9 +90,8 @@ class Fork:
         """Resolve a changed fork, or settle an unchanged or incomplete declaration without any effects."""
         try:
             fork = cls.from_plan(plan, component)
-        except ForgeError:
-            return Outcome(StepState.BLOCKED, {"action": f"record the {component} fork base branch in forkBranches"
-                                                         " and prove the pinned commits"})
+        except UnrecordedForkBranch:
+            return Outcome(StepState.BLOCKED, {"action": f"record the {component} fork base branch in forkBranches"})
         if fork.upstream == fork.upstream_base:
             return Outcome(StepState.DONE, {"unchanged": True}, selected=fork.selected(fork.head))
         return fork
@@ -206,14 +212,22 @@ class ForgePublication:
         self.pull = forge.publication(fork.integration_branch, fork.branch)
 
     def publish(self, commit, title, body):
+        if (existing := self.pull.find(commit)) is not None:
+            return existing
+        self.base_head()
         self.pull.push(self.mirror.path, self.runner, commit)
         return self.pull.find_or_create(commit, title, body)
 
     def status(self, number):
         return self.pull.status(number)
 
-    def default_head(self):
-        return self.forge.default_head()
+    def base_head(self):
+        if self.forge.default_branch() != self.pull.base:
+            raise IntegrationError("Record the fork's current default branch in forkBranches before publishing")
+        head = self.forge.remote_head(self.pull.base)
+        if head is None:
+            raise IntegrationError("Restore the configured fork base branch before publishing")
+        return head
 
     def advance(self, published: Pull, commit: str) -> Pull:
         """Advance the same open PR from its recorded tip to a separately checked commit.
@@ -300,8 +314,10 @@ class RepairNotConfirmed(IntegrationError):
 
 
 def failure(error):
-    if isinstance(error, ForgeError):
-        return publication_failure(error, "fork")
+    if isinstance(error, PublicationPrerequisite):
+        return Outcome(StepState.BLOCKED, {"action": error.action("fork")})
+    if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
+        return Outcome(StepState.WAITING, retry_after=60)
     if isinstance(error, RepairNotConfirmed):
         state = error.state
     else:
@@ -629,7 +645,7 @@ class Integrator:
             _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
 
     def __call__(self, plan, fork, context) -> Outcome:
-        """Planner's integrate hook: advance one phase and let the planner settle its claim."""
+        """Advance one phase for a changed Fork from Fork.preflight; the planner settles its claim."""
         checkpoint = None
         previous = context.previous.result or {}
         try:
@@ -707,7 +723,7 @@ class Integrator:
             return Outcome(StepState.WAITING if pull.state == "open" else StepState.BLOCKED,
                            {"state": pull.state}, retry_after=60)
         objects = self.mirror.objects
-        evidence = merge_record(pull, objects, default_head=publication.default_head(),
+        evidence = merge_record(pull, objects, default_head=publication.base_head(),
                                 tested_head=tested, plan_upstream=fork.upstream)
         merged = evidence["mergedCommit"]
         if not evidence["testedTreeMatches"]:

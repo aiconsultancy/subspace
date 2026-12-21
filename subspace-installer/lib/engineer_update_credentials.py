@@ -10,10 +10,10 @@ import time
 from uuid import uuid4
 
 from engineer_decisions import DecisionsUnavailable
-from engineer_forge import CredentialUnavailable, Forge, ForgeError
+from engineer_forge import CredentialUnavailable, Forge, ForgeError, NoAnswer
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL
 from engineer_trust import read_trusted, trusted_uids
-from github_app import GitHubAppError, encode, installation_token
+from github_app import GitHubAppError, GitHubAppUnavailable, encode, installation_token
 from github_policy import is_pins_repository
 
 PUBLICATION_PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "read",
@@ -40,21 +40,21 @@ class PublicationCredentials:
 
     def forge(self, repository):
         if not is_pins_repository(repository) or repository.lower() not in self.repositories:
-            raise ForgeError("Repository is outside the Engineer publication scope")
+            raise CredentialUnavailable("Repository is outside the Engineer publication scope")
         return Forge(repository, partial(self._token_for, repository.split("/")[0].lower()))
 
     def _token_for(self, owner):
         if not self.directory:
             raise CredentialUnavailable("The update unit has no publication credentials")
         names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
-        if not names:
-            raise CredentialUnavailable("No publication repositories are configured for that owner")
         if self.mode == "token":
             return Forge.systemd_token(self.directory)
         if owner not in self.tokens:
             try:
                 self.tokens[owner] = self.mint(Path(self.directory), dict(PUBLICATION_PERMISSIONS), names,
                                                filenames=app_credentials(owner), repository_owner=owner)
+            except GitHubAppUnavailable as error:
+                raise NoAnswer(str(error)) from error
             except (GitHubAppError, OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeDecodeError) as error:
                 raise CredentialUnavailable("Could not load or mint the scoped publication credential") from error
         return self.tokens[owner]

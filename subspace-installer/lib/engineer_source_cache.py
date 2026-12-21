@@ -268,18 +268,35 @@ class SourceCache:
             yield WorkStore(dest, self.local_objects(dest))
 
     def copy_work_store(self, repo, into, *, pins=()) -> WorkStore:
-        """Bring work_store(repo, pins=pins)'s mirror and inputs into the bare repository into, made if it is new:
-        a store the caller keeps across runs, whose own branches stay as they are. Return its offline reader,
-        or raise FetchError."""
-        if not (into / "HEAD").exists() and not self.init(into).ok:
-            raise FetchError(f"could not start a copy of {display_url(repo)}")
+        """Copy source refs under the caller's exclusive ownership of the persistent destination.
+
+        Never rebuild this store or drop its owned refs. Source failures raise FetchError;
+        destination failures raise ValueError. Production holds updates.lock for all destination use.
+        """
         with self.work_store(repo, pins=pins) as fetched:
-            # A local copy between two of the Engineer's own stores, whatever transports the cache allows remotes.
-            copied = self.fetch(into, "--quiet", "--no-tags", "--refmap=", "--", str(fetched.path),
-                                f"+{MIRROR_REFS}*:{MIRROR_REFS}*", f"+{INPUT_REFS}*:{INPUT_REFS}*",
-                                config=(("protocol.file.allow", "always"),))
-            if not copied.ok:
-                raise FetchError(f"could not copy {display_url(repo)}: Git exit {copied.returncode}")
+            try:
+                # Only initialise a new or empty destination, never repair it by rebuilding it.
+                if not os.path.lexists(into):
+                    into.mkdir(mode=0o700)
+                info = into.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    raise ValueError("The destination must be the Engineer's private directory")
+                if not any(into.iterdir()) and not self.init(into).ok:
+                    raise ValueError("Could not initialise the destination Git store")
+                if private(into):
+                    raise ValueError("The destination is not a trusted Git store")
+                probe = self.git(into, "rev-parse", "--is-bare-repository")
+                if not probe.ok or probe.stdout.strip() != "true":
+                    raise ValueError("The destination is not a readable bare repository")
+                clear_git_locks(into)
+                # Only the mirror and pinned-input namespaces come from the source cache.
+                copied = self.fetch(into, "--quiet", "--atomic", "--no-tags", "--refmap=", "--", str(fetched.path),
+                                    f"+{MIRROR_REFS}*:{MIRROR_REFS}*", f"+{INPUT_REFS}*:{INPUT_REFS}*",
+                                    config=(("protocol.file.allow", "always"),))
+                if not copied.ok:
+                    raise ValueError(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
+            except OSError as error:
+                raise ValueError("Could not use the destination Git store") from error
         return WorkStore(into, self.local_objects(into))
 
     @contextmanager

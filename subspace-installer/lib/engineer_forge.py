@@ -17,7 +17,6 @@ from engineer_git import ISOLATED, ORIGINAL_OBJECTS, git, locate
 from engineer_source_cache import private
 from engineer_trust import read_trusted, trusted_uids
 from engineer_model import FORGE_CREDENTIAL as CREDENTIAL
-from engineer_plan_model import StepState
 from fleet_validate import COMMIT_SHA
 from github_policy import is_pins_repository
 
@@ -36,12 +35,25 @@ class ForgeError(RuntimeError):
     """The request was refused or its evidence does not establish a safe next step."""
 
 
-class CredentialUnavailable(ForgeError):
+class PublicationPrerequisite(ForgeError):
+    """An operator-controlled input must be fixed before publication."""
+
+    def action(self, noun):
+        raise NotImplementedError
+
+
+class CredentialUnavailable(PublicationPrerequisite):
     """The scoped publication credential could not be read or minted."""
 
+    def action(self, noun):
+        return f"give the update unit a scoped {noun} publication credential ({str(self)[:160]})"
 
-class DefaultBranchUnavailable(ForgeError):
+
+class DefaultBranchUnavailable(PublicationPrerequisite):
     """The forge did not identify a default branch."""
+
+    def action(self, noun):
+        return f"verify the {noun} repository's default branch"
 
 
 class Unconfirmed(ForgeError):
@@ -60,23 +72,6 @@ class HTTPFailure(ForgeError):
 
 class NoAnswer(ForgeError):
     """No readable response was received from GitHub."""
-
-
-def publication_failure(error, noun):
-    """Settle a forge operation without changing either step's existing retry policy."""
-    from engineer_updates import Outcome
-
-    if isinstance(error, CredentialUnavailable):
-        return Outcome(StepState.BLOCKED, {"action": f"give the update unit a scoped {noun} publication credential"
-                                                     f" ({str(error)[:160]})"})
-    if isinstance(error, DefaultBranchUnavailable):
-        return Outcome(StepState.BLOCKED, {"action": f"verify the {noun} repository's default branch"})
-    if noun == "fork":
-        if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
-            return Outcome(StepState.WAITING, retry_after=60)
-        return Outcome(StepState.FAILED, {"reason": type(error).__name__})
-    state = StepState.WAITING if isinstance(error, (NoAnswer, Unconfirmed)) else StepState.FAILED
-    return Outcome(state, {"error": str(error)[:256]})
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -408,6 +403,14 @@ class Publication:
             raise ForgeError("the Engineer branch does not identify a unique pull request")
         return self.status(rows[0][0]) if rows else None
 
+    def find(self, commit):
+        """Find the PR bound to this head and base, refusing any untested head."""
+        commit_sha(commit)
+        pull = self._find()
+        if pull is not None:
+            require_commit(pull.commit, commit, "the pull request")
+        return pull
+
     def _create(self, title, body):
         try:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
@@ -425,8 +428,7 @@ class Publication:
 
     def find_or_create(self, commit, title, body):
         """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
-        commit_sha(commit)
-        pull = self._find()
+        pull = self.find(commit)
         if pull is None:
             require_commit(self._published_head(), commit, "the published Engineer branch")
             try:
