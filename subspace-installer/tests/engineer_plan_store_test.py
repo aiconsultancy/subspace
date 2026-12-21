@@ -472,13 +472,34 @@ class StepApiTest(Store):
         self.db.execute("UPDATE plan_step_outcomes SET selected=? WHERE plan=? AND step=?",
                         ('{"components": null}', self.plan, first))
         self.db.commit()
-        self.assertEqual(self.plans.selection(self.plan), {"components": None})
+        self.assertEqual(self.plans.selection(self.plan), {})
         replacement = {"components": {"subspace": {"commit": "b" * 40}}}
         self.settle(later, key, StepState.DONE, selected=replacement)
         self.assertEqual(self.plans.selection(self.plan), replacement)
 
+    def test_legacy_invalid_selections_do_not_overwrite_valid_components(self):
+        key = digest("fixture")
+        self.plans.evaluate(self.plan, {"resolve": key, "compare": key, "effective": key})
+        expected = {"components": {"subspace": {"commit": "b" * 40}}}
+        self.settle("resolve", key, StepState.DONE, selected=expected)
+        self.settle("compare", key, StepState.DONE)
+        self.settle("effective", key, StepState.DONE)
+        self.db.executemany("UPDATE plan_step_outcomes SET selected=? WHERE plan=? AND step=?", (
+            ('["legacy"]', self.plan, "compare"), ('{"components": null, "settings": {"keep": true}}',
+                                                  self.plan, "effective")))
+        self.db.commit()
+        self.assertEqual(self.plans.selection(self.plan), {**expected, "settings": {"keep": True}})
+
+    def test_transition_rejects_invalid_selection_without_moving_plan(self):
+        plan = self.plans.get(self.plan)
+        for selected in (["fixture"], {"components": None}, {"components": []}):
+            with self.subTest(selected=selected), self.assertRaisesRegex(ValueError, "sections must be objects"):
+                self.plans.transition(plan, PlanState.READY, selected=selected, report=self.fail)
+        self.assertEqual(self.plans.get(self.plan), plan)
+
     def test_reader_refuses_direct_report_even_in_a_writable_transaction(self):
         reader = PlanStore.reader(self.db)
+        self.assertFalse(hasattr(reader, "journal"))
         with self.plans.write():
             with self.assertRaisesRegex(PermissionError, "reader cannot write"):
                 reader.report(self.plan, SCOPE, PlanState.READY, lambda _: "Fixture report")

@@ -50,12 +50,13 @@ import uuid
 
 from typing import NamedTuple
 
-from engineer_journal import Journal
+from engineer_journal import Journal, prepare
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_OBJECTS
 from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
 
 # Stage order, including the read-only legacy checks stage at its historical position.
 STAGES = ("resolve", "compare", "effective", "integrate", "checks", "decide", "pr", "merged", "deploy-repo", "pair-test")
+RETIRED_STAGES = frozenset({"checks"})
 # A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
 MERGED_SECTIONS = frozenset({"components"})
 NAME_LIMIT = 200  # bytes: a scope, step name or decision key
@@ -108,13 +109,24 @@ class Claim(NamedTuple):
     failures: int
 
 
+def normalised_selection(value):
+    """Ignore malformed legacy contributions, without masking other sections or steps."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: part for key, part in value.items() if key not in MERGED_SECTIONS or isinstance(part, dict)}
+
+
+def checked_selection(value):
+    if value is not None and (not isinstance(value, dict) or len(normalised_selection(value)) != len(value)):
+        raise ValueError("A plan selection and its mergeable sections must be objects")
+    return value
+
+
 def merged(selection, part):
     """selection with part's sections: a MERGED_SECTIONS section is merged key by key, any other replaced whole."""
-    result = dict(selection)
-    for key, value in part.items():
-        previous = result.get(key, {})
-        result[key] = ({**previous, **value} if key in MERGED_SECTIONS and isinstance(previous, dict)
-                       and isinstance(value, dict) else value)
+    result = normalised_selection(selection)
+    for key, value in normalised_selection(part).items():
+        result[key] = {**result.get(key, {}), **value} if key in MERGED_SECTIONS else value
     return result
 
 
@@ -158,12 +170,20 @@ def checked_name(value):
     return value
 
 
-def stage(step, *, writing=False):
+def stage(step):
     """The position of step's stage, a legacy stored one included; ValueError for a step no stage names."""
     name = checked_name(step).partition(":")[0]
-    if name not in STAGES or (writing and name == "checks"):
+    if name not in STAGES:
         raise ValueError("A step must name a stage")
     return STAGES.index(name)
+
+
+def recordable(step):
+    """Legacy stages remain ordered for reads and resets but cannot take new inputs."""
+    index = stage(step)
+    if STAGES[index] in RETIRED_STAGES:
+        raise ValueError("A step must name a stage that can record inputs")
+    return index
 
 
 def in_clause(states):
@@ -173,7 +193,10 @@ def in_clause(states):
 class PlanStore:
     def __init__(self, db, clock=time.time, *, create=True):
         self.db, self.clock, self.read_only = db, clock, not create
-        self.journal = Journal(db, clock, create=create)
+        if create:
+            self.journal = Journal(db, clock)
+        else:
+            prepare(db, create=False)
 
     @classmethod
     def reader(cls, db, clock=time.time):
@@ -256,7 +279,8 @@ class PlanStore:
         with self.write() as db:
             moved = db.execute("UPDATE update_plans SET state=?, selected=coalesce(?, selected), updated=?, "
                                "version=version+1 WHERE id=? AND version=?",
-                               (state.value, encoded(selected), self.now(), plan.id, plan.version)).rowcount > 0
+                               (state.value, encoded(checked_selection(selected)), self.now(), plan.id,
+                                plan.version)).rowcount > 0
             if moved:
                 self.report(plan.id, plan.scope, state, report)
             return moved
@@ -300,7 +324,7 @@ class PlanStore:
     def _evaluate(self, db, plan_id, input_digests):
         """evaluate, in the caller's IMMEDIATE transaction."""
         for name, value in input_digests.items():
-            stage(name, writing=True)
+            recordable(name)
             if not isinstance(value, str) or len(value) != 64:
                 raise ValueError("A step's input must be a SHA-256 digest")
         stored = dict(db.execute("SELECT step, input_digest FROM plan_steps WHERE plan=?", (plan_id,)))
@@ -372,9 +396,7 @@ class PlanStore:
         failed or blocked result counts one failure; a done one may select build inputs."""
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
-        if selected is not None and (not isinstance(selected, dict) or
-                                     any(key in selected and not isinstance(selected[key], dict) for key in MERGED_SECTIONS)):
-            raise ValueError("A plan selection and its mergeable sections must be objects")
+        selected = encoded(checked_selection(selected))
         with self.write() as db:
             changed = db.execute("UPDATE plan_steps SET state=:state, result=:result, "
                                  "external=coalesce(:external, external), due=:due "
@@ -385,7 +407,7 @@ class PlanStore:
                 failed = int(state in (StepState.FAILED, StepState.BLOCKED))
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
                            "ON CONFLICT(plan, step) DO UPDATE SET failures=failures+excluded.failures, "
-                           "selected=excluded.selected", (plan_id, step, failed, encoded(selected)))
+                           "selected=excluded.selected", (plan_id, step, failed, selected))
             return changed
 
     def owns_step_claim(self, plan_id, step, input_digest, claim: str):

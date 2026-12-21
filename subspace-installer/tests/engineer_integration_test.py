@@ -157,17 +157,20 @@ class IntegrationTests(unittest.TestCase):
         worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
 
         def bad_recipe(_):
-            raise RuntimeError("could not prepare fixture checkout")
+            raise OSError("could not prepare fixture checkout")
 
         with patch("engineer_integration.allocate", side_effect=OSError("fixture allocation failed")):
             self.assertIs(worker.step(self.plan.id, STEP, self.fail, self.handoff), IntegrationResult.PREPARATION_FAILED)
         self.assertIs(worker.step(self.plan.id, STEP, bad_recipe, self.handoff), IntegrationResult.PREPARATION_FAILED)
         self.assertIs(worker.step(self.plan.id, STEP, lambda _: ("relative-executable",), self.handoff),
                       IntegrationResult.PREPARATION_FAILED)
+        self.assertIs(worker.step(self.plan.id, STEP, lambda _: (None,), self.handoff),
+                      IntegrationResult.PREPARATION_FAILED)
         step = self.plans.step(self.plan.id, STEP)
-        self.assertEqual((step.state, step.failures, step.attempts), (StepState.FAILED, 3, 3))
-        self.assertEqual(step.result, {"status": "preparation_failed", "handoff": None})
-        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"] * 3)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.FAILED, 4, 4))
+        self.assertEqual(step.result, {"status": "preparation_failed", "handoff": None,
+                                       "error": {"phase": "recipe", "type": "ValueError"}})
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm"] * 4)
         self.assertFalse(self.attempt.record_path(self.state).exists())
 
     def test_legacy_null_result_requeues_without_charging(self):
@@ -176,7 +179,7 @@ class IntegrationTests(unittest.TestCase):
         path = self.attempt.record_path(self.state)
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"claim": claim.token, "digest": step.input_digest, "status": None}))
-        self.assertIs(AttemptRecord.load(path).status, IntegrationResult.UNRECORDED)
+        self.assertIsNone(AttemptRecord.load(path).status)
         self.assertIsNone(self.step())
         step = self.plans.step(self.plan.id, STEP)
         self.assertEqual((step.state, step.failures), (StepState.PENDING, 0))
@@ -188,6 +191,42 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual((step.state, step.failures), (StepState.FAILED, 1))
         self.assertFalse(self.calls)
         self.assertFalse(self.storage_exists)
+        self.assertFalse(self.attempt.private(self.state).exists())
+
+    def test_preflight_refuses_invalid_state_before_allocation(self):
+        worker = IntegrationWorker(self.plans, self.state / "has spaces", self.root, run=self.systemd)
+        with patch("engineer_integration.allocate") as allocation:
+            self.assertIs(worker.step(self.plan.id, STEP, self.fail, self.handoff), IntegrationResult.PREPARATION_FAILED)
+        allocation.assert_not_called()
+        self.assertFalse(self.calls)
+
+    def test_known_failure_survives_unwritable_receipt_and_failed_cleanup(self):
+        original_save = AttemptRecord.save
+        writes = []
+
+        def write_once(record, path):
+            if writes:
+                raise OSError("fixture can no longer write receipts")
+            writes.append(path)
+            original_save(record, path)
+
+        def failed_recipe(_):
+            raise ValueError("fixture recipe refused")
+
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+        self.cleanup_fails = True
+        with patch.object(AttemptRecord, "save", write_once):
+            with self.assertRaisesRegex(OSError, "remove the integration workspace"):
+                worker.step(self.plan.id, STEP, failed_recipe, self.handoff)
+            failed = self.plans.step(self.plan.id, STEP)
+            self.assertEqual((failed.state, failed.failures, failed.attempts), (StepState.FAILED, 1, 1))
+            [path] = writes
+            self.assertIsNone(AttemptRecord.load(path).status)
+            self.cleanup_fails = False
+            self.assertIsNone(worker.step(self.plan.id, STEP, self.fail, self.handoff))
+        self.assertEqual(self.plans.step(self.plan.id, STEP), failed)
+        self.assertFalse(path.exists())
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/rm", "/usr/bin/rm"])
 
     def test_stale_claim_reclaims_without_handoff_or_settlement(self):
         def launch(*args, **kwargs):
