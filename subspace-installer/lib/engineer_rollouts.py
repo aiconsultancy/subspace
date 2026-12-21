@@ -333,22 +333,23 @@ class RolloutStore:
         return True
 
     def resume_from_observed(self, rollout_id, target, published, report=None):
-        """Before a fleet's target is submitted: if what the fleet publishes (SUB-DOC-10 §4: components.<name>.running
+        """Only before a fleet's first submit, on a non-final rollout: if what the fleet publishes (SUB-DOC-10 §4: components.<name>.running
         and health.ok) shows every component of the plan's selected inputs running and its last check healthy, mark
         the target healthy without a submit. Otherwise a submit is needed, which stream A's own key for the target
         makes idempotent."""
         with self.write() as db:
-            row = db.execute("SELECT t.state, p.selected FROM rollout_targets t JOIN rollouts r ON t.rollout=r.id "
+            row = db.execute("SELECT t.state, p.selected, r.state FROM rollout_targets t JOIN rollouts r ON t.rollout=r.id "
                              "JOIN update_plans p ON p.id=r.plan WHERE r.id=? AND t.target=?",
                              (rollout_id, target)).fetchone()
             if row is None or target.startswith(SHARED_PREFIX):
                 raise ValueError("Resume from observed state applies to a fleet target of the rollout")
             state = TargetState(row[0])
-            if state in TARGET_FINAL:
+            if RolloutState(row[2]) in FINAL or state in TARGET_FINAL:
                 return Resume.SETTLED
             if state is TargetState.HELD:
                 return Resume.HELD
-            if not running_target(loaded(row[1]), published):
+            if (state is not TargetState.PENDING or not isinstance(published, dict)
+                    or published.get("fleet") != target or not running_target(loaded(row[1]), published)):
                 return Resume.SUBMIT
             verification = {"at": published["health"].get("at"), "healthy": True,
                             "revisions": {name: published["components"][name]["running"]

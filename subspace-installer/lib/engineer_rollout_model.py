@@ -42,7 +42,6 @@ PROGRESS = (RolloutState.PLANNED, RolloutState.CANARY, RolloutState.CANARY_VERIF
 FINAL = frozenset({RolloutState.DONE, RolloutState.SUPERSEDED, RolloutState.ABANDONED})
 TARGET_FINAL = frozenset({TargetState.HEALTHY, TargetState.SKIPPED})
 FINAL_ROLLOUT = ", ".join(f"'{state.value}'" for state in RolloutState if state in FINAL)
-ROLLOUT_MARKER = ("table", "rollout_targets")  # The last object in this additive group.
 
 ROLLOUT_SCHEMA = ("""CREATE TABLE IF NOT EXISTS rollouts (
     id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, plan INTEGER NOT NULL REFERENCES update_plans(id),
@@ -51,8 +50,10 @@ ROLLOUT_SCHEMA = ("""CREATE TABLE IF NOT EXISTS rollouts (
     lease TEXT, remote_commit TEXT, report_run INTEGER,
     created INTEGER NOT NULL, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0
 )""", f"""CREATE UNIQUE INDEX IF NOT EXISTS active_rollout ON rollouts(scope) WHERE state NOT IN ({FINAL_ROLLOUT})""",
-    f"""CREATE TABLE IF NOT EXISTS {ROLLOUT_MARKER[1]} (
+    """CREATE TABLE IF NOT EXISTS rollout_targets (
     rollout INTEGER NOT NULL REFERENCES rollouts(id), target TEXT NOT NULL, state TEXT NOT NULL,
     deploy_key TEXT, verification TEXT, report_run INTEGER, updated INTEGER NOT NULL,
     PRIMARY KEY (rollout, target)
 )""")
+
+EXPECTED_OBJECTS = (("table", "rollouts"), ("index", "active_rollout"), ("table", "rollout_targets"))

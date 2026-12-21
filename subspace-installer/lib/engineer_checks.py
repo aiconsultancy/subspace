@@ -6,15 +6,12 @@ import json
 import os
 from pathlib import Path
 import re
-import selectors
 import stat
 import subprocess
 import time
-from typing import Literal, NamedTuple
-from uuid import uuid4
 
 from engineer_model import ENGINEER_PATH
-from engineer_systemd import SYSTEMCTL, command
+from engineer_systemd import command, run_transient
 
 
 LIMIT = 64 * 1024
@@ -106,7 +103,7 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
     return tuple(checks.values())
 
 
-def _unit_args(check, worktree, unit):
+def _unit_properties(check, worktree):
     properties = (
         "DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
@@ -122,17 +119,12 @@ def _unit_args(check, worktree, unit):
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
         "InaccessiblePaths=" + " ".join(f"-{path}" for path in HIDDEN),
         f"ReadWritePaths={worktree}", f"WorkingDirectory={worktree}",
-        f"RuntimeMaxSec={check.timeout_seconds}s", f"PrivateNetwork={'no' if check.network else 'yes'}",
+        f"PrivateNetwork={'no' if check.network else 'yes'}",
     )
     if check.network:
         # DynamicUser is outside the fleet's officer-UID egress policy.
         properties += (f"IPAddressDeny={PRIVATE_NETWORKS}",)
-    # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
-    literal_argv = tuple(arg.replace("$", "$$") for arg in check.run)
-    return ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
-            f"--unit={unit}", *(f"--property={prop}" for prop in properties), "--",
-            "/usr/bin/env", "-i", "--", "HOME=/dev/shm", "TMPDIR=/dev/shm", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
-            *literal_argv)
+    return properties
 
 
 class _Log:
@@ -150,39 +142,6 @@ class _Log:
         return self.tail.decode("utf-8", "replace").encode("utf-8")[-LIMIT:].decode("utf-8", "ignore")
 
 
-class _Outcome(NamedTuple):
-    status: Literal["launchFailed", "timedOut", "exited"]
-    exit_code: int | None = None
-
-
-def _collect(argv, log, timeout, *, spawn) -> _Outcome:
-    deadline = time.monotonic() + timeout
-    try:
-        child = spawn(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                      env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
-    except OSError:
-        return _Outcome("launchFailed")
-    with child:
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ)
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
-                        raise subprocess.TimeoutExpired(argv, timeout)
-                    chunk = os.read(child.stdout.fileno(), 8192)
-                    if not chunk:
-                        break
-                    log.append(chunk)
-            return _Outcome("exited", child.wait(timeout=max(0, deadline - time.monotonic())))
-        except subprocess.TimeoutExpired:
-            child.kill()
-            return _Outcome("timedOut")
-        except BaseException:
-            child.kill()
-            raise
-
-
 def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subprocess.Popen, run=command) -> dict:
     """Run from a trusted supervisor, not sudo. The caller provisions an isolated
     checkout writable by the dynamic user and includes no credentials in it.
@@ -197,14 +156,11 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
     if check.network and allow_network is not True:
         raise ValueError("Network access for this Engineer check was not authorised.")
 
-    unit = f"subspace-engineer-check-{uuid4().hex}.service"
-    argv = _unit_args(check, worktree, unit)
+    argv = ("/usr/bin/env", "-i", "--", "HOME=/dev/shm", "TMPDIR=/dev/shm", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
+            *check.run)
     start = time.monotonic()
     log = _Log()
-    # RuntimeMaxSec stops the unit. This separate deadline bounds a stalled
-    # systemd-run client; otherwise retain the client's actual exit status.
-    outcome = _collect(argv, log, check.timeout_seconds + 15, spawn=spawn)
-    if outcome.status == "timedOut":
-        run(SYSTEMCTL, "stop", "--", unit, timeout=10)
+    outcome = run_transient("subspace-engineer-check", _unit_properties(check, worktree), argv, check.timeout_seconds,
+                            spawn=spawn, run=run, capture=log.append)
     return {"name": check.name, "outcome": outcome.status, "exitCode": outcome.exit_code,
             "durationSeconds": round(time.monotonic() - start, 3), "tail": log.text(), "sha256": log.digest.hexdigest()}

@@ -753,6 +753,10 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
+# The incident monitoring source types validate() accepts (Stargate's guide defines each one's fields).
+MONITORING_SOURCES = ("sentry", "application-insights", "supabase", "datadog", "module")
+
+
 def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
     require(not value or rear_harness == "opencode",
@@ -768,7 +772,7 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
         mode = watch.get("mode", "file-only")
         require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
         require(isinstance(watch["source"], dict)
-                and watch["source"].get("type") in ("sentry", "application-insights", "supabase", "datadog", "module"),
+                and watch["source"].get("type") in MONITORING_SOURCES,
                 "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
         if mode == "observe":
             require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
@@ -1654,6 +1658,14 @@ def checkout_registry(*, allow_unreadable=False):
     except FileNotFoundError:
         return []
     return read_json(path, private=True)
+
+
+# Where validate() puts credentials in the settings it returns: effective-config redacts these paths. Add a path here
+# with any new credential-bearing field in validate()'s result.
+EFFECTIVE_PRIVATE_PATHS = frozenset({
+    ("proxy", "key"), ("passwords",), ("operatorPassword",), ("historyPassword",), ("token",),
+    ("agentDispatch", "token"), ("incidentMonitoringEnv",), ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
+})
 
 
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None):
@@ -6940,6 +6952,24 @@ def render_install(options):
            bundles=prepared.irc_bundles(cfg), sites=stage / web.SECRETS, stage=stage)
 
 
+def print_effective_config(options):
+    # This inspection is offline and does not render or apply any configuration. Imported here, not at startup, so no
+    # service command depends on a module an interrupted upgrade may not have published yet.
+    import engineer_effective
+
+    try:
+        with engineer_effective.quiet():
+            credentials = read_json(options.secrets, private=True)
+            # Only the supplied files: not the host's checkout registry.
+            cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
+            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_presence(cfg["incidentMonitoring"])}
+            result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
+    except Exception:
+        # An error from a validator may quote a rejected input. Never publish it.
+        raise Invalid("Could not validate effective configuration.") from None
+    print(result)
+
+
 def installer_actions():
     """The install-time actions, each with its own arguments."""
     # The verbs still in main's own chain move into this table over time.
@@ -6950,6 +6980,9 @@ def installer_actions():
         result.set_defaults(handler=handler)
         return result
 
+    effective = action("effective-config", print_effective_config)
+    effective.add_argument("--config", type=Path, required=True)
+    effective.add_argument("--secrets", type=Path, required=True)
     render = action("render", render_install)
     render.add_argument("--prepared-stage", type=Path, required=True)
     render.add_argument("prune", choices=("true", "false"))

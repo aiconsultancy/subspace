@@ -31,8 +31,9 @@ def line(run, head, scan, channel, next_step, unverified=()):
 def bounded(run, head, passed, impact, channel, next_step):
     """Engineer #run: head, passed, impact and next_step, cut so the next step survives within one IRC line."""
     summary = f"Engineer #{run}: {head}; passed: {passed}; impact: {impact}"
-    suffix = f"; next: {next_step}."
-    return summary[:LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)] + suffix
+    budget = max(0, LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n".encode()))
+    suffix = f"; next: {next_step[:DETAIL_LIMIT]}.".encode()[:budget]
+    return (summary.encode()[:budget - len(suffix)].decode(errors="ignore") + suffix.decode(errors="ignore"))
 
 
 def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, repair_error=None, unverified=()):

@@ -18,7 +18,7 @@ from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
 from engineer_plan_model import PLAN_SCHEMA  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_report import rollout_line  # noqa: E402
-from engineer_rollout_model import FINAL, ROLLOUT_MARKER, RolloutState, TargetState  # noqa: E402
+from engineer_rollout_model import FINAL, RolloutState, TargetState  # noqa: E402
 from engineer_rollouts import Resume, Role, RolloutStore, rollout_key  # noqa: E402
 from irc_client import LINE_LIMIT  # noqa: E402
 
@@ -168,9 +168,9 @@ class MigrationTest(unittest.TestCase):
             db.execute("PRAGMA user_version=2")
             db.commit()
 
-    def test_the_journal_stays_at_version_2_with_the_rollout_marker_last(self):
+    def test_the_journal_stays_at_version_2_with_rollout_tables(self):
         self.assertEqual(engineer_journal.VERSION, 2)
-        self.assertEqual(engineer_journal.SCHEMA_MARKERS[-1], ROLLOUT_MARKER)
+        self.assertIn(("table", "rollout_targets"), engineer_journal.EXPECTED_OBJECTS)
 
     def test_a_plans_only_journal_gains_the_rollout_group_without_changing_version_or_records(self):
         self.plans_only()
@@ -209,7 +209,7 @@ class MigrationTest(unittest.TestCase):
         with patch.dict(sys.modules, {"engineer_plan_model": plan_model, previous.__name__: previous}):
             exec(compile(sources["engineer_plan_model"], "previous engineer_plan_model", "exec"), vars(plan_model))
             exec(compile(sources["engineer_journal"], "previous engineer_journal", "exec"), vars(previous))
-            self.assertNotIn(ROLLOUT_MARKER, previous.SCHEMA_MARKERS)
+            self.assertNotIn(("table", "rollout_targets"), previous.SCHEMA_MARKERS)
             with closing(sqlite3.connect(self.path)) as db:
                 statements = []
                 db.set_trace_callback(statements.append)
@@ -221,10 +221,13 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(Journal(db).status("fixture"), "updated by the previous payload")
             self.assertIn("rollouts", tables(db))
 
-    def test_a_missing_rollout_marker_reopens_the_additive_schema_once(self):
+    def test_missing_rollout_objects_reopen_the_additive_schema(self):
         with closing(sqlite3.connect(self.path)) as db:
             journal = Journal(db)
             journal.set_status("fixture", "keep")
+            db.execute("DROP INDEX active_rollout")
+            Journal(db)
+            self.assertIsNotNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='active_rollout'").fetchone())
             db.execute("DROP TABLE rollout_targets")
             Journal(db)
             self.assertIn("rollout_targets", tables(db))
@@ -281,6 +284,8 @@ class CreateTest(Store):
         new = self.create([["fleet-b"], ["fleet-a"]], report=lambda run: line.append(run) or f"Engineer #{run}: x")
         self.assertNotEqual(old.key, new.key)
         self.assertEqual(self.store.get(old.id).state, S.SUPERSEDED)
+        for status in (None, published()):
+            self.assertIs(self.store.resume_from_observed(old.id, "fleet-a", status), Resume.SETTLED)
         self.assertEqual(self.store.active(SCOPE), new)
         self.assertEqual(len(self.reports()), 1)
         self.assertEqual(self.store.get(old.id).report_run, line[0])
@@ -295,6 +300,8 @@ class CreateTest(Store):
         new = self.store.create(plan.id, SCOPE, digest(inputs), WAVES, SHARED)
         self.assertNotEqual(new.id, old.id)
         self.assertEqual(self.store.get(old.id).state, S.SUPERSEDED)
+        for status in (None, published()):
+            self.assertIs(self.store.resume_from_observed(old.id, "fleet-a", status), Resume.SETTLED)
 
     def test_concurrent_creates_make_one_rollout(self):
         results, errors = [], []
@@ -486,7 +493,7 @@ class ResumeTest(Store):
 
     def test_anything_else_needs_a_submit(self):
         rollout = self.create()
-        for status in (published(stargate="c" * 40), published(ok=False), {"components": {}}, {}, None,
+        for status in (published(), published(stargate="c" * 40), published(ok=False), {"components": {}}, {}, None,
                        {"health": {"ok": True}, "components": {"subspace": {"running": "a" * 40}}}):
             with self.subTest(status=status):
                 self.assertEqual(self.store.resume_from_observed(rollout.id, "fleet-b", status), Resume.SUBMIT)
@@ -581,7 +588,7 @@ class CanaryTest(Store):
         self.assertEqual(self.deploy("fleet-b"), TargetState.HEALTHY)
         self.move(S.ROLLING)
         # fleet-c already runs the target (say, after a crash between its deploy and the record): no submit.
-        self.status["fleet-c"] = published()
+        self.status["fleet-c"] = dict(published(), fleet="fleet-c")
         self.assertEqual(self.deploy("fleet-c"), TargetState.HEALTHY)
         self.assertEqual(self.fleets["fleet-c"].submitted(), [])
         self.move(S.DONE)
@@ -599,6 +606,11 @@ class CanaryTest(Store):
 
 
 class ReportLineTest(unittest.TestCase):
+    def test_long_next_step_fits_a_multibyte_channel(self):
+        channel = "#" + "é" * 30
+        line = rollout_line(7, SCOPE, "halted" * 40, channel, "retry" * 200)
+        self.assertLessEqual(len(f"PRIVMSG {channel} :{line}\r\n".encode()), 512)
+
     def test_a_rollout_line_names_the_change_observed_revisions_checks_and_next_step(self):
         verification = {"revisions": {"subspace": "a" * 40, "stargate": "b" * 40},
                         "checks": [{"name": "api", "ok": True}, {"name": "officer-round-trip", "ok": False}]}
