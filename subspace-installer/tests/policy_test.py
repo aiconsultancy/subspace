@@ -4553,11 +4553,11 @@ class PayloadInstallTests(unittest.TestCase):
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('python3 "$app/lib/runtime.py" check\n', render)
         activate = script[render:script.index('\n', check + 1)]
-        # The real rendered inventory: the service and timer start; the daily check and survey have no [Install].
+        # The daily check, survey and update preparation units have no [Install].
         files = runtime.engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                                     Path("/etc/subspace-fleet/engineer.json"),
                                                     Path("/opt/subspace-fleet"))
-        service, worker, daily, timer, survey = units = list(files)
+        service, worker, daily, timer, survey, update = units = list(files)
         self.maxDiff = None
         program = r"""
 app=$1 etc=$1 state=$1 scratch=$1 no_systemd=$2; prune_secrets=false unit_files_reloaded=false
@@ -4602,9 +4602,9 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
 }
 """ + '{functions}\nload_engineer_units "$installer_lib"\n' + activate + '\n'
         active = [f"{unit} loaded active running" for unit in units]
-        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey}", "daemon-reload"]
-        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {service}", *disable_all]
-        retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]  # The survey unloaded.
+        disable_all = [f"disable --no-reload -- {service} {worker} {daily} {timer} {survey} {update}", "daemon-reload"]
+        retire_all = [f"stop -- {timer}", f"stop -- {daily} {worker} {survey} {update} {service}", *disable_all]
+        retire_fired = [f"stop -- {timer}", f"stop -- {daily} {worker} {service}", *disable_all]
         scenarios = {
             "on: enabled and restarted": dict(
                 on=True, loaded=active,
@@ -4625,7 +4625,7 @@ systemctl() {  # PID 1's loaded units and queued jobs, kept apart from the files
             "off: a dangling link's inactive unit": dict(
                 gone=[timer], link=True, loaded=[*active[:3], f"{timer} not-found inactive dead"],
                 expected=["render", f"stop -- {daily} {worker} {service}",
-                          f"disable --no-reload -- {service} {worker} {daily} {survey}",
+                          f"disable --no-reload -- {service} {worker} {daily} {survey} {update}",
                           "daemon-reload", "fleet-check"], gone_after=units),
             # A VM that never had the Engineer, with a changed fleet unit (the install is pending) and a failing fleet
             # check: nothing reloads before the check, so the fleet's change is loaded only by start_services.
