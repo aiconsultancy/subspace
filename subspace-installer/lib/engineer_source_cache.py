@@ -24,7 +24,7 @@ import tempfile
 import threading
 from typing import NamedTuple
 
-from engineer_git import GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
+from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
 from git_source import display_url, proof_key
@@ -211,7 +211,7 @@ class SourceCache:
 
         def objects(*args, binary=False):
             return self.git(dest, *args, config=disabled, binary=binary,
-                            env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
+                            env={"GIT_NO_LAZY_FETCH": "1", **ORIGINAL_OBJECTS})
 
         return objects
 

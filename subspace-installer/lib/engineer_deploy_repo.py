@@ -569,7 +569,7 @@ class DeploymentStore:
     def prepare(self, base, move, workdir, *, settings=NO_SETTINGS):
         """Prepare the update of the deployment repository from base. workdir is the scratch area (see the class);
         the deployment's scripts run there. The head is published in the store as refs/heads/<branch>, ready for
-        engineer_forge.Forge.push; Unchanged when the update changes nothing."""
+        engineer_forge.Publication.push; Unchanged when the update changes nothing."""
         require_commit(self.objects(), base, error=DeployRepoError,
                        message="the base must be a full commit SHA the deployment store holds")
         branch = self.branch_for(base, move, settings)
