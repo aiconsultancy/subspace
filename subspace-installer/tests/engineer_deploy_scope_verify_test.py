@@ -19,7 +19,7 @@ import engineer_verify  # noqa: E402
 
 A, B = "a" * 40, "b" * 40
 SCAN = SimpleNamespace(endpoints={API_CHECK: True, GATEWAY_CHECK: True})
-DRIFT, REQUESTED, GATHERED, AT, NOW = 1050, 1100, 1120, 1150, 1200
+DONE, DRIFT, REQUESTED, GATHERED, AT, NOW = 1000, 1050, 1100, 1120, 1150, 1200  # in this order
 EXPECTED = expected_checks(sites=())
 ADMITTED = Request(check=1, run=9, requested=REQUESTED)  # check_now's pair and its requested time
 UNSET = object()  # a fixture default, so an explicit None reaches prove()
@@ -59,6 +59,7 @@ class Prove(unittest.TestCase):
         self.plan = Plan(id=7, state="ready", selected=selected, digest=digest(selected))
         self.receipt = {"id": 3, "key": deploy_key("fleet-a", "fleet", digest(selected)), "plan": 7, "scope": "fleet",
                         "state": "done", "target": deepcopy(selected), "phase_inputs": inputs(self.local, **frozen),
+                        "phase": {"queued": 900, "quiescing": 910, "verifying": 990, "done": DONE},
                         "verification": {"at": 900, "healthy": True}}
 
     def verification(self, running=None, target="pins", **probes):
@@ -111,7 +112,8 @@ class Prove(unittest.TestCase):
     def test_the_scope_is_the_frozen_one_and_must_agree_with_the_selection(self):
         verification = self.verification()
         broken = [None, {}, {"writes": inputs(["subspace"])["writes"]}, {**inputs(["subspace"]), "writes": None},
-                  inputs("subspace"), inputs([]), inputs(["other"]), inputs(["subspace", "subspace"]),
+                  {**inputs([]), "writes": {**inputs([])["writes"], "components": "subspace"}},  # not a list
+                  inputs([]), inputs(["other"]), inputs(["subspace", "subspace"]),
                   {**inputs(["subspace"]), "writes": {**inputs(["subspace"])["writes"], "extra": True}}]
         for phase_inputs in broken:
             with self.subTest(phase_inputs=phase_inputs):
@@ -148,6 +150,20 @@ class Prove(unittest.TestCase):
                          Gathered(request=ADMITTED, checks=MappingProxyType(checks), pins=pins)):
             with self.subTest(gathered=gathered):
                 self.assertIs(self.prove(gathered=gathered), Reason.EVIDENCE_MISSING)
+
+    def test_a_re_proof_must_be_asked_after_the_deploy_completed(self):
+        verification = self.verification()
+        for phase in (None, [], {}, {"done": None}, {"done": "1000"}, {"done": True}, {"done": -1}, {"done": 1.5}):
+            with self.subTest(phase=phase):
+                self.assertIs(self.prove(verification, receipt={**self.receipt, "phase": phase}), Reason.RECEIPT)
+        before = deepcopy(self.receipt)
+        for done in (REQUESTED, REQUESTED + 1, AT):  # asked at or before completion, otherwise healthy and fresh
+            with self.subTest(done=done):
+                receipt = {**self.receipt, "phase": {**self.receipt["phase"], "done": done}}
+                for drift in (None, DRIFT):
+                    self.assertIs(self.prove(verification, receipt=receipt, drift=drift), Reason.REUSED)
+        self.assertEqual(self.receipt, before)
+        self.assertIsInstance(self.prove(verification, drift=None), Proof, "done, requested, gathered, at in order")
 
     def test_each_gather_time_is_capped_by_the_check_entry_that_used_it(self):
         verification = self.verification()

@@ -7,10 +7,10 @@ phase, and the display snapshot (§4) is never an input.
     prove(*, receipt, plan, request, found, expected, gathered, drift, max_age, now) -> Proof | Reason
 
 Every input but found is the trusted caller's own, never read back from what the verifier reported:
-- receipt: the deploy's done record (engineer_deploys.get), never changed. Its phase_inputs hold the write set the
-  executor froze at admission (engineer_deploy_executor.frozen), the only write scope used: the pins are the plan's
-  selected commits of its components. A shared component is outside it, so a fleet that does not host it needs no
-  pin for it.
+- receipt: the deploy's done record (engineer_deploys.get), never changed. Its phase["done"] is when it completed,
+  and its phase_inputs hold the write set the executor froze at admission (engineer_deploy_executor.frozen), the only
+  write scope used: the pins are the plan's selected commits of its components. A shared component is never in the
+  fleet scope, even on the fleet that hosts it (it is verify-only there), so it needs no pin here.
 - plan: Plan(id, state, selected, digest), the local plan row as read now and the full target digest the caller holds.
 - request: Request(check, run, requested), the admission: the pair check_now gave and the requested time recorded
   for it.
@@ -27,7 +27,7 @@ Every input but found is the trusted caller's own, never read back from what the
   seconds (there is no default); now: one clock reading.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
-- RECEIPT: the receipt is a done fleet-scope deploy of this plan and digest.
+- RECEIPT: the receipt is a done fleet-scope deploy of this plan and digest, with a valid phase["done"] time.
 - PLAN: the plan is still READY, and its selection still has the digest.
 - SCOPE: the frozen write set (and its entry) decodes, is sorted and non-empty, its components are selected with
   full commits, and it writes the deployment repository and the settings exactly when the selection holds them, so a
@@ -35,21 +35,27 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 - UNCOVERED: it writes the deployment repository or settings, which a §3 result has no evidence for (a gap, not a
   pass).
 - REQUEST: found is this check, run and requested time; PENDING: it has no result yet.
-- REUSED: requested is not strictly after drift: a check asked before the drift cannot answer it.
+- REUSED: requested is not strictly after the receipt's done time and after drift: a check asked before the deploy
+  completed, or before the drift, cannot answer it. This is a re-proof after done only; the deploy's own
+  verification in the receipt is neither used nor changed.
 - INVALID or STALE: the result fails engineer_deploy_check's rules for this request, or its at is not found's.
 - UNKNOWN: it is not complete (cut down, or a check unknown); UNHEALTHY: a check failed.
 - PIN_MISSING or PIN_MISMATCH: a pinned component's observed commit is absent or differs.
 - EVIDENCE_MISSING or EVIDENCE_STALE: gathered is not for this request, an expected check or pin has no gather
-  time, or one is not strictly after requested (so after drift too), at or before the at of the check entry that used
-  it (the revisions check for a pin), and within max_age of now. A time equal to the request cannot show the
-  evidence was gathered after it, so it is stale.
+  time, or one is not strictly after requested (so after done and drift too), at or before the at of the check entry
+  that used it (the revisions check for a pin), and within max_age of now. A time equal to the request cannot show
+  the evidence was gathered after it, so it is stale.
 
 Build the named tuples with keywords (Request(check=…, run=…, requested=…)): their fields are all integers, so a
 positional mix-up would still type-check.
 
-Not delivered here, for wiring: a trusted collector that stamps gather times, the scope of the verifier's inputs to
-the deploy's own configuration, and proof for the deployment repository and settings (UNCOVERED) — each needs an
-agreed source before this can be used live.
+Not delivered here, for wiring, each needing an agreed source before this can be used live:
+- a trusted producer of gather times: samples collected first and handed to the verifier, or honest per-probe
+  completion stamps, never the time verify() ran;
+- an admission that supplies request independently (check_now's pair and its own record of the requested time), not
+  a copy from the result row, and a coherent read of the receipt, its scope and that row;
+- the scope of the verifier's inputs to the deploy's own configuration;
+- proof for the deployment repository and settings (UNCOVERED).
 """
 
 from collections.abc import Mapping
@@ -107,8 +113,8 @@ class Row(NamedTuple):
 
 class Gathered(NamedTuple):
     request: Request  # the request the collector gathered for
-    checks: Mapping  # {check name: when its evidence was gathered}
-    pins: Mapping  # {component: when its running revision was gathered}
+    checks: dict  # {check name: when its evidence was gathered}
+    pins: dict  # {component: when its running revision was gathered}
 
 
 @dataclass(frozen=True)
@@ -157,7 +163,8 @@ def proved(receipt, plan, request, found, expected, gathered, drift, max_age, no
             or not isinstance(receipt, Mapping) or receipt.get("state") != DeployState.DONE.value
             or receipt.get("scope") != "fleet" or stamp(receipt.get("id")) is None
             or not plain(receipt.get("key"), DIGEST) or stamp(receipt.get("plan")) != plan.id
-            or digest(receipt.get("target")) != plan.digest):
+            or digest(receipt.get("target")) != plan.digest or not isinstance(receipt.get("phase"), Mapping)
+            or stamp(receipt["phase"].get("done")) is None):
         return Reason.RECEIPT
     if plan.state != PlanState.READY.value or digest(plan.selected) != plan.digest:
         return Reason.PLAN
@@ -173,7 +180,7 @@ def proved(receipt, plan, request, found, expected, gathered, drift, max_age, no
         return Reason.REQUEST
     if found.verification is None:
         return Reason.PENDING
-    if drift is not None and not request.requested > drift:
+    if not request.requested > receipt["phase"]["done"] or drift is not None and not request.requested > drift:
         return Reason.REUSED
     record = checked(found.verification, request.requested, now, expected)
     if isinstance(record, Outcome):
@@ -200,7 +207,7 @@ def proved(receipt, plan, request, found, expected, gathered, drift, max_age, no
         for name, limit in limits.items():
             when = stamp(times[name])
             if when is None or not request.requested < when <= limit or now - when > max_age:
-                # After requested is after drift too: REUSED refused a request not after it.
+                # After requested is after done and drift too: REUSED refused a request not after both.
                 return Reason.EVIDENCE_STALE
     return Proof(receipt["id"], receipt["key"], plan.id, plan.digest, request.check, request.run, request.requested,
                  record["at"], tuple(sorted(pins.items())))
