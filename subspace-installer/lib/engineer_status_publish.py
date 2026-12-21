@@ -47,7 +47,7 @@ The document, version 1 (every field always present; a renderer ignores fields i
     rollout            {key, state, wave, role, targets: [{target, state}]} | null
     nextUpdate         {plan, state} | null
     reports            {queued, uncertain} | null
-    redacted           values dropped for being out of type or bounds
+    redacted           values dropped (the Projection class says exactly which are counted)
     truncated          whether lists were cut to fit DOCUMENT_LIMIT
 
 Standard library only.
@@ -74,7 +74,8 @@ ITEMS = 64  # entries in any map or list
 # A name: a fleet, component, check, rollout target or decision. Never a URL, address or hostname.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?:[.:][A-Za-z0-9_-]+)*")
 NAME_BYTES = 64
-HOSTNAME = re.compile(r"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
+# A final label of letters, or an ASCII punycode one (xn--…), in any case.
+HOSTNAME = re.compile(r"(?:[A-Za-z0-9-]+\.)+(?:[A-Za-z]{2,}|[Xx][Nn]--[A-Za-z0-9-]+)")
 ADDRESS = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){2,7}")  # IPv4 or IPv6
 PORT = re.compile(r"[0-9]+")
 LOCAL_HOST = "localhost"
@@ -97,7 +98,10 @@ def host_like(part):
 
 
 class Projection:
-    """One document's build: counts every value it drops."""
+    """One document's build. It counts in `redacted`, once each: a value present but out of its type or bounds; an
+    explicit null where a value is required (a required field, or any list member or map value); and a record it
+    drops for a missing required field, unless one of the record's own fields was already counted; and each entry past
+    ITEMS in a list or map. An omitted field, a null in a nullable field and a whole absent input are never counted."""
 
     def __init__(self):
         self.redacted = 0
@@ -106,6 +110,30 @@ class Projection:
         if value is not None:
             self.redacted += 1
         return unknown
+
+    def field(self, record, key, required=False):
+        """record[key], or None when it is omitted; an explicit null in a required field is counted."""
+        value = record.get(key)
+        if value is None and required and key in record:
+            self.redacted += 1
+        return value
+
+    def member(self, value):
+        """A list member or map value, where null is never allowed: counted, and given as None."""
+        if value is None:
+            self.redacted += 1
+        return value
+
+    def record(self, value, build):
+        """build(value) for a dict, None otherwise. A record build gives None for is counted once, unless one of its
+        fields already was."""
+        if not isinstance(value, dict):
+            return self.drop(value)
+        before = self.redacted
+        result = build(value)
+        if result is None and self.redacted == before:
+            self.redacted += 1
+        return result
 
     def name(self, value):
         # NAME is ASCII, so checking that first also refuses a string that cannot be encoded (a lone surrogate).
@@ -143,13 +171,13 @@ class Projection:
         return value[:ITEMS]
 
     def names(self, value):
-        return [name for name in (self.name(item) for item in self.items(value)) if name is not None]
+        return [name for name in (self.name(self.member(item)) for item in self.items(value)) if name is not None]
 
     def component(self, value):
-        value = self.mapping(value)
+        value = self.mapping(self.member(value))
         return {"running": self.digest(value.get("running")), "desired": self.digest(value.get("desired")),
                 "proposed": self.digest(value.get("proposed")),
-                "drift": self.one_of(value.get("drift"), DRIFT, "unknown")}
+                "drift": self.one_of(self.field(value, "drift", required=True), DRIFT, "unknown")}
 
     def components(self, value):
         found = {}
@@ -161,7 +189,7 @@ class Projection:
 
     def health(self, value, now, max_age):
         value = self.mapping(value)
-        raw = value.get("failing")
+        raw = self.field(value, "failing", required=True)
         at, ok, failing = self.count(value.get("at")), self.flag(value.get("ok")), self.names(raw)
         # A pass is vouched for only with an explicit list of failing checks, every one of them a kept name.
         dropped = not isinstance(raw, list) or len(failing) != len(raw)
@@ -179,15 +207,19 @@ class Projection:
         shown = {"ok": True, "failing": False}.get(state)
         return {"state": state, "at": at, "ok": shown, "failing": failing}
 
+    def required(self, value, fields):
+        """{field: check(value[field])} when every field is valid, else None; explicit nulls are counted."""
+        kept = {field: check(self.field(value, field, required=True)) for field, check in fields.items()}
+        return None if None in kept.values() else kept
+
     def run(self, value, *times):
-        """A run with its id, key and state, and the named time fields; null unless all three are valid."""
-        if not isinstance(value, dict):
-            return self.drop(value)
-        run = {"id": self.count(value.get("id")), "key": self.digest(value.get("key")),
-               "state": self.one_of(value.get("state"), DEPLOY_STATES)}
-        if None in run.values():
-            return self.drop(value)
-        return {**run, **{field: self.count(value.get(field)) for field in times}}
+        """A run with its id, key and state, and the named nullable time fields; None unless all three are valid."""
+        def build(value):
+            run = self.required(value, {"id": self.count, "key": self.digest,
+                                        "state": lambda state: self.one_of(state, DEPLOY_STATES)})
+            return run and {**run, **{field: self.count(value.get(field)) for field in times}}
+
+        return self.record(value, build)
 
     def last_run(self, value):
         run = self.run(value, "at")
@@ -196,59 +228,56 @@ class Projection:
         return run
 
     def runs(self, value):
-        return [run for run in (self.run(item, "at") for item in self.items(value)) if run is not None]
+        return [run for run in (self.run(self.member(item), "at") for item in self.items(value)) if run is not None]
 
     def holds(self, value):
-        holds = []
-        for item in self.items(value):
-            item = self.mapping(item)
-            hold = {"targetDigest": self.digest(item.get("targetDigest")), "failures": self.count(item.get("failures")),
-                    "nextAllowed": self.count(item.get("nextAllowed"))}
-            if None not in hold.values():
-                holds.append(hold)
-        return holds
+        fields = {"targetDigest": self.digest, "failures": self.count, "nextAllowed": self.count}
+        holds = (self.record(self.member(item), lambda item: self.required(item, fields)) for item in self.items(value))
+        return [hold for hold in holds if hold is not None]
 
     def window(self, value):
         value = self.mapping(value)
-        return {"open": self.flag(value.get("open")), "next": self.count(value.get("next"))}
+        return {"open": self.flag(self.field(value, "open", required=True)), "next": self.count(value.get("next"))}
 
     def paused(self, value):
-        if not isinstance(value, dict):
-            return self.drop(value)
-        by = self.one_of(value.get("by"), PAUSED_BY)
-        return None if by is None else {"by": by, "until": self.count(value.get("until"))}
+        def build(value):
+            by = self.one_of(self.field(value, "by", required=True), PAUSED_BY)
+            return None if by is None else {"by": by, "until": self.count(value.get("until"))}
+
+        return self.record(value, build)
 
     def rollout(self, value):
-        if not isinstance(value, dict):
-            return self.drop(value)
-        rollout = {"key": self.digest(value.get("key")), "state": self.one_of(value.get("state"), ROLLOUT_STATES),
-                   "wave": self.count(value.get("wave")), "role": self.one_of(value.get("role"), ROLES)}
-        if None in rollout.values():
-            return self.drop(value)
-        targets = []
-        for item in self.items(value.get("targets")):
-            item = self.mapping(item)
-            target = {"target": self.name(item.get("target")),
-                      "state": self.one_of(item.get("state"), TARGET_STATES)}
-            if None not in target.values():
-                targets.append(target)
-        return {**rollout, "targets": targets}
+        fields = {"key": self.digest, "state": lambda state: self.one_of(state, ROLLOUT_STATES),
+                  "wave": self.count, "role": lambda role: self.one_of(role, ROLES)}
+        target_fields = {"target": self.name, "state": lambda state: self.one_of(state, TARGET_STATES)}
+
+        def build(value):
+            rollout = self.required(value, fields)
+            if rollout is None:
+                return None
+            targets = (self.record(self.member(item), lambda item: self.required(item, target_fields))
+                       for item in self.items(self.field(value, "targets", required=True)))
+            return {**rollout, "targets": [target for target in targets if target is not None]}
+
+        return self.record(value, build)
 
     def next_update(self, value):
-        if not isinstance(value, dict):
-            return self.drop(value)
-        update = {"plan": self.count(value.get("plan")), "state": self.one_of(value.get("state"), PLAN_STATES)}
-        return self.drop(value) if None in update.values() else update
+        fields = {"plan": self.count, "state": lambda state: self.one_of(state, PLAN_STATES)}
+        return self.record(value, lambda value: self.required(value, fields))
 
     def reports(self, value):
-        if not isinstance(value, dict):
-            return self.drop(value)
-        counts = {field: self.count(value.get(field)) for field in ("queued", "uncertain")}
-        return None if None in counts.values() else counts  # never a guessed 0
+        # A missing count makes the summary null, never a guessed 0.
+        return self.record(value, lambda value: self.required(value, {"queued": self.count, "uncertain": self.count}))
 
 
-def size(document):
-    return len(json.dumps(document, separators=(",", ":")).encode())
+def encoded(document):
+    """The document's one canonical serialisation: compact JSON as UTF-8 bytes. DOCUMENT_LIMIT counts these bytes,
+    so a consumer that publishes the document sends exactly them."""
+    return json.dumps(document, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def size(value):
+    return len(encoded(value))
 
 
 def collections(document):
@@ -289,15 +318,15 @@ def projected(deploy, *, now, rollout=None, next_update=None, reports=None, heal
         "at": now,
         "error": error,
         "fleet": build.name(snapshot.get("fleet")),
-        "components": build.components(snapshot.get("components")),
-        "health": build.health(snapshot.get("health"), now, health_max_age),
+        "components": build.components(build.field(snapshot, "components", required=True)),
+        "health": build.health(build.field(snapshot, "health", required=True), now, health_max_age),
         "activeRun": build.run(snapshot.get("activeRun"), "since"),
         "lastRun": build.last_run(snapshot.get("lastRun")),
-        "recent": build.runs(snapshot.get("recent")),
-        "releaseHolds": build.holds(snapshot.get("releaseHolds")),
-        "window": build.window(snapshot.get("window")),
+        "recent": build.runs(build.field(snapshot, "recent", required=True)),
+        "releaseHolds": build.holds(build.field(snapshot, "releaseHolds", required=True)),
+        "window": build.window(build.field(snapshot, "window", required=True)),
         "paused": build.paused(snapshot.get("paused")),
-        "pendingDecisions": build.names(snapshot.get("pendingDecisions")),
+        "pendingDecisions": build.names(build.field(snapshot, "pendingDecisions", required=True)),
         "rollout": build.rollout(rollout),
         "nextUpdate": build.next_update(next_update),
         "reports": build.reports(reports),
