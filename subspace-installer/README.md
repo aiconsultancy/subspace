@@ -4402,18 +4402,14 @@ records it in a job ledger:
   pre-push hook that refuses any other URL and then runs the checkout's own.
   The push reads the checkout once before it starts: the branch, HEAD, the
   index, tracked changes and untracked files. That snapshot must be clean and
-  at the head. Once the checkout's own pre-push hook has passed, or when it
-  has none, the checkout is compared with the snapshot again: if it differs,
-  the push is refused before anything is sent and recorded `failed`
-  (`checkout-changed-during-hooks`), as the hooks checked something else. If
-  it differs only when the push ends, the push is recorded `failed`
-  (`checkout-changed-during-push`) with the remote SHA it read back, as its
-  hooks may not have checked that commit; run them again. The push sends that
-  one ref and nothing else, whatever the configuration says: no following
-  tags, submodules, signed push, push options, mirror, configured
-  `receivepack` command or remote helper, and only over HTTPS, SSH or local
-  paths (`GIT_ALLOW_PROTOCOL`, whatever `protocol.*` says), following no HTTP
-  redirect; the checkout's own pre-push hook runs with the caller's
+  at the head, and if the checkout differs from it when the push ends, the
+  push is recorded `failed` (`checkout-changed-during-push`) with the remote
+  SHA it read back, as its hooks did not check that commit; run them again.
+  The push sends that one ref and nothing else, whatever the configuration
+  says: no following tags, submodules, signed push, push options, mirror,
+  configured `receivepack` command or remote helper, and only over HTTPS, SSH
+  or local paths (`GIT_ALLOW_PROTOCOL`, whatever `protocol.*` says), following
+  no HTTP redirect; the checkout's own pre-push hook runs with the caller's
   `GIT_ALLOW_PROTOCOL`, or none. The URL check reads the URL, not the network:
   the officer's SSH configuration (`Host` mappings, `core.sshCommand`,
   `GIT_SSH_COMMAND`) is trusted, and where SSH really connects is not checked.
@@ -4433,8 +4429,7 @@ job's whole process group and waits for it before it releases its locks; a
 process that left the group with `setsid`, or a job whose supervisor was
 killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
 can report its current step by appending a step name to the file
-`FLEET_JOB_EVENTS` names; the repository's pre-push project checks
-(`scripts/check-push.py`) report `check:<project>` as each one starts. Each officer writes its own directory under
+`FLEET_JOB_EVENTS` names. Each officer writes its own directory under
 `/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
 that every officer's engine, or Claude Agent SDK gateway, joins: directories
 0750, files 0640. The ledger records labels, repository keys, branches,
