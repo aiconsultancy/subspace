@@ -167,9 +167,13 @@ class PlanTest(Store):
     def test_a_transition_writes_its_report_in_the_same_transaction_only_when_it_moves(self):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE)
         reported = []
-        self.assertTrue(self.plans.transition(plan, PlanState.WAITING,
-                                              report=lambda db: reported.append(db.in_transaction)))
-        self.assertFalse(self.plans.transition(plan, PlanState.FAILED, report=reported.append), "a stale version")
+
+        def line(run_id):
+            reported.append(self.db.in_transaction)
+            return f"Engineer #{run_id}: waiting"
+
+        self.assertTrue(self.plans.transition(plan, PlanState.WAITING, report=line))
+        self.assertFalse(self.plans.transition(plan, PlanState.FAILED, report=line), "a stale version")
         self.assertEqual(reported, [True])
 
     def test_a_finished_plan_lets_the_next_start_and_never_moves_again(self):

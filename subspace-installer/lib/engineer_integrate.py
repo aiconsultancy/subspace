@@ -31,6 +31,7 @@ from git_source import remote_key
 MAX_PATCH = 256 * 1024
 MAX_TAIL = 1024
 MAX_PROMPT_PATHS = 64
+MAX_CHECKS = 96
 RETRY_DELAYS = (3600, 21600)
 COMPONENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 OFFLINE_GIT = (("protocol.allow", "never"), ("commit.gpgSign", "false"), ("rerere.enabled", "false"),
@@ -188,7 +189,7 @@ def _check_batch(receipts) -> CheckBatch:
     rows = tuple(receipts)
     if not rows:
         raise IntegrationError("No required integration checks are declared for this component")
-    if len(rows) > 96:
+    if len(rows) > MAX_CHECKS:
         raise IntegrationError("Too many required integration check results")
     failed = [row for row in rows if row.outcome != "exited" or row.exit_code != 0]
     summary = {"run": len(rows), "failed": len(failed), "failures": [_safe_prompt_text(row.name, 64) for row in failed[:8]]}
@@ -250,7 +251,10 @@ class Integrator:
             for check in declared:
                 if found.setdefault(check.name, check) != check:
                     raise IntegrationError("Pinned commits disagree on a required integration check")
-        return (*named_checks("installer", defaults), *named_checks("fork", found.values()))
+        checks = (*named_checks("installer", defaults), *named_checks("fork", found.values()))
+        if len(checks) > MAX_CHECKS:
+            raise IntegrationError("Too many required integration checks are declared for this component")
+        return checks
 
     @contextmanager
     def _projection(self, commit):
@@ -456,6 +460,8 @@ class Integrator:
         name = f"{stage}:{fork.component}"
         key = digest([target, base])
         current = self.store.get(plan.id)
+        if current is not None and (current.target != plan.target or current.base != plan.base):
+            raise IntegrationError("Integration inputs changed in the stored plan")
         if current is None or current.state not in IN_FLIGHT:
             completed = self.store.step(plan.id, name)
             return (completed.result if completed and completed.input_digest == key
