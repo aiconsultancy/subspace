@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Exercise the rollout exchange over Git on local file:// bare repositories only: compare-and-swap writes, the
+orphan branch, document limits, an unreachable remote, the designation file, and acceptance check 3 with each fake
+fleet on its own clone."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from engineer_git import run  # noqa: E402
+from engineer_rollout_coordinator import Settings  # noqa: E402
+from engineer_rollout_coordinator_test import API, DIGEST, Fleet, Rollout  # noqa: E402
+from engineer_rollout_exchange import Unavailable  # noqa: E402
+from engineer_rollout_fakes import SCOPE  # noqa: E402
+from engineer_rollout_git import BRANCH, GitExchange, designation  # noqa: E402
+from engineer_rollout_model import RolloutState  # noqa: E402
+from engineer_source_cache import SourceCache  # noqa: E402
+
+S = RolloutState
+ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+       "GIT_AUTHOR_NAME": "Example", "GIT_AUTHOR_EMAIL": "example@example.test", "GIT_COMMITTER_NAME": "Example",
+       "GIT_COMMITTER_EMAIL": "example@example.test"}
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", "-c", "protocol.file.allow=always", *args], cwd=cwd, env=ENV, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class Remote:
+    """A bare deployment repository and a way to commit to it behind the exchange's back."""
+
+    def __init__(self, root):
+        self.path = root / "remote.git"  # not root/deployment.git, which is a cache under root's deployment store
+        git("init", "--quiet", "--bare", "--initial-branch=main", str(self.path))
+        self.url = self.path.as_uri()
+        self.work = root / "work"
+
+    def commit(self, branch, files, orphan=False):
+        if not self.work.exists():
+            git("clone", "--quiet", self.url, str(self.work))
+        if orphan:
+            git("checkout", "--quiet", "--orphan", branch, cwd=self.work)
+            git("rm", "-rfq", "--ignore-unmatch", ".", cwd=self.work)
+        else:
+            git("checkout", "--quiet", "-B", branch, cwd=self.work)
+        for name, text in files.items():
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text(text)
+        git("add", "-A", cwd=self.work)
+        git("commit", "--quiet", "-m", "fixture", cwd=self.work)
+        git("push", "--quiet", "--force", "origin", f"HEAD:refs/heads/{branch}", cwd=self.work)
+
+    def branch(self):
+        return git("ls-remote", "--heads", self.url, BRANCH)
+
+
+class Exchange(unittest.TestCase):
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        self.remote = Remote(self.root)
+
+    def exchange(self, fleet, url=None):
+        cache = SourceCache(self.root / f"{fleet}-cache", run, schemes=("file",))
+        (self.root / f"{fleet}-cache").mkdir(mode=0o700, exist_ok=True)
+        return GitExchange(cache, url or self.remote.url, fleet)
+
+
+class WriteTest(Exchange):
+    def test_the_first_write_creates_an_orphan_branch_with_one_file(self):
+        a = self.exchange("fleet-a")
+        self.remote.commit("main", {"pins.json": "{}"})
+        self.assertEqual(a.read_status("fleet-a"), (None, None))
+        self.assertTrue(a.write_status("fleet-a", {"fleet": "fleet-a", "at": 1}, None))
+        read = a.read_status("fleet-a")
+        self.assertEqual(read.document, {"fleet": "fleet-a", "at": 1})
+        self.assertEqual(self.remote.branch().split()[0], read.version)
+        self.assertEqual(git("rev-list", "--parents", "-n1", read.version, cwd=self.remote.path), read.version)
+        self.assertEqual(git("ls-tree", "-r", "--name-only", read.version, cwd=self.remote.path),
+                         "fleets/fleet-a.json")
+        self.assertEqual(json.loads(git("show", f"{read.version}:fleets/fleet-a.json", cwd=self.remote.path)),
+                         {"at": 1, "fleet": "fleet-a"})
+
+    def test_two_writers_on_the_same_base_one_wins(self):
+        a, b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        doc = {"key": "k", "state": "planned"}
+        self.assertEqual([a.write_rollout(SCOPE, doc, None), b.write_rollout(SCOPE, doc, None)], [True, False])
+        base = a.read_rollout(SCOPE).version
+        self.assertEqual(b.read_rollout(SCOPE).version, base)
+        self.assertTrue(b.write_rollout(SCOPE, {**doc, "state": "canary"}, base))
+        self.assertFalse(a.write_rollout(SCOPE, {**doc, "state": "halted"}, base))
+        self.assertEqual(a.read_rollout(SCOPE).document["state"], "canary")
+
+    def test_a_write_on_a_stale_base_is_refused_without_a_retry(self):
+        a, b = self.exchange("fleet-a"), self.exchange("fleet-b")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        stale = a.read_status("fleet-a").version
+        self.assertTrue(b.write_status("fleet-b", {"at": 2}, b.read_status("fleet-b").version))
+        before = self.remote.branch()
+        self.assertFalse(a.write_status("fleet-a", {"at": 3}, stale))
+        self.assertFalse(a.write_status("fleet-a", {"at": 3}, "f" * 40), "a base the store has never seen")
+        self.assertEqual(self.remote.branch(), before)
+        self.assertTrue(a.write_status("fleet-a", {"at": 3}, a.read_status("fleet-a").version))
+        self.assertEqual(b.read_status("fleet-b").document, {"at": 2}, "the other fleet's file is kept")
+
+    def test_a_fleet_writes_only_its_own_status(self):
+        with self.assertRaisesRegex(ValueError, "own status"):
+            self.exchange("fleet-a").write_status("fleet-b", {"at": 1}, None)
+        self.assertEqual(self.remote.branch(), "")
+
+
+class DocumentTest(Exchange):
+    def test_oversized_non_object_and_disclosing_documents_are_refused(self):
+        a = self.exchange("fleet-a")
+        for document in ({"pad": "x" * (16 * 1024)}, ["not", "an", "object"], "text",
+                         {"url": "see https://example.com/x"}, {"x": {"y": ["git@example.com:org/repo"]}},
+                         {"token": "ghp_" + "a" * 36}, {"auth": "Bearer abc"}, {"host": "api.example.com"},
+                         {"at": "reached 192.0.2.4"}, {"user:pass@": 1}):
+            with self.subTest(document=document), self.assertRaises(ValueError):
+                a.write_status("fleet-a", document, None)
+        self.assertEqual(self.remote.branch(), "")
+        self.assertTrue(a.write_status("fleet-a", {"check": "engineer_report.py failed", "target": "fleet-b",
+                                                   "digest": DIGEST, "scope": SCOPE, "version": "v1.2"}, None))
+
+    def test_unreadable_files_read_as_no_document(self):
+        files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
+                 "fleets/fleet-c.json": "{not json"}
+        self.remote.commit("engineer/rollouts", files, orphan=True)
+        a = self.exchange("fleet-a")
+        for fleet in ("fleet-a", "fleet-b", "fleet-c"):
+            with self.subTest(fleet=fleet):
+                read = a.read_status(fleet)
+                self.assertIsNone(read.document)
+                self.assertEqual(read.version, self.remote.branch().split()[0])
+
+
+class OutageTest(Exchange):
+    def test_an_unreachable_remote_makes_the_exchange_unavailable_and_the_tick_stop(self):
+        gone = self.exchange("fleet-a", (self.root / "missing.git").as_uri())
+        with self.assertRaises(Unavailable):
+            gone.read_rollout(SCOPE)
+        with self.assertRaises(Unavailable):
+            gone.write_status("fleet-a", {"at": 1}, None)
+
+
+class DesignationTest(Exchange):
+    def cache(self):
+        cache = SourceCache(self.root / "cache", run, schemes=("file",))
+        (self.root / "cache").mkdir(mode=0o700, exist_ok=True)
+        cache.refresh_deployment(self.remote.url)
+        return cache
+
+    def test_the_designation_is_read_into_settings(self):
+        designated = {"coordinator": {"*": "fleet-a", "irc": "fleet-b"}, "standby": "fleet-b",
+                      "waves": [["fleet-a"], ["fleet-b", "fleet-c"]],
+                      "shared": [{"component": "api", "kind": "pipeline"},
+                                 {"component": "irc", "kind": "vm", "host": "fleet-b"}]}
+        self.remote.commit("main", {"fleet/rollout.json": json.dumps(designated)})
+        settings = designation(self.cache(), self.remote.url, "fleet-c", SCOPE, channel="#fixture")
+        self.assertEqual(settings, Settings("fleet-c", SCOPE, (("fleet-a",), ("fleet-b", "fleet-c")),
+                                            tuple(designated["shared"]), "fleet-a", "fleet-b", "#fixture"))
+
+    def test_no_file_is_no_designation_and_a_bad_one_is_refused(self):
+        self.remote.commit("main", {"pins.json": "{}"})
+        self.assertIsNone(designation(self.cache(), self.remote.url, "fleet-a", SCOPE))
+        good = {"coordinator": {"*": "fleet-a"}, "waves": [["fleet-a"], ["fleet-b"]]}
+        for bad in ({**good, "coordinator": "fleet-a"}, {**good, "coordinator": {"*": "fleet-z"}},
+                    {**good, "standby": "fleet-a"}, {**good, "waves": [["fleet-a", "fleet-b"]]},
+                    {**good, "coordinator": {"*": "fleet-a", "api": "fleet-b"}},
+                    {**good, "extra": 1}, ["not", "an", "object"]):
+            with self.subTest(bad=bad):
+                self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
+                with self.assertRaises(ValueError):
+                    designation(self.cache(), self.remote.url, "fleet-a", SCOPE)
+
+
+class GitRollout(Rollout):
+    """The coordinator tests' harness with each fleet on its own clone of one bare repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.folder.name)
+        self.remote = Remote(self.root)
+
+    def fleets(self, waves=(("fleet-a",), ("fleet-b",), ("fleet-c",)), shared=API, **options):
+        names = [name for wave in waves for name in wave]
+        exchanges = {name: self.git_exchange(name) for name in names}
+        self.fleet = {}
+        for name in names:
+            self.exchange = exchanges[name]
+            self.fleet[name] = Fleet(self, name, waves, shared, "fleet-a", "fleet-b",
+                                     options.get("outcomes", {}).get(name, ()))
+        self.exchange = self.git_exchange("observer")
+        return self.fleet
+
+    def quiet(self, rounds=10):
+        """As the harness's, but by document: every status write moves the branch's commit."""
+        def seen():
+            return (self.exchange.read_rollout(SCOPE).document,
+                    {name: list(fleet.deploy.calls) for name, fleet in self.fleet.items()},
+                    self.pins.opened, sum(fleet.reports() for fleet in self.fleet.values()))
+        before = seen()
+        for _ in range(rounds):
+            self.round()
+        self.assertEqual(seen(), before)
+
+    def git_exchange(self, fleet):
+        root = self.root / f"{fleet}-cache"
+        root.mkdir(mode=0o700, exist_ok=True)
+        return GitExchange(SourceCache(root, run, schemes=("file",)), self.remote.url, fleet)
+
+
+class GitAcceptanceTest(GitRollout):
+    def test_acceptance_check_3_over_git(self):
+        fleet = self.fleets(outcomes={"fleet-a": ["restored", "done"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual((fleet["fleet-b"].deploy.calls, fleet["fleet-c"].deploy.calls, self.pins.opened), ([], [], 0))
+        a = fleet["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.pins.opened, 1)
+        self.assertEqual([len(f.deploy.deploys()) for f in fleet.values()], [1, 1, 1])
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([("submit", False)], [("submit", False)]))
+        self.quiet(3)
+
+    def test_a_remote_lost_after_working_stops_ticks_without_progress(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        self.round()
+        before = self.exchange.read_rollout(SCOPE)
+        away = self.root / "away.git"
+        self.remote.path.rename(away)
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [False, False])
+        self.assertEqual([f.deploy.calls for f in fleet.values()], [[], []])
+        away.rename(self.remote.path)
+        self.assertEqual(self.exchange.read_rollout(SCOPE), before)
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [True, True])
+
+    def test_a_final_write_lost_to_a_push_race_still_reaches_the_exchange(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        coordinator, member = fleet["fleet-a"].rollouts.exchange, fleet["fleet-b"].rollouts.exchange
+        write, raced = coordinator.write_rollout, []
+
+        def racing(scope, document, version):
+            if document["state"] == S.DONE.value and not raced:
+                status = member.read_status("fleet-b")
+                raced.append(member.write_status("fleet-b", {**status.document, "at": self.time}, status.version))
+            return write(scope, document, version)
+
+        coordinator.write_rollout = racing
+        self.run_until(lambda: raced)
+        self.assertEqual(raced, [True], "the race moved the branch under the final write")
+        self.assertEqual(fleet["fleet-a"].local().state, S.DONE)
+        self.assertNotEqual(self.state(), S.DONE.value)
+        self.run_until(lambda: self.state() == S.DONE.value, limit=3)
+        self.quiet(3)
+
+
+if __name__ == "__main__":
+    unittest.main()

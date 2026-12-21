@@ -40,11 +40,12 @@ class FetchError(RuntimeError):
 
 class Store(Enum):
     """A remote's stores, each its own repository and lock, named by its filename prefix: blob-filtered ancestry
-    (merge_base), one-tag-deep releases and the full-blob integration mirror (work_store). The deployment repository
-    has the one store of its own."""
+    (merge_base), one-tag-deep releases, the full-blob integration mirror (work_store) and the rollout exchange's
+    branch (engineer_rollout_git). The deployment repository has the one store of its own."""
     ANCESTRY = ""
     RELEASE = "release-"
     INTEGRATION = "integration-"
+    EXCHANGE = "exchange-"
     DEPLOYMENT = "deployment"
 
 
