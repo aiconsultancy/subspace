@@ -10,9 +10,10 @@ state that says what it waits on. It never deploys: SUB-175 deploys a READY plan
 
 Steps, in the plan store's stage order: resolve (the target), compare, effective (settings kept or a question),
 integrate:<component> for a fork, decide:<key> for a question, deploy-repo for a deployment repository, and
-pair-test. Each is a callable seam (Steps) returning an Outcome; integrate and deploy-repo are those of PRs 8 and 9,
-and stay None until they land. A step is re-run only when what it reads changes (PlanStore.evaluate), started and
-settled under a claim, so a step interrupted by a restart is requeued once (recover_running) and never settled twice.
+pair-test. Each is a callable seam (Steps) returning an Outcome; integrate is PR 8's and stays None until it lands,
+and deploy-repo is engineer_update_deploy.DeployRepoStep. A step is re-run only when what it reads changes
+(PlanStore.evaluate), started and settled under a claim, so a step interrupted by a restart is requeued once
+(recover_running) and never settled twice.
 
 selected, a READY plan's exact build inputs:
     {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}}
