@@ -47,7 +47,8 @@ from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
-from engineer_plan_model import PLAN_MARKER, PLAN_SCHEMA
+from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
+from engineer_plan_model import PLAN_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
@@ -108,43 +109,44 @@ CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
 CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
+CORE_EXPECTED_OBJECTS = (("table", "runs"), ("table", "retry"), ("table", "reports"), ("table", "status"),
+                         ("index", "awaiting_runs"), ("index", "started_runs"))
 VERSION = 2
 RECENT_RUN_LIMIT = 6
-JOB_MARKER = ("index", "model_job_identity")
 JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
     request TEXT, state TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
     due INTEGER NOT NULL DEFAULT 0, started INTEGER, answer TEXT, cause TEXT, scan_failures INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 0
-)""", f"""CREATE UNIQUE INDEX IF NOT EXISTS {JOB_MARKER[1]} ON model_jobs(kind, caller, key)
+)""", """CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
-# The markers are the last objects created in each additive group.
-SCHEMA_MARKERS = (JOB_MARKER, PLAN_MARKER)
+JOB_EXPECTED_OBJECTS = (("table", "model_jobs"), ("index", "model_job_identity"))
+EXPECTED_OBJECTS = (*CORE_EXPECTED_OBJECTS, *JOB_EXPECTED_OBJECTS, *PLAN_EXPECTED_OBJECTS)
+SCHEMA_CHECK_ARGS = tuple(value for item in EXPECTED_OBJECTS for value in item)
+SCHEMA_CHECK_SQL = ("SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES "
+                    + ", ".join("(?, ?)" for _ in EXPECTED_OBJECTS) + ")")
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
+
+
+def supported(version, create):
+    return version == VERSION or (create and version == 0)
 
 
 def prepare(db, *, create=True):
     """Prepare additive tables atomically. Read-only opens never change the schema."""
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if not create:
-        if version != VERSION:
-            raise ValueError("Unsupported Engineer journal schema")
-        return
-    if version not in (0, VERSION):
+    if not supported(version, create):
         raise ValueError("Unsupported Engineer journal schema")
-    if version == VERSION:
-        placeholders = ", ".join("(?, ?)" for _ in SCHEMA_MARKERS)
-        markers = tuple(value for marker in SCHEMA_MARKERS for value in marker)
-        count, = db.execute(f"SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES {placeholders})",
-                            markers).fetchone()
-        if count == len(SCHEMA_MARKERS):
-            return
+    if not create:
+        return
+    if version == VERSION and db.execute(SCHEMA_CHECK_SQL, SCHEMA_CHECK_ARGS).fetchone() == (len(EXPECTED_OBJECTS),):
+        return
     with db:
         db.execute("BEGIN IMMEDIATE")
         version, = db.execute("PRAGMA user_version").fetchone()
-        if version not in (0, VERSION):
+        if not supported(version, create):
             raise ValueError("Unsupported Engineer journal schema")
         for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA):
             db.execute(statement)
