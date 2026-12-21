@@ -17,6 +17,7 @@ from engineer_git import ISOLATED, ORIGINAL_OBJECTS, git, locate
 from engineer_source_cache import private
 from engineer_trust import read_trusted, trusted_uids
 from engineer_model import FORGE_CREDENTIAL as CREDENTIAL
+from engineer_plan_model import StepState
 from fleet_validate import COMMIT_SHA
 from github_policy import is_pins_repository
 
@@ -35,6 +36,14 @@ class ForgeError(RuntimeError):
     """The request was refused or its evidence does not establish a safe next step."""
 
 
+class CredentialUnavailable(ForgeError):
+    """The scoped publication credential could not be read or minted."""
+
+
+class DefaultBranchUnavailable(ForgeError):
+    """The forge did not identify a default branch."""
+
+
 class Unconfirmed(ForgeError):
     """A publication may have taken effect; look it up before doing it again."""
 
@@ -51,6 +60,23 @@ class HTTPFailure(ForgeError):
 
 class NoAnswer(ForgeError):
     """No readable response was received from GitHub."""
+
+
+def publication_failure(error, noun):
+    """Settle a forge operation without changing either step's existing retry policy."""
+    from engineer_updates import Outcome
+
+    if isinstance(error, CredentialUnavailable):
+        return Outcome(StepState.BLOCKED, {"action": f"give the update unit a scoped {noun} publication credential"
+                                                     f" ({str(error)[:160]})"})
+    if isinstance(error, DefaultBranchUnavailable):
+        return Outcome(StepState.BLOCKED, {"action": f"verify the {noun} repository's default branch"})
+    if noun == "fork":
+        if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
+            return Outcome(StepState.WAITING, retry_after=60)
+        return Outcome(StepState.FAILED, {"reason": type(error).__name__})
+    state = StepState.WAITING if isinstance(error, (NoAnswer, Unconfirmed)) else StepState.FAILED
+    return Outcome(state, {"error": str(error)[:256]})
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -129,28 +155,43 @@ class Forge:
     def __init__(self, repository, token, *, opener=None):
         if not is_pins_repository(repository):
             raise ForgeError("expected a GitHub owner/repository name")
-        if not isinstance(token, str) or not TOKEN.fullmatch(token):
-            raise ForgeError("the forge credential is missing or invalid")
+        if not callable(token):
+            self._checked_token(token)
         self.repository = repository
         self._token = token
         self._open = opener or build_opener(NoRedirect()).open
 
     @classmethod
     def from_systemd(cls, repository, directory=None):
+        return cls(repository, cls.systemd_token(directory))
+
+    @staticmethod
+    def systemd_token(directory=None):
         directory = os.environ.get("CREDENTIALS_DIRECTORY") if directory is None else directory
         if not directory:
-            raise ForgeError("the update service has no forge credential directory")
+            raise CredentialUnavailable("the update service has no forge credential directory")
         token, why = read_trusted(Path(directory) / CREDENTIAL, trusted_uids(), max_bytes=2049)
         if why or token is None:
-            raise ForgeError("the update service cannot read its forge credential")
-        return cls(repository, token.removesuffix("\n"))
+            raise CredentialUnavailable("the update service cannot read its forge credential")
+        return token.removesuffix("\n")
+
+    @staticmethod
+    def _checked_token(token):
+        if not isinstance(token, str) or not TOKEN.fullmatch(token):
+            raise CredentialUnavailable("the forge credential is missing or invalid")
+        return token
+
+    def _authenticated_token(self):
+        if callable(self._token):
+            self._token = self._checked_token(self._token())
+        return self._token
 
     def _request(self, method, path, *, query=None, data=None):
         url = f"https://api.github.com/repos/{self.repository}{path}"
         if query:
             url += "?" + urlencode(query)
         request = Request(url, method=method, data=json.dumps(data).encode() if data is not None else None,
-                          headers={"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
+                          headers={"Authorization": f"Bearer {self._authenticated_token()}", "Accept": "application/vnd.github+json",
                                    "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
                                    "User-Agent": "subspace-engineer"})
         try:
@@ -171,7 +212,7 @@ class Forge:
         or quoted into a path whose ref echo _branch_head checks."""
         name = field(self._request("GET", ""), "default_branch")
         if not isinstance(name, str) or not 0 < len(name) <= 255:
-            raise ForgeError("GitHub reported an invalid default branch")
+            raise DefaultBranchUnavailable("GitHub reported an invalid default branch")
         return name
 
     def _branch_head(self, branch):
@@ -195,7 +236,7 @@ class Forge:
 
     def push_environment(self):
         """Git configuration for the child's environment only. No token in the URL, command, file or diagnostics."""
-        basic = base64.b64encode(f"x-access-token:{self._token}".encode()).decode()
+        basic = base64.b64encode(f"x-access-token:{self._authenticated_token()}".encode()).decode()
         return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{self.push_url}.extraHeader",
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
 

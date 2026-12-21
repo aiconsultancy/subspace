@@ -53,6 +53,7 @@ class LocalGitHub:
         self.forge = forge
         self.verdicts = {}  # head: a conclusion to report for its check runs in place of CI's
         self.lose_lookup = False  # the next pull request lookup times out
+        self.default_branch = "main"
 
     def row(self, pull):
         return {"number": pull["number"], "state": "open" if pull["state"] == "open" else "closed",
@@ -65,7 +66,7 @@ class LocalGitHub:
         assert (url.netloc, request.get_header("Authorization")) == ("api.github.com", f"Bearer {TOKEN}")
         path, query = url.path.removeprefix(f"/repos/{REPO}"), parse_qs(url.query)
         if path == "":
-            value = {"default_branch": "main"}
+            value = {"default_branch": self.default_branch} if self.default_branch is not None else {}
         elif path.startswith("/git/ref/heads/"):
             branch = unquote(path.removeprefix("/git/ref/heads/"))
             sha = self.forge.ref(REPO, branch)
@@ -463,6 +464,17 @@ class ProductionDeployTests(DeployStepTestCase):
 
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
+
+    def test_missing_deployment_default_branch_blocks_before_pushing(self):
+        self.fx.clean_release()
+        self.remote()
+        self.github.default_branch = None
+        result = self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(result["state"], "blocked")
+        self.assertIn("verify the deployment repository's default branch", self.deploy(result["plan"]).result["action"])
+        self.assertFalse(self.forge.pulls(REPO))
+        branches = git("for-each-ref", "--format=%(refname)", "refs/heads/engineer/", cwd=self.forge.repositories[REPO])
+        self.assertFalse(branches)
 
     def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
         v110 = self.fx.clean_release()

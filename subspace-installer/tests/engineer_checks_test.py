@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,8 +14,40 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import COPY_IN, PRIVATE_COPY, Check, LIMIT, read_checks, run_check  # noqa: E402
-from engineer_model import UPDATE, UPDATE_SCRATCH  # noqa: E402
+from engineer_model import ENGINEER_CHECK_GROUP, UPDATE, UPDATE_SCRATCH, check_group_id  # noqa: E402
 from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
+from engineer_scratch import share_check_export  # noqa: E402
+
+
+class GuestExportTests(unittest.TestCase):
+    @unittest.skipUnless(os.geteuid() == 0 and os.environ.get("ENGINEER_TEST_CHECK_GROUP") == "1",
+                         "needs an explicit root run on a disposable systemd guest with the installed check group")
+    def test_installed_check_group_dynamic_user_reads_engineer_export(self):
+        marker = Path("/etc/subspace-disposable").lstat()
+        self.assertTrue(stat.S_ISREG(marker.st_mode) and marker.st_uid == 0 and not marker.st_mode & 0o022)
+        group = check_group_id()
+        self.assertIsNotNone(group, f"Provision {ENGINEER_CHECK_GROUP} on the disposable guest first")
+        owner = pwd.getpwnam("nobody").pw_uid
+        with tempfile.TemporaryDirectory(prefix="engineer-export-test-", dir="/var/lib") as directory:
+            scratch = Path(directory)
+            checkout = scratch / "checkout"
+            checkout.mkdir()
+            fixture = checkout / "fixture"
+            fixture.write_text("group fixture\n")
+            for path in (scratch, checkout, fixture):
+                os.chown(path, owner, 0)
+            share_check_export(scratch)
+            for path, mode in ((scratch, 0o750), (checkout, 0o750), (fixture, 0o640)):
+                info = path.stat()
+                self.assertEqual((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)), (owner, group, mode))
+            script = ("import os, sys; from pathlib import Path; "
+                      "assert os.geteuid() not in (0, int(sys.argv[1])); "
+                      "assert int(sys.argv[2]) in os.getgroups(); "
+                      "assert Path('fixture').read_text() == 'group fixture\\n'")
+            check = Check("export-group", ("/usr/bin/python3", "-I", "-B", "-c", script, str(owner), str(group)), 30)
+            with patch("engineer_checks.UPDATE_SCRATCH", scratch):
+                receipt = run_check(check, checkout, private_copy=True)
+            self.assertEqual((receipt.outcome, receipt.exit_code), ("exited", 0), receipt.tail)
 
 
 class FleetVM:

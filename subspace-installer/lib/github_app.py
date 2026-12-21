@@ -73,8 +73,11 @@ def encode(value):
 
 def app_jwt(metadata, key):
     issued = int(time.time())
+    client = metadata.get("clientId")
+    if not isinstance(client, str) or not client:
+        raise GitHubAppError("Invalid GitHub App client ID.")
     header = encode(b'{"alg":"RS256","typ":"JWT"}')
-    claims = encode(json.dumps({"iat": issued - 60, "exp": issued + 540, "iss": metadata["clientId"]}).encode())
+    claims = encode(json.dumps({"iat": issued - 60, "exp": issued + 540, "iss": client}).encode())
     signing_input = header + b"." + claims
     result = subprocess.run(
         ["/usr/bin/openssl", "dgst", "-sha256", "-sign", str(key), "-passin", "pass:"],
@@ -89,7 +92,7 @@ def installation_token(directory, permissions, repositories=None, opener=None, *
     metadata = json.loads(private_read(directory / metadata_file))
     key = directory / key_file
     private_read(key)
-    installation = metadata["installationId"]
+    installation = metadata.get("installationId") if isinstance(metadata, dict) else None
     if type(installation) is not int or installation < 1:
         raise GitHubAppError("Invalid GitHub App installation ID.")
     body = {"permissions": permissions}

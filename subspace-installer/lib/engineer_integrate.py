@@ -1,6 +1,6 @@
 """Prepare, publish and follow one pinned fork integration; no live entry point.
 
-The caller holds updates.lock and the fork's work-store lock. Checks run in
+The caller holds updates.lock while using the fork's persistent store. Checks run in
 disposable sandbox projections. The trusted repair adapter exports a read-only
 view to its own sandbox and returns a patch; it never exposes Git metadata or
 allows the model to write to the supervisor's checkout.
@@ -20,14 +20,13 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
+from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record, publication_failure
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
-from engineer_update_credentials import PublicationCredentialError
 from engineer_updates import Outcome, StepContext, fork_inputs
 from git_source import remote_key
 
@@ -78,6 +77,18 @@ class Fork:
         current = plan.base["components"][component]
         return cls(component, spec.repository, spec.branch, current["commit"], current["incorporatedUpstream"],
                    plan.target[component]["commit"])
+
+    @classmethod
+    def preflight(cls, plan, component):
+        """Resolve a changed fork, or settle an unchanged or incomplete declaration without any effects."""
+        try:
+            fork = cls.from_plan(plan, component)
+        except ForgeError:
+            return Outcome(StepState.BLOCKED, {"action": f"record the {component} fork base branch in forkBranches"
+                                                         " and prove the pinned commits"})
+        if fork.upstream == fork.upstream_base:
+            return Outcome(StepState.DONE, {"unchanged": True}, selected=fork.selected(fork.head))
+        return fork
 
     def selected(self, commit):
         return {"components": {self.component: {"repository": self.repository, "commit": commit}}}
@@ -289,13 +300,8 @@ class RepairNotConfirmed(IntegrationError):
 
 
 def failure(error):
-    if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
-        return Outcome(StepState.WAITING, retry_after=60)
-    if isinstance(error, PublicationCredentialError):
-        return Outcome(StepState.BLOCKED, {"action": "give the update unit a scoped fork publication credential"})
     if isinstance(error, ForgeError):
-        return Outcome(StepState.BLOCKED, {"action": "verify the fork publication and repository access",
-                                           "reason": type(error).__name__})
+        return publication_failure(error, "fork")
     if isinstance(error, RepairNotConfirmed):
         state = error.state
     else:
@@ -322,14 +328,13 @@ def _patch_paths(raw):
 
 
 class Integrator:
-    def __init__(self, store, mirror, scratch, *, state_dir, repair, check_workspace, check_runner=run_check, runner=run,
-                 verify_scratch=bounded_scratch, publication=None, check_group=None):
+    def __init__(self, store, mirror, scratch, *, state_dir, forge, repair, check_workspace, check_runner=run_check,
+                 runner=run, verify_scratch=bounded_scratch):
         self.store, self.mirror = store, mirror
         self.scratch = verify_scratch(scratch, state_dir)
         self.repair, self.runner = repair, runner
         self.check_workspace, self.check_runner = check_workspace, check_runner
-        self.publication = publication
-        self.check_group = check_group
+        self.forge = forge
 
     def _required_checks(self, fork):
         defaults = installer_checks() if fork.component == "subspace" else ()
@@ -366,8 +371,7 @@ class Integrator:
 
     def _check_commit(self, commit, required):
         with self._projection(commit) as checkout:
-            return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner,
-                                                check_group=self.check_group))
+            return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner))
 
     def _git(self, worktree, *args, binary=False, config=()):
         # Commands such as git apply resolve paths from the process directory,
@@ -475,8 +479,6 @@ class Integrator:
             raise IntegrationError(str(error)) from None
 
     def _apply(self, preparation, prompt):
-        if self.repair is None:
-            raise RepairNotConfirmed(StepState.BLOCKED, "Provide a reviewed fork repair before publishing this update")
         context = preparation.context
         guard = preparation.guard
         with self.scratch.tempdir("engineer-repair-") as scope:
@@ -626,15 +628,12 @@ class Integrator:
         if saved.phase is not Phase.PREPARE:
             _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
 
-    def __call__(self, plan, component, context, *, forge=None) -> Outcome:
+    def __call__(self, plan, fork, context) -> Outcome:
         """Planner's integrate hook: advance one phase and let the planner settle its claim."""
         checkpoint = None
         previous = context.previous.result or {}
         try:
-            fork = Fork.from_plan(plan, component)
             checkpoint = self._checkpoint(plan, fork, context)
-            if fork.upstream == fork.upstream_base:
-                return Outcome(StepState.DONE, {"unchanged": True}, {}, selected=fork.selected(fork.head))
             if checkpoint.phase is Phase.PREPARE:
                 outcome = self._prepare(plan, fork, context, checkpoint)
                 if outcome.state is StepState.DONE:
@@ -644,10 +643,7 @@ class Integrator:
                                          repair_paths=tuple(prepared["repairPaths"]))
                     outcome = replace(outcome, state=StepState.WAITING)
             else:
-                if forge is None and self.publication is None:
-                    raise IntegrationError("Configure the fork's integration forge")
-                publication = (ForgePublication(forge, self.mirror, fork, runner=self.runner)
-                               if forge is not None else self.publication(fork))
+                publication = ForgePublication(self.forge, self.mirror, fork, runner=self.runner)
                 if checkpoint.phase is Phase.PUBLISH:
                     pull = self._publish(plan, fork, publication, checkpoint)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)

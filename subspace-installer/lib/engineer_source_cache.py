@@ -267,9 +267,10 @@ class SourceCache:
             self.compact(dest)
             yield WorkStore(dest, self.local_objects(dest))
 
-    def copy_work_store(self, repo, into, *, pins=()):
+    def copy_work_store(self, repo, into, *, pins=()) -> WorkStore:
         """Bring work_store(repo, pins=pins)'s mirror and inputs into the bare repository into, made if it is new:
-        a store the caller keeps across runs, whose own branches stay as they are. Raises FetchError."""
+        a store the caller keeps across runs, whose own branches stay as they are. Return its offline reader,
+        or raise FetchError."""
         if not (into / "HEAD").exists() and not self.init(into).ok:
             raise FetchError(f"could not start a copy of {display_url(repo)}")
         with self.work_store(repo, pins=pins) as fetched:
@@ -279,6 +280,7 @@ class SourceCache:
                                 config=(("protocol.file.allow", "always"),))
             if not copied.ok:
                 raise FetchError(f"could not copy {display_url(repo)}: Git exit {copied.returncode}")
+        return WorkStore(into, self.local_objects(into))
 
     @contextmanager
     def fetching(self, repo, store=Store.ANCESTRY):

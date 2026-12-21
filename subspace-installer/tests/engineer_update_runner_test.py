@@ -21,9 +21,9 @@ import engineer_update_runner as runner  # noqa: E402
 import github_app  # noqa: E402
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import Declaration, State  # noqa: E402
+from engineer_forge import CredentialUnavailable, ForgeError, HTTPFailure, NoAnswer, StaleHead, Unconfirmed, publication_failure  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_integrate import Integrator, failure as integration_failure  # noqa: E402
-from engineer_integrate_test import LocalTransport, run_check as fixture_check  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
@@ -32,10 +32,9 @@ from engineer_plan_model import StepState  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
-from engineer_update_credentials import (PUBLICATION_PERMISSIONS, DeferredForge, PublicationCredentialError,
-                                         PublicationCredentials, app_credentials)  # noqa: E402
-from engineer_forge import ForgeError  # noqa: E402
-from engineer_update_fixture import FakeDecisionsAPI, LocalForge, UpdateFixture, load_runtime, tag  # noqa: E402
+from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
+from engineer_update_fixture import (FakeDecisionsAPI, LocalForge, LocalTransport, UpdateFixture, load_runtime,  # noqa: E402
+                                     run_check as fixture_check, tag)
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
 from git_source import remote_key  # noqa: E402
 
@@ -124,13 +123,13 @@ def validate(config, *args, **kwargs):
         fixture_inputs = json.dumps(self.inputs.wire(), sort_keys=True)
         attempts, pairs, posted = [], [], []
 
-        def integrate(plan, component, context, *, forge):
-            attempts.append(component)
-            self.assertEqual(context.name, f"integrate:{component}")
-            self.assertEqual(plan.target[component]["commit"], upstream)
+        def integrate(plan, fork, context):
+            attempts.append(fork.component)
+            self.assertEqual(context.name, f"integrate:{fork.component}")
+            self.assertEqual(plan.target[fork.component]["commit"], upstream)
             if len(attempts) == 1:
                 return PlannerOutcome(StepState.WAITING)
-            return done(selected={"components": {component: {"repository": fork_repo, "commit": integrated}}})
+            return done(selected=fork.selected(integrated))
 
         def pair(sources, inputs, scratch, **kwargs):
             pairs.append((sources.subspace, sources.stargate.ref))
@@ -273,7 +272,13 @@ def validate(config, *args, **kwargs):
         self.assertEqual(production.steps().integrate, production.integrate)
         self.assertEqual(production.steps().deploy_repo, production.deploy, "the one deploy-repo path")
 
-    def test_ac1_real_fork_step_resumes_its_branch_and_pr_after_restart(self):
+    def test_ac1_real_fork_step_resolves_token_only_on_publication_and_resumes(self):
+        self.exercise_real_fork_publication()
+
+    def test_restart_after_unconfirmed_fork_publication_adopts_existing_pr(self):
+        self.exercise_real_fork_publication(lose_response=True)
+
+    def exercise_real_fork_publication(self, *, lose_response=False):
         candidate = self.fixture.clean_release()
         fork_repo = self.fixture.fork.as_uri()
         snapshot = self.snapshot()
@@ -281,8 +286,14 @@ def validate(config, *args, **kwargs):
             oss=self.fixture.subspace_oss.as_uri())._replace(incorporated=self.fixture.base)
         self.inputs = replace(self.inputs, fork_branches={"subspace": "main"})
         local = LocalForge(self.root / "forge", {fork_repo: self.fixture.fork})
-        transport = LocalTransport(local, fork_repo)
-        pushes, groups = [], []
+        local.lose_next_create = lose_response
+        pushes, mint = [], []
+
+        def token():
+            mint.append(True)
+            return "fixture"
+
+        transport = LocalTransport(local, fork_repo, token=token)
 
         def launch(argv, *args, **kwargs):
             if "push" in argv:
@@ -297,7 +308,6 @@ def validate(config, *args, **kwargs):
             return fixture_check(spec, worktree)
 
         def step(*args, **kwargs):
-            groups.append(kwargs["check_group"])
             return Integrator(*args, **kwargs, verify_scratch=lambda path, _: self.scratch)
 
         def production(cache):
@@ -313,26 +323,37 @@ def validate(config, *args, **kwargs):
             first = production(self.root / "sources").run(self.db, clock=lambda: 100)
             self.assertEqual(first["state"], "waiting", read(first["plan"]))
             self.assertFalse(local.pulls())
+            self.assertEqual((mint, transport.requests), ([], []), "preparation never resolves a token or contacts the forge")
             self.assertEqual(read(first["plan"])["external"]["integration"]["phase"], "publish")
             published = production(self.root / "sources").run(self.db, clock=lambda: 101)
-            self.assertEqual(published["state"], "waiting", read(first["plan"]))
+            self.assertEqual(published["state"], "failed" if lose_response else "waiting", read(first["plan"]))
+            self.assertEqual(mint, [True])
+            self.assertTrue(transport.requests)
             [pull] = local.pulls()
             head = local.ref(fork_repo, pull["head"])
             checkpoint = read(first["plan"])["external"]
-            self.assertEqual(checkpoint["integration"]["number"], pull["number"])
+            if lose_response:
+                self.assertEqual(checkpoint["integration"]["phase"], "publish")
+                self.assertIsNone(checkpoint["integration"]["number"])
+                self.assertEqual(read(first["plan"])["result"]["reason"], "Unconfirmed")
+            else:
+                self.assertEqual(checkpoint["integration"]["number"], pull["number"])
             [store] = self.state.glob("fork-*.git")
             self.assertEqual(git("rev-parse", f"refs/heads/{pull['head']}", cwd=store), head)
             fresh_cache = self.root / "restarted-sources"
             fresh_cache.mkdir(mode=0o700)
             with closing(sqlite3.connect(self.db_path)) as restarted:
                 second = production(fresh_cache)
-                self.assertEqual(second.run(restarted, clock=lambda: 102), published)
-                self.assertEqual(read(first["plan"])["external"], checkpoint)
+                due = runner.PlanStore.reader(restarted).step(first["plan"], "integrate:subspace").due
+                restart_at = max(due, 102)
+                self.assertEqual(second.run(restarted, clock=lambda: restart_at), {"plan": first["plan"], "state": "waiting"})
+                saved = read(first["plan"])["external"]["integration"]
+                self.assertEqual((saved["phase"], saved["number"], saved["tested_head"]), ("follow", pull["number"], head))
                 self.assertEqual(local.pulls(), [pull])
                 self.assertEqual(len(pushes), 1)
+                self.assertEqual(transport.requests.count(("POST", "/pulls")), 1)
                 merged = local.merge(fork_repo, pull["number"], method="squash")
-                self.assertEqual(second.run(restarted, clock=lambda: 163), {"plan": first["plan"], "state": "ready"})
-        self.assertEqual(set(groups), {os.getgid()})
+                self.assertEqual(second.run(restarted, clock=lambda: restart_at + 61), {"plan": first["plan"], "state": "ready"})
         self.assertEqual(len(pushes), 1)
         self.assertEqual(runner.read_plan(self.db_path, first["plan"])["selected"]["components"]["subspace"],
                          {"repository": fork_repo, "commit": merged})
@@ -357,6 +378,12 @@ def validate(config, *args, **kwargs):
             self.assertIn("publication credential", blocked.result["action"])
         self.assertFalse(list(self.state.glob("fork-*.git")))
 
+        production = self.production(check_group=os.getgid(), forge_resolver=lambda _: SimpleNamespace(repository=fork))
+        with patch.object(production, "fork_store", side_effect=ValueError("fixture: untrusted state")):
+            blocked = production.integrate(plan, "subspace", None)
+        self.assertEqual(blocked.state, StepState.BLOCKED)
+        self.assertIn("protected writable fork store", blocked.result["action"])
+
     def test_base_refuses_a_dirty_revision_even_if_display_json_claims_a_match(self):
         snapshot = self.snapshot()
         local = self.report(self.fixture.stargate_oss.as_uri(), self.fixture.st1, "v0.1.0", changes=True)
@@ -374,14 +401,39 @@ class InputTests(unittest.TestCase):
             raise github_app.GitHubAppError("fixture App is not installed")
 
         publication = PublicationCredentials("app", ["example-org/fork"], "/fixture", mint=mint)
-        forge = DeferredForge("example-org/fork", publication)
+        forge = publication.forge("example-org/fork")
         self.assertEqual(forge.repository, "example-org/fork")
+        forge.publication("engineer/fixture", "main")
         self.assertFalse(attempts, "local preparation needs no token")
-        with self.assertRaises(PublicationCredentialError) as raised:
-            forge.publication("engineer/fixture", "main")
+        with self.assertRaises(CredentialUnavailable) as raised:
+            forge.push_environment()
         blocked = integration_failure(raised.exception)
         self.assertEqual(blocked.state, StepState.BLOCKED)
         self.assertIn("scoped fork publication credential", blocked.result["action"])
+
+    def test_publication_failures_keep_the_steps_retry_contracts(self):
+        for error, fork, deploy in (
+                (CredentialUnavailable("fixture"), StepState.BLOCKED, StepState.BLOCKED),
+                (Unconfirmed("fixture"), StepState.FAILED, StepState.WAITING),
+                (StaleHead("fixture"), StepState.FAILED, StepState.FAILED),
+                (HTTPFailure(403), StepState.FAILED, StepState.FAILED),
+                (HTTPFailure(429), StepState.WAITING, StepState.FAILED),
+                (HTTPFailure(503), StepState.WAITING, StepState.FAILED),
+                (NoAnswer("fixture"), StepState.WAITING, StepState.WAITING)):
+            with self.subTest(error=error):
+                outcome = integration_failure(error)
+                self.assertIs(outcome.state, fork)
+                self.assertEqual(outcome.retry_after, 60 if fork is StepState.WAITING else 0)
+                self.assertIs(publication_failure(error, "deployment").state, deploy)
+
+    def test_token_supplier_does_not_hide_programming_errors(self):
+        for bug in (TypeError, KeyError):
+            def mint(*args, **kwargs):
+                raise bug("fixture programming error")
+
+            publication = PublicationCredentials("app", ["example-org/fork"], "/fixture", mint=mint)
+            with self.subTest(bug=bug), self.assertRaises(bug):
+                publication.forge("example-org/fork").push_environment()
 
     def test_producer_round_trips_one_validated_projection_and_pins_bun(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -444,8 +496,12 @@ class InputTests(unittest.TestCase):
 
         path = Path("/fixture-credentials")
         publication = PublicationCredentials("app", ["Example-Org/Fork", "example-org/gateway", "example-other/deployment"], path, mint=mint)
-        for repo in ("example-org/fork", "Example-Org/Fork", "example-other/deployment"):
-            self.assertEqual(publication.forge(repo).repository, repo)
+        repos = ("example-org/fork", "Example-Org/Fork", "example-other/deployment")
+        forges = [publication.forge(repo) for repo in repos]
+        self.assertEqual([forge.repository for forge in forges], list(repos))
+        self.assertFalse(calls)
+        for forge in forges:
+            forge.push_environment()
         self.assertEqual(calls, [(path, PUBLICATION_PERMISSIONS, ["fork", "gateway"], app_credentials("example-org"), "example-org"),
                                  (path, PUBLICATION_PERMISSIONS, ["deployment"], app_credentials("example-other"), "example-other")])
         with self.assertRaisesRegex(ForgeError, "outside"):
@@ -484,8 +540,10 @@ class InputTests(unittest.TestCase):
         resources = {name: SimpleNamespace(repository=name) for name in (fork, deployment)}
         seen = []
 
-        def integrate(plan, component, context, *, forge):
-            seen.append((component, forge))
+        def integrate_step(*args, forge, **kwargs):
+            def integrate(plan, fork, context):
+                seen.append((fork.component, forge))
+            return integrate
 
         @dataclass(frozen=True)
         class Deploy:
@@ -501,9 +559,9 @@ class InputTests(unittest.TestCase):
             base: dict
 
         state = Path(self.enterContext(TemporaryDirectory())).resolve()
-        cache = SimpleNamespace(runner=None, copy_work_store=lambda *args, **kwargs: None, local_objects=lambda path: None)
+        cache = SimpleNamespace(runner=None, copy_work_store=lambda *args, **kwargs: None)
         production = runner.Production(cache, None, None, SimpleNamespace(path=None),
-                                       state, "fixture-fleet", integrate_step=lambda *args, **kwargs: integrate,
+                                       state, "fixture-fleet", integrate_step=integrate_step,
                                        deploy_step=lambda forge, *_: Deploy(forge), check_group=os.getgid(),
                                        publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__))
         fork_url, deploy_url = (f"https://github.com/{name}.git" for name in (fork, deployment))
@@ -522,7 +580,7 @@ class InputTests(unittest.TestCase):
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check", side_effect=check):
             production.run(None, deploy_url)
         self.assertEqual([(name, forge.repository) for name, forge in seen], [("stargate", fork), ("deployment", deployment)])
-        self.assertEqual([forge.client for _, forge in seen], [resources[fork], resources[deployment]])
+        self.assertEqual([forge for _, forge in seen], [resources[fork], resources[deployment]])
 
 
 if __name__ == "__main__":

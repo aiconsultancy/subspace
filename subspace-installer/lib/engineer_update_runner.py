@@ -21,8 +21,8 @@ from engineer_checks import run_check
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
 from engineer_deploy_repo import DeploymentStore
-from engineer_forge import ForgeError, branch_ref
-from engineer_integrate import Fork, Integrator
+from engineer_forge import CredentialUnavailable, ForgeError, branch_ref, publication_failure
+from engineer_integrate import Fork, Integrator, RepairNotConfirmed
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER_IDENTITY, STATE, SUDO,
                             check_group_id)
@@ -30,14 +30,14 @@ from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_se
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
 from engineer_releases import Stream, release_candidates, release_stream
-from engineer_source_cache import FetchError, WorkStore, credential_config, source_cache
+from engineer_source_cache import FetchError, credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
-from engineer_update_credentials import DecisionsSigner, DeferredForge, PublicationCredentials
-from engineer_update_deploy import DeployRepoStep, error_text
+from engineer_update_credentials import DecisionsSigner, PublicationCredentials
+from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, done, fork_inputs, kept_defaults, release_target, show
+from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -169,6 +169,10 @@ def check_workspace(source, scope):
     yield target
 
 
+def require_fork_repair(_plan, _step, _prompt):
+    raise RepairNotConfirmed(StepState.BLOCKED, "Provide a reviewed fork repair before publishing this update")
+
+
 class Production:
     """Each publication step has one composition path, using persistent stores and a lazy scoped forge.
 
@@ -178,8 +182,8 @@ class Production:
 
     def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, decisions=None,
                  publication=None, pair_runner=run_pair, effective_runner=effective_settings, today=date.today,
-                 integrate_step=Integrator, deploy_step=DeployRepoStep, forge_resolver=None, check_runner=None, check_group=None,
-                 deployment_repair=None):
+                 integrate_step=Integrator, deploy_step=DeployRepoStep, forge_resolver=None,
+                 check_runner=None, check_group=None, deployment_repair=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
         self.decisions = decisions
@@ -272,35 +276,40 @@ class Production:
             raise ForgeError("No scoped publication credential for the recorded repository")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
-            self.forges[repo] = DeferredForge(repo, self.publication)
+            self.forges[repo] = self.publication.forge(repo)
         return self.forges[repo]
 
-    def integrate(self, plan, component, context):
-        spec = fork_inputs(plan.base)[component]
-        target = plan.target[component]
-        if not spec.branch and target["commit"] != plan.base["components"][component].get("incorporatedUpstream"):
-            return Outcome(StepState.BLOCKED, {"action": f"record the {component} fork base branch in forkBranches"})
-        fork = Fork.from_plan(plan, component)
-        if fork.upstream == fork.upstream_base:
-            return done({"unchanged": True}, selected=fork.selected(fork.head))
+    def _publication_forge(self, repository, noun):
         if self.check_group is None:
             return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
         try:
-            forge = self.resolve_forge(fork.repository)
+            return self.resolve_forge(repository)
         except ForgeError as error:
-            return Outcome(StepState.BLOCKED, {"action": "give the update unit a publication credential for the "
-                                                         f"fork repository ({error_text(error)})"})
+            return publication_failure(CredentialUnavailable(str(error)), noun)
+
+    def fork_store(self, fork, upstream_repository):
+        """Refresh only mirror refs and pinned inputs; retain the Engineer's owned integration branches."""
+        path = persistent(self.state, f"fork-{digest(remote_key(fork.repository))}.git")
+        return self.cache.copy_work_store(fork.repository, path,
+                                          pins=((fork.repository, fork.head), (upstream_repository, fork.upstream)))
+
+    def integrate(self, plan, component, context):
+        fork = Fork.preflight(plan, component)
+        if isinstance(fork, Outcome):
+            return fork
+        forge = self._publication_forge(fork.repository, "fork")
+        if isinstance(forge, Outcome):
+            return forge
         try:
-            path = persistent(self.state, f"fork-{digest(remote_key(fork.repository))}.git")
-            self.cache.copy_work_store(fork.repository, path,
-                                       pins=((fork.repository, fork.head), (target["repository"], fork.upstream)))
-        except (FetchError, OSError, ValueError):
+            mirror = self.fork_store(fork, plan.target[component]["repository"])
+        except FetchError:
             return Outcome(StepState.BLOCKED, {"action": "make the recorded fork and upstream commits readable"})
-        mirror = WorkStore(path, self.cache.local_objects(path))
-        step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, repair=None,
-                                   check_workspace=check_workspace, check_runner=partial(self.check_runner, private_copy=True),
-                                   runner=self.cache.runner, check_group=self.check_group)
-        return step(plan, component, context, forge=forge)
+        except (OSError, ValueError):
+            return Outcome(StepState.BLOCKED, {"action": "provide a protected writable fork store in the Engineer's state directory"})
+        step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, forge=forge,
+                                   repair=require_fork_repair, check_workspace=check_workspace,
+                                   check_runner=partial(self.check_runner, private_copy=True), runner=self.cache.runner)
+        return step(plan, fork, context)
 
     @contextmanager
     def deployment_store(self, repository, base, selected):
@@ -322,13 +331,9 @@ class Production:
         Missing publication inputs block the step and say what to provide."""
         deployment = plan.base["deployment"]
         repository, base = deployment["repository"], deployment["commit"]
-        if self.check_group is None:
-            return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
-        try:
-            forge = self.resolve_forge(repository)  # The token is requested here, when this step first needs it.
-        except ForgeError as error:
-            return Outcome(StepState.BLOCKED, {"action": "give the update unit a publication credential for the "
-                                                         f"deployment repository ({error_text(error)})"})
+        forge = self._publication_forge(repository, "deployment")
+        if isinstance(forge, Outcome):
+            return forge
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
                                 self.scratch.path, self.cache.runner, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.

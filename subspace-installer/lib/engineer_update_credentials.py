@@ -1,6 +1,6 @@
 """Per-run publication and Decisions identities for the update unit only."""
 
-from functools import cached_property
+from functools import partial
 import hashlib
 import json
 import os
@@ -10,10 +10,10 @@ import time
 from uuid import uuid4
 
 from engineer_decisions import DecisionsUnavailable
-from engineer_forge import Forge, ForgeError
+from engineer_forge import CredentialUnavailable, Forge, ForgeError
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL
 from engineer_trust import read_trusted, trusted_uids
-from github_app import encode, installation_token
+from github_app import GitHubAppError, encode, installation_token
 from github_policy import is_pins_repository
 
 PUBLICATION_PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "read",
@@ -22,36 +22,6 @@ PUBLICATION_PERMISSIONS = {"contents": "write", "pull_requests": "write", "check
 
 def app_credentials(owner):
     return (f"engineer-forge-{owner}-app.json", f"engineer-forge-{owner}-app.pem")
-
-
-class PublicationCredentialError(ForgeError):
-    """The configured publication identity could not supply a credential."""
-
-
-class DeferredForge:
-    """Carry repository identity through local preparation without requesting a token."""
-
-    def __init__(self, repository, forges):
-        self.repository, self.forges = repository, forges
-
-    @cached_property
-    def client(self):
-        try:
-            return self.forges.forge(self.repository)
-        except (ForgeError, OSError, ValueError, TypeError, KeyError) as error:
-            raise PublicationCredentialError("Could not load or mint the scoped publication credential") from error
-
-    def publication(self, branch, base):
-        return self.client.publication(branch, base)
-
-    def default_branch(self):
-        return self.client.default_branch()
-
-    def default_head(self):
-        return self.client.default_head()
-
-    def checks(self, commit):
-        return self.client.checks(commit)
 
 
 class PublicationCredentials:
@@ -71,16 +41,23 @@ class PublicationCredentials:
     def forge(self, repository):
         if not is_pins_repository(repository) or repository.lower() not in self.repositories:
             raise ForgeError("Repository is outside the Engineer publication scope")
+        return Forge(repository, partial(self._token_for, repository.split("/")[0].lower()))
+
+    def _token_for(self, owner):
         if not self.directory:
-            raise ForgeError("The update unit has no publication credentials")
-        owner = repository.split("/")[0].lower()
+            raise CredentialUnavailable("The update unit has no publication credentials")
+        names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
+        if not names:
+            raise CredentialUnavailable("No publication repositories are configured for that owner")
         if self.mode == "token":
-            return Forge.from_systemd(repository, self.directory)
+            return Forge.systemd_token(self.directory)
         if owner not in self.tokens:
-            names = sorted(repo.split("/")[1] for repo in self.repositories if repo.split("/")[0] == owner)
-            self.tokens[owner] = self.mint(Path(self.directory), dict(PUBLICATION_PERMISSIONS), names,
-                                           filenames=app_credentials(owner), repository_owner=owner)
-        return Forge(repository, self.tokens[owner])
+            try:
+                self.tokens[owner] = self.mint(Path(self.directory), dict(PUBLICATION_PERMISSIONS), names,
+                                               filenames=app_credentials(owner), repository_owner=owner)
+            except (GitHubAppError, OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeDecodeError) as error:
+                raise CredentialUnavailable("Could not load or mint the scoped publication credential") from error
+        return self.tokens[owner]
 
 
 class DecisionsSigner:

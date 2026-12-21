@@ -69,13 +69,14 @@ def done(result=None, external=None, *, selected=None):
 @dataclass(frozen=True)
 class StepContext:
     """The running step: its name, input digest, claim token and the step as stored before this run. save(external)
-    records its external reference under the claim before it acts outside (False if the claim is lost)."""
+    records its external reference under the claim before it acts outside (False if the claim is lost). store is
+    the planner's writer, already open under updates.lock."""
     name: str
     digest: str
     token: str
     previous: Step
+    store: PlanStore
     save: Callable[[dict], bool] | None = None
-    store: PlanStore | None = None  # The planner's writer, already open under updates.lock.
 
 
 @dataclass(frozen=True)
@@ -349,8 +350,8 @@ class Planner:
         if claim is None:
             return None
         try:
-            context = StepContext(name, inputs, claim.token, steps[name], lambda external: self.store.checkpoint_step(
-                plan.id, name, inputs, external, claim=claim.token), store=self.store)
+            context = StepContext(name, inputs, claim.token, steps[name], self.store, lambda external: self.store.checkpoint_step(
+                plan.id, name, inputs, external, claim=claim.token))
             outcome = self.perform(plan, context, steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
