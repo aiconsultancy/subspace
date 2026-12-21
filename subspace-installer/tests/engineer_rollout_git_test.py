@@ -5,6 +5,7 @@ fleet on its own clone."""
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_git import run  # noqa: E402
+from engineer_git import Result, run  # noqa: E402
 from engineer_rollout_coordinator import Settings  # noqa: E402
 from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout  # noqa: E402
 from engineer_rollout_exchange import Unavailable  # noqa: E402
@@ -118,7 +119,8 @@ class WriteTest(Exchange):
         self.assertTrue(b.write_status("fleet-b", {"at": 2}, b.read_status("fleet-b").version))
         before = self.remote.branch()
         self.assertFalse(a.write_status("fleet-a", {"at": 3}, stale))
-        self.assertFalse(a.write_status("fleet-a", {"at": 3}, "f" * 40), "a base the store has never seen")
+        with self.assertRaises(Unavailable, msg="a base the store has never seen is not contention"):
+            a.write_status("fleet-a", {"at": 3}, "f" * 40)
         self.assertEqual(self.remote.branch(), before)
         self.assertTrue(a.write_status("fleet-a", {"at": 3}, a.read_status("fleet-a").version))
         self.assertEqual(b.read_status("fleet-b").document, {"at": 2}, "the other fleet's file is kept")
@@ -157,7 +159,8 @@ class DocumentTest(Exchange):
                     a.write_rollout(SCOPE, {**document, "failedAttempts": failures}, None)
                 self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
                     {**document, "failedAttempts": failures})}, orphan=True)
-                self.assertIsNone(a.read_rollout(SCOPE).document)
+                with self.assertRaisesRegex(Unavailable, re.escape(f"rollouts/{SCOPE}.json is malformed")):
+                    a.read_rollout(SCOPE)
 
     def test_a_lease_keeps_adopting_through_a_round_trip_and_is_bounded(self):
         a = self.exchange("fleet-a")
@@ -172,18 +175,47 @@ class DocumentTest(Exchange):
                     a.write_rollout(SCOPE, {**document, "lease": lease}, None)
                 self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
                     {**document, "lease": lease})}, orphan=True)
-                self.assertIsNone(a.read_rollout(SCOPE).document)
+                with self.assertRaisesRegex(Unavailable, "is malformed$"):
+                    a.read_rollout(SCOPE)
 
-    def test_unreadable_files_read_as_no_document(self):
+    def test_a_malformed_status_is_no_document_but_malformed_coordination_state_stops_the_tick(self):
         files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
-                 "fleets/fleet-c.json": "{not json"}
+                 "fleets/fleet-c.json": "{not json", f"controls/{SCOPE}.json": '["defer"]',
+                 f"rollouts/{SCOPE}.json": "{not json"}
         self.remote.commit("engineer/rollouts", files, orphan=True)
         a = self.exchange("fleet-a")
-        for fleet in ("fleet-a", "fleet-b", "fleet-c"):
+        for fleet in ("fleet-a", "fleet-b", "fleet-c", "fleet-d"):
             with self.subTest(fleet=fleet):
                 read = a.read_status(fleet)
                 self.assertIsNone(read.document)
                 self.assertEqual(read.version, self.remote.branch().split()[0])
+        for read, path in ((a.read_controls, "controls"), (a.read_rollout, "rollouts")):
+            with self.subTest(path=path), self.assertRaises(Unavailable) as raised:
+                read(SCOPE)
+            self.assertEqual(str(raised.exception), f"rollout exchange: {path}/{SCOPE}.json is malformed")
+
+    def test_the_file_limit_includes_the_final_newline(self):
+        a = self.exchange("fleet-a")
+        overhead = len('{"pad":""}\n')
+        with self.assertRaisesRegex(ValueError, "exceeds its limit"):
+            a.write_status("fleet-a", {"pad": "x" * (16 * 1024 - overhead + 1)}, None)
+        self.assertTrue(a.write_status("fleet-a", {"pad": "x" * (16 * 1024 - overhead)}, None))
+        self.assertEqual(len(a.read_status("fleet-a").document["pad"]), 16 * 1024 - overhead)
+
+    def test_a_failed_object_read_is_unavailable_not_absent(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_status("fleet-a", {"at": 1}, None))
+        run = a.run
+
+        def failing(dest, *args, **kwargs):
+            if args[:2] in (("cat-file", "blob"), ("ls-tree", "-r")):
+                return Result(128, "", "")
+            return run(dest, *args, **kwargs)
+
+        with patch.object(a.cache, "local_objects", lambda dest: lambda *args, binary=False: failing(dest, *args)):
+            with self.assertRaisesRegex(Unavailable, "could not (list|read)"):
+                a.read_status("fleet-a")
+        self.assertEqual(a.read_status("fleet-a").document, {"at": 1})
 
 
 class OutageTest(Exchange):

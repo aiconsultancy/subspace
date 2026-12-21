@@ -34,6 +34,14 @@ PIN_REF = "refs/engineer/pin"
 RELEASE_REF = "refs/engineer/release"
 
 
+DEPLOYMENT_SOURCE = "engineer.source"  # the deployment store's config key naming where its HEAD came from
+
+
+def deployment_source(repo):
+    """The identity the deployment store records for repo: a digest of its proof_key, never the URL itself."""
+    return hashlib.sha256(str(proof_key(repo)).encode()).hexdigest()
+
+
 class FetchError(RuntimeError):
     """The selected source or its upstream history could not be verified."""
 
@@ -143,15 +151,20 @@ class SourceCache:
         return candidates[0]
 
     def refresh_deployment(self, repo):
-        """Publish the deployment repo's freshly fetched HEAD in its own bare store. Never check out remote files."""
+        """Publish the deployment repo's freshly fetched HEAD in its own bare store, recording which repository it came
+        from (deployment_source). Never check out remote files."""
         self.check_remote(repo)
         with self.fetching(repo, Store.DEPLOYMENT) as dest:
             commit = self._fetch_commit(dest, repo, "HEAD", PIN_REF, "the deployment repository",
                                         "--refmap=", "--depth=1", expected=None)
             self.compact(dest)
-            updated = self.git(dest, "update-ref", "--no-deref", "HEAD", commit)
-            if not updated.ok:
-                raise FetchError(f"could not publish the deployment repository HEAD: Git exit {updated.returncode}")
+            # Unrecorded while HEAD moves: an interruption leaves a HEAD whose source nobody can claim.
+            unset = self.git(dest, "config", "--unset-all", DEPLOYMENT_SOURCE)
+            updated = unset if unset.returncode not in (0, 5) else self.git(dest, "update-ref", "--no-deref", "HEAD",
+                                                                             commit)
+            recorded = self.git(dest, "config", DEPLOYMENT_SOURCE, deployment_source(repo)) if updated.ok else updated
+            if not recorded.ok:
+                raise FetchError(f"could not publish the deployment repository HEAD: Git exit {recorded.returncode}")
 
     def remote_tags(self, repo):
         """List tag targets at this remote; annotated targets are peeled, not yet proved commits."""
