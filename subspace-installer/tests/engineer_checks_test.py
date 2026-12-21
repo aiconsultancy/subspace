@@ -406,6 +406,8 @@ class RunnerTests(unittest.TestCase):
         with patch.object(Path, "resolve", return_value=target), patch.object(Path, "is_dir", return_value=True):
             run_check(Check("script", ("true",), 12), target, writable=target / "deployment", spawn=vm.spawn)
         [(argv, _)] = vm.launches
+        self.assertIn(f"--property=BindReadOnlyPaths={target}:/mnt/engineer-worktree", argv)
+        self.assertIn(f"--property=BindPaths={target}/deployment:/mnt/engineer-worktree/deployment", argv)
         self.assertIn("--property=ReadWritePaths=/mnt/engineer-worktree/deployment", argv)
         self.assertIn("--property=WorkingDirectory=/mnt/engineer-worktree", argv)
 

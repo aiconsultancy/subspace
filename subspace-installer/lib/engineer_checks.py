@@ -168,7 +168,13 @@ def _unit_properties(check, worktree, private_copy=False, writable=None):
         *pair_lifetime(worktree),
     )
     if paired:
-        properties += (f"BindPaths={worktree}:{accessible}", f"SupplementaryGroups={ENGINEER_CHECK_GROUP}")
+        properties += (f"SupplementaryGroups={ENGINEER_CHECK_GROUP}",)
+        if private_copy or writable:
+            properties += (f"BindReadOnlyPaths={worktree}:{accessible}",)
+            if writable and not private_copy:
+                properties += (f"BindPaths={writable}:{output}",)
+        else:
+            properties += (f"BindPaths={worktree}:{accessible}",)
     if check.network:
         # DynamicUser is outside the fleet's officer-UID egress policy.
         properties += (f"IPAddressDeny={PRIVATE_NETWORKS}",)

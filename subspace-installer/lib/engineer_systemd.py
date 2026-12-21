@@ -21,7 +21,7 @@ UNIT_PROPERTIES = frozenset({
     "PrivateTmp", "PrivateDevices", "ProtectProc", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "RestrictNamespaces", "RestrictSUIDSGID", "UMask", "ReadOnlyPaths",
     "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
-    "PrivateNetwork", "IPAddressDeny", "RequiresMountsFor", "PartOf", "BindPaths", "SupplementaryGroups",
+    "PrivateNetwork", "IPAddressDeny", "RequiresMountsFor", "PartOf", "BindPaths", "BindReadOnlyPaths", "SupplementaryGroups",
 })
 # The baseline every transient unit gets (BOUNDED_UNIT and its RuntimeMaxSec), which no caller may set.
 MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
