@@ -832,5 +832,66 @@ class CommandLineTest(Fixture):
                 intake.main(["request", "Check example-captain", "--request-id", REQUEST_ID])
 
 
+class AnswerUnreachableTest(unittest.TestCase):
+    def test_answers_are_not_reachable_before_update_preparation_is_enabled(self):
+        self.assertEqual(set(intake.OPERATIONS), {"request", "status"})
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            intake.parser().parse_args(["answer", "1", "0" * 24, "certificate"])
+
+
+class LocalAnswerTest(Fixture):
+    """The local answer to an update decision: unregistered until update preparation is enabled."""
+
+    def setUp(self):
+        super().setUp()
+        import engineer_decisions
+        from engineer_plan_model import StepState
+        from engineer_plans import PlanStore
+        from engineer_decisions_test import question
+        self.question = question()
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            self.plan = plans.create("subspace+stargate", {"subspace": "v1.1.0"}, {"subspace": "v1.0.0"}).id
+            plans.ask(self.plan, self.question.key)
+            step, digest = engineer_decisions.decide_step(self.question.key), "0" * 64
+            plans.evaluate(self.plan, {step: digest})
+            claim = plans.start_step(self.plan, step, digest)
+            self.assertTrue(plans.finish_step(self.plan, step, digest, StepState.WAITING,
+                                              engineer_decisions.question_record(self.question), claim=claim))
+        registered = patch.dict(intake.OPERATIONS, answer=intake.ANSWER)
+        registered.start()
+        self.addCleanup(registered.stop)
+
+    def answer(self, option, plan=None, key=None):
+        return self.handle({"op": "answer", "plan": plan or self.plan, "key": key or self.question.key,
+                            "option": option})[1][1]
+
+    def test_records_an_offered_option_once_and_shows_the_first_answer(self):
+        self.assertEqual(self.answer("unoffered"), {"reply": "invalid"})
+        self.assertEqual(self.answer("certificate", plan=self.plan + 1), {"reply": "not-found"})
+        self.assertEqual(self.answer("certificate", key="0" * 24), {"reply": "not-found"})
+        self.assertEqual(self.answer("Not An Option"), {"reply": "invalid"})
+        self.assertEqual(self.answer("certificate"), {"reply": "answered", "answer": "certificate"})
+        self.assertEqual(self.answer("keep-release"), {"reply": "answered", "answer": "certificate"})
+        self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [("certificate",)])
+
+    def test_an_ungranted_caller_cannot_answer(self):
+        _, sent = self.handle({"op": "answer", "plan": self.plan, "key": self.question.key, "option": "certificate"},
+                              uid=OUTSIDER)
+        self.assertEqual(sent, [{"reply": "not-authorised"}])
+        self.assertEqual(self.rows("SELECT answer FROM plan_decisions"), [(None,)])
+
+    def test_the_client_says_which_answer_stands(self):
+        self.start_server()
+        exchange = intake.exchange
+        self.enterContext(patch.object(intake, "exchange", lambda body: exchange(body, path=self.socket)))
+        with redirect_stdout(StringIO()) as output:
+            intake.send_answer(SimpleNamespace(plan=self.plan, key=self.question.key, option="keep-release"))
+        self.assertEqual(output.getvalue(), "keep-release\n")
+        for option, message in (("certificate", "Already answered: keep-release"), ("unoffered", "no such option")):
+            with self.subTest(option=option), self.assertRaisesRegex(SystemExit, message):
+                intake.send_answer(SimpleNamespace(plan=self.plan, key=self.question.key, option=option))
+
+
 if __name__ == "__main__":
     unittest.main()

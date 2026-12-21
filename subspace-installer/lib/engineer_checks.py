@@ -8,10 +8,9 @@ from pathlib import Path
 import re
 import stat
 import subprocess
-import time
 
 from engineer_model import ENGINEER_PATH
-from engineer_systemd import command, run_transient
+from engineer_systemd import Receipt, command, run_transient
 
 
 LIMIT = 64 * 1024
@@ -105,12 +104,11 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
 
 def _unit_properties(check, worktree):
     properties = (
-        "DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
+        "DynamicUser=yes", "CapabilityBoundingSet=",
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
         "ProtectProc=invisible", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
         "ProtectControlGroups=yes", "RestrictNamespaces=yes", "RestrictSUIDSGID=yes",
-        "KillMode=control-group", "TimeoutStopSec=5s", "UMask=0077", "TasksMax=256",
-        f"MemoryMax={check.memory_mib}M", "MemorySwapMax=0",
+        "UMask=0077", f"MemoryMax={check.memory_mib}M",
         # On systemd 252 the mandatory PrivateTmp mounts take precedence over
         # same-path tmpfs mounts. Keep those read-only and bound TMPDIR separately.
         "ReadOnlyPaths=/tmp /var/tmp",
@@ -158,9 +156,7 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
 
     argv = ("/usr/bin/env", "-i", "--", "HOME=/dev/shm", "TMPDIR=/dev/shm", "LANG=C.UTF-8", f"PATH={ENGINEER_PATH}",
             *check.run)
-    start = time.monotonic()
     log = _Log()
     outcome = run_transient("subspace-engineer-check", _unit_properties(check, worktree), argv, check.timeout_seconds,
                             spawn=spawn, run=run, capture=log.append)
-    return {"name": check.name, "outcome": outcome.status, "exitCode": outcome.exit_code,
-            "durationSeconds": round(time.monotonic() - start, 3), "tail": log.text(), "sha256": log.digest.hexdigest()}
+    return Receipt(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest()).wire()
