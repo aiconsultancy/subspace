@@ -12,8 +12,7 @@ import time
 from durable_file import open_regular, sync_directory, write_durable
 from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import (ACTIVE_UNIT_STATES, ATTEMPT_PREFIX, SYSTEMCTL, UnitWaitTimeout, command, flags, show,
-                              stop_unit, transient, unit_activity, wait_for_unit)
+from engineer_systemd import ATTEMPT_PREFIX, UnitWaitTimeout, command, release_unit, transient, unit_result
 from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
@@ -102,15 +101,6 @@ def allocate(attempt, root):
     checked_root(root, failed, "/usr/bin/ln", "-sT", "--", attempt.storage, attempt.workspace)
 
 
-def stop_if_overdue(attempt, root, run, sleep):
-    try:
-        wait_for_unit(attempt.unit, run, sleep, timeout=WAIT_SECONDS)
-    except UnitWaitTimeout:
-        stop_unit(attempt.unit, root, run)
-        return True
-    return False
-
-
 def checked_state_dir(path):
     state_dir = path.resolve()
     if not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir)) or any(
@@ -147,45 +137,8 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command):
                          "Type=exec", "RemainAfterExit=yes", "TimeoutStopSec=5", "StandardOutput=null",
                          stderr="null", timeout=WAIT_SECONDS, retain_result=True)
     if launched.returncode == COMMAND_TIMEOUT:
-        # The worker journals this result before it cancels any queued start or confirms the stop.
-        return IntegrationResult.STOPPED
-    result = completion(attempt, run, time.sleep)
-    return result or IntegrationResult.STOPPED
-
-
-def completion(attempt, run, sleep):
-    """Ask systemd, not the repair workspace. Retain the unit's status until the journal has recorded it."""
-    deadline = time.monotonic() + WAIT_SECONDS
-    while True:
-        reply = show(attempt.unit, "LoadState,ActiveState,SubState,Job,Result,ExecMainCode,ExecMainStatus", run)
-        state = flags(reply.stdout) if reply.returncode == 0 else {}
-        job, active = state.get("Job"), state.get("ActiveState")
-        if job in {"", "0"}:
-            if active == "active" and state.get("SubState") == "exited":
-                if (state.get("Result"), state.get("ExecMainCode"), state.get("ExecMainStatus")) == ("success", "1", "0"):
-                    return IntegrationResult.COMPLETED
-                raise OSError("Could not confirm integration completion")
-            if active == "failed":
-                if (state.get("ExecMainCode"), state.get("ExecMainStatus")) == ("1", str(MOUNT_REFUSED)):
-                    return IntegrationResult.WORKSPACE_REFUSED
-                return IntegrationResult.FAILED
-            if active == "inactive" or state.get("LoadState") == "not-found":
-                return None
-        if job is None or (job in {"", "0"} and active not in ACTIVE_UNIT_STATES):
-            raise OSError("Could not confirm integration unit state")
-        if time.monotonic() >= deadline:
-            raise UnitWaitTimeout("Timed out waiting for integration completion")
-        sleep(1)
-
-
-def release_unit(attempt, root, run):
-    # A failed unit is retained until reset; an exited success is retained until stopped.
-    if unit_activity(attempt.unit, run) == "failed":
-        root(SYSTEMCTL, "reset-failed", "--", attempt.unit)
-        if unit_activity(attempt.unit, run) != "inactive":
-            raise OSError("Could not release the completed integration unit")
-    else:
-        stop_unit(attempt.unit, root, run)
+        return COMMAND_TIMEOUT  # The manager may have accepted the launch even though the client timed out.
+    return IntegrationResult.STOPPED if launched.returncode else None
 
 
 def reclaim(attempt, root):
@@ -267,7 +220,7 @@ class IntegrationWorker:
     def retire(self, plan_id, name):
         """Stop and reclaim an attempt without importing its tree, including after a worker restart."""
         attempt = Attempt(plan_id, name)
-        release_unit(attempt, self.root, self.run)
+        release_unit(attempt.unit, self.root, self.run)
         record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
             self.settle(attempt, AttemptRecord.load(record_path).lost())
@@ -277,12 +230,15 @@ class IntegrationWorker:
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
         record_path = attempt.record_path(self.state_dir)
+        fresh = launch_timeout = False
         if record_path.is_file():
             record = AttemptRecord.load(record_path)
         else:
             step = self.plans.step(plan_id, name)
             if step is None:
                 return None
+            # With no owned receipt, nothing at this stable name may supply the next claim's outcome.
+            release_unit(attempt.unit, self.root, self.run)
             claim = self.plans.start_step(plan_id, name, step.input_digest)
             if claim is None:
                 return None
@@ -292,22 +248,37 @@ class IntegrationWorker:
             except PreparationFailed as error:
                 return self._preparation_failed(attempt, record, error)
             try:
-                record = replace(record, status=self.launch(attempt, self.state_dir, argv, self.root, run=self.run))
+                launched = self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
             except UnitWaitTimeout:
-                record = replace(record, status=IntegrationResult.STOPPED)
+                launched = COMMAND_TIMEOUT
+            fresh, launch_timeout = True, launched == COMMAND_TIMEOUT
+            if not launch_timeout:
+                record = replace(record, status=launched)
         if record.status is None:
             try:
-                record = replace(record, status=completion(attempt, self.run, self.sleep))
+                result = unit_result(attempt.unit, self.run, self.sleep, timeout=0 if launch_timeout else WAIT_SECONDS)
             except UnitWaitTimeout:
-                stop_unit(attempt.unit, self.root, self.run)
+                if fresh:
+                    record = replace(record, status=IntegrationResult.STOPPED)
+                else:
+                    release_unit(attempt.unit, self.root, self.run)
+            else:
+                if result.state == "succeeded":
+                    record = replace(record, status=IntegrationResult.COMPLETED)
+                elif result.state == "failed":
+                    status = (IntegrationResult.WORKSPACE_REFUSED if result.exit_code == MOUNT_REFUSED
+                              else IntegrationResult.FAILED)
+                    record = replace(record, status=status)
+                elif fresh:
+                    record = replace(record, status=IntegrationResult.STOPPED)
         if record.status is not None:
             try:
                 record.save(record_path)
             except OSError:
                 if record.status is IntegrationResult.STOPPED:
-                    stop_unit(attempt.unit, self.root, self.run)
+                    release_unit(attempt.unit, self.root, self.run)
                 raise
-            release_unit(attempt, self.root, self.run)
+            release_unit(attempt.unit, self.root, self.run)
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # A reboot loses tmpfs even though the receipt remains.
             record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
@@ -333,7 +304,7 @@ class IntegrationWorker:
         # Charge before fallible cleanup. A retained null receipt then retries cleanup without settling again.
         failure = self.finish(attempt, record, IntegrationResult.PREPARATION_FAILED, error=error.diagnostic)
         if error.workspace:
-            stop_if_overdue(attempt, self.root, self.run, self.sleep)
+            release_unit(attempt.unit, self.root, self.run)
             reclaim(attempt, self.root)
         if attempt.private(self.state_dir).is_dir():
             self.discard_receipt(attempt)

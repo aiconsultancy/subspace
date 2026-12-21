@@ -94,7 +94,10 @@ def show(unit, properties, run):
 def unit_activity(unit, run):
     """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
     shown = show(unit, "ActiveState,LoadState,Job", run)
-    fields = flags(shown.stdout) if shown.returncode == 0 else {}
+    return activity(flags(shown.stdout) if shown.returncode == 0 else {})
+
+
+def activity(fields):
     job = fields.get("Job")
     if job is None:
         return "unknown"
@@ -106,6 +109,43 @@ def unit_activity(unit, run):
 
 class UnitWaitTimeout(OSError):
     """The unit did not stop within the supervisor's wait window."""
+
+
+class UnitResult(NamedTuple):
+    state: Literal["succeeded", "failed", "gone"]
+    exit_code: int | None = None  # The manager's status, only for a normal process exit.
+
+
+def unit_result(unit, run, sleep, *, timeout, clock=time.monotonic):
+    """Read a retained unit's terminal result, polling while active or queued within the caller's bound."""
+    deadline = clock() + timeout
+    while True:
+        shown = show(unit, "ActiveState,LoadState,Job,SubState,Result,ExecMainCode,ExecMainStatus", run)
+        fields = flags(shown.stdout) if shown.returncode == 0 else {}
+        state = activity(fields)
+        if state == "inactive":
+            return UnitResult("gone")
+        if state == "failed":
+            code = fields.get("ExecMainStatus", "")
+            return UnitResult("failed", int(code) if fields.get("ExecMainCode") == "1" and re.fullmatch(r"[0-9]{1,3}", code)
+                              else None)
+        if state == "active" and fields.get("SubState") == "exited":
+            if (fields.get("Result"), fields.get("ExecMainCode"), fields.get("ExecMainStatus")) == ("success", "1", "0"):
+                return UnitResult("succeeded", 0)
+            raise OSError("Could not confirm retained unit completion")
+        if state not in ACTIVE_UNIT_STATES | {"queued"}:
+            raise OSError("Could not confirm retained unit state")
+        if clock() >= deadline:
+            raise UnitWaitTimeout("Timed out waiting for retained unit completion")
+        sleep(1)
+
+
+def release_unit(unit, root, run):
+    """Stop a queued or running unit and clear failures, including a failure caused by the stop."""
+    if stop_unit(unit, root, run) == "failed":
+        root(SYSTEMCTL, "reset-failed", "--", unit)
+        if unit_activity(unit, run) != "inactive":
+            raise OSError("Could not release the completed unit")
 
 
 def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
@@ -120,10 +160,13 @@ def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
 
 def stop_unit(unit, root, run):
     """Replace queued starts with a stop, then confirm the unit has no job and is stopped."""
-    if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+    state = unit_activity(unit, run)
+    if state not in STOPPED_UNIT_STATES:
         root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
-        if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+        state = unit_activity(unit, run)
+        if state not in STOPPED_UNIT_STATES:
             raise OSError("Could not confirm unit stopped")
+    return state
 
 
 def literal_argv(argv):
