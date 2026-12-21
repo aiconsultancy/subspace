@@ -34,7 +34,9 @@ class ManifestTests(unittest.TestCase):
         shield = protected_paths((Check("verify", ("bash", "tools/verify", "-n"), 30),))
         self.assertTrue(shield("tools/verify"))
         self.assertFalse(protected_paths((Check("syntax", ("bash", "-n", "install.sh"), 30),))("install.sh"))
-        for argv in (("bash", "-c", "./tools/verify"), ("python3", "-m", "verify"), ("env", "tools/verify")):
+        for argv in (("bash", "-c", "./tools/verify"), ("python3", "-m", "verify"), ("env", "tools/verify"),
+                     ("/usr/bin/env", "bash", "tools/verify"), ("/usr/bin/timeout", "60", "sh", "tools/verify"),
+                     ("/usr/bin/python3.12", "tools/check.py")):
             with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "independent repair review"):
                 protected_paths((Check("indirect", argv, 30),))
 
@@ -78,6 +80,9 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(wrap("tools/verify.py"))
         files["helpers/a"] = 'source "$RUNNER"'
         with self.assertRaises(ValueError):
+            protected_paths(checks, sources=[(files, files.__getitem__)])
+        files["tools/run"] = 'runner=ci/assertions\nexec "$runner"'
+        with self.assertRaisesRegex(ValueError, "Dynamic verifier"):
             protected_paths(checks, sources=[(files, files.__getitem__)])
         for flag in ("-C=build", "-f=Rules"):
             with self.assertRaises(ValueError):

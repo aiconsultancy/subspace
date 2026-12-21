@@ -164,6 +164,9 @@ class StepRepair:
         key = digest([plan.target, plan.base, step, prompt.kind, prompt.round])
         plans = self.worker.plans
 
+        previous = plans.step(plan.id, name)
+        if previous is not None and previous.input_digest != key:
+            name = f"{name}-{key}"
         try:
             attempt = plans.ensure_step(plan.id, name, key)
         except ValueError:
@@ -446,7 +449,8 @@ class Integrator:
 
             try:
                 sources.append((paths, read))
-                included.update(included_makefiles(paths, read, roots=roots, directories=directories))
+                included.update(included_makefiles(paths, read, roots=roots, directories=directories,
+                                                   strict=bool(invocations)))
             except ValueError as error:
                 raise IntegrationError(str(error)) from None
         try:

@@ -97,6 +97,7 @@ def protected_paths(checks, *, included=(), sources=()):
     """Return a path predicate for check definitions, not the product files a syntax check reads."""
     executables = set(included)
     python = set()
+    uses_make = False
     for check in checks:
         command, *args = check.run
         interpreter = Path(command).name
@@ -109,8 +110,9 @@ def protected_paths(checks, *, included=(), sources=()):
                 if interpreter in {"python", "python3"}:
                     python.add(script)
         elif interpreter in {"make", "gmake"}:
+            uses_make = True
             executables.update(makefile_arguments(check))
-        elif "/" not in command and interpreter not in INPUT_CHECKS:
+        elif interpreter not in INPUT_CHECKS and command not in executables:
             raise ValueError("Unidentified check code needs independent repair review")
 
     scripts = executables - set(included)
@@ -119,7 +121,7 @@ def protected_paths(checks, *, included=(), sources=()):
     folders = {str(Path(path).parent) for path in scripts if "/" in path}
     for paths, read in sources:
         available = set(paths)
-        recipes = set(included) & available
+        recipes = set(included) & available if uses_make else set()
         helpers = shell_helpers((scripts - python) | recipes, available, read)
         executables.update(helpers)
         executables.update(python_helpers(python | {path for path in helpers if path.endswith(".py")},
@@ -198,6 +200,10 @@ def shell_helpers(roots, paths, read):
         if len(found) > 128:
             raise ValueError("Too many check helpers to verify for repair")
         for line in read(path).splitlines():
+            if ((path not in roots or not makefile_path(path) or line.startswith("\t")) and
+                    not line.lstrip().startswith("#") and
+                    re.search(r"""(?:^|[;&|()\s])["']?[^\s;&|()]*[$`]""", line)):
+                raise ValueError("Dynamic verifier commands need independent repair review")
             if line.startswith("\t"):
                 line = line.lstrip().lstrip("@+-")
                 # A recipe runs from the Make invocation directory. Also cover nested Makefiles.
@@ -225,7 +231,7 @@ def shell_helpers(roots, paths, read):
     return found
 
 
-def included_makefiles(paths, read, *, roots=(), directories=()):
+def included_makefiles(paths, read, *, roots=(), directories=(), strict=True):
     """Follow literal, in-tree GNU make includes without evaluating trusted or model-provided code."""
     paths = set(paths)
     remaining = set(filter(makefile_path, paths)) | (paths & set(roots))
@@ -244,7 +250,9 @@ def included_makefiles(paths, read, *, roots=(), directories=()):
                 continue
             literals = match[1]
             if "$" in literals or "\\" in literals:
-                raise ValueError("Dynamic makefile includes need independent repair review")
+                if strict:
+                    raise ValueError("Dynamic makefile includes need independent repair review")
+                continue
             for name in literals.split():
                 if name.startswith("/"):
                     continue
