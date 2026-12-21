@@ -53,8 +53,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "subspace-installer/lib"))
-from stargate_pin import (LAPSED, NOT_THE_PIN, REF_LINE, RELEASE_LINE, SHA, SUPERSEDED, Hold, Pin,  # noqa: E402
-                          PinError, hold_lapse, parse_hold, parse_pin, version)
+from stargate_pin import (LAPSED, NOT_THE_PIN, SUPERSEDED, Hold, Pin, PinError, hold_lapse,  # noqa: E402
+                          parse_hold, parse_pin, valid_commit, version, write_pin)
 
 RUNTIME = ROOT / "subspace-installer/lib/runtime.py"
 HOLD = ROOT / "subspace-installer/stargate-hold.json"
@@ -63,10 +63,6 @@ STARGATE = "aiconsultancy/stargate"
 TIMEOUT = 20
 
 OK, BEHIND, INVALID, UNREACHABLE, API_ERROR = 0, 1, 2, 3, 4
-
-
-class Invalid(Exception):
-    """The pin, the hold or an answer from GitHub is not as expected."""
 
 
 class Unreachable(Exception):
@@ -109,7 +105,7 @@ class GitHub:
             reason = getattr(error, "reason", error)
             raise Unreachable(f"cannot reach GitHub's API at {API}: {reason}") from None
         except ValueError as error:
-            raise Invalid(f"GitHub's API sent something other than JSON for {path}: {error}") from None
+            raise PinError(f"GitHub's API sent something other than JSON for {path}: {error}") from None
 
     def commit_of(self, tag: str) -> str | None:
         """The commit a tag names, following annotated tags; None when there is no such tag."""
@@ -120,18 +116,18 @@ class GitHub:
                 return None
             raise
         for _ in range(5):
-            if target.get("type") == "commit" and SHA.fullmatch(target.get("sha", "")):
+            if target.get("type") == "commit" and valid_commit(target.get("sha")):
                 return target["sha"]
             if target.get("type") != "tag":
-                raise Invalid(f"Stargate's tag {tag} names a {target.get('type')}, not a commit")
+                raise PinError(f"Stargate's tag {tag} names a {target.get('type')}, not a commit")
             target = self.get(f"/repos/{STARGATE}/git/tags/{target['sha']}")["object"]
-        raise Invalid(f"Stargate's tag {tag} is nested too deeply")
+        raise PinError(f"Stargate's tag {tag} is nested too deeply")
 
     def latest(self) -> dict:
         release = self.get(f"/repos/{STARGATE}/releases/latest")
         tag = release.get("tag_name", "")
         if version(tag) is None:
-            raise Invalid(f"Stargate's latest release has the tag {tag!r}, not vX.Y.Z")
+            raise PinError(f"Stargate's latest release has the tag {tag!r}, not vX.Y.Z")
         return {"tag": tag, "url": release.get("html_url") or release_url(tag)}
 
     def releases(self) -> list[dict]:
@@ -147,21 +143,12 @@ def release_url(tag: str) -> str:
     return f"https://github.com/{STARGATE}/releases/tag/{urllib.parse.quote(tag)}"
 
 
-def write_pin(text: str, release: str, sha: str) -> str:
-    """runtime.py's text with the pin moved; nothing else changes."""
-    parse_pin(text)
-    if version(release) is None or not SHA.fullmatch(sha):
-        raise Invalid(f"not a release and commit: {release} {sha}")
-    text = RELEASE_LINE.sub(f'STARGATE_RELEASE = "{release}"', text)
-    return REF_LINE.sub(f'STARGATE_REF = "{sha}"', text)
-
-
 def state(github: GitHub, pin: Pin, hold: Hold | None, today: datetime.date) -> dict:
     """Everything the report, the check and the bump pull request need."""
     latest = github.latest()
     latest["sha"] = github.commit_of(latest["tag"])
     if latest["sha"] is None:
-        raise Invalid(f"Stargate's latest release {latest['tag']} has no tag")
+        raise PinError(f"Stargate's latest release {latest['tag']} has no tag")
     labelled = latest["sha"] if pin.release == latest["tag"] else github.commit_of(pin.release)
     pinned = {"sha": pin.ref, "release": pin.release, "labelled": labelled,
               "tag": pin.release if labelled == pin.ref else None}
@@ -169,7 +156,7 @@ def state(github: GitHub, pin: Pin, hold: Hold | None, today: datetime.date) -> 
               "hold": hold.as_json() if hold else None, "notes": [], "state": "current"}
     if pin.ref == latest["sha"]:
         if pinned["tag"] is None:
-            raise Invalid(f"the pin is {latest['tag']}'s commit but STARGATE_RELEASE says "
+            raise PinError(f"the pin is {latest['tag']}'s commit but STARGATE_RELEASE says "
                           f"{pin.release}; run scripts/stargate-pin.py --update")
         if hold:
             result["notes"].append("stargate-hold.json is no longer needed: remove it.")
@@ -342,7 +329,7 @@ def main(argv: list[str] | None = None, github: GitHub | None = None,
         pin = parse_pin(text)
         hold = parse_hold(HOLD.read_text() if HOLD.exists() else None)
         result = state(github, pin, hold, today)
-    except (Invalid, PinError) as error:
+    except PinError as error:
         print(f"stargate-pin: {error}", file=sys.stderr)
         return INVALID
     except Unreachable as error:

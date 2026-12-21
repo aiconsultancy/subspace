@@ -502,8 +502,20 @@ def render_stage(root, options, runtime):
         make(path, mode)
     create(runtime.STATE / "engine.seed", (options.seed or seed_text) + "\n", 0o600)
     cfg = runtime.validate(config, secrets, check_files=False)
+    # This child renders synthetic identities. Never inspect, revoke or publish a host sudo grant.
+    runtime.before_engineer_render = lambda *_: actions.append("engineer.identity" if cfg["engineer"] else "engineer.revoke")
+    if cfg["engineer"]:
+        runtime.after_engineer_render = lambda *_: actions.extend(("engineer.bootstrap", "engineer.sudo"))
+        runtime.engineer_install.check_account = lambda _: identities.groups[runtime.engineer_account()[0]]
+        runtime.engineer_credentials.EngineerCredentials.password = lambda *_: "preview-only"
+        actions.append("engineer.ircCredential")
     preview_web(runtime, cfg, actions)
-    runtime.render(cfg, extra, features, bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=False))
+    bundles = {}
+    if cfg["irc"]["auth"] == "certificate":
+        actions.append("irc.clientCertificates")
+        bundles = {person["id"]: "preview-only-" + person["account"] for person in cfg["members"]}
+        runtime.irc_fingerprint = lambda bundle, _: hashlib.sha256(bundle.encode("ascii")).hexdigest()
+    runtime.render(cfg, extra, features, bundles=bundles)
     shutil.rmtree(root / ".tmp")
     finish(root, owners, modes, identities, actions, private_key(seed, secrets, extra))
 
