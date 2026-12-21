@@ -53,7 +53,7 @@ class Check:
 @dataclass(frozen=True)
 class CheckReceipt:
     name: str
-    status: LaunchStatus | Literal["notRun"]
+    outcome: LaunchStatus | Literal["notRun"]  # the wire key's name
     exit_code: int | None
     duration: float
     tail: str | None = None
@@ -61,17 +61,17 @@ class CheckReceipt:
     reason: str | None = None
 
     @classmethod
-    def of(cls, name: str, outcome: Outcome, *, tail=None, sha256=None):
+    def of(cls, name: str, outcome: Outcome, *, tail: str | None = None, sha256: str | None = None) -> "CheckReceipt":
         return cls(name, outcome.status, outcome.exit_code, outcome.duration, tail=tail, sha256=sha256)
 
     @classmethod
-    def not_run(cls, name: str, reason: str):
+    def not_run(cls, name: str, reason: str) -> "CheckReceipt":
         return cls(name, "notRun", None, 0, reason=reason)
 
     def wire(self) -> dict:
         detail = {key: value for key, value in (("tail", self.tail), ("sha256", self.sha256), ("reason", self.reason))
                   if value is not None}
-        return {"name": self.name, "outcome": self.status, "exitCode": self.exit_code,
+        return {"name": self.name, "outcome": self.outcome, "exitCode": self.exit_code,
                 "durationSeconds": round(self.duration, 3), **detail}
 
 
