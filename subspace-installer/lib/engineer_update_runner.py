@@ -304,7 +304,7 @@ class Production:
             with self.fork_store(fork, plan.target[component]["repository"]) as mirror:
                 step = self.integrate_step(context.store, mirror, self.scratch.path, state_dir=self.state, forge=forge,
                                            repair=require_fork_repair, check_workspace=check_workspace,
-                                           check_runner=partial(self.check_runner, private_copy=True), runner=self.cache.runner)
+                                           check_runner=partial(self.check_runner, private_copy=True), runner=mirror.runner)
                 return step(plan, fork, context)
         except StoreBusy as error:
             return Outcome(StepState.WAITING, {"reason": str(error)}, retry_after=60)
@@ -324,9 +324,8 @@ class Production:
             sources = {name: stack.enter_context(self.cache.work_store(
                 entry["repository"], pins=[(entry["repository"], entry["commit"])])).path
                 for name, entry in selected["components"].items()}
-            with store.guard():
-                yield DeploymentStore(self.cache.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
-                                      persistent(self.state, "deployment-private"), self.check_group)
+            yield DeploymentStore(store.runner, self.check_runner, store.path, sources, ENGINEER_IDENTITY,
+                                  persistent(self.state, "deployment-private"), self.check_group)
 
     def deploy(self, plan, selected, context):
         """The deploy-repo step: deploy_step for the plan's deployment repository, publishing through its forge.
@@ -337,7 +336,7 @@ class Production:
         if isinstance(forge, Outcome):
             return forge
         step = self.deploy_step(forge, partial(self.deployment_store, repository, base, selected),
-                                self.scratch.path, self.cache.runner, self.deployment_repair)
+                                self.scratch.path, self.deployment_repair)
         # The step names the repository as its forge does (owner/name); the plan keeps the proved remote.
         bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
         return remote_selection(step(bound, selected, context), forge.repository, repository)

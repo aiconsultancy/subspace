@@ -1,6 +1,6 @@
 """Prepare, publish and follow one pinned fork integration; no live entry point.
 
-The caller holds updates.lock while using the fork's persistent store. Checks run in
+The caller holds the persistent repository lock and uses its bound Git runner. Checks run in
 disposable sandbox projections. The trusted repair adapter exports a read-only
 view to its own sandbox and returns a patch; it never exposes Git metadata or
 allows the model to write to the supervisor's checkout.
@@ -20,14 +20,15 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import (ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull,
+from engineer_forge import (BaseBranchUnavailable, ForgeError, HTTPFailure, NoAnswer, PublicationPrerequisite, Pull,
                             branch_ref, commit_sha, merge_record)
-from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, commit_file, git, run
+from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Terminated, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
+from engineer_source_cache import StoreBusy
 from engineer_updates import Outcome, StepContext, fork_inputs
 from git_source import remote_key
 
@@ -211,17 +212,19 @@ class ForgePublication:
         if remote_key(fork.repository) != remote_key(f"https://github.com/{forge.repository}.git"):
             raise IntegrationError("The forge does not belong to the recorded fork repository")
         self.mirror, self.runner = mirror, runner
-        self.pull = forge.publication(fork.integration_branch, fork.branch, default_base=True)
+        self.pull = forge.publication(fork.integration_branch, fork.branch)
+
+    def require_new_base(self, default):
+        if self.pull.base != default:
+            raise BaseBranchUnavailable("Record the current default branch in forkBranches")
+        self.pull.base_head()
 
     def publish(self, commit, title, body):
-        self.pull.push(self.mirror.path, self.runner, commit)
-        return self.pull.find_or_create(commit, title, body)
+        adopted = self.pull.push(self.mirror.path, self.runner, commit, prerequisite=self.require_new_base)
+        return adopted if adopted is not None else self.pull.find_or_create(commit, title, body)
 
     def status(self, number):
         return self.pull.status(number)
-
-    def base_head(self):
-        return self.pull.base_head()
 
     def advance(self, published: Pull, commit: str) -> Pull:
         """Advance the same open PR from its recorded tip to a separately checked commit.
@@ -555,9 +558,9 @@ class Integrator:
         uncertain = False
         try:
             return self._prepare_checkout(preparation)
-        except GroupUncertain:
+        except (GroupUncertain, StoreBusy, Terminated):
             uncertain = True
-            raise  # The store guard must quarantine before any further Git operation.
+            raise  # Recovery will reclaim the checkout; do not launch cleanup Git during a refusal or cancellation.
         finally:
             if not uncertain:
                 _checked(self.mirror.objects("worktree", "remove", "--force", "--", str(worktree)),
@@ -722,7 +725,7 @@ class Integrator:
             return Outcome(StepState.WAITING if pull.state == "open" else StepState.BLOCKED,
                            {"state": pull.state}, retry_after=60)
         objects = self.mirror.objects
-        evidence = merge_record(pull, objects, base_head=publication.base_head(),
+        evidence = merge_record(pull, objects, base_head=publication.pull.base_head(),
                                 tested_head=tested, plan_upstream=fork.upstream)
         merged = evidence["mergedCommit"]
         if not evidence["testedTreeMatches"]:

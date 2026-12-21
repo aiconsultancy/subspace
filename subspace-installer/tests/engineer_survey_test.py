@@ -20,7 +20,7 @@ from engineer_inventory_fixture import InventoryTestCase, Runner, url
 import engineer_install
 from engineer_git import Result
 from engineer_journal import Journal
-from engineer_source_cache import credential_config
+from engineer_source_cache import SourceCache, Store, credential_config
 import engineer_survey as survey
 from payload import PACKAGE, parse, read_payload
 from policy_test import example_config, officer_secrets
@@ -77,6 +77,16 @@ class SurveyTests(InventoryTestCase):
             self.assertIsNone(result["components"]["stargate"]["desiredPin"])
             self.assertNotIn("synthetic transport diagnostic", json.dumps(result))
         self.assertEqual(sum("deployment repository not fetched" in line for line in self.reports()), 1)
+
+    def test_survey_defers_while_the_deployment_store_is_locked_without_an_alert(self):
+        self.check()
+        first = (self.state / survey.STORE).read_bytes()
+        reports = self.reports()
+        updater = SourceCache(self.state / "sources", Runner(), schemes=("file",))
+        with updater.locked(url(self.remote), Store.DEPLOYMENT):
+            self.assertEqual(self.check(), survey.BUSY)
+        self.assertEqual((self.state / survey.STORE).read_bytes(), first)
+        self.assertEqual(self.reports(), reports)
 
     def test_same_second_survey_is_fresh_only_if_it_started_after_the_fence(self):
         def capture(epoch_ns):

@@ -4,13 +4,14 @@ Git requests a tree filter for pin proof and a blob filter for ancestry. GitHub 
 is best effort on other HTTPS servers, where Git can fall back to an unfiltered fetch. The Git runner's 120-second
 deadline bounds each fetch, not the amount of data it may receive.
 All cache Git commands run grouped. Helpers are stopped and the whole group's exit checked before cleanup.
+The repository lock carries a durable intent until Git is quiescent or a complete quarantine stamp is durable.
 A group whose exit cannot be confirmed quarantines the cache and keeps any temporary proof repository.
 No fetch starts Git's automatic maintenance, which would detach and outlive the lock: the cache is compacted, when
 Git's thresholds call for it, in the foreground under the lock, after its fetches.
 """
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from enum import Enum
 import fcntl
 import hashlib
@@ -24,6 +25,7 @@ import tempfile
 import threading
 from typing import NamedTuple
 
+from durable_file import sync_directory
 from engineer_git import ORIGINAL_OBJECTS, GroupUncertain, Result, Terminated, git, group_exists, untrusted_objects
 from engineer_trust import FILE, trusted_uids, untrusted_directory, untrusted_path
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL
@@ -57,8 +59,16 @@ class StoreBusy(RuntimeError):
     """Another writer holds the destination, or its exit is unconfirmed."""
 
 
+class CacheBusy(FetchError):
+    """Another process holds the source cache lock."""
+
+
+def intent_path(dest):
+    return dest.with_name(f"{dest.name}.lock.intent")
+
+
 @contextmanager
-def exclusive_repository(dest, busy):
+def exclusive_repository(dest, busy, incomplete):
     """Use the same lock file for every owner of a repository, regardless of the cache root."""
     handle = os.open(f"{dest}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
@@ -66,6 +76,8 @@ def exclusive_repository(dest, busy):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise busy from None
+        if os.path.lexists(intent_path(dest)):
+            raise incomplete
         yield handle
     finally:
         os.close(handle)
@@ -77,11 +89,37 @@ def record_quarantine(dest, handle, pgid, scratch=""):
         raise OSError("could not record the Git quarantine")
     os.ftruncate(handle, len(stamp))
     os.fsync(handle)
-    directory = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    sync_directory(dest.parent)
+
+
+@contextmanager
+def writer_intent(dest, handle):
+    """Reserve a durable refusal before allowing a persistent Git group to start.
+
+    A failed or partial stamp cannot erase this separate marker. An interruption with no durable group ID
+    requires operator reconciliation, not automatic lock cleanup.
+    """
+    path = intent_path(dest)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        os.fsync(directory)
+        os.fsync(fd)
     finally:
-        os.close(directory)
+        os.close(fd)
+    sync_directory(dest.parent)
+    incomplete = False
+
+    def stamp(pgid, scratch=""):
+        nonlocal incomplete
+        incomplete = True
+        record_quarantine(dest, handle, pgid, scratch)
+        incomplete = False
+
+    try:
+        yield stamp
+    finally:
+        if not incomplete:
+            path.unlink()
+            sync_directory(dest.parent)
 
 
 class Store(Enum):
@@ -103,7 +141,7 @@ class WorkStore(NamedTuple):
 class PersistentWorkStore(NamedTuple):
     path: Path
     objects: Callable[..., Result]
-    guard: Callable[[], AbstractContextManager]  # Guard destination Git inside nested source-cache locks.
+    runner: Callable[..., Result]  # Every destination Git command uses this repository-bound runner.
 
 
 class FetchedHistory(NamedTuple):
@@ -140,21 +178,22 @@ class SourceCache:
         if scheme not in self.schemes or (scheme == "https" and not HTTPS_GIT_URL.fullmatch(url)):
             raise FetchError("not an allowed remote: use an https:// Git URL")
 
-    def git(self, directory, *args, config=(), **kwargs):
+    def git(self, directory, *args, config=(), runner=None, **kwargs):
         """Git on the cache with its transport allow-list and config, the caller's extra (key, value) pairs after it.
         Set the child mask only; the Engineer's process may be serving other requests. Once the transaction has
         recorded a signal, no further command starts: Terminated goes on to the lock's release."""
         if self.signals:
             raise Terminated(128 + self.signals[0])
-        return git(self.runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
+        runner = self.runner if runner is None else runner
+        return git(runner, directory, *args, umask=0o077, grouped=True, config=(*self.config, *config), **kwargs)
 
-    def fetch(self, directory, *args, config=()):
+    def fetch(self, directory, *args, config=(), runner=None):
         """The cache's one way to fetch: in its own process group, which a timeout or SIGTERM stops whole, with no
         automatic maintenance, which would detach and outlive the caller's lock."""
-        return self.git(directory, "fetch", "--no-auto-maintenance", *args, config=config)
+        return self.git(directory, "fetch", "--no-auto-maintenance", *args, config=config, runner=runner)
 
-    def init(self, directory):
-        return self.git(directory, "init", "--quiet", "--bare", "--template=")
+    def init(self, directory, *, runner=None):
+        return self.git(directory, "init", "--quiet", "--bare", "--template=", runner=runner)
 
     def compact(self, dest):
         """Git's automatic compaction of the cache, when its thresholds call for it: in the foreground and its own
@@ -264,12 +303,12 @@ class SourceCache:
             if inspect is not None:
                 return inspect(self.local_objects(dest), commit)
 
-    def local_objects(self, dest):
+    def local_objects(self, dest, *, runner=None):
         """Read only objects already in this store, without transport, lazy fetching or replace refs."""
         disabled = tuple((f"protocol.{scheme}.allow", "never") for scheme in self.schemes)
 
         def objects(*args, binary=False):
-            return self.git(dest, *args, config=disabled, binary=binary,
+            return self.git(dest, *args, config=disabled, binary=binary, runner=runner,
                             env={"GIT_NO_LAZY_FETCH": "1", **ORIGINAL_OBJECTS})
 
         return objects
@@ -315,38 +354,47 @@ class SourceCache:
         Only an update-owned fork may request abandoned-lock cleanup. The deployment destination shares this
         lock with the survey and rollout rather than relying on the planner's updates.lock.
         """
-        with exclusive_repository(into, StoreBusy("The persistent Git store is busy")) as handle:
+        incomplete = StoreBusy("The persistent Git store is quarantined: an incomplete write intent needs reconciliation")
+        with exclusive_repository(into, StoreBusy("The persistent Git store is busy"), incomplete) as handle:
             try:
                 self.check_quarantine(handle)
             except FetchError as error:
                 raise StoreBusy("The persistent Git store is quarantined: a previous Git group's exit is unknown") from error
-            with self.destination_git(into, handle):
+            with writer_intent(into, handle) as stamp:
+                runner = self.destination_runner(stamp)
                 with self.work_store(repo, pins=pins) as fetched:
-                    # Intercept uncertain destination Git here, before the temporary source lock can see it.
-                    with self.destination_git(into, handle):
-                        try:
-                            self.prepare_destination(into)
-                            if recover_locks:
-                                clear_git_locks(into)
-                            self.refresh_destination(into, fetched.path)
-                        except OSError as error:
-                            raise StoreUnavailable("Could not use the destination Git store") from error
-                yield PersistentWorkStore(into, self.local_objects(into), lambda: self.destination_git(into, handle))
+                    try:
+                        self.prepare_destination(into, runner)
+                        if recover_locks:
+                            clear_git_locks(into)
+                        self.refresh_destination(into, fetched.path, runner)
+                    except OSError as error:
+                        raise StoreUnavailable("Could not use the destination Git store") from error
+                yield PersistentWorkStore(into, self.local_objects(into, runner=runner), runner)
 
-    @contextmanager
-    def destination_git(self, dest, handle):
-        try:
-            yield
-        except GroupUncertain as error:
+    def destination_runner(self, stamp):
+        uncertain = False
+
+        def owned(*args, **kwargs):
+            nonlocal uncertain
+            if uncertain:
+                raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown")
+            kwargs["grouped"] = True
             try:
-                record_quarantine(dest, handle, error.pgid)
-            except OSError as failure:
-                raise StoreUnavailable("Could not record the persistent Git store quarantine") from failure
-            if error.pending_signal is not None:
-                raise Terminated(128 + error.pending_signal) from None
-            raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown") from error
+                return self.runner(*args, **kwargs)
+            except GroupUncertain as error:
+                uncertain = True
+                try:
+                    stamp(error.pgid)
+                except OSError as failure:
+                    raise StoreBusy("The persistent Git store is quarantined: its write intent needs reconciliation") from failure
+                if error.pending_signal is not None:
+                    raise Terminated(128 + error.pending_signal) from None
+                raise StoreBusy("The persistent Git store is quarantined: a Git group's exit is unknown") from error
 
-    def prepare_destination(self, into):
+        return owned
+
+    def prepare_destination(self, into, runner):
         def private_directory(path):
             info = path.lstat()
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
@@ -362,26 +410,26 @@ class SourceCache:
                 shutil.rmtree(staged)  # Only an unpublished init, under the checked destination lock.
             staged.mkdir(mode=0o700)
             staged.chmod(0o700)
-            if not self.init(staged).ok:
+            if not self.init(staged, runner=runner).ok:
                 raise StoreUnavailable("Could not initialise the destination Git store")
-            self.check_destination(staged)
+            self.check_destination(staged, runner)
             staged.rename(into)
         else:
-            self.check_destination(into)
+            self.check_destination(into, runner)
 
-    def check_destination(self, path):
+    def check_destination(self, path, runner):
         if private(path):
             raise StoreUnavailable("The destination is not a trusted Git store")
-        probe = self.git(path, "rev-parse", "--is-bare-repository")
+        probe = self.git(path, "rev-parse", "--is-bare-repository", runner=runner)
         if not probe.ok or probe.stdout.strip() != "true":
             raise StoreUnavailable("The destination is not a readable bare repository")
 
-    def refresh_destination(self, into, source):
+    def refresh_destination(self, into, source, runner):
         # Prune the mirror only. Input pins, preparation owners and Engineer branches outlive source caches.
         # Git must delete a stale parent ref before creating its replacement child; --atomic cannot do both.
         for namespace, flag in ((MIRROR_REFS, "--prune"), (INPUT_REFS, "--atomic")):
             copied = self.fetch(into, "--quiet", flag, "--no-tags", "--refmap=", "--", str(source),
-                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),))
+                                f"+{namespace}*:{namespace}*", config=(("protocol.file.allow", "always"),), runner=runner)
             if not copied.ok:
                 raise StoreUnavailable(f"Could not copy into the destination Git store: Git exit {copied.returncode}")
 
@@ -431,19 +479,22 @@ class SourceCache:
         unrecorded = False
         previous = signal.signal(signal.SIGTERM, lambda signum, _: pending.append(signum)) if handled else None
         try:
-            with exclusive_repository(dest, FetchError(f"the source cache for {display_url(oss)} is busy")) as handle:
+            busy = CacheBusy(f"the source cache for {display_url(oss)} is busy")
+            incomplete = FetchError("the source cache is quarantined: an incomplete write intent needs reconciliation")
+            with exclusive_repository(dest, busy, incomplete) as handle:
                 self.check_quarantine(handle)
-                try:
-                    yield self.prepare_repository(dest)
-                except GroupUncertain as error:
-                    pending += [error.pending_signal] if error.pending_signal is not None else []
-                    # The flock cannot be held indefinitely. Persist the exclusion before closing the descriptor.
+                with writer_intent(dest, handle) as stamp:
                     try:
-                        record_quarantine(dest, handle, error.pgid, error.scratch)
-                    except BaseException:
-                        unrecorded = True
+                        yield self.prepare_repository(dest)
+                    except GroupUncertain as error:
+                        pending += [error.pending_signal] if error.pending_signal is not None else []
+                        # The flock cannot be held indefinitely. Persist exclusion before releasing it.
+                        try:
+                            stamp(error.pgid, error.scratch)
+                        except BaseException:
+                            unrecorded = True
+                            raise
                         raise
-                    raise
         finally:
             self.signals = signals
             if handled:

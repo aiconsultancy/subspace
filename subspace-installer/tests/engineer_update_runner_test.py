@@ -342,6 +342,31 @@ def validate(config, *args, **kwargs):
         self.assertIn("Restore the configured", fx.read(plan)["result"]["action"])
         self.assertEqual((fx.pushes, fx.local.pulls()), ([], []))
 
+    def test_lost_create_is_adopted_before_checking_a_changed_default_or_live_head(self):
+        self.fixture.clean_release()
+        fx = self.fork_publication()
+        plan = self.prepare_publication(fx)
+        fx.local.lose_next_create = True
+        self.assertEqual(fx.run(101)["state"], "failed")
+        self.assertEqual(fx.read(plan)["result"]["reason"], "Unconfirmed")
+        [pull] = fx.local.pulls()
+        merged = fx.local.merge(fx.remote, pull["number"], method="squash")
+        unchanged = fx.local.ref(fx.remote, pull["head"])
+        fx.transport.default_name = pull["head"]  # Both live-head and new-base admission would refuse.
+        before = len(fx.transport.requests)
+        fresh = self.root / "restarted-sources"
+        fresh.mkdir(mode=0o700)
+        with closing(sqlite3.connect(self.db_path)) as db:
+            due = runner.PlanStore.reader(db).step(plan, "integrate:subspace").due
+            self.assertEqual(fx.run(due, db=db, cache=fresh), {"plan": plan, "state": "waiting"})
+            self.assertEqual(fx.read(plan)["external"]["integration"]["number"], pull["number"])
+            self.assertEqual(fx.run(due + 61, db=db, cache=fresh), {"plan": plan, "state": "ready"})
+        self.assertNotIn(("GET", ""), fx.transport.requests[before:])
+        self.assertEqual(fx.local.ref(fx.remote, pull["head"]), unchanged)
+        self.assertEqual(len(fx.pushes), 1)
+        self.assertEqual(fx.transport.requests.count(("POST", "/pulls")), 1)
+        self.assertEqual(runner.read_plan(self.db_path, plan)["selected"]["components"]["subspace"]["commit"], merged)
+
     def test_non_default_fork_base_blocks_before_push(self):
         self.fixture.clean_release()
         git("update-ref", "refs/heads/release/stable", self.fixture.private, cwd=self.fixture.fork)
@@ -478,10 +503,10 @@ def validate(config, *args, **kwargs):
 
             init = self.cache.init
 
-            def destination_init(directory):
+            def destination_init(directory, **kwargs):
                 if fail_init and directory.parent == self.state:
                     return SimpleNamespace(ok=False, returncode=1)
-                return init(directory)
+                return init(directory, **kwargs)
 
             with patch.object(self.cache, "fetch", side_effect=destination_fetch), \
                     patch.object(self.cache, "init", side_effect=destination_init):
@@ -502,7 +527,7 @@ class InputTests(unittest.TestCase):
         forge = Forge("example-org/fork", "fixture")
         pin = {"commit": "1" * 40}
         plan = SimpleNamespace(base={"deployment": {**pin, "repository": forge.repository}}, target={})
-        step = DeployRepoStep(forge, self.fail, Path("/fixture"), self.fail)
+        step = DeployRepoStep(forge, self.fail, Path("/fixture"))
         context = SimpleNamespace(previous=None, save=self.fail)
         with patch.object(Run, "advance", side_effect=error):
             return step(plan, {"components": dict.fromkeys(("subspace", "stargate"), pin)}, context)
@@ -715,7 +740,7 @@ class InputTests(unittest.TestCase):
             base: dict
 
         state = Path(self.enterContext(TemporaryDirectory())).resolve()
-        cache = SimpleNamespace(runner=None, persistent_work_store=lambda *args, **kwargs: nullcontext(None))
+        cache = SimpleNamespace(persistent_work_store=lambda *args, **kwargs: nullcontext(SimpleNamespace(runner=None)))
         production = runner.Production(cache, None, None, SimpleNamespace(path=None),
                                        state, "fixture-fleet", integrate_step=integrate_step,
                                        deploy_step=lambda forge, *_: Deploy(forge), check_group=os.getgid(),

@@ -175,7 +175,7 @@ class DeployStepTestCase(PlannerTestCase):
             git("clone", "--quiet", "--bare", str(self.forge.repositories[REPO]), str(store))
             store.chmod(0o700)
             private.mkdir(mode=0o700)
-        yield DeploymentStore(run, self.run_check, store, {"subspace": self.fx.subspace_oss,
+        yield DeploymentStore(self.transport, self.run_check, store, {"subspace": self.fx.subspace_oss,
                                                            "stargate": self.fx.stargate_oss}, IDENTITY, private,
                               CHECK_GID)
 
@@ -201,7 +201,7 @@ class DeployStepTestCase(PlannerTestCase):
 
     def deploy_step(self):
         forge = Forge(REPO, TOKEN, opener=self.github.open)
-        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, self.repair)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.repair)
 
     def plan(self):
         return self.check(self.steps(deploy_repo=self.deploy_step()))
@@ -524,8 +524,15 @@ class ProductionDeployTests(DeployStepTestCase):
     def test_uncertain_deployment_writer_quarantines_destination_not_component_cache(self):
         self.fx.clean_release()
         self.remote()
-        production = self.production(self.deployment_forge)
-        with patch.object(DeploymentStore, "prepare", side_effect=GroupUncertain(123456)):
+        invoke = self.transport
+
+        def stuck(argv, *args, **kwargs):
+            if f"--git-dir={self.state / 'deployment.git'}" in argv and "read-tree" in argv:
+                raise GroupUncertain(123456)
+            return invoke(argv, *args, **kwargs)
+
+        with patch.object(self, "transport", side_effect=stuck):
+            production = self.production(self.deployment_forge)
             result = self.plan_with(production)
         self.assertEqual(result["state"], "waiting")
         self.assertIn("persistent Git store is quarantined", self.deploy(result["plan"]).result["error"])

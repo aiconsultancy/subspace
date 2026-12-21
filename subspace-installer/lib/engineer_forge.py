@@ -242,8 +242,8 @@ class Forge:
         return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{self.push_url}.extraHeader",
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
 
-    def publication(self, branch, base, *, default_base=False):
-        return Publication(self, branch, base, default_base=default_base)
+    def publication(self, branch, base):
+        return Publication(self, branch, base)
 
     def _check_pages(self, commit, listing):
         """Fetch every page of a listing, each the size its count calls for, then check the whole listing once."""
@@ -283,7 +283,6 @@ class Publication:
     forge: Forge
     branch: str
     base: str
-    default_base: bool = False
 
     def __post_init__(self):
         engineer_branch(self.branch)
@@ -316,17 +315,18 @@ class Publication:
     def ref(self):
         return f"refs/heads/{self.branch}"
 
-    def _published_head(self):
+    def _published_head(self, prerequisite=None):
         """Immediately before a write: refuse the current default branch, and return the published head (None when
         GitHub has no such branch)."""
-        if self.branch == self.forge.default_branch():
+        default = self.forge.default_branch()
+        if self.branch == default:
             raise ForgeError("the publication branch must not be the current default branch")
+        if prerequisite is not None:
+            prerequisite(default)
         return self.forge.remote_head(self.branch)
 
-    def base_head(self, *, new=False):
-        """Read the bound base, with the current-default policy only for a new fork publication."""
-        if new and self.default_base and self.base != self.forge.default_branch():
-            raise BaseBranchUnavailable("Record the current default branch in forkBranches")
+    def base_head(self):
+        """Read the recorded base without applying new-publication policy."""
         head = self.forge.remote_head(self.base)
         if head is None:
             raise BaseBranchUnavailable("Restore the configured base branch")
@@ -363,7 +363,7 @@ class Publication:
 
             yield objects
 
-    def _needs_write(self, store, runner, objects, commit, previous):
+    def _needs_write(self, store, runner, objects, commit, previous, prerequisite):
         """Every check before the write: True to push, False when the branch is already at commit; refusals raise."""
         # The store's branch names a commit: the ref alone is read there, then peeled where no fetch can happen.
         named = git(runner, store, "rev-parse", "--verify", "--quiet", self.ref, config=ISOLATED, grouped=True)
@@ -378,33 +378,31 @@ class Publication:
                 raise ForgeError("the new commit does not descend from the published tip")
             if not proof.ok:
                 raise ForgeError("could not prove the new commit descends from the published tip")
-        remote = self._published_head()
+        remote = self._published_head(prerequisite if previous is None else None)
         if remote == commit:
             return False  # Already published; no second write.
         require_commit(remote, previous, "the remote Engineer branch")
-        if previous is None:
-            if self.find(commit) is not None:
-                return False  # The PR owns this head even if its branch no longer exists.
-            if self.default_base:
-                self.base_head(new=True)
         return True
 
-    def push(self, store, runner, commit, *, previous=None):
+    def push(self, store, runner, commit, *, previous=None, prerequisite=None):
         """Publish commit on the Engineer branch, under the caller's work-store lock, and never rewrite it.
 
-        previous=None creates the branch only, under an empty lease, and never recreates a branch already bound to
-        a PR. A PR naming another commit is a refusal. previous=<sha> moves the branch on from exactly that
+        With previous=None, return an already bound PR before checking live refs or the caller's new-publication
+        prerequisite. A PR naming another commit is a refusal. Otherwise create the branch under an empty lease.
+        previous=<sha> moves the branch on from exactly that
         published tip: the lease names it, and commit must descend from it in the store's original objects. A
         matching lease lets Git force the update, so that ancestry check, not the refspec, is what makes it a
         fast-forward. The proof and the push run in _scratch, so nothing in the store's configuration, refs or
         history files takes part. The checks and reviews then run again on the new head."""
         commit = commit_sha(commit)
         previous = None if previous is None else commit_sha(previous)
+        if previous is None and (pull := self.find(commit)) is not None:
+            return pull
         store = Path(store)
         if private(store):
             raise ForgeError("publication needs a private bare work store")
         with self._scratch(store, runner) as objects:
-            if not self._needs_write(store, runner, objects, commit, previous):
+            if not self._needs_write(store, runner, objects, commit, previous, prerequisite):
                 return
             pushed = objects("push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
                              f"--force-with-lease={self.ref}:{previous or ''}", "--", self.forge.push_url,
@@ -446,8 +444,6 @@ class Publication:
         pull = self.find(commit)
         if pull is None:
             require_commit(self._published_head(), commit, "the published Engineer branch")
-            if self.default_base:
-                self.base_head(new=True)
             try:
                 pull = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:

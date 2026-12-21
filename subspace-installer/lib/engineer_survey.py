@@ -16,7 +16,7 @@ from engineer_git import run
 import engineer_inventory as inventory
 from engineer_journal import Journal
 from engineer_model import printable
-from engineer_source_cache import FetchError, credential_config
+from engineer_source_cache import CacheBusy, FetchError, credential_config
 from fleet_validate import channel
 from irc_client import LINE_LIMIT
 
@@ -104,6 +104,8 @@ def collect_snapshot(config, host, *, plans=None):
             if host.cache is None:
                 raise FetchError("the deployment repository cache is unavailable")
             host.cache.refresh_deployment(repo)
+        except CacheBusy:
+            raise  # A concurrent writer is a deferred survey, not a failed fetch.
         except FetchError as error:
             failure = inventory.redact(str(error))
     return inventory.inventory_snapshot(config, host, deployment_failure=failure, plans=plans), failure
@@ -114,7 +116,7 @@ def collect(config, host, now):
     return {**snapshot.report, "at": now(), "deploymentRepositoryFetch": failure}
 
 
-BUSY = "busy"  # Another survey holds the lock: nothing to do.
+BUSY = "busy"  # Another survey or deployment-store writer holds a lock: defer this sample.
 
 
 def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=("https",), *, clock_ns=time.time_ns):
@@ -141,6 +143,8 @@ def survey(config_path, runner=run, credentials=None, clock=time.time, schemes=(
                     # Without the deployment pins, what was reported before stays reported, not announced again.
                     report_changes(journal, room, findings(result), partial=bool(result["deploymentRepositoryFetch"]))
                     return result
+                except CacheBusy:
+                    return BUSY  # Keep the last survey and its report signature unchanged.
                 except Exception as error:
                     with suppress(Exception):
                         report_changes(journal, room, {"inventory": ("inventory", "failed", type(error).__name__)},

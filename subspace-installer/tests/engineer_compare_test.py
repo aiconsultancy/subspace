@@ -1,8 +1,10 @@
 """Compare immutable inputs using small local Git fixtures and the real full-blob store."""
 
 from pathlib import Path
+import errno
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -14,7 +16,7 @@ import engineer_compare  # noqa: E402
 from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record, compare, sql_code, sql_flags  # noqa: E402
 from engineer_git import GroupUncertain, Result, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
-from engineer_source_cache import FetchError, SourceCache, StoreBusy, StoreUnavailable  # noqa: E402
+from engineer_source_cache import FetchError, SourceCache, StoreBusy, StoreUnavailable, intent_path  # noqa: E402
 from stargate_source import Feature  # noqa: E402
 
 
@@ -182,15 +184,13 @@ class CompareTests(unittest.TestCase):
         with self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
             git("update-ref", ref, commit, cwd=into)
         lock = into / f"{ref}.lock"
-        fetch = self.cache.fetch
-
-        def stuck(directory, *args, **kwargs):
-            if directory == into:
+        def stuck(argv, *args, **kwargs):
+            if f"--git-dir={into}" in argv and "fetch" in argv:
                 lock.touch(mode=0o600)
                 raise GroupUncertain(123456)
-            return fetch(directory, *args, **kwargs)
+            return run(argv, *args, **kwargs)
 
-        with patch.object(self.cache, "fetch", side_effect=stuck), self.assertRaisesRegex(StoreBusy, "quarantined"), \
+        with patch.object(self.cache, "runner", side_effect=stuck), self.assertRaisesRegex(StoreBusy, "quarantined"), \
                 self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
             self.fail("an uncertain copy must not lend the persistent store")
         self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123456 \n")
@@ -212,20 +212,56 @@ class CompareTests(unittest.TestCase):
             with self.assertRaisesRegex(StoreBusy, "busy"), self.cache.persistent_work_store(self.upstream.as_uri(), into):
                 self.fail("the destination must stay exclusively owned for the caller's whole use")
         with self.assertRaisesRegex(StoreBusy, "quarantined"), \
-                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
-            raise GroupUncertain(123457)
+                fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True) as store:
+            with patch.object(fresh, "runner", side_effect=GroupUncertain(123457)):
+                store.objects("update-ref", ref, commit)
         self.assertEqual(into.with_name(f"{into.name}.lock").read_text(), "123457 \n")
+
+    def test_failed_or_partial_quarantine_stamp_keeps_the_armed_intent_across_source_caches(self):
+        self.commit(self.upstream, "Original", {"README": "Original"})
+        write = os.pwrite
+        for partial in (False, True):
+            with self.subTest(partial=partial):
+                into = self.root / f"fork-{int(partial)}.git"
+                marker = intent_path(into)
+                lock = into / "refs/heads/tested.lock"
+
+                def stuck(argv, *args, **kwargs):
+                    if f"--git-dir={into}" in argv and "fetch" in argv:
+                        self.assertTrue(marker.exists(), "arm the destination before Git starts")
+                        lock.touch(mode=0o600)
+                        raise GroupUncertain(123456)
+                    return run(argv, *args, **kwargs)
+
+                def fail(handle, stamp, offset):
+                    if partial:
+                        return write(handle, stamp[:3], offset)
+                    raise OSError(errno.ENOSPC, "fixture disk full")
+
+                with patch.object(self.cache, "runner", side_effect=stuck), \
+                        patch.object(os, "pwrite", side_effect=fail), self.assertRaisesRegex(StoreBusy, "needs reconciliation"), \
+                        self.cache.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                    self.fail("an uncertain copy must not lend the persistent store")
+                self.assertEqual(into.with_name(f"{into.name}.lock").read_bytes(), b"123" if partial else b"")
+                fresh_dir = self.root / f"restart-{int(partial)}"
+                fresh_dir.mkdir(mode=0o700)
+                fresh = SourceCache(fresh_dir, self.fail, schemes=("file",))
+                with self.assertRaisesRegex(StoreBusy, "incomplete write intent"), \
+                        fresh.persistent_work_store(self.upstream.as_uri(), into, recover_locks=True):
+                    self.fail("an unrecorded group must not permit recovery")
+                self.assertTrue(marker.exists())
+                self.assertTrue(lock.exists())
 
     def test_failed_destination_init_never_publishes_a_partial_repository(self):
         self.commit(self.upstream, "Original", {"README": "Original"})
         into = self.root / "fork-fixture.git"
         init = self.cache.init
 
-        def incomplete(path):
+        def incomplete(path, **kwargs):
             if path.parent == self.root:
                 (path / "refs").mkdir()
                 return Result(1, "", "")
-            return init(path)
+            return init(path, **kwargs)
 
         with patch.object(self.cache, "init", side_effect=incomplete), self.assertRaisesRegex(StoreUnavailable, "initialise"), \
                 self.cache.persistent_work_store(self.upstream.as_uri(), into):

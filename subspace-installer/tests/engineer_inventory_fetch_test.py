@@ -20,7 +20,7 @@ import engineer_git as git_reader  # noqa: E402
 import engineer_inventory as inv  # noqa: E402
 from engineer_inventory_fixture import (InventoryTestCase, Runner, fetch, git, inventory, url)  # noqa: E402
 import engineer_observe as observe  # noqa: E402
-from engineer_source_cache import OSS_REF, PIN_REF, SourceCache  # noqa: E402
+from engineer_source_cache import OSS_REF, PIN_REF, SourceCache, intent_path, record_quarantine  # noqa: E402
 
 
 def live(pid):
@@ -255,8 +255,12 @@ Path(sys.argv[1]).write_text(str(child.pid))
             real_fsync(fd)
             synced.append(fd)
 
+        def stamp(*args):
+            with patch("engineer_source_cache.os.fsync", side_effect=fsync):
+                record_quarantine(*args)
+
         cache = SourceCache(root, stuck, schemes=("file",))
-        with patch("engineer_source_cache.os.fsync", side_effect=fsync), \
+        with patch("engineer_source_cache.record_quarantine", side_effect=stamp), \
                 self.assertRaises(git_reader.Terminated) as stopped:
             cache.merge_base(oss, self.fx.u2, oss)
         self.assertEqual((stopped.exception.code, len(synced)), (143, 2), "sync the stamp and its directory entry")
@@ -307,14 +311,17 @@ Path(sys.argv[1]).write_text(str(child.pid))
                 raise git_reader.GroupUncertain(123456)
             return git_reader.run(args, env, **options)
 
-        def full(_fd):
+        def full(*_args):
             signal.raise_signal(signal.SIGTERM)
             raise OSError(errno.ENOSPC, "No space left on device")
 
         cache = SourceCache(root, stuck, schemes=("file",))
-        with patch("engineer_source_cache.os.fsync", side_effect=full), \
+        with patch("engineer_source_cache.os.pwrite", side_effect=full), \
                 self.assertRaisesRegex(inv.FetchError, "could not use the source cache: No space left on device"):
             cache.merge_base(oss, self.fx.u2, oss)
+        self.assertTrue(intent_path(cache.store_path(oss)).exists())
+        with self.assertRaisesRegex(inv.FetchError, "incomplete write intent"), cache.locked(oss):
+            self.fail("an empty quarantine stamp must not admit a new writer")
 
     def test_sigterm_with_an_unconfirmed_group_syncs_quarantine_and_exits_143(self):
         root = self.fx.root / "signal-quarantine"
