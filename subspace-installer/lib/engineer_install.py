@@ -20,7 +20,8 @@ from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DEC
 from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from engineer_update_credentials import app_credentials
-from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, ip, mapping, require, string, url
+from engineer_systemd import SYSTEMCTL, UPDATE_SLICE
+from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, host, ip, mapping, require, string, url
 from github_policy import is_pins_repository
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -312,7 +313,7 @@ def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
 
 def update_options(raw):
     label = "engineer.update"
-    raw = fields(raw, label, "networkNamespace dnsResolvers loadForgeApp loadForgeToken forgeRepositories loadDecisionsKey")
+    raw = fields(raw, label, "networkNamespace dnsResolvers httpsEndpoints loadForgeApp loadForgeToken forgeRepositories loadDecisionsKey")
     namespace = raw.get("networkNamespace")
     if namespace is not None:
         namespace = checked_name(namespace, r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", f"{label}.networkNamespace")
@@ -321,6 +322,17 @@ def update_options(raw):
     addresses = list(dict.fromkeys(ip(address, f"{label}.dnsResolvers") for address in addresses))
     require(all("%" not in address for address in addresses), f"{label}.dnsResolvers cannot include IPv6 zone IDs.")
     require(bool(namespace) == bool(addresses), f"{label} needs both a network namespace and explicit resolver IPs.")
+    raw_endpoints = mapping(raw.get("httpsEndpoints", {}), f"{label}.httpsEndpoints")
+    require(len(raw_endpoints) <= 3 and (not raw_endpoints or namespace),
+            f"{label}.httpsEndpoints needs a namespace and at most three named hosts.")
+    endpoints = {}
+    for name, ips in raw_endpoints.items():
+        canonical = host(name, f"{label}.httpsEndpoints host")
+        require(canonical not in endpoints and isinstance(ips, list) and 1 <= len(ips) <= 16,
+                f"{label}.httpsEndpoints needs distinct hosts with up to 16 IPs each.")
+        endpoints[canonical] = sorted({ip(address, f"{label}.httpsEndpoints IP") for address in ips})
+        require(all("%" not in address for address in endpoints[canonical]),
+                f"{label}.httpsEndpoints cannot include IPv6 zone IDs.")
     app = boolean(raw.get("loadForgeApp", False))
     token = boolean(raw.get("loadForgeToken", False))
     repos = raw.get("forgeRepositories", [])
@@ -331,7 +343,7 @@ def update_options(raw):
     require(not (app or token) or repos, f"{label} needs explicit publication repositories.")
     require(not token or len({repo.split('/')[0] for repo in repos}) == 1,
             f"{label} needs an App for publication under different owners.")
-    return {"networkNamespace": namespace, "dnsResolvers": addresses, "loadForgeApp": app,
+    return {"networkNamespace": namespace, "dnsResolvers": addresses, "httpsEndpoints": endpoints, "loadForgeApp": app,
             "loadForgeToken": token, "forgeRepositories": repos,
             "loadDecisionsKey": boolean(raw.get("loadDecisionsKey", False))}
 
@@ -347,10 +359,12 @@ def decisions_options(raw):
 
 def update_network(options):
     if namespace := options.get("networkNamespace"):
-        # IPAddressAllow limits addresses, not ports. The supplied namespace must enforce DNS ports itself.
+        # IPAddressAllow limits addresses, not ports. The supplied namespace must enforce DNS and HTTPS ports.
+        addresses = dict.fromkeys((*options["dnsResolvers"],
+                                  *(ip for ips in options.get("httpsEndpoints", {}).values() for ip in ips)))
         return (f"NetworkNamespacePath=/run/netns/{namespace}",
                 f"BindReadOnlyPaths=/etc/netns/{namespace}/resolv.conf:/etc/resolv.conf", "IPAddressDeny=any",
-                *(f"IPAddressAllow={address}" for address in options["dnsResolvers"]))
+                *(f"IPAddressAllow={address}" for address in addresses))
     return ("PrivateNetwork=yes", "IPAddressDeny=any", "IPAddressAllow=localhost")
 
 
@@ -387,13 +401,31 @@ def update_credentials(etc, options):
         yield f"LoadCredential={name}:{path}"
 
 
+def checked_cleanup_program(path):
+    """The only privileged command is the OS-supplied systemctl, never a payload or checkout script."""
+    fd, _ = walk(path, {0})
+    require(fd is not None, "Update cleanup requires a protected root-owned systemctl executable.")
+    try:
+        mode = os.fstat(fd).st_mode
+        require(bool(mode & stat.S_IXUSR), "The protected systemctl is not executable.")
+    finally:
+        os.close(fd)
+    return path
+
+
 def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials, options=None):
     """The shipped update unit; the disposable fixture supplies its own paths to this same renderer."""
     # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
     mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
     gate = " --enabled" if enabled else ""
     update_environment = [f"SupplementaryGroups={ENGINEER_CHECK_GROUP}", "Environment=SUBSPACE_ENGINEER_UPDATE=1"] if enabled else []
-    cleanup = [f"ExecStopPost=+/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py stop-update-writers"] if enabled else []
+    cleanup = []
+    if enabled:
+        systemctl = checked_cleanup_program(Path(SYSTEMCTL))
+        # A run without writers has no slice. Ignore that stop error, then check for survivors as the unit user.
+        cleanup = [f"ExecStopPost=-+{systemctl} --system --no-ask-password stop --job-mode=replace -- "
+                   f"{UPDATE_SLICE}_${{INVOCATION_ID}}.slice",
+                   f"ExecStopPost=/usr/bin/python3 -EsB {app}/lib/engineer_systemd.py verify-update-writers-stopped"]
     network = update_network((options or {}) if enabled else {})
     return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
                       "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",

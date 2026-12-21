@@ -24,7 +24,7 @@ from engineer_journal import Journal
 from engineer_model import ENGINEER_CHECK_GROUP, mount_unit_name
 import engineer_requests as requests
 from engineer_scratch import share_check_export
-from engineer_systemd import update_writers, wait_for_unit, writer_prefix
+from engineer_systemd import update_writers, wait_for_unit, writer_prefix, writer_slice
 from engineer_update_entry import Submission, planner
 from payload import MANIFEST, managed_paths, parse
 from payload_manifest import MANIFEST_HEADER
@@ -304,6 +304,7 @@ def exercise(marker, run):
         try:
             checked(run, "fixture writer start", "/usr/bin/systemd-run", "--collect", f"--unit={writer}",
                     "--service-type=exec", f"--property=User={admin}", "--property=PrivateNetwork=yes",
+                    f"--property=Slice={writer_slice(invocation)}",
                     f"--property=RequiresMountsFor={scratch}", "--property=RuntimeMaxSec=1800", "--", "/usr/bin/sleep", "1800")
             wait_for_unit(update.name, run, time.sleep, timeout=UPDATE_START_TIMEOUT + 90)
             if writer in update_writers(invocation, run):
