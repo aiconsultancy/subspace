@@ -1,6 +1,6 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
-from base64 import urlsafe_b64decode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
 from email.message import Message
@@ -39,8 +39,13 @@ from engineer_source_cache import CacheBusy, SourceCache, Store  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_credentials import PUBLICATION_PERMISSIONS, PublicationCredentials, app_credentials  # noqa: E402
 from engineer_update_deploy import DeployRepoStep, Run  # noqa: E402
-from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
+from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 from engineer_updates import Outcome as PlannerOutcome, done  # noqa: E402
+
+
+def token_object(text):
+    value = json.loads(FakeDecisionsAPI.decode_segment(text))
+    return value if isinstance(value, dict) else {}
 
 
 class ProductionFixture(unittest.TestCase):
@@ -258,7 +263,7 @@ def validate(config, *args, **kwargs):
                 return [CheckReceipt.of("installer-plan", Outcome("exited", 1, 0))]
             return receipts
 
-        with FakeDecisionsAPI() as api:
+        with FakeDecisionsAPI(token="fixture-only") as api:
             decisions = runner.Decisions(runner.DecisionsClient(api.base_url, lambda: "fixture-only"),
                                         "fixture-project", "fixture-admin", ("Fixture Engineer", "fixture-model"),
                                         lambda: "2026-12-21")
@@ -540,7 +545,7 @@ class InputTests(unittest.TestCase):
     def test_decisions_use_only_the_separate_service_credential(self):
         self.assertIsNone(runner.configured_decisions({}))
         with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
-            with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}):
+            with patch.dict(os.environ, {**AMBIENT_PROXY, "CREDENTIALS_DIRECTORY": directory}):
                 decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
                     "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
                 with self.assertRaises(runner.DecisionsUnavailable):
@@ -549,15 +554,65 @@ class InputTests(unittest.TestCase):
                 key, certificate = (Path(directory) / name for name in (DECISIONS_CREDENTIAL, DECISIONS_CERTIFICATE))
                 subprocess.run(("/usr/bin/openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", key,
                                 "-out", certificate, "-subj", "/CN=Fixture"), check=True, capture_output=True)
+                api.accepts = api.signed_by(certificate, api.base_url)
                 signer = decisions.client.credential
-                first, second = (token.split(".") for token in (signer(), signer()))
-                unpack = lambda text: json.loads(urlsafe_b64decode(text + "=" * (-len(text) % 4)))
-                self.assertEqual(unpack(first[0])["typ"], "subspace-agent+jwt")
-                claims, later = unpack(first[1]), unpack(second[1])
+                valid = signer()
+                first, second = valid.split("."), signer().split(".")
+                header = token_object(first[0])
+                self.assertEqual(header["typ"], "subspace-agent+jwt")
+                claims, later = token_object(first[1]), token_object(second[1])
                 self.assertEqual((claims["aud"], claims["exp"] - claims["iat"]), (api.base_url, 180))
                 self.assertNotEqual(claims["jti"], later["jti"])
                 self.assertIsNone(decisions.client.find(decisions.project_id, "engineer-fixture"))
                 self.assertEqual(len(api.requests), 1)
+                self.assert_decision_token_refusals(api, decisions.project_id, key, header, claims)
+                client = runner.DecisionsClient(api.base_url, lambda: valid)
+                real_run = subprocess.run
+                attempts = []
+
+                def delayed_verifier(argv, **kwargs):
+                    timed_out = False
+                    try:
+                        return real_run([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                        raise
+                    finally:
+                        attempts.append((argv, kwargs.get("timeout"), timed_out))
+
+                with patch("subprocess.run", side_effect=delayed_verifier), \
+                        self.assertRaisesRegex(runner.DecisionsUnavailable, "Decisions API answered 401"):
+                    client.find(decisions.project_id, "engineer-fixture")
+                (argv, timeout, timed_out), = attempts
+                self.assertEqual(argv[1:3], ("pkeyutl", "-verify"))
+                self.assertLess(timeout, client.timeout)
+                self.assertTrue(timed_out)
+                self.assertEqual(api.requests[-1]["status"], 401)
+
+    def assert_decision_token_refusals(self, api, project, key, header, claims):
+        wrong_key = key.with_name("other-fixture-key.pem")
+        data = key.with_name("fixture-signing-input")
+        subprocess.run(("/usr/bin/openssl", "genpkey", "-algorithm", "Ed25519", "-out", wrong_key),
+                       check=True, capture_output=True, timeout=5)
+        for reason, changes_to_header, changes_to_claims, signing_key in (
+                ("other signing key", {}, {}, wrong_key),
+                ("issuer", {}, {"iss": "fixture-other-issuer"}, key),
+                ("subject", {}, {"sub": "0" * 64}, key),
+                ("key ID", {"kid": "0" * 64}, {}, key),
+                ("audience", {}, {"aud": "https://example.com"}, key)):
+            with self.subTest(reason=reason):
+                parts = (urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=")
+                         for part in ({**header, **changes_to_header}, {**claims, **changes_to_claims}))
+                message = b".".join(parts)
+                data.write_bytes(message)
+                raw = subprocess.check_output(("/usr/bin/openssl", "pkeyutl", "-sign", "-rawin", "-inkey",
+                                               signing_key, "-in", data), timeout=5)
+                self.assertEqual(len(raw), 64)
+                token = (message + b"." + urlsafe_b64encode(raw).rstrip(b"=")).decode("ascii")
+                client = runner.DecisionsClient(api.base_url, lambda: token)
+                with self.assertRaisesRegex(runner.DecisionsUnavailable, "Decisions API answered 401"):
+                    client.find(project, "engineer-fixture")
+                self.assertEqual(api.requests[-1]["status"], 401)
 
     def test_publication_tokens_are_cached_per_owner_and_bound_to_explicit_repositories(self):
         calls = []

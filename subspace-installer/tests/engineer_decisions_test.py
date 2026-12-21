@@ -2,6 +2,7 @@
 """The Decisions client and its questions, against the update fixture's loopback Decisions API. No network or
 identity."""
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -12,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engineer_decisions as decisions  # noqa: E402
 from engineer_decisions import (NO_CREDENTIAL, Answer, DecisionsClient, DecisionsUnavailable, Option,  # noqa: E402
                                 Question, decide_step, decision_body, ensure, poll, question_record)
-from engineer_update_fixture import FakeDecisionsAPI  # noqa: E402
+from engineer_update_fixture import AMBIENT_PROXY, FakeDecisionsAPI  # noqa: E402
 from engineer_update_policy import Reason  # noqa: E402
 
 TOKEN = "fixture-agent-jwt"
@@ -75,11 +76,23 @@ class QuestionTests(unittest.TestCase):
 
 class ClientTests(unittest.TestCase):
     def setUp(self):
-        self.api = self.enterContext(FakeDecisionsAPI())
+        self.enterContext(patch.dict(os.environ, AMBIENT_PROXY))
+        self.api = self.enterContext(FakeDecisionsAPI(token=TOKEN))
         self.client = DecisionsClient(self.api.base_url, lambda: TOKEN)
 
+    def test_real_client_needs_the_loopback_proxy_exemption(self):
+        self.assertIsNone(self.client.find(PROJECT, question().tag))
+        with FakeDecisionsAPI(token="fixture-proxy-token") as proxy, patch.dict(os.environ, {
+                "http_proxy": proxy.base_url, "HTTP_PROXY": proxy.base_url,
+                "no_proxy": "example.org", "NO_PROXY": "example.org"}):
+            client = DecisionsClient(self.api.base_url, lambda: TOKEN)
+            with self.assertRaisesRegex(DecisionsUnavailable, "401"):
+                client.find(PROJECT, question().tag)
+            self.assertEqual(len(proxy.requests), 1)
+        self.assertEqual(len(self.api.requests), 1, "only the exempted request reached the API")
+
     def test_redirects_do_not_receive_the_token(self):
-        with FakeDecisionsAPI() as other:
+        with FakeDecisionsAPI(token=TOKEN) as other:
             def redirect(handler):
                 handler.send_response(302)
                 handler.send_header("Location", other.base_url + "/api/v1/decisions")

@@ -20,7 +20,7 @@ from engineer_plan_model import StepState
 from engineer_repository_lease import intent_path
 from engineer_source_cache import SourceCache, Store, StoreUnavailable
 from engineer_update_credentials import PublicationCredentials
-from engineer_update_fixture import LocalForge, LocalTransport, run_check as fixture_check
+from engineer_update_fixture import LocalForge, LocalTransport, run_check_locally
 from git_source import remote_key
 
 
@@ -334,7 +334,7 @@ class ForkPublicationTests(ProductionFixture):
 
         def checks(spec, worktree, *, private_copy):
             self.assertTrue(private_copy)
-            return fixture_check(spec, worktree)
+            return run_check_locally(spec, worktree)
 
         def step(*args, **kwargs):
             return Integrator(*args, **kwargs, verify_scratch=lambda path, _: self.scratch)

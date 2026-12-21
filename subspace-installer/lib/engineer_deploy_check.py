@@ -163,12 +163,17 @@ def pending(db, check_id):
     return db.execute("SELECT run, requested, verification FROM deploy_checks WHERE id=?", (check_id,)).fetchone()
 
 
-def settle(db, check_id, verify, *, expected, clock=time.time):
-    """Verify check_id and save its §3 result once (the module docstring): where it stopped. expected is the trusted
-    caller's set of check names (expected_checks)."""
+def require_expected(expected):
+    """Raise ValueError unless expected is a trusted set of check names, BASELINE included (expected_checks)."""
     if (type(expected) is not frozenset or not BASELINE <= expected
             or not all(type(name) is str and CHECK_NAME.fullmatch(name) for name in expected)):
         raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
+
+
+def settle(db, check_id, verify, *, expected, clock=time.time):
+    """Verify check_id and save its §3 result once (the module docstring): where it stopped. expected is the trusted
+    caller's set of check names (expected_checks)."""
+    require_expected(expected)
     if db.in_transaction:
         return Outcome.BUSY  # The caller's own transaction: never probed under it, written into or rolled back.
     try:
