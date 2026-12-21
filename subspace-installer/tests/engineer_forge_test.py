@@ -380,7 +380,8 @@ class ForgeTests(unittest.TestCase):
             plans.evaluate(plan.id, {"merged": inputs})
             claim = plans.start_step(plan.id, "merged", inputs)
             self.assertIsNotNone(claim)
-            self.assertTrue(plans.finish_step(plan.id, "merged", inputs, StepState.DONE, result=record, claim=claim))
+            self.assertTrue(plans.finish_step(plan.id, "merged", inputs, StepState.DONE, result=record,
+                                              claim=claim.token))
             self.assertEqual(plans.steps(plan.id)[0].result, record)
 
 

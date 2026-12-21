@@ -105,7 +105,7 @@ class LocalWorker:
             metadata = handoff(attempt)
         status = IntegrationResult.COMPLETED
         if self.plans.finish_step(plan_id, name, step.input_digest, StepState.DONE,
-                                  {"status": status.value, "handoff": metadata}, claim=claim):
+                                  {"status": status.value, "handoff": metadata}, claim=claim.token):
             return status
 
 

@@ -47,8 +47,8 @@ from collections import namedtuple
 from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
-                             Job, JobKind, JobState, Outcome, Receipt, Request, clip, observed_settlement,
-                             valid_request_number)
+                            Job, JobKind, JobState, Outcome, Receipt, Request, clip, observed_settlement,
+                            valid_request_number)
 from engineer_deploy_model import EXPECTED_OBJECTS as DEPLOY_EXPECTED_OBJECTS
 from engineer_deploy_model import DEPLOY_SCHEMA
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS

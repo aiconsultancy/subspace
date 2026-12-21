@@ -475,7 +475,7 @@ class Integrator:
         if claim is None:
             return None
         try:
-            state, result = fn(name, key, claim, step)
+            state, result = fn(name, key, claim.token, step)
         except (IntegrationError, ForgeError, OSError, ValueError) as error:
             state = StepState.BLOCKED
             # Only supervisor-authored error messages may enter the durable plan.
@@ -490,7 +490,7 @@ class Integrator:
                  and claim.failures < len(RETRY_DELAYS) else 60 if state == StepState.WAITING else 0)
         due = self.store.now() + delay if delay else 0
         selected = result.get("selected") if state == StepState.DONE else None
-        if not self.store.finish_step(plan.id, name, key, state, result=result, due=due, claim=claim, selected=selected):
+        if not self.store.finish_step(plan.id, name, key, state, result=result, due=due, claim=claim.token, selected=selected):
             raise IntegrationError("The integration step claim was retired")
         return result
 

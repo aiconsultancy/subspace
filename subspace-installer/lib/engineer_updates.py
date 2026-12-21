@@ -141,11 +141,13 @@ class Planner:
         if plan is None:
             return {"plan": None, "state": None}
         if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
-            self.store.transition(plan, PlanState.SUPERSEDED, report=self.report(plan, PlanState.SUPERSEDED))
+            self.store.transition(plan, PlanState.SUPERSEDED,
+                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
         if (plan.state is PlanState.FAILED and plan.base == base and self.store.queued(scope)
                 and any(step.state is StepState.FAILED and step.due == HELD for step in self.store.steps(plan.id))):
-            self.store.transition(plan, PlanState.SUPERSEDED, report=self.report(plan, PlanState.SUPERSEDED))
+            self.store.transition(plan, PlanState.SUPERSEDED,
+                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             plan = self.store.active(scope) or self.store.promote(scope)
         if plan.base != base:
             self.store.refresh_base(plan, base)
@@ -153,21 +155,19 @@ class Planner:
         state, selected = self.advance(self.store.get(plan.id))
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
         if state is not plan.state:
-            self.store.transition(plan, state, selected, report=self.report(plan, state))
+            self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
         if plan.state in FINAL:
             self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value}
 
-    def report(self, plan, state):
-        """The report line queued atomically with the transition, sent once through outages."""
+    @staticmethod
+    def report(run_id, plan, state):
+        """The IRC line for a plan's change of state; the store writes it with the change, sent once through
+        outages."""
         hint = NEXT.get(state, "none")
-
-        def line(run_id):
-            text = f"Engineer #{run_id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
-            return "".join(char if char.isprintable() else " " for char in text)[:LINE_LIMIT]
-
-        return line
+        line = f"Engineer #{run_id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
+        return "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
 
     def advance(self, plan):
         """Run due steps in order until one is not done: (the plan's state, its selected inputs when READY)."""
@@ -261,9 +261,10 @@ class Planner:
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
         due = 0
         if outcome.state is StepState.FAILED:
-            due = int(self.clock()) + BACKOFF[claim.failures] if claim.failures < len(BACKOFF) else HELD
+            failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
+            due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim)
+                               claim=claim.token)
         return outcome
 
     def perform(self, plan, name, steps):
@@ -361,10 +362,8 @@ def status(db):
     store = PlanStore.reader(db)
     if store is None:
         return {"updates": []}
-    unfinished = store.unfinished()
-    ready = store.latest_ready()
     return {"updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
-                        for plan in (*unfinished, *ready)]}
+                        for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
 def release_target(cache, stream, stargate_repo, *, today):

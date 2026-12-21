@@ -3,7 +3,7 @@ decisions it asks. The journal prepares engineer_plan_model.PLAN_SCHEMA; this mo
 It records; the planner decides what to record.
 
     plans = PlanStore(db, clock)                  the journal's additive schema is prepared (create=False: read only)
-    PlanStore.reader(db)                          a read-only store, or None before any plan table exists
+    PlanStore.reader(db)                          a store that only reads, or None until every plan table exists
     plans.create(scope, target, base)             the plan for target, created once: in flight, or queued by plan ID
     plans.get(plan_id) / plans.find(scope, target) / plans.active(scope) / plans.queued(scope)
     plans.unfinished() / plans.latest_ready()
@@ -18,9 +18,11 @@ It records; the planner decides what to record.
                                                   another
     plans.recover_running(plan_id)               requeue interrupted work once after acquiring updates.lock
     plans.start_step(plan_id, step, input_digest) a Claim (token, attempt, failures) for this attempt, or None
-    plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim, selected=None)
-                                                  settle a step only for the inputs its result came from
-    plans.owns_step_claim(plan_id, step, input_digest, claim)  check before handing off effects
+    plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
+                      selected=None)              settle a step only for the attempt (claim's token) and inputs its
+                                                  result came from
+    plans.requeue_step(plan_id, step, input_digest, claim: str)
+                                                  an interrupted attempt is pending again, with no failure
     plans.step(plan_id, step) / plans.steps(plan_id) / plans.selection(plan_id)
     plans.ask(plan_id, key, standing=False)       the plan's decision row for a question, created once
     plans.attach(plan_id, key, decision_id, identifier) / plans.answer(plan_id, key, answer) / plans.decision(...)
@@ -28,9 +30,9 @@ It records; the planner decides what to record.
 
 A step's attempts count every start; its failures only the attempts settled as failed or blocked, so polling a
 waiting step or recovering an interrupted one never spends a retry budget. A done step may select build inputs
-(finish_step(selected=)); selection() merges those of the plan's done steps in stage order, and a reset step's
-selection goes with its result. A report, given as report(run_id) -> line, is written with the change it reports
-(Journal.write_observation).
+(finish_step(selected=)); selection() merges those of the plan's done steps in stage order (components key by key,
+any other section replaced), and a reset step's selection goes with its result. A report, given as
+report(run_id) -> line, is written with the change it reports (Journal.write_observation).
 
 A step is named by its stage, optionally with a qualifier ("integrate:example-org/subspace"). Stages run in STAGES
 order, so a step depends on every step of an earlier stage. Each write is one IMMEDIATE transaction, and a plan's
@@ -48,14 +50,16 @@ import uuid
 
 from typing import NamedTuple
 
-from engineer_journal import Journal
+from engineer_journal import Journal, prepare
+from engineer_plan_model import EXPECTED_OBJECTS as PLAN_OBJECTS
 from engineer_plan_model import IN_FLIGHT, IN_FLIGHT_SQL, UNFINISHED_SQL, PlanState, StepState
 
 # The steps a plan records, in order: the planner's, and the fork integration's (integrate, pr, merged).
 STAGES = ("resolve", "compare", "effective", "integrate", "decide", "pr", "merged", "deploy-repo", "pair-test")
-STEP_OUTCOMES = ("CREATE TABLE IF NOT EXISTS plan_step_outcomes (plan INTEGER NOT NULL, step TEXT NOT NULL, "
-                 "failures INTEGER NOT NULL DEFAULT 0, selected TEXT, PRIMARY KEY (plan, step), "
-                 "FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step))")
+# Earlier journals may hold a checks step: read in its old place, never recorded again.
+ORDER = (*STAGES[:4], "checks", *STAGES[4:])
+# A selection's sections a later step adds to, key by key; a later step replaces any other section whole.
+MERGED_SECTIONS = frozenset({"components"})
 NAME_LIMIT = 200  # bytes: a scope, step name or decision key
 VALUE_LIMIT = 16 * 1024  # bytes: one stored JSON value; larger artefacts live in files named by their digest
 
@@ -71,9 +75,7 @@ RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='
 
 
 def claim_params(plan_id, step, input_digest, claim):
-    return {"plan": plan_id, "step": step, "digest": input_digest, "claim": token(claim)}
-
-
+    return {"plan": plan_id, "step": step, "digest": input_digest, "claim": claim}
 SETTLED = frozenset(StepState) - {StepState.PENDING, StepState.RUNNING}
 
 
@@ -108,16 +110,11 @@ class Claim(NamedTuple):
     failures: int
 
 
-def token(claim):
-    return claim.token if isinstance(claim, Claim) else claim
-
-
 def merged(selection, part):
-    """selection with part's sections: an object section (components) is merged key by key, others replaced."""
+    """selection with part's sections: a MERGED_SECTIONS section is merged key by key, any other replaced whole."""
     result = dict(selection)
     for key, value in part.items():
-        result[key] = {**result[key], **value} if isinstance(value, dict) and isinstance(result.get(key), dict) \
-            else value
+        result[key] = {**result.get(key, {}), **value} if key in MERGED_SECTIONS else value
     return result
 
 
@@ -162,11 +159,18 @@ def checked_name(value):
 
 
 def stage(step):
-    """The index in STAGES of step's stage; ValueError for a step no stage names."""
+    """The position of step's stage, a legacy stored one included; ValueError for a step no stage names."""
     name = checked_name(step).partition(":")[0]
-    if name not in STAGES:
+    if name not in ORDER:
         raise ValueError("A step must name a stage")
-    return STAGES.index(name)
+    return ORDER.index(name)
+
+
+def recorded(step):
+    """step, if a plan may record it now: a stage of STAGES."""
+    if checked_name(step).partition(":")[0] not in STAGES:
+        raise ValueError("A step must name a stage")
+    return step
 
 
 def in_clause(states):
@@ -175,25 +179,17 @@ def in_clause(states):
 
 class PlanStore:
     def __init__(self, db, clock=time.time, *, create=True):
-        self.db, self.clock = db, clock
+        self.db, self.clock, self.read_only = db, clock, not create
         self.journal = Journal(db, clock, create=create)
-        if create:
-            # Tables only the planner needs, beside the journal's: one claim token, and the failure count and selection
-            # of each step's current inputs. Older repair workers can still open this journal and never read them.
-            db.execute("CREATE TABLE IF NOT EXISTS plan_step_claims ("
-                       "plan INTEGER NOT NULL, step TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (plan, step), "
-                       "FOREIGN KEY (plan, step) REFERENCES plan_steps(plan, step))")
-            db.execute(STEP_OUTCOMES)
-        # A read-only store over a journal no planner has opened yet reads no outcomes.
-        self.outcomes = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_step_outcomes'"
-                                   ).fetchone() is not None
 
     @classmethod
     def reader(cls, db, clock=time.time):
-        """A read-only store, or None for a journal with no plan tables yet: reading changes no schema."""
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='update_plans'").fetchone() is None:
-            return None
-        return cls(db, clock, create=False)
+        """A store that only reads, or None until every plan table exists: reading changes no schema, and a reader's
+        writes are refused."""
+        found = db.execute(f"SELECT count(*) FROM sqlite_master WHERE (type, name) IN "
+                           f"({','.join('(?, ?)' for _ in PLAN_OBJECTS)})",
+                           [part for item in PLAN_OBJECTS for part in item]).fetchone()[0]
+        return cls(db, clock, create=False) if found == len(PLAN_OBJECTS) else None
 
     def now(self):
         return int(self.clock())
@@ -201,6 +197,8 @@ class PlanStore:
     @contextmanager
     def write(self):
         """One IMMEDIATE transaction, so each read and write in it happens under SQLite's writer lock."""
+        if self.read_only:
+            raise PermissionError("A plan reader cannot write")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             yield self.db
@@ -299,41 +297,46 @@ class PlanStore:
         """Record each step's input digest. A step whose digest is new or changed becomes pending, and so does every
         recorded step of a later stage. A reset drops the step's result and attempts but keeps its external
         reference, so a pull request or decision is found again, never made twice. The reset steps, in stage order."""
+        with self.write() as db:
+            return self._evaluate(db, plan_id, input_digests)
+
+    def _evaluate(self, db, plan_id, input_digests):
+        """evaluate, in the caller's IMMEDIATE transaction."""
         for name, value in input_digests.items():
-            stage(name)
+            recorded(name)
             if not isinstance(value, str) or len(value) != 64:
                 raise ValueError("A step's input must be a SHA-256 digest")
-        with self.write() as db:
-            stored = dict(db.execute("SELECT step, input_digest FROM plan_steps WHERE plan=?", (plan_id,)))
-            moved = {name: value for name, value in input_digests.items() if stored.get(name) != value}
-            first = min(map(stage, moved), default=len(STAGES))
-            if moved:
-                # A plan read before this reset can no longer be declared ready.
-                if not db.execute("UPDATE update_plans SET version=version+1, updated=? WHERE id=?",
-                                  (self.now(), plan_id)).rowcount:
-                    raise ValueError("Unknown update plan")
-            later = [name for name in stored if stage(name) > first and name not in moved]
-            db.executemany("INSERT INTO plan_steps (plan, step, state, input_digest) VALUES (?, ?, 'pending', ?) "
-                           "ON CONFLICT(plan, step) DO UPDATE SET input_digest=excluded.input_digest, "
-                           "state='pending', result=NULL, "
-                           "attempts=0, due=0", [(plan_id, name, value) for name, value in moved.items()])
-            db.executemany("UPDATE plan_steps SET state='pending', result=NULL, attempts=0, due=0 "
-                           "WHERE plan=? AND step=?", [(plan_id, name) for name in later])
-            # A reset step's failures and selection go with its result: a selection never outlives its proof.
-            db.executemany("DELETE FROM plan_step_outcomes WHERE plan=? AND step=?",
-                           [(plan_id, name) for name in (*moved, *later)])
+        stored = dict(db.execute("SELECT step, input_digest FROM plan_steps WHERE plan=?", (plan_id,)))
+        moved = {name: value for name, value in input_digests.items() if stored.get(name) != value}
+        first = min(map(stage, moved), default=len(ORDER))
+        if moved:
+            # A plan read before this reset can no longer be declared ready.
+            if not db.execute("UPDATE update_plans SET version=version+1, updated=? WHERE id=?",
+                              (self.now(), plan_id)).rowcount:
+                raise ValueError("Unknown update plan")
+        later = [name for name in stored if stage(name) > first and name not in moved]
+        db.executemany("INSERT INTO plan_steps (plan, step, state, input_digest) VALUES (?, ?, 'pending', ?) "
+                       "ON CONFLICT(plan, step) DO UPDATE SET input_digest=excluded.input_digest, "
+                       "state='pending', result=NULL, "
+                       "attempts=0, due=0", [(plan_id, name, value) for name, value in moved.items()])
+        db.executemany("UPDATE plan_steps SET state='pending', result=NULL, attempts=0, due=0 "
+                       "WHERE plan=? AND step=?", [(plan_id, name) for name in later])
+        # A reset step's failures and selection go with its result: a selection never outlives its proof.
+        db.executemany("DELETE FROM plan_step_outcomes WHERE plan=? AND step=?",
+                       [(plan_id, name) for name in (*moved, *later)])
         return sorted((*moved, *later), key=lambda name: (stage(name), name))
 
     def ensure_step(self, plan_id, step, input_digest):
         """The step, recorded for input_digest if the plan has no such step yet (as evaluate records it); ValueError
         if it is recorded for other inputs."""
-        found = self.step(plan_id, step)
-        if found is None:
-            self.evaluate(plan_id, {step: input_digest})
-            return self.step(plan_id, step)
-        if found.input_digest != input_digest:
-            raise ValueError("The step is recorded for other inputs")
-        return found
+        with self.write() as db:
+            found = self.step(plan_id, step)
+            if found is None:
+                self._evaluate(db, plan_id, {step: input_digest})
+                return self.step(plan_id, step)
+            if found.input_digest != input_digest:
+                raise ValueError("The step is recorded for other inputs")
+            return found
 
     def recover_running(self, plan_id):
         """Requeue interrupted work when resuming an active plan under the exclusive updates.lock.
@@ -366,7 +369,7 @@ class PlanStore:
             started = self.step(plan_id, step)
             return Claim(claim, started.attempts, started.failures)
 
-    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim,
+    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim: str,
                     selected=None):
         """Settle only the running attempt that produced this result, under the same writer lock as start_step. A
         failed or blocked result counts one failure; a done one may select build inputs."""
@@ -392,17 +395,23 @@ class PlanStore:
                                        (f"merged:{component}", repo)):
             yield loaded(result)
 
-    def owns_step_claim(self, plan_id, step, input_digest, claim):
+    def owns_step_claim(self, plan_id, step, input_digest, claim: str):
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
         return self.db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",
                                claim_params(plan_id, step, input_digest, claim)).fetchone() is not None
+
+    def requeue_step(self, plan_id, step, input_digest, claim: str):
+        """Make an interrupted attempt pending again, unsettled and without a failure, if claim still owns it for
+        input_digest: an attempt that never got as far as a result is retried, not charged."""
+        with self.write() as db:
+            return db.execute(f"UPDATE plan_steps SET state='pending', due=0 WHERE {RUNNING_CLAIM}",
+                              claim_params(plan_id, step, input_digest, claim)).rowcount > 0
 
     def _steps(self, clause, *args):
         cursor = self.db.cursor()
         cursor.row_factory = sqlite3.Row
         outcomes = ("coalesce(o.failures, 0) AS failures, o.selected AS selected FROM plan_steps s "
-                    "LEFT JOIN plan_step_outcomes o USING (plan, step)") if self.outcomes else \
-            "0 AS failures, NULL AS selected FROM plan_steps s"
+                    "LEFT JOIN plan_step_outcomes o USING (plan, step)")
         found = [Step(row["step"], StepState(row["state"]), row["input_digest"], loaded(row["result"]),
                       loaded(row["external"]), row["attempts"], row["due"], row["failures"], loaded(row["selected"]))
                  for row in cursor.execute(f"SELECT s.*, {outcomes} {clause}", args)]

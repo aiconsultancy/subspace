@@ -198,7 +198,7 @@ class StepTests(PlannerTestCase):
         self.assertIsNotNone(stale)
         self.pair = done({"receipts": []})
         self.assertEqual(self.check()["state"], "ready")
-        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale))
+        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale.token))
         self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
 
     def test_a_failed_step_backs_off_then_waits_for_new_inputs(self):

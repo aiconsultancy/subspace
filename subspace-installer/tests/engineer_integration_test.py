@@ -141,14 +141,16 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.handoffs, [self.attempt])
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm", "/usr/bin/rm"])
 
-    def test_restart_reclaims_uncertain_launch_without_replaying(self):
+    def test_restart_reclaims_uncertain_launch_and_requeues_it_without_a_failure(self):
         self.lose_reply = True
         with self.assertRaisesRegex(OSError, "delivery unknown"):
             self.step()
-        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertIsNone(self.step())  # No launch result: retried later, never charged as a failure.
         self.assertEqual(self.handoffs, [])
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm"])
-        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
+        self.assertFalse(self.attempt.private(self.state).exists())
 
     def test_stale_claim_reclaims_without_handoff_or_settlement(self):
         def launch(*args, **kwargs):
