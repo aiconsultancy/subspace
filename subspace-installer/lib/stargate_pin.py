@@ -12,10 +12,10 @@ import datetime
 import json
 import re
 
-RELEASE_LINE = re.compile(r'^STARGATE_RELEASE = "(?P<value>[^"]*)"$', re.M)
-REF_LINE = re.compile(r'^STARGATE_REF = "(?P<value>[^"]*)"$', re.M)
+_RELEASE_LINE = re.compile(r'^STARGATE_RELEASE = "(?P<value>[^"]*)"$', re.M)
+_REF_LINE = re.compile(r'^STARGATE_REF = "(?P<value>[^"]*)"$', re.M)
 VERSION = r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})"  # A release number: three parts of 1 to 9 ASCII digits.
-SHA = re.compile(r"[0-9a-f]{40}")
+_SHA = re.compile(r"[0-9a-f]{40}")
 HOLD_KEYS = {"pinned", "holding", "reason", "until"}
 # Why a hold does not apply (hold_lapse).
 NOT_THE_PIN, SUPERSEDED, LAPSED = "not the pin", "superseded", "lapsed"
@@ -47,6 +47,10 @@ def ordered_tags(tags, pattern=STARGATE_TAG):
     return sorted((tag for tag in tags if version(tag, pattern)), key=lambda tag: version(tag, pattern), reverse=True)
 
 
+def valid_commit(ref):
+    return isinstance(ref, str) and _SHA.fullmatch(ref) is not None
+
+
 @dataclass(frozen=True)
 class Pin:
     release: str
@@ -67,8 +71,8 @@ class Hold:
 def parse_pin(text):
     """The Pin runtime.py's text assigns."""
     found = []
-    for name, pattern, valid, kind in (("STARGATE_RELEASE", RELEASE_LINE, version, "a vX.Y.Z tag"),
-                                       ("STARGATE_REF", REF_LINE, SHA.fullmatch, "a full commit")):
+    for name, pattern, valid, kind in (("STARGATE_RELEASE", _RELEASE_LINE, version, "a vX.Y.Z tag"),
+                                       ("STARGATE_REF", _REF_LINE, valid_commit, "a full commit")):
         matches = pattern.findall(text)
         if len(matches) != 1:
             raise PinError(f"runtime.py must assign {name} on exactly one line, not {len(matches)}")
@@ -76,6 +80,15 @@ def parse_pin(text):
             raise PinError(f"runtime.py's {name} is not {kind}: {matches[0]!r}")
         found.append(matches[0])
     return Pin(*found)
+
+
+def write_pin(text: str, release: str, sha: str) -> str:
+    """Return runtime.py's text with the pin moved; nothing else changes."""
+    parse_pin(text)
+    if version(release) is None or not valid_commit(sha):
+        raise PinError(f"not a release and commit: {release} {sha}")
+    text = _RELEASE_LINE.sub(f'STARGATE_RELEASE = "{release}"', text)
+    return _REF_LINE.sub(f'STARGATE_REF = "{sha}"', text)
 
 
 def parse_hold(text):

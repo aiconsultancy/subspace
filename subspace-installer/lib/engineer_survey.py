@@ -14,7 +14,6 @@ from engineer_config import read_inventory_config
 from engineer_git import run
 import engineer_inventory as inventory
 from engineer_journal import Journal
-from engineer_model import Action, Fault, observed_settlement
 from engineer_source_cache import FetchError, credential_config
 from fleet_validate import channel
 from irc_client import LINE_LIMIT
@@ -69,12 +68,12 @@ def report_changes(journal, room, found, *, partial=False):
         for key, (target, observed, cause) in found.items():
             if previous.get(key) == [observed, cause]:
                 continue
-            fault = Fault(target, observed, cause, Action.OBSERVE)
-            run = journal.insert_run(fault, [])
-            line = f"Engineer #{run.id}: {target} {observed}; {cause}"
-            clean = "".join(char if char.isprintable() else " " for char in line)
-            message = clean.encode()[:limit].decode(errors="ignore") + suffix
-            journal.write_settlement(run.id, observed_settlement(run, observed, {}, message))
+            def report(run_id, target=target, observed=observed, cause=cause):
+                line = f"Engineer #{run_id}: {target} {observed}; {cause}"
+                clean = "".join(char if char.isprintable() else " " for char in line)
+                return clean.encode()[:limit].decode(errors="ignore") + suffix
+
+            journal.write_observation(target, observed, cause, report)
         journal.put_status(SIGNATURE, {**(previous if partial else {}),
                                        **{key: [observed, cause] for key, (_, observed, cause) in found.items()}})
 

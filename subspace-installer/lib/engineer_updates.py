@@ -33,9 +33,7 @@ import time
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
-from engineer_journal import Journal
-from engineer_model import Action, Fault, observed_settlement
-from engineer_plan_model import FINAL, UNFINISHED_SQL, PlanState, StepState
+from engineer_plan_model import FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, digest
 from engineer_releases import recommended_pair, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
@@ -119,7 +117,7 @@ def selected_revision(entry, repository):
 
 class Planner:
     def __init__(self, db, steps, decisions=None, clock=time.time):
-        self.store, self.journal = PlanStore(db, clock), Journal(db, clock)
+        self.store = PlanStore(db, clock)
         self.steps, self.decisions, self.clock = steps, decisions, clock
 
     def check(self, scope, base):
@@ -143,11 +141,13 @@ class Planner:
         if plan is None:
             return {"plan": None, "state": None}
         if all(entry["commit"] == installed.get(name) for name, entry in plan.target.items()):
-            self.store.transition(plan, PlanState.SUPERSEDED, report=lambda db: self.report(plan, PlanState.SUPERSEDED))
+            self.store.transition(plan, PlanState.SUPERSEDED,
+                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             return {"plan": plan.id, "state": PlanState.SUPERSEDED.value}
         if (plan.state is PlanState.FAILED and plan.base == base and self.store.queued(scope)
                 and any(step.state is StepState.FAILED and step.due == HELD for step in self.store.steps(plan.id))):
-            self.store.transition(plan, PlanState.SUPERSEDED, report=lambda db: self.report(plan, PlanState.SUPERSEDED))
+            self.store.transition(plan, PlanState.SUPERSEDED,
+                                  report=lambda run_id: self.report(run_id, plan, PlanState.SUPERSEDED))
             plan = self.store.active(scope) or self.store.promote(scope)
         if plan.base != base:
             self.store.refresh_base(plan, base)
@@ -155,19 +155,19 @@ class Planner:
         state, selected = self.advance(self.store.get(plan.id))
         plan = self.store.get(plan.id)  # Evaluation moves the version: transition from what is stored now.
         if state is not plan.state:
-            self.store.transition(plan, state, selected, report=lambda db: self.report(plan, state))
+            self.store.transition(plan, state, selected, report=lambda run_id: self.report(run_id, plan, state))
             plan = self.store.get(plan.id)
         if plan.state in FINAL:
             self.store.promote(scope)
         return {"plan": plan.id, "state": plan.state.value}
 
-    def report(self, plan, state):
-        """In the transition's transaction: a runs row and its queued IRC line, sent once through outages."""
+    @staticmethod
+    def report(run_id, plan, state):
+        """The IRC line for a plan's change of state; the store writes it with the change, sent once through
+        outages."""
         hint = NEXT.get(state, "none")
-        run = self.journal.insert_run(Fault(f"update {plan.scope}", state.value, f"plan {plan.id}", Action.OBSERVE), [])
-        line = f"Engineer #{run.id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
-        clean = "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
-        self.journal.write_settlement(run.id, observed_settlement(run, state.value, {}, clean))
+        line = f"Engineer #{run_id}: update plan {plan.id} for {plan.scope} is {state.value}; next: {hint}"
+        return "".join(char if char.isprintable() else " " for char in line)[:LINE_LIMIT]
 
     def advance(self, plan):
         """Run due steps in order until one is not done: (the plan's state, its selected inputs when READY)."""
@@ -186,7 +186,7 @@ class Planner:
 
     def answers(self, plan):
         """{question key: option} for each of the plan's answered decisions."""
-        return {decision.key: decision.answer for decision in self.store.decisions("WHERE plan=?", plan.id)
+        return {decision.key: decision.answer for decision in self.store.plan_decisions(plan.id)
                 if decision.answer is not None}
 
     @staticmethod
@@ -259,12 +259,12 @@ class Planner:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
-        attempts = next(step.attempts for step in self.store.steps(plan.id) if step.name == name)
         due = 0
         if outcome.state is StepState.FAILED:
-            due = int(self.clock()) + BACKOFF[attempts - 1] if attempts <= len(BACKOFF) else HELD
+            failure = claim.failures + 1  # Polls of a waiting step and recovered claims are not failures.
+            due = int(self.clock()) + BACKOFF[failure - 1] if failure <= len(BACKOFF) else HELD
         self.store.finish_step(plan.id, name, inputs, outcome.state, outcome.result, outcome.external, due,
-                               claim=claim)
+                               claim=claim.token)
         return outcome
 
     def perform(self, plan, name, steps):
@@ -354,7 +354,7 @@ def show(db, plan_id):
             "steps": [{"name": step.name, "state": step.state.value, "attempts": step.attempts, "result": step.result,
                        "external": step.external} for step in store.steps(plan.id)],
             "decisions": [{"key": item.key, "decision": item.decision_id, "identifier": item.identifier,
-                           "answer": item.answer} for item in store.decisions("WHERE plan=?", plan.id)]}
+                           "answer": item.answer} for item in store.plan_decisions(plan.id)]}
 
 
 def status(db):
@@ -362,11 +362,8 @@ def status(db):
     store = PlanStore.reader(db)
     if store is None:
         return {"updates": []}
-    unfinished = store.plans(f"WHERE {UNFINISHED_SQL} ORDER BY id")
-    ready = store.plans("WHERE id IN (SELECT max(id) FROM update_plans WHERE state=? GROUP BY scope) ORDER BY id",
-                        PlanState.READY.value)
     return {"updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
-                        for plan in (*unfinished, *ready)]}
+                        for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
 def release_target(cache, stream, stargate_repo, *, today):

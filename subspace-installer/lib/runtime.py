@@ -20,6 +20,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -7126,8 +7127,18 @@ def main(args):
     if verb == "render" and tail and tail[0].partition("=")[0] == "--root":
         # A preview in its own process (render_root.py): it rebinds the installer's path globals and refuses every
         # host change, so nothing it does can reach this process or this host.
-        sys.exit(subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render_root.py")), *tail],
-                                check=False).returncode)
+        # SIGINT, SIGTERM, SIGHUP and SIGQUIT go to the child, which removes its stage, then exits: wait for it. One
+        # that arrives before the child starts is sent once it has.
+        children, received = [], []
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+            signal.signal(signum, lambda number, _frame: [received.append(number),
+                                                          *(child.send_signal(number) for child in children)])
+        children.append(subprocess.Popen([sys.executable, "-B", str(Path(__file__).with_name("render_root.py")),
+                                          *tail]))
+        for number in received:
+            children[0].send_signal(number)
+        code = children[0].wait()
+        sys.exit(code if code >= 0 else 128 - code)
     boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
                 if verb in {"render", "commission"} else nullcontext())
     with boundary:

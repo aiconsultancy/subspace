@@ -5,14 +5,18 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from engineer_integration import Attempt, IntegrationResult, IntegrationWorker  # noqa: E402
+from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, MOUNT_GUARD,
+                                  WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_model import Action, Fault, GATEWAY, Request  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
+from engineer_workspace_guard import MOUNT_REFUSED, bounded_tmpfs  # noqa: E402
 
 STEP = "integrate:example/project"
 
@@ -34,10 +38,11 @@ class IntegrationTests(unittest.TestCase):
         self.cleanup_fails = self.lose_reply = False
         self.storage_exists = self.mounted = False
         self.exit_code = 0
+        self.queued = False
 
     def systemd(self, *args, **kwargs):
         self.assertEqual(args[-1], self.attempt.unit)
-        return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\n")
+        return subprocess.CompletedProcess(args, 0, f"ActiveState=inactive\nJob={'42' if self.queued else ''}\n")
 
     def root(self, *args, **kwargs):
         if args[0] == "/usr/bin/test":
@@ -48,7 +53,7 @@ class IntegrationTests(unittest.TestCase):
             self.storage_exists = True
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/mount":
-            self.assertIn("size=256M,nr_inodes=32768,mode=0700,nosuid,nodev,noexec", args)
+            self.assertIn("size=268435456,nr_inodes=32768,mode=0700,nosuid,nodev,noexec", args)
             self.assertEqual(args[-1], str(self.attempt.storage))
             self.assertFalse(self.mounted)
             self.mounted = True
@@ -58,9 +63,14 @@ class IntegrationTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/umount":
             self.assertTrue(self.mounted)
+            self.assertFalse(self.queued)
             self.mounted = False
             return subprocess.CompletedProcess(args, 0)
         self.calls.append(args)
+        if args[0] == "/usr/bin/systemctl":
+            self.assertEqual(args[1:], ("stop", "--job-mode=replace", "--", self.attempt.unit))
+            self.queued = False
+            return subprocess.CompletedProcess(args, 0)
         if args[0] == "/usr/bin/rm":
             self.assertFalse(self.mounted)
             self.assertEqual(args[1:], ("-rf", "--one-file-system", "--", str(self.attempt.workspace),
@@ -68,6 +78,7 @@ class IntegrationTests(unittest.TestCase):
             self.storage_exists = self.cleanup_fails
             return subprocess.CompletedProcess(args, int(self.cleanup_fails))
         self.assertEqual(args[0], "/usr/bin/systemd-run")
+        self.assertEqual(kwargs["timeout"], 1275)
         if self.lose_reply:
             raise OSError("delivery unknown")
         return subprocess.CompletedProcess(args, self.exit_code)
@@ -98,9 +109,12 @@ class IntegrationTests(unittest.TestCase):
                         f"ReadWritePaths={self.attempt.workspace}", "RuntimeMaxSec=1200", "StandardError=null"):
             self.assertIn(f"--property={setting}", flags)
         self.assertFalse(any("LoadCredential" in flag or "User=ss-fleet-engineer" in flag for flag in flags))
-        self.assertIn(f"--property=InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run {self.state}", flags)
-        self.assertIn("--property=TemporaryFileSystem=/tmp:ro /var/tmp:ro /dev/shm:ro", flags)
-        self.assertEqual(flags[-10:-7], ("--", "/usr/bin/env", "-i"))
+        self.assertIn(f"--property=InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {self.state}",
+                      flags)
+        self.assertIn("--property=TemporaryFileSystem=/dev/shm:ro", flags)
+        self.assertEqual(flags[flags.index("--") + 1:][:2], ("/usr/bin/env", "-i"))
+        self.assertFalse(any(flag.startswith("--property=JobTimeout") for flag in flags))
+        self.assertEqual(flags[flags.index("/usr/bin/python3") + 1:][:3], ("-I", "-B", str(MOUNT_GUARD)))
         self.assertIn(f"TMPDIR={self.attempt.workspace}", flags)
         self.assertEqual(flags[-4:], ("/bin/true", "two words; stays one arg", "$$HOME", "$$(true)"))
         self.assertEqual(self.calls[-1][0], "/usr/bin/rm")
@@ -127,14 +141,16 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.handoffs, [self.attempt])
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm", "/usr/bin/rm"])
 
-    def test_restart_reclaims_uncertain_launch_without_replaying(self):
+    def test_restart_reclaims_uncertain_launch_and_requeues_it_without_a_failure(self):
         self.lose_reply = True
         with self.assertRaisesRegex(OSError, "delivery unknown"):
             self.step()
-        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertIsNone(self.step())  # No launch result: retried later, never charged as a failure.
         self.assertEqual(self.handoffs, [])
         self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/rm"])
-        self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.PENDING, 0, 1))
+        self.assertFalse(self.attempt.private(self.state).exists())
 
     def test_stale_claim_reclaims_without_handoff_or_settlement(self):
         def launch(*args, **kwargs):
@@ -163,6 +179,65 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(self.storage_exists)
         self.assertEqual(self.handoffs, [])
         self.assertIs(self.plans.steps(self.plan.id)[0].state, StepState.FAILED)
+
+    def test_completed_receipt_after_reboot_does_not_import_from_a_missing_mount(self):
+        path = self.attempt.record_path(self.state)
+        path.parent.mkdir(parents=True)
+        step = self.plans.step(self.plan.id, STEP)
+        claim = self.plans.start_step(self.plan.id, STEP, step.input_digest)
+        AttemptRecord(claim.token, step.input_digest, IntegrationResult.COMPLETED).save(path)
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual(self.handoffs, [])
+        self.assertIs(self.plans.step(self.plan.id, STEP).state, StepState.FAILED)
+
+    def test_in_unit_guard_refuses_to_launch_from_an_ordinary_directory(self):
+        marker = self.state / "launched"
+        refused = subprocess.run((sys.executable, "-I", "-B", str(MOUNT_GUARD), str(self.state), str(WORKSPACE_BYTES),
+                                  str(WORKSPACE_INODES), "/usr/bin/touch", str(marker)), check=False)
+        self.assertEqual(refused.returncode, 125)
+        self.assertFalse(marker.exists())
+
+    def test_workspace_guard_checks_type_bytes_and_inodes(self):
+        self.assertTrue(bounded_tmpfs("tmpfs", SimpleNamespace(f_blocks=4, f_frsize=512, f_files=8), 2048, 8))
+        for kind, blocks, inodes in (("ext4", 4, 8), ("tmpfs", 5, 8), ("tmpfs", 4, 9), ("tmpfs", 0, 8)):
+            with self.subTest(kind=kind, blocks=blocks, inodes=inodes):
+                self.assertFalse(bounded_tmpfs(kind, SimpleNamespace(f_blocks=blocks, f_frsize=512, f_files=inodes),
+                                               2048, 8))
+
+    def test_workspace_refusal_is_distinct_from_recipe_failure(self):
+        self.exit_code = MOUNT_REFUSED
+        self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
+        self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "workspace_refused")
+        self.assertEqual(self.handoffs, [])
+
+    def test_launcher_timeout_cancels_the_queued_unit_before_cleanup(self):
+        self.queued = True
+        self.exit_code = 125
+        self.assertIs(self.step(), IntegrationResult.WORKSPACE_REFUSED)
+        self.assertFalse(self.queued)
+        self.assertFalse(self.mounted)
+
+    def test_recovery_timeout_cancels_the_queued_unit_before_cleanup(self):
+        self.lose_reply = True
+        with self.assertRaises(OSError):
+            self.step()
+        self.queued = True
+        with patch("engineer_integration.WAIT_SECONDS", 0):
+            self.assertIs(self.step(), IntegrationResult.STOPPED)
+        self.assertEqual([args[0] for args in self.calls],
+                         ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm"])
+
+    def test_retire_keeps_the_handoff_if_import_succeeded_before_cleanup_failed(self):
+        self.cleanup_fails = True
+        with self.assertRaises(OSError):
+            self.step()
+        self.cleanup_fails = False
+        worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+        worker.retire(self.plan.id, STEP)
+        self.assertEqual(self.handoffs, [self.attempt])
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertIs(step.state, StepState.DONE)
+        self.assertEqual(step.result, {"status": "completed", "handoff": {"patchDigest": "b" * 64}})
 
 
 if __name__ == "__main__":

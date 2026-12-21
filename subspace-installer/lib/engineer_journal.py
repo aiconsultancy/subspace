@@ -47,7 +47,8 @@ from collections import namedtuple
 from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
-                            Job, JobKind, JobState, Outcome, Receipt, Request, clip, valid_request_number)
+                            Job, JobKind, JobState, Outcome, Receipt, Request, clip, observed_settlement,
+                            valid_request_number)
 from engineer_deploy_model import EXPECTED_OBJECTS as DEPLOY_EXPECTED_OBJECTS
 from engineer_deploy_model import DEPLOY_SCHEMA
 from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
@@ -350,6 +351,13 @@ class Journal:
     def settle(self, run_id, settlement, status=None):
         with self.transaction():
             self.write_settlement(run_id, settlement, status)
+
+    def write_observation(self, target, observed, cause, report):
+        """In the caller's transaction: a runs row for an observed change, settled at once without charging a repair
+        attempt, and its queued report line, report(run_id). The run's ID."""
+        run = self.insert_run(Fault(target, observed, cause, Action.OBSERVE), [])
+        self.write_settlement(run.id, observed_settlement(run, observed, {}, report(run.id)))
+        return run.id
 
     def write_settlement(self, run_id, settlement, status=None):
         self.write_run(run_id, settlement)

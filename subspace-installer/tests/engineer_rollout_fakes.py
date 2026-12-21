@@ -44,7 +44,9 @@ class FakeDeploy:
                    verification={"at": self.clock(), "healthy": healthy, "revisions": dict(self.running),
                                  "checks": [{"name": "api", "ok": healthy}]})
 
-    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False):
+    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False, *, authorised=None):
+        if authorised is not None and not authorised():
+            return None
         if components and not set(components) <= set(self.owned):
             raise ValueError("components names only shared components this fleet owns")
         self.calls.append(("submit", retry))
@@ -131,6 +133,9 @@ class MemoryExchange:
         self.writes.append(path)
         return True
 
+    def authorise_turn(self, scope, document):
+        return self.read_rollout(scope).document == document and not (self.read_controls(scope).document or {}).get("defer")
+
     def read_rollout(self, scope):
         return self.read(f"rollouts/{scope}.json")
 
@@ -158,9 +163,11 @@ class FakePins:
     def __init__(self):
         self.pulls, self.state, self.opened = {}, {}, 0
 
-    def open_or_find(self, rollout_key, components, selected):
+    def open_or_find(self, rollout_key, components, selected, authorised):
         branch = f"engineer/rollout-{rollout_key[:12]}"
         if branch not in self.pulls:
+            if not authorised():
+                return None
             self.opened += 1
             self.pulls[branch] = {"repository": "example-org/fleet-deployment", "number": self.opened,
                                   "branch": branch}

@@ -67,7 +67,7 @@ class Fleet(engineer.Fleet):
     def run(self, *args, **kwargs):
         assert "show" in args and args[-1].startswith("subspace-fleet-engineer-attempt-")
         shown = "ActiveState=active\nLoadState=loaded" if self.active else "ActiveState=inactive\nLoadState=not-found"
-        return subprocess.CompletedProcess(args, 0, shown)
+        return subprocess.CompletedProcess(args, 0, shown + "\nJob=0\n")
 
     def repair(self, fault):
         self.repairs.append((fault.key, fault.action))
