@@ -61,7 +61,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
             "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
-            "deploymentRepository": None, "decisions": None, "requestAccounts": [], "requestUsers": frozenset()})
+            "deploymentRepository": None, "requestAccounts": [], "requestUsers": frozenset()})
         self.assertEqual(enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                  channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
         for settings, message in (
@@ -455,7 +455,7 @@ class SettingsTests(unittest.TestCase):
         files = engineer_install.unit_files(Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"), **UNIT_FIXTURE)
         lines = files["subspace-fleet-engineer-update.service"].splitlines()
         self.assertNotIn("After=subspace-fleet-engineer-survey.service", lines)
-        self.assertIn("ExecCondition=/usr/bin/python3 -B /opt/example/lib/engineer_update_entry.py", lines)
+        self.assertIn("ExecCondition=/usr/bin/python3 -B /opt/example/lib/engineer_update_entry.py --app /opt/example", lines)
         self.assertIn("TimeoutStartSec=1200", lines)
         self.assertIn("ExecStart=/usr/bin/python3 -B /opt/example/lib/engineer_update_runner.py check --config "
                       "/etc/example/engineer.json", lines)
@@ -485,16 +485,8 @@ class SettingsTests(unittest.TestCase):
     def test_scratch_unit_name_is_escaped_from_its_path(self):
         scratch = Path("/var/lib/subspace-fleet/engineer/example-pairs")
         self.assertEqual(engineer_model.mount_unit_name(scratch), r"var-lib-subspace\x2dfleet-engineer-example\x2dpairs.mount")
-
-    def test_decisions_settings_require_a_project_and_admin_pair(self):
-        project, admin = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-        decisions = {"projectId": project, "adminId": admin}
-        self.assertEqual(enabled(LOCAL_IRC, decisions=decisions)["engineer"]["decisions"], decisions)
-        self.assertIsNone(enabled(LOCAL_IRC)["engineer"]["decisions"])
-        with self.assertRaisesRegex(Invalid, "missing a required field"):
-            enabled(LOCAL_IRC, decisions={"projectId": project})
-        with self.assertRaisesRegex(Invalid, "adminId"):
-            enabled(LOCAL_IRC, decisions={**decisions, "adminId": "example-admin"})
+        unit = engineer_model.ENGINEER_PAIR_MOUNT
+        self.assertEqual(runtime.fleet_sections.decode_unit_list(f"{unit}\nother.mount\n"), ((unit,), 1))
 
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
         url = "https://git.example.com/example/deployment.git"
@@ -744,11 +736,11 @@ class SettingsTests(unittest.TestCase):
     def test_the_engineers_unit_inventory_is_one_tuple(self):
         files = engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                             Path("/etc/subspace-fleet/engineer.json"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
-        self.assertEqual(tuple(files), (*engineer_install.UNITS, *engineer_install.MOUNTS))
+        self.assertEqual(tuple(files), engineer_install.INSTALLED_UNITS)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             engineer_install.main(["units"])
-        self.assertEqual(tuple(output.getvalue().split()), (*engineer_install.UNITS, *engineer_install.MOUNTS))
+        self.assertEqual(tuple(output.getvalue().split()), engineer_install.INSTALLED_UNITS)
 
     def test_engineer_settings_never_keep_an_access_acl(self):
         import struct

@@ -359,7 +359,7 @@ def show(db, plan_id):
 
 def status(db):
     """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
-    store = None if db is None else PlanStore.reader(db)
+    store = PlanStore.reader(db)
     if store is None:
         return {"plans": {}, "updates": []}
     return {"plans": store.counts(), "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}

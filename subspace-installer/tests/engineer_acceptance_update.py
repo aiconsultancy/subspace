@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import pwd
-import secrets
 import shutil
 import sqlite3
 import stat
@@ -19,16 +18,17 @@ from uuid import uuid4
 
 from engineer_evidence import Failure, defer_interrupts
 import engineer_grant
-from engineer_install import pair_mount
+from engineer_install import UPDATE_START_TIMEOUT, pair_mount, update_unit
 from engineer_journal import Journal
-from engineer_model import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, mount_unit_name
+from engineer_model import mount_unit_name
 import engineer_requests as requests
 from engineer_update_entry import Submission, planner
+from payload import MANIFEST
+from payload_manifest import MANIFEST_HEADER
 
 SYSTEMCTL = "/usr/bin/systemctl"
 UNITS = Path("/run/systemd/system")
 REPO = Path(__file__).resolve().parents[2]
-CREDENTIALS = (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL)
 
 
 def require_disposable(marker):
@@ -68,14 +68,17 @@ def fixture_tree(root):
     for path in (repo, *repo.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
-    lib = installer / "lib"
     script = planner(installer)
+    child = tests / "engineer_acceptance_update_child.py"
+    # This fixture executable stands in for the deferred production runner at the rendered entry path.
+    script.write_text(f"import runpy\nrunpy.run_path({str(child)!r}, run_name='__main__')\n")
+    script.chmod(0o644)
     name = script.relative_to(installer).as_posix()
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
-    manifest = lib / "installer-payload.sha256"
-    manifest.write_text(f"# installer-payload v1\n{digest}  {name}\n")
+    manifest = installer / "lib" / MANIFEST
+    manifest.write_text(f"{MANIFEST_HEADER}\n{digest}  {name}\n")
     manifest.chmod(0o644)
-    return tests / "engineer_acceptance_update_child.py", lib / "engineer_update_entry.py"
+    return child, installer
 
 
 @contextmanager
@@ -148,7 +151,7 @@ def exercise(marker, run):
     with fixture_host(run) as (root, accounts, units, suffix):
         admin, requester, outsider = accounts
         who = pwd.getpwnam(admin)
-        helper, entry = fixture_tree(root)
+        helper, app = fixture_tree(root)
         exercise_request_grant(root, accounts, helper, run)
         scratch = root / "pairs"
         scratch.mkdir()
@@ -156,71 +159,37 @@ def exercise(marker, run):
         emit_unit(mount, pair_mount((who.pw_uid, who.pw_gid), 1024, os.uname().release, scratch=scratch))
         units.append(mount)
         update = UNITS / f"subspace-engineer-fixture-{suffix}.service"
-        credentials = root / "credentials"
-        credentials.mkdir(mode=0o700)
+        config = root / "fixture.json"
+        settings = {"scratch": str(scratch), "requestUsers": accounts}
+        config.write_text(json.dumps(settings))
+        config.chmod(0o644)
 
-        def render(enabled, *, mode="check", deadline=90):
-            lines = ["[Unit]", "Description=Disposable Engineer update fixture"]
-            if enabled:
-                lines.append(f"RequiresMountsFor={scratch}")
-            lines += ["[Service]", "Type=oneshot", f"User={admin}", "MemoryMax=1G", "MemorySwapMax=0",
-                      "TasksMax=64", f"TimeoutStartSec={deadline}", "TimeoutStopSec=5", "PrivateNetwork=yes", "NoNewPrivileges=yes",
-                      "ProtectSystem=strict", "ProtectHome=yes", f"ReadWritePaths={scratch}",
-                      f"Environment=TMPDIR={scratch}", "StandardOutput=null", "StandardError=null",
-                      f"ExecCondition=/usr/bin/python3 -I -B {helper} gate {entry.parent.parent}"]
-            for name in CREDENTIALS:
-                lines += [f"LoadCredential={name}:{credentials / name}", f"ExecStartPre=/usr/bin/test -s %d/{name}"]
-            lines.append(f"ExecStart=/usr/bin/python3 -I -B {helper} {mode} {scratch} {admin} {requester} {outsider}")
+        def render(enabled):
+            text = update_unit(app, config, enabled=enabled, user=admin, home=root, scratch=scratch,
+                               memory_mib=1024, credentials=())
             if update.exists():
                 update.unlink()
-            emit_unit(update, "\n".join(lines) + "\n")
+            emit_unit(update, text)
             if update not in units:
                 units.append(update)
             checked(run, "fixture daemon reload", SYSTEMCTL, "daemon-reload")
 
-        def start():
+        def start(timeout=110):
             try:
-                return run(SYSTEMCTL, "start", "--wait", "--", update.name, timeout=110).returncode
+                return run(SYSTEMCTL, "start", "--wait", "--", update.name, timeout=timeout).returncode
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise Failure("the fixture start could not be confirmed") from error
 
-        for name in CREDENTIALS:
-            file = credentials / name
-            file.write_text(secrets.token_hex(16))
-            file.chmod(0o600)
         render(False)
         if start() or (scratch / "result.json").exists() or scratch.is_mount():
             raise Failure("the disabled update fixture started")
-        original = entry.read_text()
-        enabled = original.replace("UPDATE_ENABLED = False", "UPDATE_ENABLED = True", 1)
-        if enabled == original:
-            raise Failure("could not create the enabled fixture build")
-        entry.write_text(enabled)
         render(True)
-        secret = credentials / CREDENTIALS[0]
-        saved = secret.read_text()
-        secret.unlink()
-        if start() == 0 or (scratch / "result.json").exists():
-            raise Failure("the fixture accepted a missing credential")
-        secret.touch(mode=0o600)
-        if start() == 0 or (scratch / "result.json").exists():
-            raise Failure("the fixture accepted an empty credential")
-        secret.write_text(saved)
-        secret.chmod(0o600)
-        fixture_planner = planner(entry.parent.parent)
+        fixture_planner = planner(app)
         code = fixture_planner.read_bytes()
         fixture_planner.write_bytes(code + b"\n# fixture simulates a leftover planner\n")
         if start() or (scratch / "result.json").exists():
             raise Failure("an unverified planner reached the fixture runner")
         fixture_planner.write_bytes(code)
-        render(True, mode="hang", deadline=2)
-        if start() == 0:
-            raise Failure("the fixture update ignored its startup deadline")
-        state = checked(run, "timed-out fixture state", SYSTEMCTL, "show", "--value", "--property=Result", "--",
-                        update.name, capture=True).stdout.strip()
-        if state != "timeout":
-            raise Failure("the fixture runner did not report a startup timeout")
-        render(True)
         checked(run, "shared fixture scratch", SYSTEMCTL, "start", "--", mount.name)
         filesystem = checked(run, "shared fixture scratch type", "/usr/bin/findmnt", "-n", "-o", "FSTYPE", "--mountpoint",
                              scratch, capture=True).stdout.strip()
@@ -228,6 +197,15 @@ def exercise(marker, run):
         if (filesystem != "tmpfs" or scratch.stat().st_dev == root.stat().st_dev
                 or not 0 < stats.f_blocks * stats.f_frsize <= 256 << 20):
             raise Failure("the fixture scratch is not on its own size-capped tmpfs")
+        # Leave a real planner claim running until the shipped unit's own startup deadline stops the process.
+        config.write_text(json.dumps({**settings, "hangOnce": True}))
+        if start(UPDATE_START_TIMEOUT + 45) == 0:
+            raise Failure("the fixture planner ignored the startup timeout")
+        timed_out = checked(run, "fixture startup timeout", SYSTEMCTL, "show", "--value", "--property=Result", "--",
+                            update.name, capture=True).stdout.strip()
+        if timed_out != "timeout":
+            raise Failure("systemd did not stop the fixture planner for its startup timeout")
+        config.write_text(json.dumps(settings))
         device = scratch / "host-device"
         device.write_text(str(scratch.stat().st_dev))
         device.chmod(0o644)
@@ -238,7 +216,8 @@ def exercise(marker, run):
         if start():
             raise Failure("the enabled fixture update unit failed")
         result = json.loads((scratch / "result.json").read_text())
-        if result != {"plannerTestsPassed": True, "sharedDevice": True, "freshSurvey": True}:
+        if result != {"plannerTestsPassed": True, "sharedDevice": True, "freshSurvey": True, "timeoutRecovered": True}:
             raise Failure("the fixture update summary was incomplete")
-        return {**result, "gateOff": True, "requiredCredential": True, "peerGrant": True, "stalePlannerRejected": True,
-                "timeoutRecovered": True, "syntheticAccounts": len(accounts)}
+        return {**result, "gateOff": True, "peerGrant": True, "stalePlannerRejected": True,
+                "syntheticAccounts": len(accounts), "freshSurveyReason": "Checked a fixture inventory only.",
+                "requiredCredential": None, "requiredCredentialReason": "The shipped unit loads no required credential."}

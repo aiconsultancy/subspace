@@ -331,13 +331,10 @@ start the update unit. A leftover runner file does not enable it. The update
 unit can read the same optional read-only Git credential as the source survey.
 Forge write access and a Decisions identity are not active.
 
-Optional `engineer.decisions` settings contain `projectId` and `adminId`, the
-Subspace UUIDs of the intended Decisions project and administrator. These
-settings do not grant access or provision credentials.
-
 Root and existing `engineer.requestUsers` can run
-`/opt/subspace-fleet/lib/engineer_requests.py update-check`. With no planner it
-reports unavailable in this build. A queued reply, when enabled, means systemd
+`/opt/subspace-fleet/lib/engineer_requests.py update-check`. The production
+runner is not packaged and the request reports unavailable in this build.
+A queued reply, when enabled, means systemd
 accepted a start, not that any update or plan completed.
 `engineer.py status` reports the activation gate, installed planner and plan-state counts
 under `update`, without printing configuration or plan inputs. Local decision

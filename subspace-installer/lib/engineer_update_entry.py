@@ -1,12 +1,15 @@
 """Installed boundary for the update planner, separate from the repair worker."""
 
+import argparse
 from enum import Enum
 import hashlib
+from pathlib import Path
 import sys
 
 from engineer_model import APP, SUDO, UPDATE
 from engineer_systemd import SYSTEMCTL, command
 from engineer_trust import read_trusted
+from payload import MANIFEST
 from payload_manifest import parse_manifest
 
 UPDATE_ENABLED = False  # Groundwork only: installed units and requests use the same release gate.
@@ -25,7 +28,7 @@ def planner(app=APP):
 
 def installed_planner(app=APP, *, owners=frozenset({0})):
     """A leftover executable is not part of this payload unless its protected manifest proves its bytes."""
-    manifest, why = read_trusted(app / "lib/installer-payload.sha256", owners)
+    manifest, why = read_trusted(app / "lib" / MANIFEST, owners)
     if why or manifest is None:
         return False
     try:
@@ -39,18 +42,26 @@ def installed_planner(app=APP, *, owners=frozenset({0})):
     return why is None and text is not None and hashlib.sha256(text.encode()).hexdigest() == hashes[path]
 
 
-def ready(app=APP):
-    return UPDATE_ENABLED and installed_planner(app)
+def ready(app, *, enabled):
+    return enabled and installed_planner(app)
 
 
 def request_update(app=APP, *, run=command):
     """Report systemd admission, without claiming a plan ran or finished."""
-    if not ready(app):
+    if not ready(app, enabled=UPDATE_ENABLED):
         return Submission.UNAVAILABLE
     result = run(*SUDO, "--", SYSTEMCTL, "start", "--no-block", "--", UPDATE)
     # A nonzero client exit cannot prove that PID 1 did not queue the job.
     return Submission.UNCONFIRMED if result.returncode else Submission.QUEUED
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Check update preparation readiness.", allow_abbrev=False)
+    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--enabled", action="store_true")
+    args = parser.parse_args(argv)
+    return 0 if ready(args.app, enabled=args.enabled) else 1
+
+
 if __name__ == "__main__":
-    sys.exit(0 if ready() else 1)
+    sys.exit(main())

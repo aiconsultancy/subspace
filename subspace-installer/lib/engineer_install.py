@@ -13,8 +13,8 @@ from uuid import uuid4
 
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
-from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE, MODEL_WORKER, MOUNTS, RUNUSER, SUDO, SURVEY,
-                            UNITS, UPDATE, UPDATE_SCRATCH)
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE, INSTALLED_UNITS, MODEL_WORKER,
+                            PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
 from engineer_trust import walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
@@ -266,16 +266,16 @@ def probe_sudo():
                RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0
 
 
-PAIR_MEMORY_CEILING_MIB = 8192
 SUPERVISOR_MEMORY_CEILING_MIB = 4096
+UPDATE_START_TIMEOUT = 1200
 
 
 def scratch_size_mib(memory):
-    return min(PAIR_MEMORY_CEILING_MIB, max(64, (memory or 1024) // 4))
+    return min(PAIR_MEMORY_CEILING_MIB, max(64, memory // 4))
 
 
 def supervisor_memory_mib(memory):
-    return min(SUPERVISOR_MEMORY_CEILING_MIB, max(256, (memory or 1024) // 8))
+    return min(SUPERVISOR_MEMORY_CEILING_MIB, max(256, memory // 8))
 
 
 def supports_noswap(kernel):
@@ -292,9 +292,24 @@ def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
                      "What=tmpfs", f"Where={scratch}", "Type=tmpfs", f"Options={options}", ""])
 
 
+def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials):
+    """The shipped update unit; the disposable fixture supplies its own paths to this same renderer."""
+    # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
+    mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
+    gate = " --enabled" if enabled else ""
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
+                      "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",
+                      f"MemoryMax={supervisor_memory_mib(memory_mib)}M",
+                      "MemorySwapMax=0", f"User={user}", f"WorkingDirectory={home}", "UMask=0077",
+                      f"Environment=PATH={ENGINEER_PATH}",
+                      f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py --app {app}{gate}",
+                      *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""])
+
+
 def unit_files(home, etc, app, *, owner, memory_mib, kernel):
     """Render independent repair units and the separate, release-gated update service."""
     config = etc / f"{SETTINGS}.json"
+    memory_mib = memory_mib or 1024
     def exec_start(verb):
         return f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py {verb} --config {config}"
 
@@ -324,11 +339,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                           "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
                           exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
-    # A disabled build must not pull in the mount even on a manual start: systemd starts mount dependencies
-    # before ExecCondition, so the file-verification gate alone is not enough.
     daily_update = [f"Wants={UPDATE}"] if UPDATE_ENABLED else []
-    update_mounts = [f"RequiresMountsFor={UPDATE_SCRATCH}"] if UPDATE_ENABLED else []
-    supervisor_mib = supervisor_memory_mib(memory_mib)
 
     return {
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
@@ -346,11 +357,8 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                            "Wants=network-online.target", "After=network-online.target docker.service",
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
-        UPDATE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *update_mounts, "",
-                           "[Service]", "Type=oneshot", "TimeoutStartSec=1200", f"MemoryMax={supervisor_mib}M",
-                           "MemorySwapMax=0", *common,
-                           f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py", *survey,
-                           f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""]),
+        UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
+                            scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=survey),
         ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel),
     }
 
@@ -362,7 +370,7 @@ NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it
 
 def installed():
     """Whether any part of the Chief Engineer is installed: a unit file, its settings or its sudo rule."""
-    paths = [*(installer_io.SYSTEMD / unit for unit in (*UNITS, *MOUNTS)), installer_io.ETC / "engineer.json"]
+    paths = [*(installer_io.SYSTEMD / unit for unit in INSTALLED_UNITS), installer_io.ETC / "engineer.json"]
     if any(os.path.lexists(path) for path in paths):
         return True
     if os.geteuid() and SUDOERS_D.is_dir() and not os.access(SUDOERS_D, os.X_OK):
@@ -429,7 +437,6 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
-        "decisions": engineer.get("decisions"),
     }
 
 
@@ -441,7 +448,7 @@ def main(argv, *, state=STATE):
         elif argv == ["guard"]:
             guard_existing(state)
         elif argv == ["units"]:
-            print(*UNITS, *MOUNTS, sep="\n")
+            print(*INSTALLED_UNITS, sep="\n")
         elif argv[:1] == ["allow-no-systemd"] and len(argv) <= 2:
             try:
                 candidate = mapping(json.loads(Path(argv[1]).read_text()), argv[1]) if len(argv) == 2 else None

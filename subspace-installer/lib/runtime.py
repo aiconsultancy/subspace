@@ -1262,8 +1262,7 @@ def integrations_config(cfg):
 
 def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
-    allowed = ("enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers "
-               "decisions")
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers"
     value = fields(value, "engineer", allowed)
     if (users := engineer_admission.policy(value)) is None:
         return None
@@ -1282,11 +1281,6 @@ def engineer_config(value, irc, agents, medical):
     interval = value.get("checkIntervalSeconds", 300)
     require(type(interval) is int and 60 <= interval <= 86400, "Engineer checkIntervalSeconds must be between 60 and 86400.")
     repository = value.get("deploymentRepository")
-    decisions = value.get("decisions")
-    if decisions is not None:
-        decisions = fields(decisions, "engineer.decisions", "projectId adminId", required=("projectId", "adminId"))
-        decisions = {key: pattern(decisions[key], UUID, f"engineer.decisions.{key}").lower()
-                     for key in ("projectId", "adminId")}
     room = channel(value.get("channel", irc["starbaseChannel"]), "engineer.channel")
     require(irc["mode"] != "local" or room != irc.get("auditChannel"),
             "engineer.channel cannot be the private Fleet Audit channel.")
@@ -1297,7 +1291,6 @@ def engineer_config(value, irc, agents, medical):
             else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
             "requestUsers": users,
-            "decisions": decisions,
             "deploymentRepository": None if repository is None else pattern(
                 repository, HTTPS_GIT_URL, "engineer deploymentRepository Git URL")}
 

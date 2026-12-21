@@ -1101,6 +1101,18 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
+    def test_timeout_fixture_recovers_the_claim_without_waiting(self):
+        from engineer_acceptance_update_child import timeout_plan
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            with self.assertRaises(KeyboardInterrupt):
+                timeout_plan(scratch, pause=interrupt)
+            self.assertTrue(timeout_plan(scratch))
+
     def test_missing_and_old_installed_libraries_give_one_reinstall_line(self):
         with tempfile.TemporaryDirectory() as folder:
             tree, install = (Path(folder) / name for name in ("installer", "installed"))
@@ -1110,6 +1122,7 @@ class InstalledLibraryTests(unittest.TestCase):
             script = tree / "tests/engineer_acceptance.py"
             script.write_text(Path(acceptance.__file__).read_text().replace("/opt/subspace-fleet/lib", str(install / "lib")))
             source = Path(acceptance.model.__file__)
+            (tree / "lib" / source.name).write_text('raise RuntimeError("installed scenarios must ignore checkout libraries")\n')
             for old_library in (False, True):
                 with self.subTest(old_library=old_library):
                     if old_library:

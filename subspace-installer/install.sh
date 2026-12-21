@@ -647,11 +647,11 @@ contains() {
 }
 
 validate_unit_names() {
-    # Accept only fleet units and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py).
-    local unit mount_pattern='^var-lib-subspace\\x2dfleet-engineer-([a-zA-Z0-9_.]|\\x[0-9a-f]{2})+\.mount$'
+    # Mounts must be in the trusted Engineer unit inventory from the selected installer payload.
+    local unit
     for unit; do
-        [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ||
-           $unit =~ $mount_pattern ]] ||
+        if [[ $unit == *.mount ]] && contains "$unit" "${engineer_unit_names[@]}"; then continue; fi
+        [[ $unit =~ ^subspace-fleet-[a-z0-9@-]+\.(service|socket|timer|target)$ || $unit == subspace-local-gateway.service ]] ||
             die 'Invalid installed unit name; no unit was retired.'
     done
 }

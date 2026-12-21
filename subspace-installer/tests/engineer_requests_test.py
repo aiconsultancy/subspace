@@ -609,7 +609,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         for args, summary in ((SimpleNamespace(config=looping), None),
                               (SimpleNamespace(config=self.path / "engineer.json"), RecursionError())):
             with self.subTest(summary=summary), patch.object(engineer, "load_config", return_value=self.status_config), \
-                    patch.object(engineer.jobs, "summary_at", side_effect=summary), \
+                    patch.object(engineer.jobs, "summary", side_effect=summary), \
                     patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
                 engineer.status(args)
             result = json.loads(output.getvalue())
@@ -620,7 +620,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
     def test_status_preserves_local_intake_when_the_summary_cannot_be_serialised(self):
         self.granted("engineer-requests.json", {0: "root"})
         with patch.object(engineer, "load_config", return_value=self.status_config), \
-                patch.object(engineer.jobs, "summary_at", return_value={"lastRun": object()}), \
+                patch.object(engineer.jobs, "summary", return_value={"lastRun": object()}), \
                 patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
@@ -641,8 +641,19 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
         self.assertEqual(result["modelJobs"], {"queued": 1})
-        self.assertTrue(result["updateError"])
+        self.assertEqual(result["updateError"], "Engineer update status unavailable (ValueError)")
+        self.assertEqual(set(result["update"]), {"enabled", "plannerInstalled"})
         self.assertNotIn("summaryError", result)
+
+    def test_status_without_a_journal_does_not_report_empty_plan_counts(self):
+        self.database.unlink()
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertEqual(set(result["update"]), {"enabled", "plannerInstalled"})
+        self.assertNotIn("updateError", result)
+        self.assertFalse(self.database.exists())
 
     def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})

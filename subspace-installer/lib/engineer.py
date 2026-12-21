@@ -900,16 +900,23 @@ def opened(path):
         yield config, db
 
 
-def update_status(db):
-    from engineer_updates import status as planner_status
+STATUS_ERRORS = (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError)
 
-    return {"enabled": updates.UPDATE_ENABLED, "plannerInstalled": updates.installed_planner(), **planner_status(db)}
+
+def update_status(journal, result):
+    try:
+        from engineer_updates import status as planner_status
+
+        result["update"].update(planner_status(journal.db))
+    except (*STATUS_ERRORS, ImportError) as error:
+        result["updateError"] = f"Engineer update status unavailable ({type(error).__name__})"
 
 
 def status(args):
     """Print the last pass, run, reports, model jobs and local intake, reading the journal without creating it. The
     intake is shown whatever else fails; a summary that cannot be read or serialised is reported as unavailable."""
-    result = {"localIntake": intake.describe()}
+    result = {"localIntake": intake.describe(),
+              "update": {"enabled": updates.UPDATE_ENABLED, "plannerInstalled": updates.installed_planner()}}
     try:
         config = load_config(args.config.resolve())
     except (OSError, ValueError, RecursionError, RuntimeError) as error:  # RuntimeError: a symlink loop.
@@ -919,14 +926,18 @@ def status(args):
         result["skippedUnits"] = list(config.skipped_units)
         result["inventory"] = survey.latest(config.state_dir)  # The survey unit's latest stored summary.
         try:
-            summary = jobs.summary_at(config.database, update_status=update_status)
-            json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
-        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as error:
+            with jobs.snapshot(config.database) as journal:
+                try:
+                    summary = jobs.summary(journal)
+                    json.dumps(summary)  # What the summary holds must serialise, or it is unavailable.
+                except STATUS_ERRORS as error:
+                    result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
+                else:
+                    result.update(summary)
+                if journal is not None:
+                    update_status(journal, result)
+        except STATUS_ERRORS as error:
             result["summaryError"] = f"Engineer journal summary unavailable ({type(error).__name__})"
-        else:
-            result.update(summary)
-    if "update" not in result:
-        result["update"] = update_status(None)
     print(json.dumps(result))
 
 

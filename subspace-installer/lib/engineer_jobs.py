@@ -1,5 +1,6 @@
 """Model worker policy; the Journal owns durable admission and the launcher owns attempts."""
 
+from contextlib import contextmanager
 from dataclasses import asdict
 import fcntl
 import sqlite3
@@ -24,25 +25,26 @@ OPERATIONAL = (OSError, sqlite3.OperationalError)
 STATUS = "modelWorker"  # The latest deferral reason of each open job, which status shows.
 
 
-def summary_at(database, *, update_status=None):
-    """Read job deferrals and optional update status from one read-only snapshot."""
-    def add_updates(result, db):
-        if update_status is not None:
-            try:
-                result["update"] = update_status(db)
-            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
-                result["updateError"] = True
-        return result
-
+@contextmanager
+def snapshot(database):
+    """One read-only view of the journal, or None before anything has been recorded."""
     if not database.exists():
-        return add_updates(Journal.summary_at(database), None)
-    with Journal.read_only(database) as journal:
-        journal.db.execute("BEGIN")
-        if not journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone():
-            return add_updates(journal.summary(), journal.db)
+        yield None
+    else:
+        with Journal.read_only(database) as journal:
+            journal.db.execute("BEGIN")
+            yield journal
+
+
+def summary(journal):
+    """Repair summary with the latest deferrals for jobs that are still open."""
+    if journal is None:
+        return Journal.empty_summary()
+    result = journal.summary()
+    if journal.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone():
         open_ids = {str(job.id) for job in journal.open_jobs()}
-        notes = {key: note for key, note in (journal.status(STATUS) or {}).items() if key in open_ids}
-        return add_updates({**journal.summary(), STATUS: notes}, journal.db)
+        result[STATUS] = {key: note for key, note in (journal.status(STATUS) or {}).items() if key in open_ids}
+    return result
 
 
 def retire(journal, scan):

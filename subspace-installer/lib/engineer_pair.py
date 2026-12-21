@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from engineer_checks import Check, CheckReceipt, read_checks, run_check
-from engineer_model import ENGINEER_PATH, STATE, UPDATE_SCRATCH
+from engineer_model import ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE_SCRATCH
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
@@ -32,8 +32,7 @@ DEFAULT_TESTS = (
 )
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
-MAX_SCRATCH_BYTES = 8 * 1024**3
-EFFECTIVE_SETTINGS_BYTES = 1024 * 1024
+MAX_SCRATCH_BYTES = PAIR_MEMORY_CEILING_MIB << 20
 # A size-capped tmpfs only: it uses no disk blocks, and its pages are charged to the memory cgroup of the unit that
 # writes them. A disk filesystem, even a small dedicated one, can be a loop image stored on / and pass every check.
 SCRATCH_FILESYSTEM = "tmpfs"
@@ -127,45 +126,14 @@ def _sandbox(app, mounts, command):
     return (*argv, "--remount-ro", "/dev", "--remount-ro", "/", "--", *map(str, command))
 
 
-def _phase(name, app, mounts, command, timeout, spawn, run, *, memory="2G", capture=None) -> CheckReceipt:
+def _phase(name, app, mounts, command, timeout, spawn, run) -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
-    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", f"MemoryMax={memory}", "PrivateNetwork=yes")
+    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
-                            spawn=spawn, run=run, capture=capture)
+                            spawn=spawn, run=run)
     return CheckReceipt.of(name, outcome)
-
-
-def effective_settings(mirror, commit, inputs, scratch_parent, *, state_dir, spawn=subprocess.Popen, run=systemd_command):
-    """Use the exact staged installer in the same offline namespace as the pair check, with fixture inputs only."""
-    scratch = bounded_scratch(scratch_parent, state_dir)
-    if _scratch(mirror) != mirror or not stargate_source.COMMIT_SHA.fullmatch(commit):
-        raise ValueError("Effective settings need a canonical mirror and exact commit")
-    with scratch.tempdir("engineer-effective-") as app:
-        stage = _phase("effective-source", app, ((LIB, HELPER_LIB), (mirror, SUBSPACE_MIRROR)),
-                       _isolated_helper("stage-subspace", commit), STAGING_TIMEOUT, spawn, run)
-        if stage.exit_code != 0:
-            return None
-        _write_inputs(app, inputs)
-        output = bytearray()
-
-        def capture(chunk):
-            output.extend(chunk[:max(0, EFFECTIVE_SETTINGS_BYTES + 1 - len(output))])
-
-        argv = ("/usr/bin/python3", "-B", APP / SUBSPACE_TREE / "subspace-installer/lib/runtime.py", "effective-config",
-                "--config", APP / "inputs/fleet.json", "--secrets", APP / "inputs/secrets.json")
-        try:
-            result = _phase("effective-config", app, (), argv, PLAN_TIMEOUT, spawn, run, capture=capture)
-            value = json.loads(output) if result.exit_code == 0 and len(output) <= EFFECTIVE_SETTINGS_BYTES else None
-        except ValueError:
-            return None
-        return value["settings"] if isinstance(value, dict) and isinstance(value.get("settings"), dict) else None
-
-
-def projection_check(check, worktree, *, spawn=subprocess.Popen, run=systemd_command):
-    """Run the disposable projection in a private namespace; no caller opts into network access."""
-    return _phase(check.name, worktree, (), check.run, check.timeout_seconds, spawn, run, memory=f"{check.memory_mib}M")
 
 
 def _isolated_helper(function, *args):

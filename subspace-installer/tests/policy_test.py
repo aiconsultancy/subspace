@@ -4557,7 +4557,7 @@ class PayloadInstallTests(unittest.TestCase):
         script = (installer / "install.sh").read_text()
         functions = "".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}\n", script).group(0)
                             for name in ("unit_enablement_links", "loaded_units", "stop_loaded", "reload_unit_files",
-                                         "reload_pending_units", "activate_units", "validate_unit_names",
+                                         "reload_pending_units", "activate_units", "contains", "validate_unit_names",
                                          "retire_unit_files", "load_engineer_units", "start_engineer"))
         render = script.index('python3 "$app/lib/runtime.py" render ')
         check = script.index('python3 "$app/lib/runtime.py" check\n', render)
@@ -5267,7 +5267,7 @@ install_payload_manifest
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             units = [line.split()[1] for line in result.stdout.splitlines() if line.startswith("unit ")]
-            self.assertEqual(units, list((*runtime.engineer_install.UNITS, *runtime.engineer_install.MOUNTS)),
+            self.assertEqual(units, list(runtime.engineer_install.INSTALLED_UNITS),
                              "activation uses the staged inventory")
             staged = scratch / "payload/subspace-installer/lib"
             calls = [line.split() for line in (root / "calls").read_text().splitlines()]

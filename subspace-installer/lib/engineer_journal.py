@@ -234,9 +234,13 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
+            return cls.empty_summary()
         with cls.read_only(path) as journal:
             return journal.summary()
+
+    @staticmethod
+    def empty_summary():
+        return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
 
     def _rows(self, sql, params=()):
         cursor = self.db.cursor()

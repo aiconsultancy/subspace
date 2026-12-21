@@ -48,7 +48,6 @@ SURVEY = "subspace-fleet-engineer-survey.service"
 UPDATE = "subspace-fleet-engineer-update.service"
 UPDATE_SCRATCH = STATE / "engineer/pairs"
 FORGE_CREDENTIAL = "engineer-forge-token"
-DECISIONS_CREDENTIAL = "engineer-decisions-key"
 
 
 def mount_unit_name(path):
@@ -66,6 +65,8 @@ ENGINEER_PAIR_MOUNT = mount_unit_name(UPDATE_SCRATCH)
 BAD_INPUT = (KeyError, TypeError, ValueError)
 UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE)
 MOUNTS = (ENGINEER_PAIR_MOUNT,)
+INSTALLED_UNITS = (*UNITS, *MOUNTS)
+PAIR_MEMORY_CEILING_MIB = 8192
 RUNUSER = "/usr/sbin/runuser"
 SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY, UPDATE}
 INSTALLER_CHECK = "installer lock check"

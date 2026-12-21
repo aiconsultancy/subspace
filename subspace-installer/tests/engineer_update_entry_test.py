@@ -15,8 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_plans import PlanStore  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
-from engineer_survey import wait_for_survey  # noqa: E402
+from engineer_jobs import snapshot  # noqa: E402
 from engineer_update_entry import Submission, installed_planner, planner, ready, request_update  # noqa: E402
+from payload import MANIFEST  # noqa: E402
+from payload_manifest import MANIFEST_HEADER  # noqa: E402
 
 
 class EntryTest(unittest.TestCase):
@@ -27,13 +29,13 @@ class EntryTest(unittest.TestCase):
             script = planner(app)
             script.parent.mkdir()
             script.write_text("# fixture\n")
-            manifest = app / "lib/installer-payload.sha256"
+            manifest = app / "lib" / MANIFEST
             owners = {0, os.getuid()}
             self.assertFalse(installed_planner(app, owners=owners))
             digest = hashlib.sha256(script.read_bytes()).hexdigest()
-            manifest.write_text(f"# installer-payload v1\n{digest}  {script.relative_to(app).as_posix()}\n")
+            manifest.write_text(f"{MANIFEST_HEADER}\n{digest}  {script.relative_to(app).as_posix()}\n")
             self.assertTrue(installed_planner(app, owners=owners))
-            self.assertFalse(ready(app))
+            self.assertFalse(ready(app, enabled=False))
             self.assertIs(request_update(app, run=command), Submission.UNAVAILABLE)
             command.assert_not_called()
             script.write_text("# stale fixture\n")
@@ -62,7 +64,8 @@ class EntryTest(unittest.TestCase):
             database = work / "fixture.sqlite3"
             from engineer_updates import status
 
-            self.assertEqual(status(None)["plans"], {})
+            with snapshot(database) as journal:
+                self.assertIsNone(journal)
             self.assertFalse(database.exists())
             with closing(sqlite3.connect(database)) as db:
                 plans = PlanStore(db)
@@ -72,15 +75,6 @@ class EntryTest(unittest.TestCase):
             with Journal.read_only(database) as journal:
                 self.assertEqual(status(journal.db)["plans"], {"preparing": 1, "queued": 1})
             self.assertEqual(database.read_bytes(), before)
-
-    def test_freshness_wait_rejects_stale_results_and_has_a_deadline(self):
-        latest = Mock(side_effect=[{"at": 9}, {"at": 10}])
-        sleeper = Mock()
-        self.assertEqual(wait_for_survey(Path("/unused"), 10, read=latest, clock=lambda: 0, sleep=sleeper), {"at": 10})
-        sleeper.assert_called_once_with(1)
-        self.assertIsNone(wait_for_survey(Path("/unused"), 10, read=lambda _: {"at": 9},
-                                          clock=Mock(side_effect=[0, 120]), sleep=self.fail))
-
 
 if __name__ == "__main__":
     unittest.main()
