@@ -1,8 +1,8 @@
 """The Engineer's command execution and systemd boundary."""
 
 import os
-import re
 import selectors
+import stat
 import subprocess
 import time
 from typing import Callable, Literal, NamedTuple
@@ -26,6 +26,7 @@ UNIT_PROPERTIES = frozenset({
 MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
 if UNIT_PROPERTIES & MANAGED_LIMITS:
     raise RuntimeError("An allowlisted unit property would override the transient unit baseline.")
+ATTEMPT_PREFIX = "subspace-fleet-engineer"
 
 
 def command(*args, timeout=8, capture=False, input=None):
@@ -46,32 +47,58 @@ def show(unit, properties, run):
     return run(SYSTEMCTL, "show", "--property=" + properties, "--", unit, capture=True)
 
 
-def unit_state(unit, run):
-    shown = show(unit, "ActiveState,LoadState", run)
+def unit_activity(unit, run):
+    """Redacted state for a trusted unit name: a queued job is live even when the unit is inactive."""
+    shown = show(unit, "ActiveState,LoadState,Job", run)
     fields = flags(shown.stdout) if shown.returncode == 0 else {}
-    # --collect can remove a finished unit before a restarted worker queries it.
-    return "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    job = fields.get("Job")
+    if job is None:
+        return "unknown"
+    if job not in {"", "0"}:
+        return "queued"
+    state = "inactive" if fields.get("LoadState") == "not-found" else fields.get("ActiveState")
+    return state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"
 
 
-ATTEMPT_UNIT = re.compile(r"(?:subspace-fleet-engineer-(?P<repair>attempt)-[1-9][0-9]{0,18}|"
-                          r"subspace-engineer-(?P<integration>integration)-[1-9][0-9]{0,18}-[a-f0-9]{24})\.service")
+class UnitWaitTimeout(OSError):
+    """The unit did not stop within the supervisor's wait window."""
 
 
-def attempt_diagnostic(unit, run):
-    """Report the lane and known unit state only; no command line, settings, journal or unit output."""
-    if not (match := ATTEMPT_UNIT.fullmatch(unit)):
-        raise ValueError("Invalid Engineer attempt unit")
-    state = unit_state(unit, run)
-    return {"lane": "repair" if match["repair"] else "integration",
-            "state": state if state in ACTIVE_UNIT_STATES | STOPPED_UNIT_STATES else "unknown"}
+def wait_for_unit(unit, run, sleep, *, timeout=None, clock=time.monotonic):
+    deadline = None if timeout is None else clock() + timeout
+    while (state := unit_activity(unit, run)) in ACTIVE_UNIT_STATES | {"queued"}:
+        if deadline is not None and clock() >= deadline:
+            raise UnitWaitTimeout("Timed out waiting for unit to stop")
+        sleep(1)
+    if state not in STOPPED_UNIT_STATES:
+        raise OSError("Could not confirm unit stopped")
 
 
-def retire_attempt(unit, root, run):
-    """Stop a known Engineer attempt from either lane and confirm it is stopped."""
-    if attempt_diagnostic(unit, run)["state"] not in STOPPED_UNIT_STATES:
-        root(SYSTEMCTL, "stop", "--", unit)
-        if attempt_diagnostic(unit, run)["state"] not in STOPPED_UNIT_STATES:
-            raise OSError("Could not confirm Engineer attempt retired")
+def stop_unit(unit, root, run):
+    """Replace queued starts with a stop, then confirm the unit has no job and is stopped."""
+    if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+        root(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
+        if unit_activity(unit, run) not in STOPPED_UNIT_STATES:
+            raise OSError("Could not confirm unit stopped")
+
+
+def receipt_file(path, mode):
+    def open_regular(name, flags):
+        fd = os.open(name, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError("Invalid receipt file")
+        return fd
+
+    return open(path, mode, opener=open_regular)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def literal_argv(argv):
@@ -79,10 +106,10 @@ def literal_argv(argv):
     return tuple(str(arg).replace("$", "$$") for arg in argv)
 
 
-def transient(root, unit, argv, *properties, stderr):
+def transient(root, unit, argv, *properties, stderr, timeout=None):
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
                 "--property=LogNamespace=subspace-fleet", f"--property=StandardError={stderr}",
-                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=None)
+                *(f"--property={prop}" for prop in properties), "--", *literal_argv(argv), timeout=timeout)
 
 
 LaunchStatus = Literal["launchFailed", "timedOut", "exited"]

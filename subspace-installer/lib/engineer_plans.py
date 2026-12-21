@@ -20,6 +20,7 @@ It records; the planner decides what to record.
     plans.start_step(plan_id, step, input_digest) a Claim (token, attempt, failures) for this attempt, or None
     plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim, selected=None)
                                                   settle a step only for the inputs its result came from
+    plans.owns_step_claim(plan_id, step, input_digest, claim)  check before handing off effects
     plans.step(plan_id, step) / plans.steps(plan_id) / plans.selection(plan_id)
     plans.ask(plan_id, key, standing=False)       the plan's decision row for a question, created once
     plans.attach(plan_id, key, decision_id, identifier) / plans.answer(plan_id, key, answer) / plans.decision(...)
@@ -65,6 +66,14 @@ ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state 
 
 
 STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.BLOCKED)
+RUNNING_CLAIM = ("plan=:plan AND step=:step AND input_digest=:digest AND state='running' AND EXISTS "
+                 "(SELECT 1 FROM plan_step_claims WHERE plan=:plan AND step=:step AND token=:claim)")
+
+
+def claim_params(plan_id, step, input_digest, claim):
+    return {"plan": plan_id, "step": step, "digest": input_digest, "claim": token(claim)}
+
+
 SETTLED = frozenset(StepState) - {StepState.PENDING, StepState.RUNNING}
 
 
@@ -364,11 +373,11 @@ class PlanStore:
         if state not in SETTLED or (selected is not None and state is not StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked, and only a done step selects")
         with self.write() as db:
-            changed = db.execute("UPDATE plan_steps SET state=?, result=?, external=coalesce(?, external), due=? "
-                                 "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
-                                 "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
-                                 (state.value, encoded(result), encoded(external), due, plan_id, step,
-                                  input_digest, plan_id, step, token(claim))).rowcount > 0
+            changed = db.execute("UPDATE plan_steps SET state=:state, result=:result, "
+                                 "external=coalesce(:external, external), due=:due "
+                                 f"WHERE {RUNNING_CLAIM}",
+                                 {**claim_params(plan_id, step, input_digest, claim), "state": state.value,
+                                  "result": encoded(result), "external": encoded(external), "due": due}).rowcount > 0
             if changed:
                 failed = int(state in (StepState.FAILED, StepState.BLOCKED))
                 db.execute("INSERT INTO plan_step_outcomes (plan, step, failures, selected) VALUES (?, ?, ?, ?) "
@@ -385,9 +394,8 @@ class PlanStore:
 
     def owns_step_claim(self, plan_id, step, input_digest, claim):
         """Whether trusted hand-off may begin for this exact running step, under the planner lock."""
-        return self.db.execute("SELECT 1 FROM plan_steps s JOIN plan_step_claims c USING (plan, step) "
-                               "WHERE s.plan=? AND s.step=? AND s.input_digest=? AND s.state='running' AND c.token=?",
-                               (plan_id, step, input_digest, token(claim))).fetchone() is not None
+        return self.db.execute(f"SELECT 1 FROM plan_steps WHERE {RUNNING_CLAIM}",
+                               claim_params(plan_id, step, input_digest, claim)).fetchone() is not None
 
     def _steps(self, clause, *args):
         cursor = self.db.cursor()

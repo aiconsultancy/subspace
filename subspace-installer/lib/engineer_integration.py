@@ -1,6 +1,6 @@
 """Unwired plan-step attempts in a separate, unprivileged transient service."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
 import json
@@ -11,22 +11,27 @@ import shutil
 from tempfile import NamedTemporaryFile
 import time
 
-from engineer_launcher import receipt_file, sync_directory, wait_for_unit
 from engineer_model import ENGINEER_PATH
 from engineer_plans import StepState, VALUE_LIMIT, checked_name, encoded
-from engineer_systemd import command, retire_attempt, transient
+from engineer_systemd import (ATTEMPT_PREFIX, UnitWaitTimeout, command, receipt_file, stop_unit, sync_directory,
+                              transient, wait_for_unit)
+from engineer_workspace_guard import MOUNT_REFUSED
 
 RUNTIME_SECONDS = 1200
+JOB_TIMEOUT_SECONDS = 60
+WAIT_SECONDS = RUNTIME_SECONDS + JOB_TIMEOUT_SECONDS + 15
 MEMORY_MAX = "1G"
 TASKS_MAX = 64
-WORKSPACE_SIZE = "256M"
+WORKSPACE_BYTES = 256 << 20
 WORKSPACE_INODES = 32768
-RECEIPT_LIMIT = 2 * VALUE_LIMIT
+ATTEMPT_RECORD_LIMIT = 2 * VALUE_LIMIT
+MOUNT_GUARD = Path(__file__).with_name("engineer_workspace_guard.py").resolve()
 
 
 class IntegrationResult(str, Enum):
     COMPLETED = "completed"  # Process exit only; a trusted importer still has to collect and test its changes.
     FAILED = "failed"
+    WORKSPACE_REFUSED = "workspace_refused"
     STOPPED = "stopped"  # The worker lost the outcome; never replay this claim.
 
 
@@ -44,7 +49,7 @@ class Attempt:
     @property
     def name(self):
         tag = hashlib.sha256(self.step.encode()).hexdigest()[:24]
-        return f"subspace-engineer-integration-{self.plan}-{tag}"
+        return f"{ATTEMPT_PREFIX}-integration-{self.plan}-{tag}"
 
     @property
     def unit(self):
@@ -57,6 +62,12 @@ class Attempt:
     @property
     def storage(self):
         return Path("/var/lib/private") / self.name
+
+    def private(self, state_dir):
+        return state_dir / "integration-attempts" / self.name
+
+    def record_path(self, state_dir):
+        return self.private(state_dir) / "attempt.json"
 
 
 def checked_root(root, message, *argv):
@@ -82,10 +93,19 @@ def allocate(attempt, root):
     checked_root(root, failed, "/usr/bin/install", "-d", "-m", "0700", "--", attempt.storage)
     if mounted(attempt, root):
         raise OSError("Integration storage already mounted; recover its previous attempt first")
-    options = f"size={WORKSPACE_SIZE},nr_inodes={WORKSPACE_INODES},mode=0700,nosuid,nodev,noexec"
+    options = f"size={WORKSPACE_BYTES},nr_inodes={WORKSPACE_INODES},mode=0700,nosuid,nodev,noexec"
     checked_root(root, failed, "/usr/bin/mount", "-t", "tmpfs", "-o", options, "tmpfs", attempt.storage)
     # This is the alias that DynamicUser's StateDirectory normally creates. Stage through it before the unit starts.
     checked_root(root, failed, "/usr/bin/ln", "-sT", "--", attempt.storage, attempt.workspace)
+
+
+def stop_if_overdue(attempt, root, run, sleep):
+    try:
+        wait_for_unit(attempt.unit, run, sleep, timeout=WAIT_SECONDS)
+    except UnitWaitTimeout:
+        stop_unit(attempt.unit, root, run)
+        return True
+    return False
 
 
 def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep):
@@ -97,17 +117,26 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command, sleep=time.sleep
     if not argv or not Path(argv[0]).is_absolute():
         raise ValueError("Integration needs a trusted absolute executable")
     launched = transient(root, attempt.unit,
-                         ("/usr/bin/env", "-i", f"HOME={workspace}", f"TMPDIR={workspace}", f"PATH={ENGINEER_PATH}", *argv),
+                         ("/usr/bin/env", "-i", f"HOME={workspace}", f"TMPDIR={workspace}", f"PATH={ENGINEER_PATH}",
+                          "/usr/bin/python3", "-I", "-B", str(MOUNT_GUARD), str(workspace), str(WORKSPACE_BYTES),
+                          str(WORKSPACE_INODES), *argv),
                          "DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "UMask=0077",
                          "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes",
-                         "TemporaryFileSystem=/tmp:ro /var/tmp:ro /dev/shm:ro",
+                         "TemporaryFileSystem=/dev/shm:ro",
                          "PrivateNetwork=yes", "PrivateIPC=yes", "RestrictAddressFamilies=~AF_UNIX",
                          "ProtectProc=invisible", f"StateDirectory={attempt.name}", "StateDirectoryMode=0700",
                          f"WorkingDirectory={workspace}", f"ReadWritePaths={workspace}",
-                         f"InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run {state_dir}",
+                         f"InaccessiblePaths=-/etc/subspace-fleet -/etc/opencode -/run /tmp /var/tmp {state_dir}",
                          f"MemoryMax={MEMORY_MAX}", "MemorySwapMax=0", f"TasksMax={TASKS_MAX}",
-                         f"RuntimeMaxSec={RUNTIME_SECONDS}", "TimeoutStopSec=5", "StandardOutput=null", stderr="null")
-    wait_for_unit(attempt.unit, run, sleep)
+                         f"RuntimeMaxSec={RUNTIME_SECONDS}",
+                         "TimeoutStopSec=5", "StandardOutput=null", stderr="null", timeout=WAIT_SECONDS)
+    # systemd 255 rejects JobTimeoutSec on transient services. Bound the caller instead.
+    # A timed-out launcher can leave a queued start. Cancel and confirm before reclaiming storage.
+    if launched.returncode == MOUNT_REFUSED:
+        stop_unit(attempt.unit, root, run)
+        return IntegrationResult.WORKSPACE_REFUSED
+    if stop_if_overdue(attempt, root, run, sleep):
+        return IntegrationResult.STOPPED
     return IntegrationResult.COMPLETED if launched.returncode == 0 else IntegrationResult.FAILED
 
 
@@ -119,28 +148,38 @@ def reclaim(attempt, root):
                  attempt.workspace, attempt.storage)
 
 
-def replace_record(path, value):
-    data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
-    if len(data) > RECEIPT_LIMIT:
-        raise ValueError("Oversized integration receipt")
-    with NamedTemporaryFile(dir=path.parent, delete=False) as receipt:
-        draft = Path(receipt.name)
-        try:
-            receipt.write(data)
-            receipt.flush()
-            os.fsync(receipt.fileno())
-            draft.replace(path)
-            sync_directory(path.parent)
-        finally:
-            draft.unlink(missing_ok=True)
+@dataclass(frozen=True)
+class AttemptRecord:
+    claim: str
+    digest: str
+    status: IntegrationResult = IntegrationResult.STOPPED
+    handoff: dict | None = None
 
+    @classmethod
+    def load(cls, path):
+        with receipt_file(path, "rb") as receipt:
+            raw = receipt.read(ATTEMPT_RECORD_LIMIT + 1)
+        if len(raw) > ATTEMPT_RECORD_LIMIT:
+            raise ValueError("Oversized integration receipt")
+        row = json.loads(raw)
+        return cls(row["claim"], row["digest"], IntegrationResult(row.get("status") or IntegrationResult.STOPPED),
+                   row.get("handoff"))
 
-def read_record(path):
-    with receipt_file(path, "rb") as receipt:
-        raw = receipt.read(RECEIPT_LIMIT + 1)
-    if len(raw) > RECEIPT_LIMIT:
-        raise ValueError("Oversized integration receipt")
-    return json.loads(raw)
+    def save(self, path):
+        data = json.dumps({"claim": self.claim, "digest": self.digest, "status": self.status.value,
+                           "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(data) > ATTEMPT_RECORD_LIMIT:
+            raise ValueError("Oversized integration receipt")
+        with NamedTemporaryFile(dir=path.parent, delete=False) as receipt:
+            draft = Path(receipt.name)
+            try:
+                receipt.write(data)
+                receipt.flush()
+                os.fsync(receipt.fileno())
+                draft.replace(path)
+                sync_directory(path.parent)
+            finally:
+                draft.unlink(missing_ok=True)
 
 
 class IntegrationWorker:
@@ -158,25 +197,22 @@ class IntegrationWorker:
     def retire(self, plan_id, name):
         """Stop and reclaim an attempt without importing its tree, including after a worker restart."""
         attempt = Attempt(plan_id, name)
-        retire_attempt(attempt.unit, self.root, self.run)
-        private = self.state_dir / "integration-attempts" / attempt.name
-        record_path = private / "attempt.json"
+        stop_unit(attempt.unit, self.root, self.run)
+        record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
-            record = read_record(record_path)
-            record["status"] = IntegrationResult.STOPPED.value
-            record.pop("handoff", None)
-            replace_record(record_path, record)
-            self.reconcile(attempt, private, record_path, record, None)
+            record = AttemptRecord.load(record_path)
+            if record.handoff is None:
+                record = replace(record, status=IntegrationResult.STOPPED)
+            self.settle(attempt, record)
         else:
             reclaim(attempt, self.root)
 
     def step(self, plan_id, name, prepare, handoff):
         attempt = Attempt(plan_id, name)
-        parent = self.state_dir / "integration-attempts"
-        private = parent / attempt.name
-        record_path = private / "attempt.json"
+        private = attempt.private(self.state_dir)
+        record_path = attempt.record_path(self.state_dir)
         if record_path.is_file():
-            record = read_record(record_path)
+            record = AttemptRecord.load(record_path)
         else:
             step = self.plans.step(plan_id, name)
             if step is None:
@@ -184,31 +220,40 @@ class IntegrationWorker:
             claim = self.plans.start_step(plan_id, name, step.input_digest)
             if claim is None:
                 return None
-            parent.mkdir(mode=0o700, exist_ok=True)
-            private.mkdir(mode=0o700, exist_ok=True)
+            private.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private.parent.chmod(0o700)
             sync_directory(self.state_dir)
-            sync_directory(parent)
-            record = {"claim": claim.token, "digest": step.input_digest}
-            replace_record(record_path, record)  # Durable before staging or asking systemd to start.
+            sync_directory(private.parent)
+            record = AttemptRecord(claim.token, step.input_digest)
+            record.save(record_path)  # Durable before staging or asking systemd to start.
             allocate(attempt, self.root)
-            record["status"] = self.launch(attempt, self.state_dir, prepare(attempt), self.root,
-                                           run=self.run, sleep=self.sleep).value
-            replace_record(record_path, record)
-        return self.reconcile(attempt, private, record_path, record, handoff)
+            record = replace(record, status=self.launch(attempt, self.state_dir, prepare(attempt), self.root,
+                                                        run=self.run, sleep=self.sleep))
+            record.save(record_path)
+        if stop_if_overdue(attempt, self.root, self.run, self.sleep) and record.handoff is None:
+            record = replace(record, status=IntegrationResult.STOPPED)
+        if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
+            if not mounted(attempt, self.root):  # A reboot loses tmpfs even though the receipt remains.
+                record = replace(record, status=IntegrationResult.STOPPED)
+            else:
+                patch = handoff(attempt)
+                if not isinstance(patch, dict):
+                    raise ValueError("An integration handoff must return its metadata")
+                record = replace(record, handoff=patch)
+        return self.settle(attempt, record)
 
-    def reconcile(self, attempt, private, record_path, record, handoff):
-        wait_for_unit(attempt.unit, self.run, self.sleep)
-        status = IntegrationResult(record.get("status", IntegrationResult.STOPPED.value))
-        claim, digest = record["claim"], record["digest"]
-        owned = self.plans.owns_step_claim(attempt.plan, attempt.step, digest, claim)
-        if owned and status is IntegrationResult.COMPLETED and "handoff" not in record:
-            record["handoff"] = handoff(attempt)
-            encoded({"status": status.value, "handoff": record["handoff"]})
-            replace_record(record_path, record)  # Resume cleanup without importing again once this is durable.
+    def owns(self, attempt, record):
+        return self.plans.owns_step_claim(attempt.plan, attempt.step, record.digest, record.claim)
+
+    def settle(self, attempt, record):
+        status = record.status
+        result = {"status": status.value, "handoff": record.handoff}
+        encoded(result)  # Validate the journal's smaller limit before reclaiming the workspace.
+        record.save(attempt.record_path(self.state_dir))
         reclaim(attempt, self.root)
-        result = {"status": status.value, "handoff": record.get("handoff")}
         state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
-        accepted = owned and self.plans.finish_step(attempt.plan, attempt.step, digest, state, result, claim=claim)
+        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state, result, claim=record.claim)
+        private = attempt.private(self.state_dir)
         shutil.rmtree(private)
         sync_directory(private.parent)
         return status if accepted else None

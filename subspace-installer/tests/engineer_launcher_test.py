@@ -119,10 +119,11 @@ class LauncherTest(unittest.TestCase):
         return result
 
     def run_systemctl(self, *args, **kwargs):
-        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState", "--",
+        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState,Job", "--",
                                 "subspace-fleet-engineer-attempt-4.service"))
         self.assertTrue(kwargs["capture"])
-        output = "ActiveState=active\nLoadState=loaded\n" if self.active else "ActiveState=inactive\nLoadState=not-found\n"
+        output = ("ActiveState=active\nLoadState=loaded\n" if self.active
+                  else "ActiveState=inactive\nLoadState=not-found\n") + "Job=0\n"
         return subprocess.CompletedProcess(args, self.systemctl_rc, "" if self.systemctl_rc else output)
 
     def root(self, *args, **kwargs):
@@ -271,7 +272,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_failed_systemctl_query_does_not_claim_or_write_a_receipt(self):
         self.systemctl_rc = 125
-        with self.assertRaisesRegex(OSError, "Could not confirm model unit stopped"):
+        with self.assertRaisesRegex(OSError, "Could not confirm unit stopped"):
             self.run_model("launch-failed")
         private = launcher.attempt_path(self.state, 4)
         self.assertTrue(private.is_dir())
