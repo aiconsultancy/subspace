@@ -930,7 +930,8 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         edited.chmod(0o600)
         (self.state / "identity/ss-legacy").write_text("1900\n")
         # This fixture has no installed Stargate source, but exercises the real render and firewall inputs.
-        with passwd({"fixture-operator": 1700}), patch.object(runtime, "check_inputs") as check:
+        with passwd({"fixture-operator": 1700}), patch.object(runtime, "check_inputs") as check, \
+                patch.object(runtime.engineer_grant, "PATH", self.etc / "engineer-requests.json"):
             runtime.main(["render", "--stage", str(stage), "false"])
         self.assertEqual(check.call_args.args[1]["operatorUsers"], ["fixture-operator"])
         self.assertEqual(runtime.render_firewall.call_args.args[3], {1700})
@@ -1007,6 +1008,9 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         grant_path.write_text('{"0":"root"}')
         self.start(patch.object(runtime.engineer_install, "check_identity", return_value=True))
         self.start(patch.object(runtime.engineer_install, "check_account", return_value=os.getgid()))
+        getpwnam = runtime.pwd.getpwnam
+        self.start(patch.object(runtime.pwd, "getpwnam", side_effect=lambda name: (
+            SimpleNamespace(pw_uid=2190) if name == runtime.engineer_install.USER else getpwnam(name))))
         publish = runtime.installer_io.publish
 
         def record_publish(staged, path, *, durable):
@@ -1031,14 +1035,14 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.assertLess(writes.index("subspace-fleet-engineer-daily.timer"), writes.index("units"))
         self.assertLess(writes.index("units"), writes.index("ss-fleet-engineer"))
         self.assertIn("subspace-fleet-engineer.service", (self.etc / "units").read_text().split())
-        # Only the survey loads the credential, with an empty fallback: a credential removed after render (to revoke a
-        # token) starts the survey with none instead of failing it with 243/CREDENTIALS, and repairs never load it.
+        # Source readers use only the optional read credential; repair units do not load it.
+        expected = {name: [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
+                    for name in (runtime.engineer_model.SURVEY, runtime.engineer_model.UPDATE)}
         for name in runtime.engineer_install.UNITS:
             unit = (self.systemd / name).read_text()
             self.assertNotIn("synthetic-token", unit)
             loads = [line for line in unit.splitlines() if line.startswith(("LoadCredential=", "SetCredential="))]
-            self.assertEqual(loads, [f"LoadCredential=git-credentials:{credential}", "SetCredential=git-credentials:"]
-                             if name == runtime.engineer_model.SURVEY else [], name)
+            self.assertEqual(loads, expected.get(name, []), name)
         # A credential the survey may not use (readable by others) is left out with a warning; the render goes on.
         credential.chmod(0o644)
         with contextlib.redirect_stderr(io.StringIO()) as warned:
@@ -1803,6 +1807,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
                                               self.state / "prepared")
         service, timer = runtime.USAGE_COLLECTOR_UNITS
         previous_key = old_key
+        self.start(patch.object(runtime.engineer_grant, "PATH", self.etc / "engineer-requests.json"))
 
         for _ in range(2):
             before = [path.read_bytes() if path.exists() else None for path in live]

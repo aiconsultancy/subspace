@@ -1,13 +1,15 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from datetime import date
 import json
+from io import StringIO
 import os
 from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -22,7 +24,7 @@ from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_pair import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
-from engineer_update_fixture import UpdateFixture, load_runtime, tag  # noqa: E402
+from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
 
 
 class ProductionTests(unittest.TestCase):
@@ -76,10 +78,33 @@ class ProductionTests(unittest.TestCase):
 
     def test_ac1a_runs_real_production_steps_and_ac4_reads_the_saved_plan(self):
         candidate = self.fixture.clean_release()
-        production = self.production()
-        first = production.run(self.db)
+        config_path = self.root / "engineer.json"
+        config_path.write_text(json.dumps({"stateDir": str(self.state), "fleetConfig": str(self.root / "not-read.json"),
+                                          "components": {"subspace": {}}, "fleet": "fixture-fleet"}))
+        projection = runner.projection_path(config_path)
+        projection.parent.mkdir()
+        projection.write_text(json.dumps(self.inputs.wire()))
+        production = runner.Production
+
+        def fixture_production(*args, **kwargs):
+            return production(*args, **kwargs, effective_runner=self.effective, pair_runner=self.pair,
+                              today=lambda: date(2026, 12, 21))
+
+        with (patch.object(runner, "ENGINEER_CONFIG", config_path), patch.object(runner, "ROOT", {0, os.geteuid()}),
+              patch.object(runner, "installed_gate", return_value=True),
+              patch.object(runner, "bounded_scratch", return_value=self.scratch),
+              patch.object(runner, "host_for", return_value=SimpleNamespace(runner=run)),
+              patch.object(runner, "collect_snapshot", return_value=(self.snapshot(), None)),
+              patch.object(runner, "source_cache", return_value=(self.cache, None)),
+              patch.object(runner, "Production", side_effect=fixture_production), redirect_stdout(StringIO()) as stdout):
+            runner.main(("check", "--config", str(config_path)))
+            first = json.loads(stdout.getvalue())
         self.assertEqual(first["state"], "ready", first)
-        shown = runner.read_plan(self.db_path, first["plan"])
+        with (patch.object(runner, "ENGINEER_CONFIG", config_path), patch.object(runner, "ROOT", {0, os.geteuid()}),
+              redirect_stdout(StringIO()) as stdout):
+            runner.main(("show", str(first["plan"])))
+            evidence = stdout.getvalue()
+        shown = json.loads(evidence)
         self.assertEqual([step["name"] for step in shown["steps"]], ["resolve", "compare", "effective", "pair-test"])
         self.assertEqual(shown["selected"]["components"]["subspace"]["commit"], candidate)
         self.assertEqual(shown["selected"]["components"]["stargate"]["commit"], self.fixture.st2)
@@ -87,11 +112,11 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(shown["steps"][-1]["result"]["receipts"][0]["exitCode"], 0)
         self.assertEqual(self.calls, [("effective", self.fixture.base), ("effective", candidate),
                                      ("pair", candidate, self.fixture.st2)])
-        self.assertEqual(production.run(self.db), {"plan": None, "state": None})
+        self.assertEqual(self.production().run(self.db), {"plan": None, "state": None})
         self.assertEqual(runner.read_plan(self.db_path, first["plan"]), shown)
         output = Path(os.environ.get("EVIDENCE_DIR", str(self.root / "evidence")))
         output.mkdir(parents=True, exist_ok=True)
-        (output / "update-runner-ac4-plan.json").write_text(json.dumps(shown, indent=2) + "\n")
+        (output / "update-runner-ac4-plan.json").write_text(evidence)
 
     def test_production_exposes_injected_publication_seams_unchanged(self):
         production = self.production(integrate=self.fail, deploy_repo=self.fail)
@@ -138,6 +163,19 @@ class InputTests(unittest.TestCase):
               patch.object(runner, "collect_snapshot", side_effect=self.fail)):
             with self.assertRaisesRegex(ValueError, "disabled"):
                 runner.check_installation(runner.ENGINEER_CONFIG)
+
+    def test_decisions_use_only_the_separate_service_credential(self):
+        self.assertIsNone(runner.configured_decisions({}))
+        with FakeDecisionsAPI() as api, TemporaryDirectory() as directory:
+            decisions = runner.configured_decisions({"decisions": {"baseUrl": api.base_url, "projectId": "fixture-project",
+                "assigneeId": "fixture-admin", "agentName": "Fixture Engineer", "agentModel": "fixture-model"}})
+            with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": directory}):
+                with self.assertRaises(runner.DecisionsUnavailable):
+                    decisions.client.find(decisions.project_id, "engineer-fixture")
+                self.assertFalse(api.requests)
+                (Path(directory) / "engineer-decisions-token").write_text("fixture-only\n")
+                self.assertIsNone(decisions.client.find(decisions.project_id, "engineer-fixture"))
+                self.assertEqual(len(api.requests), 1)
 
 
 if __name__ == "__main__":

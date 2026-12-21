@@ -111,8 +111,8 @@ Assessment = namedtuple("Assessment", "status drift unknown")
 # The organisation's own remote, the source model, and why upstream cannot be checked, if it cannot.
 Provenance = namedtuple("Provenance", "organisation model why")
 # The report before network I/O, with explicit release-selection facts outside its wire format.
-LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed", defaults=(None,))
-InventorySnapshot = namedtuple("InventorySnapshot", "report components")
+LocalReport = namedtuple("LocalReport", "report upstream derived provenance installed incorporated", defaults=(None, None))
+InventorySnapshot = namedtuple("InventorySnapshot", "report components deployment_head", defaults=(None,))
 
 
 def redact(value):
@@ -539,12 +539,14 @@ def inventory_snapshot(config, host, *, deployment_failure=None):
     deployment_path = config.get("deploymentRepository")
     repositories = Repositories(host, {deployment_path: (PINS,)} if deployment_path else {})
     evidence = list(host.notes)
-    pinned, named, deployment = NOTHING, (), None
+    pinned, named, deployment, deployment_head = NOTHING, (), None, None
     if deployment_failure:
         pinned = Input(Presence.UNAVAILABLE, why=deployment_failure)
     elif deployment_path:
         pinned, head, named = deployment_pins(deployment_path, repositories, evidence)
         deployment = {"path": str(Path(deployment_path)), "head": head.commit, "localChanges": head.local_changes}
+        if pinned.state is Presence.READ and head.local_changes is False:
+            deployment_head = head.commit
     setup = Path(config["setupInputs"]) if config.get("setupInputs") else None
     sources = Sources(pinned, read_json(config.get("fleetConfig"), host, evidence, "installed fleet.json",
                                       note_absent=True, decode=decode_fleet),
@@ -594,11 +596,13 @@ def inventory_snapshot(config, host, *, deployment_failure=None):
     for name, (pin, oss) in fetches.items():
         report = reports[name]
         inspect = inspect_pin if name == "subspace" and commit == pin.commit and tree is None else None
-        report["incorporatedUpstream"] = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect)
+        base = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect)
+        report["incorporatedUpstream"] = base
+        locals_by_name[name] = locals_by_name[name]._replace(incorporated=base)
     if derived_irc:
         attribute_irc(reports["irc"], parent, commit, tree)
     return InventorySnapshot(redact({"fleet": config.get("fleet"), "deploymentRepository": deployment,
-                                    "evidence": evidence, "components": reports}), locals_by_name)
+                                    "evidence": evidence, "components": reports}), locals_by_name, deployment_head)
 
 
 def main(argv=None):

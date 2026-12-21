@@ -165,6 +165,24 @@ class Fixture(unittest.TestCase):
 
 
 class RequestsTest(Fixture):
+    def test_update_check_uses_granted_synthetic_account_and_does_not_queue_a_model_job(self):
+        with patch.object(intake.updates, "request_update", return_value=intake.updates.Submission.QUEUED) as request_update:
+            self.assertEqual(self.handle({"op": "update-check"}, OUTSIDER)[1], [{"reply": "not-authorised"}])
+            self.assertEqual(self.handle({"op": "update-check", "uid": 0})[1],
+                             [{"reply": "ready"}, {"reply": "invalid"}])
+            request_update.assert_not_called()
+            self.assertEqual(self.handle({"op": "update-check"})[1], [{"reply": "ready"}, {"reply": "update-queued"}])
+            request_update.assert_called_once_with()
+        self.assertEqual(self.rows("SELECT count(*) FROM model_jobs"), [(0,)])
+
+    def test_update_check_without_the_planner_is_unavailable(self):
+        with patch.object(intake.updates, "request_update", return_value=intake.updates.Submission.UNAVAILABLE):
+            self.assertEqual(self.handle({"op": "update-check"})[1], [{"reply": "ready"}, {"reply": "unavailable"}])
+
+    def test_update_check_acknowledgement_loss_is_unconfirmed(self):
+        with patch.object(intake.updates, "request_update", return_value=intake.updates.Submission.UNCONFIRMED):
+            self.assertEqual(self.handle({"op": "update-check"})[1], [{"reply": "ready"}, {"reply": "update-unconfirmed"}])
+
     def test_operator_admitted_and_claimed_identity_ignored(self):
         conn, sent = self.handle(submission(uid=0, identity="example-admin", target="example.service"))
         self.assertEqual(sent, [{"reply": "ready"}, {"reply": "admitted", "id": 1}])
@@ -591,7 +609,7 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         for args, summary in ((SimpleNamespace(config=looping), None),
                               (SimpleNamespace(config=self.path / "engineer.json"), RecursionError())):
             with self.subTest(summary=summary), patch.object(engineer, "load_config", return_value=self.status_config), \
-                    patch.object(engineer.jobs, "summary_at", side_effect=summary), \
+                    patch.object(engineer.jobs, "summary", side_effect=summary), \
                     patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
                 engineer.status(args)
             result = json.loads(output.getvalue())
@@ -602,12 +620,52 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
     def test_status_preserves_local_intake_when_the_summary_cannot_be_serialised(self):
         self.granted("engineer-requests.json", {0: "root"})
         with patch.object(engineer, "load_config", return_value=self.status_config), \
-                patch.object(engineer.jobs, "summary_at", return_value={"lastRun": object()}), \
+                patch.object(engineer.jobs, "summary", return_value={"lastRun": object()}), \
                 patch.object(intake, "SOCKET", self.socket), redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
         result = json.loads(output.getvalue())
         self.assertIn("TypeError", result["summaryError"])
         self.assertEqual(result["localIntake"]["grant"], {"0": "root"})
+
+    def test_status_keeps_repair_data_when_a_plan_state_is_malformed(self):
+        from engineer_plans import PlanStore
+
+        self.handle(submission())
+        with closing(sqlite3.connect(self.database)) as db:
+            plans = PlanStore(db)
+            plans.create("example", {"commit": "1" * 40}, {})
+            with db:
+                db.execute("UPDATE update_plans SET state='fixture malformed'")
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["modelJobs"], {"queued": 1})
+        self.assertEqual(result["updateError"], "Engineer update status unavailable (ValueError)")
+        self.assertEqual(set(result["update"]), {"enabled", "plannerInstalled"})
+        self.assertNotIn("summaryError", result)
+
+    def test_status_without_a_journal_does_not_report_empty_plan_counts(self):
+        self.database.unlink()
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertEqual(set(result["update"]), {"enabled", "plannerInstalled"})
+        self.assertNotIn("updateError", result)
+        self.assertFalse(self.database.exists())
+
+    def test_planner_availability_failure_keeps_intake_and_repair_status(self):
+        self.handle(submission())
+        with patch.object(engineer, "load_config", return_value=self.status_config), \
+                patch.object(intake.updates, "installed_planner", side_effect=OSError("unreadable manifest")), \
+                redirect_stdout(StringIO()) as output:
+            engineer.status(SimpleNamespace(config=self.path / "engineer.json"))
+        result = json.loads(output.getvalue())
+        self.assertIn("localIntake", result)
+        self.assertEqual(result["modelJobs"], {"queued": 1})
+        self.assertEqual(result["updateError"], "Engineer update status unavailable (OSError)")
+        self.assertNotIn("plans", result["update"])
 
     def test_the_grant_file_is_read_for_every_connection_and_fails_closed(self):
         self.assertEqual(self.handle(submission())[1][0], {"reply": "ready"})
@@ -834,7 +892,7 @@ class CommandLineTest(Fixture):
 
 class AnswerUnreachableTest(unittest.TestCase):
     def test_answers_are_not_reachable_before_update_preparation_is_enabled(self):
-        self.assertEqual(set(intake.OPERATIONS), {"request", "status"})
+        self.assertEqual(set(intake.OPERATIONS), {"request", "status", "update-check"})
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             intake.parser().parse_args(["answer", "1", "0" * 24, "certificate"])
 

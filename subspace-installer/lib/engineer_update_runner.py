@@ -3,7 +3,7 @@
 import argparse
 from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import partial
 import json
@@ -31,7 +31,7 @@ from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, done, kept_defaults, release_target, show
+from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -132,7 +132,7 @@ def base_from_inventory(snapshot, inputs, deployment=None):
             raise ValueError("An installed component revision is not proved")
         entry = {"repository": pin.repo, "commit": pin.commit, "release": pin.release or ""}
         if local.provenance.model == "private-fork":
-            upstream = local.report["incorporatedUpstream"]
+            upstream = local.incorporated
             branch = inputs.fork_branches.get(name)
             if not isinstance(upstream, str) or not COMMIT_SHA.fullmatch(upstream) or branch is None:
                 raise ValueError("A fork needs its private commit, publication branch and verified upstream base")
@@ -141,10 +141,8 @@ def base_from_inventory(snapshot, inputs, deployment=None):
         components[name] = entry
     base = {"components": components, "forks": forks, "settingsDigest": digest(inputs.wire())}
     if deployment:
-        observed = snapshot.report.get("deploymentRepository") or {}
-        head = observed.get("head")
-        if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head) or (
-                observed.get("localChanges") is not False):
+        head = snapshot.deployment_head
+        if remote_key(deployment) is None or not isinstance(head, str) or not COMMIT_SHA.fullmatch(head):
             raise ValueError("The deployment repository revision is not proved")
         base["deployment"] = {"repository": deployment, "commit": head}
     return base
@@ -221,10 +219,12 @@ class Production:
             return Outcome(StepState.BLOCKED, {"action": "the administrator kept the current installation"})
         if answer == "prepare":
             return outcome  # The planner's pair-test checks the selected candidate, not the question again.
-        candidate_inputs = {"components": target, "settings": outcome.result["selected"]["settings"]}
+        # A question needs evidence for the candidate with the preserved settings, not the unadjusted defaults.
+        selection = getattr(outcome, "selected", None) or outcome.result.get("selected", {})
+        candidate_inputs = {"components": target, "settings": selection.get("settings", {})}
         if not all(self.pair(selection).state is StepState.DONE for selection in (base, candidate_inputs)):
             return Outcome(StepState.BLOCKED, {"action": "both options must pass pair checks before asking"})
-        return done({**outcome.result, "question": question})
+        return replace(outcome, result={**outcome.result, "question": question})
 
     def pair(self, selected):
         subspace, stargate = (selected["components"][name] for name in NAMES)
@@ -299,7 +299,9 @@ def configured_decisions(config):
 
     def credential():
         directory = os.environ.get("CREDENTIALS_DIRECTORY")
-        token, why = read_trusted(Path(directory) / "engineer-decisions-token", trusted_uids(), max_bytes=2049) if directory else (None, None)
+        if not directory:
+            raise DecisionsUnavailable("No trusted update Decisions credential")
+        token, why = read_trusted(Path(directory) / "engineer-decisions-token", trusted_uids(), max_bytes=2049)
         if why or token is None or not re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}\n?", token):
             raise DecisionsUnavailable("No trusted update Decisions credential")
         return token.removesuffix("\n")
