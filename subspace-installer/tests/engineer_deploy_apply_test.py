@@ -32,19 +32,33 @@ class FakeGuard:
     def __init__(self):
         self.token, self.generation, self.handoffs, self.given = "lease-0001", "gen-0001", [], []
         self.shape, self.tokens = {}, []  # tokens: the answers of the next lease() calls, then token
+        self.fence, self.before_write, self.writes, self.lost = NOREPLY, None, 0, False
 
     def lease(self):
         return self.tokens.pop(0) if self.tokens else self.token
 
     def handoff(self, deploy):
         self.handoffs.append(deploy["id"])
+        if self.lost:
+            return None if self.lost is True else self.lost()
         given = replace(Handoff(ENTRY, "gen-0001", deploy["scope"], digest(deploy["target"]), RECOVERY_ID,
                                 COMPONENTS, dict(PREVIOUS)), **self.shape)
         self.given.append(given)  # The port keeps its own objects, and may change them later.
         return given
 
     def fenced(self, handoff):
+        if self.fence is not NOREPLY:
+            return self.fence
         return self.generation == handoff.generation
+
+    def guarded(self, lease, generation, write):
+        """A synthetic guarded transaction: write() runs only while this exact lease (and generation) is held."""
+        if self.before_write:
+            self.before_write()
+        if self.token != lease or generation is not None and self.generation != generation:
+            return False
+        self.writes += 1
+        return write()
 
 
 class FakeApply:
@@ -374,6 +388,132 @@ class Tick(unittest.TestCase):
         before = self.snapshot()
         self.assertIs(self.tick(deploy_id), Outcome.DENIED)
         self.assertEqual((self.snapshot(), self.port.applied), (before, []))
+
+    def partial(self):
+        """A deploy whose recorded intent was interrupted after a partial effect, the journal reopened."""
+        deploy_id = self.applying()
+        self.port.crash, self.port.only = "partial", ("subspace",)
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.port.crash = None
+        self.reopen()
+        return deploy_id
+
+    def test_a_recorded_intent_whose_pause_or_handoff_is_gone_goes_to_recovery_without_replay(self):
+        for loss in ("pause", "handoff", "mismatch"):
+            with self.subTest(loss):
+                self.setUp()
+                deploy_id = self.partial()
+                if loss == "pause":
+                    self.guard.generation = "gen-0002"  # Confirmed lost, and taken again by someone else.
+                elif loss == "handoff":
+                    self.guard.lost = True
+                else:
+                    self.guard.shape = {"recovery": "rp-elsewhere-0001"}
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertEqual((self.get(deploy_id)["failure"], len(self.port.applied)), ("apply", 1))
+        self.setUp()
+        deploy_id = self.applying()
+        self.guard.generation = "gen-0002"
+        before = self.snapshot()
+        self.assertIs(self.tick(deploy_id), Outcome.STALE, "without an intent, nothing began")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_an_unknown_pause_or_handoff_with_a_recorded_intent_blocks(self):
+        for unknown in ("fence", "handoff"):
+            with self.subTest(unknown):
+                self.setUp()
+                deploy_id = self.partial()
+                if unknown == "fence":
+                    self.guard.fence = "maybe"
+                else:
+                    def raising():
+                        raise OSError("fixture")
+                    self.guard.lost = raising
+                before = self.snapshot()
+                self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+                self.assertEqual((self.snapshot(), len(self.port.applied)), (before, 1))
+
+    def test_a_pending_step_without_evidence_is_not_an_intent(self):
+        deploy_id = self.applying()
+        deploys.step(self.db, deploy_id, f"apply:{ENTRY}", clock=self.clock)
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(len(self.port.applied), 1)
+
+    def test_reopening_before_the_intent_or_after_done_never_repeats_the_effect(self):
+        deploy_id = self.applying()
+
+        def crash():
+            self.guard.before_write = None
+            raise Crash
+        self.guard.before_write = crash  # Stops before the intent is committed.
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.assertIsNone(self.step(deploy_id))
+        self.reopen()
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(len(self.port.applied), 1)
+        self.setUp()
+        deploy_id = self.applying()
+        self.stopping_at_migrating()
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        state, _, receipt = self.step(deploy_id)
+        self.assertEqual((state, receipt, self.get(deploy_id)["state"]),
+                         ("done", self.port.applied[0].id, "applying"))
+        self.reopen()
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(len(self.port.applied), 1)
+
+    def test_a_done_intent_needs_its_own_saved_receipt(self):
+        for receipt in ("f" * 32, None):
+            with self.subTest(receipt=receipt):
+                self.setUp()
+                deploy_id = self.applying()
+                self.stopping_at_migrating()
+                with self.assertRaises(Crash):
+                    self.tick(deploy_id)
+                self.db.execute("UPDATE deploy_steps SET receipt=? WHERE deploy=?", (receipt, deploy_id))
+                self.db.commit()
+                self.reopen()
+                self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+                self.assertEqual((self.get(deploy_id)["failure"], len(self.port.applied)), ("apply", 1))
+
+    def stopping_at_migrating(self):
+        """Stop the process once, inside the settlement, after done is recorded and before the deploy moves."""
+        transition = deploys.transition
+
+        def stop(db, deploy, state, *args, **kwargs):
+            if state == "migrating":
+                deploys.transition = transition
+                raise Crash
+            return transition(db, deploy, state, *args, **kwargs)
+        deploys.transition = stop
+        self.addCleanup(setattr, deploys, "transition", transition)
+
+    def test_no_effect_unless_the_running_intent_is_committed(self):
+        deploy_id = self.applying()
+        mark = deploys.mark_step
+        deploys.mark_step = lambda *args, **kwargs: False
+        self.addCleanup(setattr, deploys, "mark_step", mark)
+        self.assertIs(self.tick(deploy_id), Outcome.BLOCKED)
+        self.assertEqual((self.port.applied, self.step(deploy_id)[0], self.get(deploy_id)["state"]),
+                         ([], "pending", "applying"))
+
+    def test_ownership_changing_before_a_write_refuses_it_and_the_owner_resumes(self):
+        deploy_id = self.applying()
+        self.guard.before_write = lambda: setattr(self.guard, "token", "lease-0002")
+        before = self.snapshot()
+        self.assertIs(self.tick(deploy_id), Outcome.DENIED, "before the intent is written")
+        self.assertEqual((self.snapshot(), self.port.applied), (before, []))
+        self.setUp()
+        deploy_id = self.applying()
+        self.guard.before_write = lambda: self.guard.writes and setattr(self.guard, "token", "lease-0002")
+        self.assertIs(self.tick(deploy_id), Outcome.DENIED, "before the settlement is written")
+        self.assertEqual((self.get(deploy_id)["state"], self.step(deploy_id)[0]), ("applying", "running"))
+        self.guard.before_write = None
+        self.assertIs(self.tick(deploy_id), Outcome.MIGRATING)
+        self.assertEqual(len(self.port.applied), 1)
 
     def test_a_foreign_or_unreadable_intent_record_is_never_applied(self):
         for evidence in (json.dumps({"intent": "0" * 32}), "not json"):
