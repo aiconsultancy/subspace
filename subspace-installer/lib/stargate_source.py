@@ -22,6 +22,7 @@ from typing import NamedTuple
 from urllib.request import urlopen
 import zipfile
 
+from engineer_git import ORIGINAL_OBJECTS
 import engineer_trust
 from fleet_validate import Invalid, plain_absolute, require
 
@@ -133,8 +134,9 @@ def applied_checkout(app, entry):
     return path
 
 
-def git(directory, *args, timeout=30):
-    return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True).stdout.strip()
+def git(directory, *args, timeout=30, env=None):
+    return subprocess.run(["git", "-C", directory, *args], capture_output=True, text=True, timeout=timeout, check=True,
+                          env={**os.environ, **(env or {})}).stdout.strip()
 
 
 def tracked_files(directory):
@@ -292,7 +294,7 @@ def copy_checkout(ref, original, directory, *, trusted, prepared=False):
     require((metadata / "HEAD").read_text().strip() == ref, "The staged Stargate checkout does not match the selected source.")
     git(directory, "init", "--quiet")
     # A packed replacement can change what Git checks out without changing the selected commit ID.
-    require(not git(directory, "--no-replace-objects", "for-each-ref", "refs/replace/"),
+    require(not git(directory, "for-each-ref", "refs/replace/", env=ORIGINAL_OBJECTS),
             "The staged Stargate checkout contains replacement refs.")
     git(directory, "read-tree", ref)
 
