@@ -201,8 +201,10 @@ def _mount(contents, mount_id):
 
 
 @dataclass(frozen=True)
-class _Scratch:
-    """The verified scratch directory: every temporary directory is made in it and stays on its filesystem."""
+class Scratch:
+    """A verified scratch directory (bounded_scratch): path on a dedicated, size-capped tmpfs whose device is device.
+    Every temporary directory is made in it with tempdir(), and require(path) refuses a path that has left that
+    filesystem. stat is the probe's, so tests can replace it."""
     path: Path
     device: int
     stat: Callable
@@ -219,8 +221,9 @@ class _Scratch:
             yield path
 
 
-def _bounded_scratch(path, state_dir, probe=Probe()):
-    """Require a separate tmpfs of at most MAX_SCRATCH_BYTES, found by the mount the opened directory is on."""
+def bounded_scratch(path, state_dir, probe=Probe()):
+    """The Scratch at path: a directory outside the live installation on a tmpfs of at most MAX_SCRATCH_BYTES,
+    separate from / and state_dir, its mount found by the opened directory's mnt_id. ValueError otherwise."""
     path = _scratch(path)
     if not path.is_dir():
         raise ValueError("Engineer pair scratch must be a directory on a dedicated tmpfs.")
@@ -242,7 +245,7 @@ def _bounded_scratch(path, state_dir, probe=Probe()):
     if device in shared or not 0 < filesystem.f_blocks * filesystem.f_frsize <= MAX_SCRATCH_BYTES:
         raise ValueError(f"Engineer pair scratch must be on a dedicated tmpfs of at most "
                          f"{MAX_SCRATCH_BYTES // 1024**3} GiB, separate from / and the Engineer state filesystem.")
-    return _Scratch(path, device, probe.stat)
+    return Scratch(path, device, probe.stat)
 
 
 def _named(prefix, checks):
@@ -286,7 +289,7 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
             or not HTTPS_GIT_URL.fullmatch(selected.repo)
             or selected.release and not stargate_source.RELEASE.fullmatch(selected.release)):
         raise ValueError("Pair checks need exact commit pins and a resolved Stargate release.")
-    scratch = _bounded_scratch(scratch_parent, state_dir, probe)
+    scratch = bounded_scratch(scratch_parent, state_dir, probe)
     for path in (sources.subspace_mirror, sources.stargate_mirror, sources.bun, sources.bun_cache):
         if _scratch(path) != path:
             raise ValueError("Pair inputs must be canonical, staged paths outside the live installation.")

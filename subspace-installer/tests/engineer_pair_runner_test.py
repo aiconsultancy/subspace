@@ -165,7 +165,7 @@ class PairTests(unittest.TestCase):
         self.assertEqual(self.vm.checked, [])
 
     def test_accepts_a_separate_filesystem_at_the_size_limit(self):
-        scratch = pair._bounded_scratch(self.root, self.state_dir, self.probe)
+        scratch = pair.bounded_scratch(self.root, self.state_dir, self.probe)
         self.assertEqual((scratch.path, scratch.device), (self.root, 3))
         self.vm.results["stage-pins"] = 1
         [result] = self.run_pair()
@@ -192,9 +192,11 @@ class PairTests(unittest.TestCase):
 
     def test_mountinfo_is_read_as_kernel_bytes(self):
         contents = (b"1 0 0:1 / / rw - ext4 fixture rw\n"
-                    b"2 1 0:3 / /mnt/sample\\040space\\012line\xff rw shared:1 - tmpfs tmpfs rw,size=8g\n")
+                    + "3 1 0:4 / /mnt/Office\u2028Backup rw - ext4 fixture rw\n".encode()
+                    + b"2 1 0:3 / /mnt/sample\\040space\\012line\xff rw shared:1 - tmpfs tmpfs rw,size=8g\n")
         self.assertEqual(pair._mount(contents, 2), pair.Mount("0:3", "tmpfs",
                                                               Path(os.fsdecode(b"/mnt/sample space\nline\xff"))))
+        self.assertEqual(pair._mount(contents, 3).target, Path("/mnt/Office\u2028Backup"), "U+2028 is no separator")
         for broken, message in ((b"2 1 0:3 / /x rw tmpfs\n", "malformed"), (contents + contents, "more than once"),
                                 (b"x 1 0:3 / /x rw - tmpfs t rw\n", "malformed")):
             with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, message):
