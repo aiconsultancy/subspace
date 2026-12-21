@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 from types import MappingProxyType
@@ -27,7 +27,8 @@ from engineer_checks import Check, CheckReceipt, read_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
                           object_id, read_entry, require_commit)
-from engineer_paths import Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove
+from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
+                            remove_directory)
 from engineer_plans import digest
 from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
@@ -257,12 +258,30 @@ def json_like(text, data):
 
 
 def require_pins(tree, expected, by, receipt=None):
-    """Refuse a scratch copy whose pins.json does not record exactly expected ({name: Pin}, some or all of the pins)
-    after by ran; the error carries by's receipt, when there is one."""
+    """Refuse a scratch copy whose pins.json does not record exactly expected ({name: Pinned}, some or all of the
+    components: the repository as well as the pin) after by ran; the error carries by's receipt, when there is
+    one."""
     moved = read_pins(read_required(tree, PINS))
-    wrong = [name for name, pin in expected.items() if moved[name].pin != pin]
+    wrong = [name for name, pinned in expected.items() if moved[name] != pinned]
     if wrong:
         raise DeployRepoError(f"{PINS} does not record the requested pins for {', '.join(wrong)} after {by}", receipt)
+
+
+def trust_file(workdir, name, repository):
+    """The GIT_CONFIG_GLOBAL setting for a script's Git to read repository, which the Engineer owns and the script's
+    user does not: a read-only file in workdir trusting exactly that path as safe.directory, so Git does not refuse
+    it as of dubious ownership. Git takes safe.directory only from global or system configuration (environment
+    configuration does not help on Debian 12's or Ubuntu 24.04's Git), and the user's own global configuration is
+    never read or changed."""
+    path = str(repository.resolve())
+    if any(char in path for char in "\n\0"):
+        raise DeployRepoError(f"the scratch area path cannot be written as Git configuration: {path!r}")
+    config = workdir / "git-config" / f"{name}.gitconfig"
+    config.parent.mkdir(mode=0o755, exist_ok=True)
+    quoted = path.replace("\\", "\\\\").replace('"', '\\"')
+    config.write_text(f'[safe]\n\tdirectory = "{quoted}"\n', encoding="utf-8")
+    config.chmod(0o444)
+    return f"GIT_CONFIG_GLOBAL={config.resolve()}"
 
 
 def template_source(objects, commit, path):
@@ -390,17 +409,18 @@ class DeploymentStore:
         checked_git(objects, "fetch", "--quiet", "--no-tags", "--", str(self.sources[name]), pin.commit,
                     what=f"fetch {pin.commit[:12]}")
         checked_git(objects, "tag", "--", pin.release, pin.commit, what=f"tag {name} {pin.release}")
-        return f"tags/{name}.git"
+        return mirror
 
-    def move_pins(self, copy, move, mirrors):
+    def move_pins(self, copy, expected, mirrors):
         """Run update-pins.py once per pin, each in its own environment: a tagged pin by its tag, against its own
-        mirror (mirrors), so pins.json keeps the release label; an untagged one by its commit. Then check pins.json
-        records exactly the move."""
+        mirror (mirrors), so pins.json keeps the release label; an untagged one by its commit. After each run,
+        pins.json must record the pins moved so far, in their own repositories (expected)."""
         receipts, moved = [], {}
-        for name, pin in move._asdict().items():
+        for name, pinned in expected.items():
             receipts.append(self.script(copy, f"update-pins-{name}", "deployment/scripts/update-pins.py",
-                                        f"--{name}", pin.release or pin.commit, env=mirrors.get(name, ())))
-            moved[name] = pin
+                                        f"--{name}", pinned.pin.release or pinned.pin.commit,
+                                        env=mirrors.get(name, ())))
+            moved[name] = pinned
             require_pins(copy.tree, moved, f"update-pins.py --{name}", receipts[-1])
         return receipts
 
@@ -411,9 +431,12 @@ class DeploymentStore:
         listed = checked_git(objects, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous,
                              move.subspace.commit, "--", TEMPLATE, what="list the template changes")
         kept = {}
-        for path in sorted(filter(None, listed.split("\0"))):
-            relative = path.removeprefix(TEMPLATE)
-            old, new = (template_source(objects, commit, path) for commit in (previous, move.subspace.commit))
+        changed = [(path.removeprefix(TEMPLATE), *(template_source(objects, commit, path)
+                                                   for commit in (previous, move.subspace.commit)))
+                   for path in sorted(filter(None, listed.split("\0")))]
+        # Removals first, so a template directory that became a file, or a file that became a directory, is out of
+        # the way when the new one is written.
+        for relative, old, new in sorted(changed, key=lambda row: not isinstance(row[2], Missing)):
             current = deployed(tree, relative)
             match template_action(old, new, current):
                 case Keep(reason):
@@ -421,6 +444,9 @@ class DeploymentStore:
                 case Delete():
                     with safely(relative):
                         remove(tree, relative)
+                        for directory in PurePosixPath(relative).parents[:-1]:
+                            if not remove_directory(tree, str(directory)):
+                                break
                 case Write(data, mode):
                     write_regular(tree, relative, data, FILE_MODES[mode],
                                   create=isinstance(current, Absent))
@@ -437,12 +463,11 @@ class DeploymentStore:
         checked_git(objects, "checkout", "--quiet", "--detach", commit, what=f"check out {commit[:12]}")
         return source
 
-    def sync_kit(self, copy, source):
-        """Run the deployment's agent-kit.py sync against the Subspace checkout."""
-        # The runner's user does not own the checkout, which Git otherwise refuses to read.
+    def sync_kit(self, copy, trust):
+        """Run the deployment's agent-kit.py sync against the Subspace checkout, which trust (trust_file) lets the
+        script's Git read."""
         return self.script(copy, "agent-kit", "deployment/scripts/agent-kit.py", "sync", "--source", "subspace",
-                           env=("GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory",
-                                f"GIT_CONFIG_VALUE_0={source.resolve()}"))
+                           env=(trust,))
 
     def make_explicit(self, tree, settings):
         """Write settings, as engineer_update_policy.preserve_defaults returns them, where fleet/fleet.json does not
@@ -542,21 +567,25 @@ class DeploymentStore:
         """Prepare the update of the deployment repository from base. workdir is the scratch area (see the class);
         the deployment's scripts run there. The head is published in the store as refs/heads/<branch>, ready for
         engineer_forge.Forge.push; Unchanged when the update changes nothing."""
+        require_commit(self.objects(), base, error=DeployRepoError,
+                       message="the base must be a full commit SHA the deployment store holds")
         branch = self.branch_for(base, move, settings)
         pins = self.baseline(base)
+        expected = {name: Pinned(pins[name].repository, pin) for name, pin in move._asdict().items()}
         for name, pin in move._asdict().items():
             require_commit(self.objects(self.sources[name]), pin.commit, error=DeployRepoError,
                            message=f"the {name} pin {pin.commit[:12]} is not a commit the {name} store holds")
         copy = self.export(base, workdir, "deployment")
         # The Engineer's Git writes in workdir only before any of the repository's code runs there.
-        mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={self.tag_mirror(workdir, name, pin)}",)
+        mirrors = {name: (f"{pins_url_variable(pins[name].repository)}=tags/{name}.git",
+                          trust_file(workdir, f"tags-{name}", self.tag_mirror(workdir, name, pin)))
                    for name, pin in move._asdict().items() if pin.release}
-        source = self.subspace_checkout(workdir, move)
-        receipts = self.move_pins(copy, move, mirrors)
+        trust = trust_file(workdir, "subspace", self.subspace_checkout(workdir, move))
+        receipts = self.move_pins(copy, expected, mirrors)
         kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy.tree)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):
-            receipts.append(self.sync_kit(copy, source))
-            require_pins(copy.tree, move._asdict(), "agent-kit.py", receipts[-1])
+            receipts.append(self.sync_kit(copy, trust))
+            require_pins(copy.tree, expected, "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
         title, body = message(move, kept, added)
         commit = self.commit_tree(copy, base, title, body)
@@ -574,7 +603,7 @@ class DeploymentStore:
         copy = self.export(prepared.commit, workdir, "fix")
         pins = read_pins(read_required(copy.tree, PINS))
         change(copy.tree)
-        require_pins(copy.tree, {name: pinned.pin for name, pinned in pins.items()}, "the repair")
+        require_pins(copy.tree, pins, "the repair")
         commit = self.commit_tree(copy, prepared.commit, summary, "")
         if commit is None:
             return prepared

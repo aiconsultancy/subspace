@@ -4,6 +4,7 @@ looked up again by name from the root. parent() is the one walk; open_existing, 
 check_regular_tree are built on it for callers that read and write such a tree.
 """
 
+import errno
 import os
 from pathlib import Path, PurePosixPath
 import stat
@@ -142,6 +143,26 @@ def remove(root, relative):
         if not stat.S_ISREG(os.stat(found.name, dir_fd=found.fd, follow_symlinks=False).st_mode):
             raise UnsafePath(f"{relative} is not a regular file")
         os.unlink(found.name, dir_fd=found.fd)
+
+
+def remove_directory(root, relative):
+    """Remove the directory at relative through its held parent if it is empty: True when removed, False when it
+    holds anything or is absent. A link or file there is UnsafePath."""
+    found = _refuse_link(relative, parent(root, relative))
+    if not isinstance(found, Parent):
+        return False
+    with found:
+        try:
+            os.rmdir(found.name, dir_fd=found.fd)
+        except FileNotFoundError:
+            return False
+        except NotADirectoryError:
+            raise UnsafePath(f"{relative} is not a directory") from None
+        except OSError as error:
+            if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                return False
+            raise
+    return True
 
 
 def check_regular_tree(tree):

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, DeployRepoError, Keep,  # noqa: E402
                                   Missing, Move, Pin, Present, Text, Unchanged, Unusable, Write, deployed,
-                                  pins_url_variable, template_action)
+                                  pins_url_variable, template_action, trust_file)
 from engineer_git import object_id, run  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
@@ -409,6 +409,76 @@ class DeploymentUpdateTest(Fixture):
         deployment, base = self.store(self.remote)
         with self.assertRaisesRegex(DeployRepoError, "pins.json is missing"):
             deployment.prepare(base, self.move, self.workdir())
+
+    def test_a_script_cannot_move_a_pin_to_another_repository(self):
+        script = ('import json\np = json.load(open("deployment/pins.json"))\n'
+                  'p["stargate"]["repository"] = "elsewhere/stargate"\n'
+                  'json.dump(p, open("deployment/pins.json", "w"))\n')
+        self.fx.commit_files(self.remote, {"scripts/update-pins.py": UPDATE_PINS_TAIL + "\n" + script},
+                             "chore: a pin script that changes a repository")
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "pins for stargate after update-pins.py --stargate"):
+            deployment.prepare(base, self.move, self.workdir())
+
+    def test_the_base_must_be_a_full_commit(self):
+        deployment, base = self.store(self.remote)
+        for named in ("main", base[:12], "refs/heads/main"):
+            with self.subTest(base=named), self.assertRaisesRegex(DeployRepoError, "base must be a full commit"):
+                deployment.prepare(named, self.move, self.workdir())
+
+    def test_a_template_file_and_directory_can_replace_each_other(self):
+        deployment, base = self.store(self.remote)
+        scaffolded = deployment.prepare(base, self.move, self.workdir())
+        git("push", "--quiet", str(self.remote), f"{scaffolded.commit}:refs/heads/main", cwd=deployment.store)
+        inside = f"{TEMPLATE_HELPER}/run.sh"
+        for version, files, present, absent in (
+                ("1.2.0", {TEMPLATE_HELPER: None, inside: "#!/bin/sh\necho run\n"}, f"{HELPER}/run.sh", None),
+                ("1.3.0", {inside: None, TEMPLATE_HELPER: "#!/bin/sh\necho helper three\n"}, HELPER,
+                 f"{HELPER}/run.sh")):
+            with self.subTest(version=version):
+                release = self.fx.release(version, files)
+                deployment, base = self.store(self.remote)
+                prepared = deployment.prepare(base, move(release, self.fx.st2, tag(version), "v0.2.0"),
+                                              self.workdir())
+                self.assertEqual(prepared.kept, {})
+                files = git("ls-tree", "-r", "--name-only", prepared.commit, cwd=deployment.store).splitlines()
+                self.assertIn(present, files)
+                if absent:
+                    self.assertNotIn(absent, files)
+                git("push", "--quiet", str(self.remote), f"{prepared.commit}:refs/heads/main", cwd=deployment.store)
+
+    def test_a_script_trusts_exactly_the_repository_it_reads(self):
+        workdir = self.workdir()
+        mirror = workdir / "tags" / "odd \"name\".git"
+        git("init", "--quiet", "--bare", str(mirror))
+        setting = trust_file(workdir, "tags-subspace", mirror)
+        name, _, config = setting.partition("=")
+        self.assertEqual(name, "GIT_CONFIG_GLOBAL")
+        self.assertEqual(os.stat(config).st_mode & 0o777, 0o444)
+        listed = subprocess.run(("git", "config", "--file", config, "--get-all", "safe.directory"),
+                                capture_output=True, text=True, check=True).stdout
+        self.assertEqual(listed, f"{mirror.resolve()}\n", "one exact path, no wildcard")
+
+    def test_a_script_as_another_user_reads_a_tag_mirror_it_does_not_own(self):
+        # Git refuses a repository another user owns ("dubious ownership") unless global configuration trusts it.
+        setpriv = Path("/usr/bin/setpriv")
+        if os.geteuid() != 0 or not setpriv.exists():
+            self.skipTest("needs root and setpriv to run Git as a distinct UID")
+        workdir = self.workdir()
+        for path in (self.root, workdir):
+            path.chmod(0o755)
+        mirror = workdir / "tags" / "subspace.git"
+        git("init", "--quiet", "--bare", str(mirror))
+        git("--git-dir", str(mirror), "fetch", "--quiet", "--no-tags", str(self.sources["subspace"]), self.fx.base)
+        git("--git-dir", str(mirror), "tag", "v1", self.fx.base)
+        command = (str(setpriv), "--reuid=65534", "--regid=65534", "--clear-groups", "/usr/bin/env", "-i",
+                   "HOME=/nonexistent")
+        refused = subprocess.run((*command, "git", "ls-remote", "--tags", str(mirror)), capture_output=True, text=True)
+        self.assertIn("dubious ownership", refused.stderr)
+        trusted = subprocess.run((*command, trust_file(workdir, "tags-subspace", mirror), "git", "ls-remote",
+                                  "--tags", str(mirror)), capture_output=True, text=True)
+        self.assertEqual(trusted.returncode, 0, trusted.stderr)
+        self.assertIn("refs/tags/v1", trusted.stdout)
 
     def test_a_nested_repository_is_never_staged(self):
         nested = ("import os, subprocess\nif not os.path.isdir('deployment/nested'):\n"
