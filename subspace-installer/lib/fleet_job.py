@@ -730,15 +730,17 @@ def launch(args, config, env):
 
 
 def follow(supervisor, record_path, log):
-    """Copy the job's log to standard output until it ends, then return its exit status."""
+    """Copy the job's log to standard output until it ends, then return its exit status. It stops only at an end
+    of the log read after the supervisor had exited, so the job's last output, written just before, is copied."""
     with open(log, "rb") as source:
         while True:
+            exited = supervisor.poll() is not None
             chunk = source.read(65536)
             if chunk:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
                 continue
-            if supervisor.poll() is not None:
+            if exited:
                 break
             time.sleep(POLL)
     record = derive(json.loads(record_path.read_text()), record_path.parent)

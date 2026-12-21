@@ -3,6 +3,8 @@ fleet lock in temporary directories: no root, no real users. Each officer is nam
 which the installed command drops. The pushes are in fleet_job_push_test.py."""
 
 import fcntl
+import io
+import json
 import os
 from pathlib import Path
 import signal
@@ -11,11 +13,20 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from fleet_job_support import (Fleet, OFFICERS, SCRIPT, fleet_job, flock_holder, no_leftover_processes,
                                stop_fleet_processes, wait_for)
 
 tearDownModule = no_leftover_processes
+
+
+def stopped(pid):
+    """Whether pid has exited: gone, or a zombie; a process can disappear between any two reads of /proc."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
 
 
 def gate(base, name):
@@ -170,8 +181,7 @@ class FleetJobTests(unittest.TestCase):
         supervisor = flock_holder(self.fleet.root / "alpha" / f"{record['job']}.lock")
         os.kill(supervisor, signal.SIGKILL)
         job = int(wait_for(lambda: (self.base / "go.pid").read_text().strip(), message="the job's pid"))
-        wait_for(lambda: not Path(f"/proc/{job}").exists() or "Z" in Path(f"/proc/{job}/stat").read_text().split()[2],
-                 message="the job to stop with its supervisor")
+        wait_for(lambda: stopped(job), message="the job to stop with its supervisor")
         probe = os.open(self.fleet.fleet_lock, os.O_RDONLY)
         try:
             wait_for(lambda: self.try_lock(probe), message="the fleet lock to be released")
@@ -280,6 +290,30 @@ class FleetJobTests(unittest.TestCase):
         self.assertEqual(self.fleet.record("alpha")["state"], "interrupted")
         self.assertFalse(Path(f"/proc/{pid.read_text().strip()}").exists())
         self.assertIsNone(flock_holder(self.fleet.fleet_lock))
+
+    def test_the_launcher_copies_output_written_just_before_the_supervisor_exits(self):
+        log = self.base / "job.log"
+        log.write_bytes(b"first line\n")
+        record = self.fleet.root / "alpha" / "20261221T000000Z-0000abcd.json"
+        record.write_text(json.dumps({"job": record.stem, "state": "finished", "exitStatus": 0}))
+
+        class Supervisor:
+            """Exited by the first look, having written the job's last line just before it; never writes again."""
+            polls = 0
+
+            def poll(self):
+                self.polls += 1
+                if self.polls == 1:
+                    with open(log, "ab") as output:
+                        output.write(b"final child output\n")
+                return 0
+
+        stdout = io.TextIOWrapper(io.BytesIO())
+        with mock.patch.object(fleet_job.sys, "stdout", stdout):
+            self.assertEqual(fleet_job.follow(Supervisor(), record, log), 0)
+            stdout.flush()
+            copied = stdout.buffer.getvalue()
+        self.assertEqual(copied, b"first line\nfinal child output\n")
 
     def test_a_label_outside_the_pattern_is_refused(self):
         for label in ("check:Desktop", "deploy:api", "check:api --token=x", "check:", "check:a/b", "push:a b"):
