@@ -9,10 +9,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
-# Cross-project Cargo paths in subspace-desktop/Cargo.toml and subspace-ios/core/Cargo.toml.
-RUST_DEPENDENCIES = {
+# Projects whose routed checks read files from another project, including documentation.
+PROJECT_DEPENDENCIES = {
+    "subspace-api": {"agent-skills"},
     "subspace-desktop": {"subspace-framework"},
     "subspace-ios": {"subspace-desktop", "subspace-framework"},
+    "subspace-web": {"subspace-api"},
 }
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
@@ -81,7 +83,7 @@ def path_fields(output):
 def dependent_paths(before, after, branch_paths):
     """Keep the old coverage where main changed a project built against the branch."""
     branch_projects = {path.partition("/")[0] for path in branch_paths}
-    dependents = {project for project, dependencies in RUST_DEPENDENCIES.items()
+    dependents = {project for project, dependencies in PROJECT_DEPENDENCIES.items()
                   if dependencies & branch_projects}
     if dependents:
         for path in path_fields(git("diff", *PATH_DIFF, before, after, "--")):

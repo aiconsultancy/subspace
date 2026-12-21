@@ -207,6 +207,32 @@ class PushHistory(unittest.TestCase):
         self.assertCountEqual(paths, [desktop, ios])
         self.assertIn(("subspace-ios", ("make", "core-tear")), list(HOOK["project_checks"](paths)))
 
+    def test_skill_markdown_keeps_api_checks_when_main_changes_the_tool_catalogue(self):
+        skill = "agent-skills/skills/subspace-evidence/SKILL.md"
+        api = "subspace-api/src/mcp-tools.ts"
+        self.commit(skill, "# Evidence\n")
+        self.commit(api, "export const mcpTools = { subspace_old_tool: {} };\n")
+        self.git("switch", "-qc", "feature")
+        before = self.commit(skill, "# Evidence\n\nUse `subspace_old_tool`.\n")
+        self.git("switch", "-q", "main")
+        self.commit(api, "export const mcpTools = { subspace_renamed_tool: {} };\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+
+        paths = self.paths(before)
+        self.assertCountEqual(paths, [skill, api])
+        checks = list(HOOK["project_checks"](paths))
+        self.assertEqual(checks, list(HOOK["project_checks"]([api])))
+        self.assertIn(("subspace-api", ("bun", "test")), [(project, cmd[-2:]) for project, cmd in checks])
+
+    def test_api_change_keeps_web_type_paths_brought_in_from_main(self):
+        api = "subspace-api/openapi.json"
+        before, web = self.merge_main(api, main_path="subspace-web/src/lib/api/generated/schema.d.ts")
+        paths = self.paths(before)
+        self.assertCountEqual(paths, [api, web])
+        self.assertIn(("subspace-web", ("mise", "run", "check")), list(HOOK["project_checks"](paths)))
+
     def test_main_merge_keeps_pushed_edits_that_cancel_out(self):
         web = "subspace-web/fixture.ts"
         before, _ = self.merge_main(web, main_path="agent-skills/bin/fixture.mjs")
