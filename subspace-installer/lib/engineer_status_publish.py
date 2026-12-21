@@ -48,7 +48,7 @@ The document, version 1 (every field always present; a renderer ignores fields i
     nextUpdate         {plan, state} | null
     reports            {queued, uncertain} | null
     redacted           values dropped (the Projection class says exactly which are counted)
-    truncated          whether lists were cut to fit DOCUMENT_LIMIT
+    truncated          whether lists or maps were cut to fit DOCUMENT_LIMIT
 
 Standard library only.
 """
@@ -98,10 +98,12 @@ def host_like(part):
 
 
 class Projection:
-    """One document's build. It counts in `redacted`, once each: a value present but out of its type or bounds; an
-    explicit null where a value is required (a required field, or any list member or map value); and a record it
-    drops for a missing required field, unless one of the record's own fields was already counted; and each entry past
-    ITEMS in a list or map. An omitted field, a null in a nullable field and a whole absent input are never counted."""
+    """One document's build. Of the fields it inspects, it counts in `redacted`, once each: a value present but out of
+    its type or bounds; an explicit null where a value is required (a required field, or any list member or map
+    value); a record it drops because a required field is omitted, once for the record however many are omitted, and
+    only when none of the record's own fields was already counted; and each entry past ITEMS in a list or map. An
+    omitted field, a null in a nullable field, a whole absent input and a field it does not read are never counted.
+    Entries cut later to fit DOCUMENT_LIMIT are not counted here; `truncated` reports them."""
 
     def __init__(self):
         self.redacted = 0
@@ -125,8 +127,8 @@ class Projection:
         return value
 
     def record(self, value, build):
-        """build(value) for a dict, None otherwise. A record build gives None for is counted once, unless one of its
-        fields already was."""
+        """build(value) for a dict, None otherwise. When build gives None (the record is dropped), the record is
+        counted once, unless one of its fields already was."""
         if not isinstance(value, dict):
             return self.drop(value)
         before = self.redacted
