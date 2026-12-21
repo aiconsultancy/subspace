@@ -36,6 +36,10 @@ class ForgeError(RuntimeError):
     """The request was refused or its evidence does not establish a safe next step."""
 
 
+class CredentialUnavailable(ForgeError):
+    """A publication credential requires operator correction."""
+
+
 class Unconfirmed(ForgeError):
     """A publication may have taken effect; look it up before doing it again."""
 
@@ -188,24 +192,40 @@ class Forge:
     def __init__(self, repository, token, *, opener=None):
         if not is_pins_repository(repository):
             raise ForgeError("expected a GitHub owner/repository name")
-        if not isinstance(token, str) or not TOKEN.fullmatch(token):
-            raise ForgeError("the forge credential is missing or invalid")
+        if not callable(token):
+            self._checked_token(token)
         self.repository = repository
         self._token = token
         self._open = opener or direct_opener()
 
     @classmethod
     def from_systemd(cls, repository, directory=None):
+        return cls(repository, cls.systemd_token(directory))
+
+    @staticmethod
+    def systemd_token(directory=None):
         directory = os.environ.get("CREDENTIALS_DIRECTORY") if directory is None else directory
         if not directory:
-            raise ForgeError("the update service has no forge credential directory")
+            raise CredentialUnavailable("the update service has no forge credential directory")
         token, why = read_trusted(Path(directory) / CREDENTIAL, trusted_uids(), max_bytes=2049)
         if why or token is None:
-            raise ForgeError("the update service cannot read its forge credential")
-        return cls(repository, token.removesuffix("\n"))
+            raise CredentialUnavailable("the update service cannot read its forge credential")
+        return token.removesuffix("\n")
+
+    @staticmethod
+    def _checked_token(token):
+        if not isinstance(token, str) or not TOKEN.fullmatch(token):
+            raise CredentialUnavailable("the forge credential is missing or invalid")
+        return token
+
+    def _authenticated_token(self):
+        if callable(self._token):
+            self._token = self._checked_token(self._token())
+        return self._token
 
     def _request(self, method, path, *, query=None, data=None):
-        return github_json(self.repository, method, path, token=self._token, opener=self._open, query=query, data=data)
+        return github_json(self.repository, method, path, token=self._authenticated_token(), opener=self._open,
+                           query=query, data=data)
 
     def default_branch(self):
         """GitHub's reported default branch, apart from the publication naming policy: _main is fine. Only compared,
@@ -236,7 +256,7 @@ class Forge:
 
     def push_environment(self):
         """Git configuration for the child's environment only. No token in the URL, command, file or diagnostics."""
-        basic = base64.b64encode(f"x-access-token:{self._token}".encode()).decode()
+        basic = base64.b64encode(f"x-access-token:{self._authenticated_token()}".encode()).decode()
         return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{self.push_url}.extraHeader",
                 "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
 

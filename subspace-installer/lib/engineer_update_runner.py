@@ -34,7 +34,7 @@ from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
-from engineer_update_credentials import DecisionsSigner, DeferredForge, PublicationCredentials
+from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_deploy import DeployRepoStep
 from engineer_update_policy import Reason
 from engineer_updates import (Decisions, Outcome, Steps, check, compared, error_text, fork_inputs, kept_defaults,
@@ -269,11 +269,14 @@ class Production:
             raise ForgeError("No scoped publication credential for the recorded repository")
         repo = url[len(prefix):]
         if self.forges[repo] is None:
-            self.forges[repo] = DeferredForge(repo, self.publication)
+            self.forges[repo] = self.publication.forge(repo)
         return self.forges[repo]
 
     def integrate_with_forge(self, plan, component, context):
-        forge = self.forge_for(fork_inputs(plan.base)[component].repository)
+        try:
+            forge = self.forge_for(fork_inputs(plan.base)[component].repository)
+        except ForgeError as error:
+            return Outcome(StepState.BLOCKED, {"action": f"Configure the scoped publication credential: {error_text(error)}"})
         return self.integrate(plan, component, context, forge=forge)
 
     @contextmanager
@@ -299,7 +302,7 @@ class Production:
         if self.check_group is None:
             return Outcome(StepState.BLOCKED, {"action": f"install the Engineer check group {ENGINEER_CHECK_GROUP}"})
         try:
-            forge = self.resolve_forge(repository)  # The token is requested here, when this step first needs it.
+            forge = self.resolve_forge(repository)  # Validate scope and static credentials before local work.
         except ForgeError as error:
             return Outcome(StepState.BLOCKED, {"action": "give the update unit a publication credential for the "
                                                          f"deployment repository ({error_text(error)})"})

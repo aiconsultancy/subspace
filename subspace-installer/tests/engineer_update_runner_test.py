@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
@@ -206,7 +207,8 @@ def validate(config, *args, **kwargs):
             git("push", "--quiet", "origin", "HEAD:main", cwd=checkout)
             return git("rev-parse", "HEAD", cwd=checkout)
 
-    def exercise_fork_choice(self, answer, *, fail_candidate=False, legacy_key=False, changed_pair=False, config_only=False):
+    def exercise_fork_choice(self, answer, *, fail_candidate=False, legacy_key=False, changed_pair=False,
+                             config_only=False, before_ownership=False):
         upstream = self.fixture.default_change_release()
         integrated = self.integrated_fork(upstream)
         fork_repo = self.fixture.fork.as_uri()
@@ -246,7 +248,8 @@ def validate(config, *args, **kwargs):
 
             def legacy_question(*args, **kwargs):
                 question = question_type(*args, **kwargs)
-                return replace(question, proposed="Prepare the candidate with the listed settings changes")
+                return replace(question, proposed="Prepare the candidate with the listed settings changes",
+                               tested_pair=not before_ownership)
 
             original = patch.object(runner, "Question", side_effect=legacy_question) if legacy_key else nullcontext()
             with original:
@@ -270,6 +273,13 @@ def validate(config, *args, **kwargs):
             self.assertIn(("effective", integrated), self.calls)
 
             api.answer("D-1", answer)
+            if before_ownership:
+                self.assertEqual(production.run(self.db), {"plan": plan, "state": "deciding"})
+                self.assertEqual(pairs, [*options, *options])
+                self.assertEqual(len({tuple(item["body"]["tags"]) for item in api.created()}), 2)
+                self.assertEqual(production.run(self.db), {"plan": plan, "state": "deciding"})
+                self.assertEqual(len(api.created()), 2, "an unproved legacy question is replaced only once")
+                return
             if changed_pair or config_only:
                 # The outstanding reply was for the old pair. A base refresh selects a different integration.
                 if not config_only:
@@ -310,6 +320,9 @@ def validate(config, *args, **kwargs):
 
     def test_pending_question_with_legacy_key_keeps_its_answer_without_asking_again(self):
         self.exercise_fork_choice("prepare", legacy_key=True)
+
+    def test_pre_upgrade_legacy_answer_without_ownership_is_rechecked_once(self):
+        self.exercise_fork_choice("prepare", legacy_key=True, before_ownership=True)
 
     def test_pending_answer_does_not_cover_changed_settings_at_the_same_commits(self):
         self.exercise_fork_choice("prepare", config_only=True)
@@ -438,7 +451,9 @@ class InputTests(unittest.TestCase):
         path = Path("/fixture-credentials")
         publication = PublicationCredentials("app", ["Example-Org/Fork", "example-org/gateway", "example-other/deployment"], path, mint=mint)
         for repo in ("example-org/fork", "Example-Org/Fork", "example-other/deployment"):
-            self.assertEqual(publication.forge(repo).repository, repo)
+            forge = publication.forge(repo)
+            self.assertEqual(forge.repository, repo)
+            forge.push_environment()
         self.assertEqual(calls, [(path, PUBLICATION_PERMISSIONS, ["fork", "gateway"], app_credentials("example-org"), "example-org"),
                                  (path, PUBLICATION_PERMISSIONS, ["deployment"], app_credentials("example-other"), "example-other")])
         with self.assertRaisesRegex(ForgeError, "outside"):
@@ -462,6 +477,22 @@ class InputTests(unittest.TestCase):
                                               repository_owner="example-org")
         self.assertEqual(opener.calls, [("GET", "https://api.github.com/app/installations/42")])
 
+    def test_only_app_transport_or_service_errors_are_retryable(self):
+        class FixtureApp:
+            @staticmethod
+            def open(request, timeout):
+                if code is None:
+                    raise URLError("offline fixture")
+                raise HTTPError(request.full_url, code, "fixture", None, None)
+
+        with patch.object(github_app, "private_read", return_value=b'{"installationId":42}'), \
+                patch.object(github_app, "app_jwt", return_value="synthetic-app-assertion"):
+            for code in (None, 429, 503, 401, 403, 404):
+                with self.subTest(code=code), self.assertRaises(github_app.GitHubAppError) as error:
+                    github_app.installation_token(Path("/fixture"), PUBLICATION_PERMISSIONS, ["fork"], FixtureApp(),
+                                                  repository_owner="example-org")
+                self.assertEqual(isinstance(error.exception, github_app.GitHubAppUnavailable), code in (None, 429, 503))
+
     def test_detection_does_not_mint_publication_tokens(self):
         repo = "example-org/fork"
         base = {"forks": {"stargate": f"https://github.com/{repo}.git"}}
@@ -478,14 +509,14 @@ class InputTests(unittest.TestCase):
         seen = []
 
         def integrate(plan, component, context, *, forge):
-            seen.append((component, forge.client))
+            seen.append((component, forge))
 
         @dataclass(frozen=True)
         class Deploy:
             forge: object
 
             def __call__(self, plan, selected, context):
-                seen.append(("deployment", self.forge.client))
+                seen.append(("deployment", self.forge))
                 self_repository = plan.base["deployment"]["repository"]
                 return runner.Outcome(runner.StepState.DONE, {"selected": {"deployment": {"repository": self_repository}}})
 
@@ -518,7 +549,7 @@ class InputTests(unittest.TestCase):
 
         def mint(directory, permissions, names, **proof):
             requests.append((permissions, names, proof["repository_owner"]))
-            raise github_app.GitHubAppError("fixture service unavailable")
+            raise github_app.GitHubAppUnavailable("fixture service unavailable")
 
         def integrate(plan, component, context, *, forge):
             if context == "prepare":

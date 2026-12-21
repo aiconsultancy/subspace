@@ -2,10 +2,12 @@
 """Authenticate Git and gh as the GitHub App assigned to this Linux user."""
 
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import stat
 import subprocess
 import sys
@@ -20,6 +22,10 @@ from github_policy import PolicyError, check_push, cli_permissions, merge_reposi
 
 class GitHubAppError(ValueError):
     pass
+
+
+class GitHubAppUnavailable(GitHubAppError):
+    """The App endpoint could not be reached or is temporarily unavailable."""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -111,12 +117,19 @@ def installation_token(directory, permissions, repositories=None, opener=None, *
         with client.open(request, timeout=20) as response:
             token = json.load(response).get("token")
     except HTTPError as error:
+        code = error.code
         error.close()
-        raise GitHubAppError(f"GitHub App authentication returned HTTP {error.code}.") from None
+        failure = GitHubAppUnavailable if code == 429 or code >= 500 else GitHubAppError
+        raise failure(f"GitHub App authentication returned HTTP {code}.") from None
     except GitHubAppError:
         raise
-    except (URLError, OSError, ValueError, AttributeError):
-        raise GitHubAppError("GitHub App authentication failed.") from None
+    except (OSError, http.client.HTTPException) as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            raise GitHubAppError("GitHub App TLS certificate verification failed.") from None
+        raise GitHubAppUnavailable("GitHub App authentication could not reach the service.") from None
+    except (ValueError, AttributeError):
+        raise GitHubAppError("GitHub App authentication returned invalid data.") from None
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{10,4096}", token):
         raise GitHubAppError("GitHub returned an invalid installation token.")
     return token
