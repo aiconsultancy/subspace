@@ -384,20 +384,33 @@ def consensus(live):
     return next(iter(commits)) if len(commits) == 1 and None not in commits and clean and not live.unavailable else None
 
 
-def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None):
+def journal_base(history, records):
+    """Use a proven integration on both freshly fetched histories; return (base, evidence source)."""
+    if history.base is None:
+        return None, "git"
+    for record in records:
+        if record.proven(history.objects, history.base, history.pin, history.upstream):
+            return record.upstream, "journal"
+    return history.base, "git"
+
+
+def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None):
     """The upstream base, with evidence of a verified fetch or why it is unknown. Without a fetch cache it is
     unknown, as the host's one note says."""
     if host.cache is None:
         return None
     try:
         options = {"inspect_pin": inspect_pin} if inspect_pin is not None else {}
-        base = host.cache.merge_base(pin.repo, pin.commit, oss, **options)
+        with host.cache.history(pin.repo, pin.commit, oss, **options) as history:
+            base, source = journal_base(history, plans.incorporation_records(name, pin.repo) if plans else ())
     except FetchError as error:
         evidence.append(f"{name}: {error}; incorporated upstream unknown")
         return None
     evidence.append(f"{name}: confirmed {pin.commit[:12]} at {display_url(pin.repo)}")
     if base is None:
         evidence.append(f"{name}: {pin.commit[:12]} shares no history with {display_url(oss)}")
+    elif source == "journal":
+        evidence.append(f"{name}: a verified integration records upstream {base[:12]}")
     elif base == pin.commit:
         evidence.append(f"{name}: {pin.commit[:12]} is on the OSS default branch")
     else:
@@ -528,12 +541,12 @@ def component_names(specs, pin_names, evidence):
     return dict.fromkeys((*COMPONENTS, *specs, *valid))
 
 
-def inventory(config, host, *, deployment_failure=None):
+def inventory(config, host, *, deployment_failure=None, plans=None):
     """Public, redacted inventory report; production adapters use inventory_snapshot instead."""
-    return inventory_snapshot(config, host, deployment_failure=deployment_failure).report
+    return inventory_snapshot(config, host, deployment_failure=deployment_failure, plans=plans).report
 
 
-def inventory_snapshot(config, host, *, deployment_failure=None):
+def inventory_snapshot(config, host, *, deployment_failure=None, plans=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
     deployment_path = config.get("deploymentRepository")
@@ -596,7 +609,7 @@ def inventory_snapshot(config, host, *, deployment_failure=None):
     for name, (pin, oss) in fetches.items():
         report = reports[name]
         inspect = inspect_pin if name == "subspace" and commit == pin.commit and tree is None else None
-        base = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect)
+        base = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect, plans=plans)
         report["incorporatedUpstream"] = base
         locals_by_name[name] = locals_by_name[name]._replace(incorporated=base)
     if derived_irc:

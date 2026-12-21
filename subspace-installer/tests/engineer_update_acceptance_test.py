@@ -201,6 +201,16 @@ class StepTests(PlannerTestCase):
         self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale.token))
         self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
 
+    def test_a_held_blockage_does_not_freeze_a_new_release(self):
+        self.fx.clean_release()
+        self.pair = Outcome(StepState.BLOCKED, {"reason": "unavailable"}, backoff=True)
+        for advance in (0, 3600, 6 * 3600):
+            self.clock.now += advance
+            self.assertEqual(self.check()["state"], "blocked")
+        self.fx.newer_release()
+        self.pair = done({})
+        self.assertEqual(self.check()["state"], "ready")
+
     def test_a_failed_step_backs_off_then_waits_for_new_inputs(self):
         self.fx.clean_release()
         self.pair = Outcome(StepState.FAILED, {"receipts": [{"exitCode": 1}]})
@@ -271,15 +281,15 @@ class StepTests(PlannerTestCase):
         self.base = {**self.base, "forks": {"subspace": url(self.fx.fork)},
                      "deployment": {"repository": "example-org/fleet-deployment"}}
 
-        def integrate(plan, component):
+        def integrate(plan, component, context):
             self.calls.append(("integrate", component))
-            return done({"selected": {"components": {component: {"repository": url(self.fx.fork),
-                                                                 "commit": self.fx.private}}}})
+            self.assertEqual(context.name, f"integrate:{component}")
+            return done(selected={"components": {component: {"repository": url(self.fx.fork), "commit": self.fx.private}},
+                                  "settings": {"unrelated": True}})
 
         def deploy_repo(plan, selected):
             self.calls.append(("deploy-repo", selected))
-            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment",
-                                                     "commit": merged}}})
+            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
         self.assertEqual(result["state"], "ready")
@@ -287,6 +297,7 @@ class StepTests(PlannerTestCase):
         self.assertEqual(selected["components"]["subspace"], {"repository": url(self.fx.fork),
                                                               "commit": self.fx.private})
         self.assertEqual(selected["deployment"], {"repository": "example-org/fleet-deployment", "commit": merged})
+        self.assertNotIn("settings", selected)
         self.assertNotEqual(selected["components"]["subspace"]["commit"], v110)
         self.assertEqual(sum(name == "deploy-repo" for name, *_ in self.calls), 1)
         self.assertEqual(self.calls[-1], ("pair-test", selected))
@@ -304,7 +315,7 @@ class DecisionTests(PlannerTestCase):
                 return Outcome(StepState.BLOCKED, {"action": "keep the installed release"})
             bundle = "/etc/example/irc.pem"
             settings = {"irc.auth": answers[QUESTION.key], "irc.certificateBundle": bundle}
-            return done({"selected": {"settings": settings}})
+            return done(selected={"settings": settings})
         return done({"question": QUESTION})
 
     def test_ac3b_one_question_one_report_and_the_answer_resumes_the_same_plan(self):
