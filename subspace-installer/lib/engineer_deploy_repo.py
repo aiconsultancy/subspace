@@ -19,7 +19,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import secrets
 import shutil
 import stat
 from types import MappingProxyType
@@ -29,8 +28,8 @@ from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, parse_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
                           object_id, read_entry, require_commit)
-from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
-                            remove_directory, share_tree)
+from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing,
+                            open_to_readers, remove, remove_directory)
 from engineer_plans import digest
 from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
@@ -43,6 +42,7 @@ SCRIPT_SECONDS = 300
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)")
 NO_SETTINGS = MappingProxyType({})
 IGNORED = "the deployment's .gitignore leaves it out, so it would not be committed"
+OFFLINE = "A deployment update check runs offline."
 
 
 class DeployRepoError(RuntimeError):
@@ -439,13 +439,13 @@ class DeploymentStore:
 
     def refresh_templates(self, previous, move, copy):
         """Bring each template file that changed between the Subspace pins up to date where the deployment still
-        holds it as scaffolded (template_action); the files kept for review, with why. A new file the deployment's
-        .gitignore would leave out of the commit is kept for review rather than written and silently dropped."""
+        holds it as scaffolded (template_action); the files kept for review, with why. Which new files the
+        deployment's ignore rules leave out is decided once everything has written the copy (ignored)."""
         tree = copy.tree
         objects = self.objects(self.sources["subspace"])
         listed = checked_git(objects, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous,
                              move.subspace.commit, "--", TEMPLATE, what="list the template changes")
-        kept, created = {}, []
+        kept = {}
         changed = [(path.removeprefix(TEMPLATE), *(template_source(objects, commit, path)
                                                    for commit in (previous, move.subspace.commit)))
                    for path in sorted(filter(None, listed.split("\0")))]
@@ -462,27 +462,15 @@ class DeploymentStore:
                         prune(tree, relative)
                 case Write(data, mode):
                     write_regular(tree, relative, data, FILE_MODES[mode], create=isinstance(current, Absent))
-                    if isinstance(current, Absent):
-                        created.append(relative)
-        # Only now, with every template file (.gitignore files included) in place, does the deployment's ignore
-        # rule decide what git add would leave out.
-        for relative in self.ignored(copy, created):
-            with safely(relative):
-                remove(tree, relative)
-                prune(tree, relative)
-            kept[relative] = IGNORED
         return kept
 
-    def ignored(self, copy, paths):
-        """The new paths that git add would leave out of copy because the deployment ignores them, in order."""
-        objects, ignored = self.objects(work_tree=copy.tree, index=copy.index), []
-        for path in paths:  # one path a call: Git's output names paths only quoted, or with --stdin
-            result = objects("check-ignore", "--quiet", "--", path)
-            if result.returncode not in (0, 1):
-                raise DeployRepoError(f"could not check whether {path} is ignored: Git exit {result.returncode}")
-            if result.returncode == 0:
-                ignored.append(path)
-        return ignored
+    def ignored(self, copy):
+        """The files in copy that git add would leave out because the deployment's ignore rules, as they now stand
+        in copy (.gitignore files the release or the agent kit wrote included, and one that ignores itself), cover
+        them and the base does not track them: every one, whoever wrote it, sorted."""
+        listed = checked_git(self.objects(work_tree=copy.tree, index=copy.index), "ls-files", "--others", "--ignored",
+                             "--exclude-standard", "-z", what="list the ignored files")
+        return sorted(filter(None, listed.split("\0")))
 
     def subspace_checkout(self, workdir, move):
         """A checkout of the new Subspace pin in workdir for the agent kit to read."""
@@ -586,30 +574,23 @@ class DeploymentStore:
             raise DeployRepoError(f"the deployment's check manifest: {error}") from None
 
     def checks(self, commit, workdir):
-        """The repository's checks (manifest), each run in its own fresh copy of exactly commit's files, which the
-        dynamic check user may read and write (engineer_paths.share_tree) and removed once the check has run, so no
-        check sees what another left; a check that needs the network is not run. The copies sit under one directory
-        others may enter but not list, each under a random name only its check is given; workdir must let the check
-        user reach that directory. A file a check made that the Engineer cannot remove stays until the caller clears
-        the scratch area."""
-        receipts, shared = [], workdir / f"checks-{commit[:12]}"
-        for number, check in enumerate(self.manifest(commit), 1):
-            if check.network:
-                receipts.append(CheckReceipt.not_run(check.name, "A deployment update check runs offline."))
-                continue
-            if not shared.exists():
-                shared.mkdir(mode=0o711)
-                shared.chmod(0o711)
-            name = f"{number}-{secrets.token_hex(16)}"
-            copy = self.export(commit, shared, name)
-            try:
-                with safely(name):
-                    share_tree(copy.tree)
-                receipts.append(self.run_check(check, copy.tree))
-            finally:
-                shutil.rmtree(copy.tree, ignore_errors=True)
-                copy.index.unlink(missing_ok=True)
-        return tuple(receipts)
+        """The repository's checks (manifest), run on one read-only copy of exactly commit's files that the dynamic
+        check user may read (engineer_paths.open_to_readers). Each check runs with run_check's private_copy: its
+        unit copies the files into a tmpfs only its own processes can reach and works there, so no check can write
+        the copy, see another's output or be seen by another user. The copy is removed once the checks have run; a
+        check that needs the network is not run. workdir must let the check user reach the copy."""
+        checks = self.manifest(commit)
+        if all(check.network for check in checks):
+            return tuple(CheckReceipt.not_run(check.name, OFFLINE) for check in checks)
+        copy = self.export(commit, workdir, f"checks-{commit[:12]}")
+        try:
+            with safely(copy.tree.name):
+                open_to_readers(copy.tree)
+            return tuple(CheckReceipt.not_run(check.name, OFFLINE) if check.network
+                         else self.run_check(check, copy.tree, private_copy=True) for check in checks)
+        finally:
+            shutil.rmtree(copy.tree, ignore_errors=True)
+            copy.index.unlink(missing_ok=True)
 
     def baseline(self, base):
         """The base's pins, read as a regular file, with the Subspace commit its templates came from checked to be a
@@ -646,6 +627,9 @@ class DeploymentStore:
             receipts.append(self.sync_kit(copy, trust))
             require_pins(copy.tree, expected, "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
+        # Decided only now, with every template file, the agent kit's output and the settings in place, so nothing
+        # the commit leaves out goes unmentioned.
+        kept = {**kept, **dict.fromkeys(self.ignored(copy), IGNORED)}
         title, body = message(move, kept, added)
         commit = self.commit_tree(copy, base, title, body)
         if commit is None:
@@ -663,6 +647,9 @@ class DeploymentStore:
         pins = read_pins(read_required(copy.tree, PINS))
         change(copy.tree)
         require_pins(copy.tree, pins, "the repair")
+        if left := self.ignored(copy):
+            raise DeployRepoError("the repair writes files the deployment ignores, which would not be committed: "
+                                  + ", ".join(left))
         commit = self.commit_tree(copy, prepared.commit, summary, "")
         if commit is None:
             return prepared
