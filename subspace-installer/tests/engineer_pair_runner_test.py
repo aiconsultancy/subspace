@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -111,6 +112,12 @@ class PairTests(unittest.TestCase):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(self.directory).resolve()
         self.vm = FleetVM(self.root)
+        self.state_dir = self.root / "state"
+        self.state_dir.mkdir()
+        self.devices = {Path("/"): 1, self.state_dir: 2, self.root: 3}
+        self.filesystem = SimpleNamespace(f_blocks=pair.MAX_SCRATCH_BYTES // 4096, f_frsize=4096)
+        self.enterContext(patch.object(pair, "stat", side_effect=lambda path: SimpleNamespace(st_dev=self.devices[Path(path)])))
+        self.enterContext(patch.object(pair, "statvfs", return_value=self.filesystem))
         self.inputs = pair.PlanInputs({"stargate": {"ref": "old"}}, {"proxyKey": "fictional-plan-only"})
         for name in ("subspace.git", "stargate.git", "cache"):
             (self.root / name).mkdir()
@@ -123,8 +130,26 @@ class PairTests(unittest.TestCase):
 
     def run_pair(self, **overrides):
         return pair.run_pair(overrides.pop("sources", self.sources), self.inputs, self.root,
+                             state_dir=self.state_dir,
                              check_workspace=overrides.pop("check_workspace", self.vm.projection),
                              spawn=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop, **overrides)
+
+    def test_refuses_shared_or_oversized_scratch_before_launching(self):
+        for device, extra_blocks in ((1, 0), (2, 0), (3, 1)):
+            with self.subTest(device=device, extra_blocks=extra_blocks):
+                self.devices[self.root] = device
+                self.filesystem.f_blocks = pair.MAX_SCRATCH_BYTES // 4096 + extra_blocks
+                with self.assertRaisesRegex(ValueError, "dedicated filesystem of at most 8 GiB"):
+                    self.run_pair()
+        self.assertEqual(self.vm.launches, [])
+        self.assertEqual(self.vm.checked, [])
+
+    def test_accepts_a_separate_filesystem_at_the_size_limit(self):
+        self.assertEqual(pair._bounded_scratch(self.root, self.state_dir), self.root)
+        self.vm.results["stage-pins"] = 1
+        [result] = self.run_pair()
+        self.assertEqual((result["name"], result["exitCode"]), ("stage-pins", 1))
+        self.assertEqual(len(self.vm.launches), 1)
 
     def test_pins_plan_isolation_check_order_and_disposal(self):
         with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):

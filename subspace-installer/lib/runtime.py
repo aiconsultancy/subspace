@@ -7123,7 +7123,7 @@ def prepare_flags(verb, tail):
 
 def main(args):
     verb, *tail = args
-    if verb == "render" and tail[:1] == ["--root"]:
+    if verb == "render" and tail and tail[0].partition("=")[0] == "--root":
         # A preview in its own process (render_root.py): it rebinds the installer's path globals and refuses every
         # host change, so nothing it does can reach this process or this host.
         sys.exit(subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("render_root.py")), *tail],
