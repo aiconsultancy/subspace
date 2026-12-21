@@ -1,0 +1,115 @@
+"""Post-deploy and check-now verification (SUB-DOC-10 §3).
+
+The executor supplies a fresh inventory and endpoint scan for this attempt. A TCP connection and
+an authenticated API request cannot prove sign-in or an officer reply. Those require separate probes.
+An unavailable probe yields unknown, which stops propagation without asserting a rollback-worthy fault.
+The caller supplies trusted callbacks returning tri-state verdicts, never command output.
+"""
+
+import json
+import re
+import time
+
+from engineer_config import COMPONENT_NAME
+from engineer_inventory import redact
+from engineer_model import API_CHECK, GATEWAY_CHECK
+
+OBSERVED = 140  # bytes of a check's observed text (engineer_report)
+RESULT_LIMIT = 4096  # bytes of a stored result
+MIGRATIONS_PENDING = 3  # migrate.ts --check's exit when the database lacks migrations (vm/fleet_setup.py)
+MIGRATION_TIMEOUT = 60  # seconds
+API_PROJECT = "subspace-api"  # the API's Docker Compose project (vm/fleet_setup.py)
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+HOST = re.compile(r"\b\S+://\S+|\b(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b")
+
+
+def observed(text):
+    """text for a check's observed field: no URL or host name, one line, at most OBSERVED bytes."""
+    text = HOST.sub("<redacted>", redact(" ".join(str(text).split())))
+    return text.encode()[:OBSERVED].decode(errors="ignore")
+
+
+def check(name, ok, text, at):
+    return {"name": name, "ok": ok if isinstance(ok, bool) else None, "observed": observed(text), "at": at}
+
+
+def revisions(inventory, target, at):
+    """Compare every surveyed component and every requested commit, including absent targets."""
+    reports = inventory.get("components") if isinstance(inventory, dict) else None
+    if (not isinstance(reports, dict) or not reports or inventory.get("deploymentRepositoryFetch")
+            or any(not isinstance(name, str) or not COMPONENT_NAME.fullmatch(name) or not isinstance(report, dict)
+                   for name, report in reports.items())):
+        return check("revisions", None, "incomplete survey inventory", at), {}
+    running = {name: commit for name, report in reports.items()
+               if isinstance(record := report.get("runningRevision"), dict)
+               and isinstance(commit := record.get("commit"), str) and COMMIT.fullmatch(commit)}
+    wanted = {**dict.fromkeys(reports), **(target or {})}
+    drift = sorted(name for name, commit in wanted.items()
+                   if name in reports and reports[name].get("status") == "drift"
+                   or commit is not None and name in running and running[name] != commit)
+    unknown = sorted(name for name, commit in wanted.items() if name not in drift and (
+        name not in reports or reports[name].get("status") != "match" or name not in running))
+    if drift:
+        return check("revisions", False, "differs: " + ", ".join(drift), at), running
+    if unknown:
+        return check("revisions", None, "unknown: " + ", ".join(unknown), at), running
+    return check("revisions", True, f"{len(wanted)} components match", at), running
+
+
+def api_migrations(root):
+    """migrations() for verify: the running API container's migrate.ts --check, as root."""
+    def migrations():
+        found = root("/usr/bin/docker", "ps", "--quiet", "--filter", f"label=com.docker.compose.project={API_PROJECT}",
+                     "--filter", "label=com.docker.compose.service=api", capture=True)
+        container = (found.stdout or "").split() if found.returncode == 0 and isinstance(found.stdout, str) else []
+        if len(container) != 1:
+            return None, "the API container could not be reached"
+        result = root("/usr/bin/docker", "exec", container[0], "bun", "scripts/migrate.ts", "--check",
+                      timeout=MIGRATION_TIMEOUT)
+        if result.returncode == 0:
+            return True, "every migration the API needs is applied"
+        if result.returncode == MIGRATIONS_PENDING:
+            return False, "migrations are pending"
+        return None, f"the migration check could not run (exit {result.returncode})"
+    return migrations
+
+
+def site(receipt, at):
+    ok = None if receipt.outcome == "notRun" else receipt.outcome == "exited" and receipt.exit_code == 0
+    detail = {"notRun": "not run", "timedOut": "timed out", "launchFailed": "could not start"}.get(
+        receipt.outcome, f"exit {receipt.exit_code}")
+    return check(f"site:{receipt.name}", ok, detail, at)
+
+
+def verify(target=None, *, scan, inventory, migrations=None, sites=None, signin=None, round_trip=None, clock=time.time):
+    """The §3 result (the module docstring). scan is a fresh engineer.Fleet scan, or None if it failed."""
+    at = int(clock())
+    checks = []
+    revision, running = revisions(inventory, target, at)
+    checks.append(revision)
+    ok, text = migrations() if migrations else (None, "no migration check")
+    checks.append(check("migrations", ok, text, at))
+    for name, probe in (("api", API_CHECK), ("stargate", GATEWAY_CHECK)):
+        result = None if scan is None else scan.endpoints.get(probe)
+        checks.append(check(name, result, probe, at))
+    for name, callback in (("irc-signin", signin), ("officer-round-trip", round_trip)):
+        verdict = callback() if callback else None
+        checks.append(check(name, verdict, "probe unavailable" if verdict is None else "probe completed", at))
+    if sites is None:
+        checks.append(check("site:*", None, "no post-deploy check runner", at))
+    else:
+        checks.extend(site(receipt, at) for receipt in sites())
+    oks = [entry["ok"] for entry in checks]
+    healthy = False if False in oks else True if all(oks) else None
+    result = {"at": at, "healthy": healthy, "revisions": running, "checks": checks}
+    if len(json.dumps(result).encode()) > RESULT_LIMIT:
+        # Keep negative evidence ahead of successful checks. Never omit revisions and still report success.
+        checks.sort(key=lambda entry: (entry["ok"] is True, entry["ok"] is None))
+        result["truncated"] = True
+        if healthy is True:
+            result["healthy"] = None
+        while checks and len(json.dumps(result).encode()) > RESULT_LIMIT:
+            checks.pop()
+        if len(json.dumps(result).encode()) > RESULT_LIMIT:
+            result["revisions"] = {}
+    return result
