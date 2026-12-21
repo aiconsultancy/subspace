@@ -180,7 +180,7 @@ class StepTests(PlannerTestCase):
         self.assertEqual(first["state"], "waiting")
         self.fx.newer_release()
         self.assertEqual(self.check()["plan"], first["plan"])
-        plans = PlanStore(self.db).plans("ORDER BY id")
+        plans = PlanStore(self.db).unfinished()
         self.assertEqual([(plan.state, plan.target["subspace"]["commit"]) for plan in plans],
                          [(PlanState.WAITING, v110), (PlanState.QUEUED, self.fx.releases["1.2.0"])])
         self.pair = done({"receipts": []})
@@ -198,7 +198,7 @@ class StepTests(PlannerTestCase):
         self.assertIsNotNone(stale)
         self.pair = done({"receipts": []})
         self.assertEqual(self.check()["state"], "ready")
-        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale))
+        self.assertFalse(store.finish_step(plan, "pair-test", pair.input_digest, StepState.FAILED, claim=stale.token))
         self.assertEqual(self.step(plan, "pair-test").state, StepState.DONE)
 
     def test_a_failed_step_backs_off_then_waits_for_new_inputs(self):
