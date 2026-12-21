@@ -545,6 +545,9 @@ class SettingsTests(unittest.TestCase):
             with patch.object(engineer_install, "UPDATE_ENABLED", True), \
                     patch.object(engineer_install.installer_io, "ROOT_UID", os.getuid()):
                 units = render()
+                root.chmod(0o755)
+                with self.assertRaisesRegex(Invalid, "App directory with mode"):
+                    render()
             for unit, text in units.items():
                 self.assertEqual(text.count("LoadCredential=engineer-forge-"), 4 if unit == engineer_model.UPDATE else 0)
             self.assertNotIn("LoadCredential=engineer-forge-token", units[engineer_model.UPDATE])

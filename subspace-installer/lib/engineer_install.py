@@ -17,7 +17,7 @@ from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CERTIFICATE, DEC
                             ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE,
                             FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
                             PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
-from engineer_trust import walk
+from engineer_trust import DIRECTORY, walk
 from engineer_update_entry import UPDATE_ENABLED, planner
 from engineer_update_credentials import app_credentials
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, UUID, Invalid, boolean, checked_name, fields, ip, mapping, require, string, url
@@ -356,17 +356,26 @@ def update_network(options):
 
 def update_credentials(etc, options):
     files = []
+    uid = installer_io.ROOT_UID
     if options.get("loadForgeToken"):
         files.append((FORGE_CREDENTIAL, FORGE_CREDENTIAL))
     if options.get("loadForgeApp"):
         for owner in sorted({repo.split("/")[0] for repo in options["forgeRepositories"]}):
+            directory = etc / "engineer/forge-app" / owner
+            fd, _ = walk(directory, {0, uid}, DIRECTORY)
+            require(fd is not None, "Cannot inspect the protected Engineer App directory.")
+            try:
+                info = os.fstat(fd)
+                require(info.st_uid == uid and stat.S_IMODE(info.st_mode) in {0o500, 0o700},
+                        "Expected a root-owned Engineer App directory with mode 0500 or 0700.")
+            finally:
+                os.close(fd)
             meta, key = app_credentials(owner)
             files.extend(((meta, f"forge-app/{owner}/github-app.json"), (key, f"forge-app/{owner}/github-app.pem")))
     if options.get("loadDecisionsKey"):
         files.extend(((DECISIONS_CREDENTIAL, "api-key"), (DECISIONS_CERTIFICATE, "api-cert.pem")))
     for name, file in files:
         path = etc / "engineer" / file
-        uid = installer_io.ROOT_UID
         fd, why = walk(path, {0, uid})
         require(fd is not None, f"Cannot inspect protected {name} file: {why or 'missing'}.")
         try:

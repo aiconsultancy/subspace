@@ -336,7 +336,7 @@ They default off. `forgeRepositories` names the exact GitHub fork and
 deployment repositories, as `owner/repository`. The runner checks these
 against the proved remotes. For each owner, stage a dedicated Engineer App’s
 `github-app.json` (with `clientId` and `installationId`) and `github-app.pem`
-in `engineer/forge-app/<lowercase-owner>/` beneath the fleet configuration
+in the root-only `engineer/forge-app/<lowercase-owner>/` (mode `0700`) beneath the fleet configuration
 directory. The supervisor verifies the installation owner and mints a
 repository-scoped token per owner per run. It requests Contents and Pull
 requests write, and Checks, Statuses and Metadata read. Install the App only
