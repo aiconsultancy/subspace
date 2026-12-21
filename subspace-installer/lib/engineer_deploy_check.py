@@ -13,20 +13,23 @@ The rules:
   A result the verifier had to cut down (truncated) or whose site runner was unavailable ("site:*", always unknown,
   standing for every expected site check) is incomplete: it still settles, never healthy, false if a kept check
   failed, else null, so a large manifest or a missing runner never pins the request. A repeated or unexpected check,
-  a passing "site:*", a passing revisions check without revisions, or a health that does not follow from the checks
-  is INVALID.
+  a passing "site:*" or one beside a named site check, a passing revisions check without revisions, or a health
+  that is not exactly what the kept checks show (truncated included: false only with a kept failure) is INVALID.
 - verify() returns the §3 result. It is accepted only when current and well formed, with exact plain types (dict
   with str keys, list, str, int, bool or None): at from the request to now, each check {name, ok, observed, at} with
   ok true, false or null and at from the request to the result's at, observed as engineer_verify.observed leaves it
-  (bounded, one line, no URL or host), revisions {component: commit}, the whole within engineer_verify.RESULT_LIMIT.
+  (bounded, one line, no URL or host), revisions {component: commit} of any count, the whole within
+  engineer_verify.RESULT_LIMIT.
   A provider outage or unknown probe stays unknown, never unhealthy. An older or future result is STALE; a malformed
   one, including text that cannot be encoded, INVALID; a verify() that raises UNAVAILABLE. None of those raises or
   writes: the check stays pending.
 - The caller's transaction is never touched: a connection already in a transaction is refused (BUSY) before verify()
   and again before the write, without probing, writing or rolling anything back. The write is one IMMEDIATE
   transaction of this function's own: an exact compare-and-set on the pending request (id, run, requested time, no
-  verification yet) that writes nothing else of the deploy record and records no hold expiry. SQLite's busy or locked
-  answer is LOCKED, to retry; any other database error propagates. The check keeps the run check_now gave it.
+  verification yet) that writes nothing else of the deploy record and records no hold expiry, begun and ended
+  explicitly, so a legacy-control or autocommit=True connection both work (autocommit=False is always in a
+  transaction, so BUSY). Contention, as engineer_journal.contention classifies it, on the read or the write is LOCKED,
+  to retry; any other database error propagates. The check keeps the run check_now gave it.
 - Reports: check_now queued the run's one report ("requested"). In the same transaction its message becomes the
   result while it is still queued, by Journal.write_update's rule; once sent, it stays as it went.
 - Not delivered here, prerequisites for wiring: evidence collected for this attempt and checked for age (verify()
@@ -43,6 +46,7 @@ import sqlite3
 import time
 
 from engineer_config import COMPONENT_NAME
+from engineer_journal import contention
 from engineer_verify import OBSERVED, RESULT_LIMIT, observed
 
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -104,7 +108,7 @@ def projected(result, requested, now, expected):
         return Outcome.INVALID
     if not requested <= at <= now:
         return Outcome.STALE
-    if (not keys(revisions, tuple(revisions) if type(revisions) is dict else ()) or len(revisions) > CHECKS
+    if (not keys(revisions, tuple(revisions) if type(revisions) is dict else ())
             or not all(COMPONENT_NAME.fullmatch(name) and type(commit) is str and COMMIT.fullmatch(commit)
                        for name, commit in revisions.items())
             or type(checks) is not list or not checks or len(checks) > CHECKS + len(BASELINE) + 1):
@@ -124,6 +128,8 @@ def projected(result, requested, now, expected):
     allowed = expected | ({"site:*"} if runner_missing else set())
     if len(set(names)) != len(names) or not set(names) <= allowed:
         return Outcome.INVALID  # A repeated or unexpected check.
+    if "site:*" in by_name and any(name.startswith("site:") and name != "site:*" for name in names):
+        return Outcome.INVALID  # An unavailable runner gives no site check, cut down or not.
     if by_name.get("site:*", None) is not None or by_name.get("revisions") is True and not revisions and not truncated:
         return Outcome.INVALID  # site:* never passes; a passing revisions check names its revisions.
     sites_covered = runner_missing and all(not name.startswith("site:") or name == "site:*" for name in names)
@@ -138,19 +144,13 @@ def projected(result, requested, now, expected):
         healthy = True
     else:
         healthy = None
-    if not (result["healthy"] is healthy or truncated and result["healthy"] is False and healthy is None):
-        return Outcome.INVALID
+    if result["healthy"] is not healthy:
+        return Outcome.INVALID  # The verdict is exactly what the kept evidence shows, cut down or not.
     record = {"at": at, "healthy": result["healthy"], "revisions": dict(revisions), "checks": kept,
               **({"truncated": True} if truncated else {})}
     if len(json.dumps(record).encode("utf-8")) > RESULT_LIMIT:
         return Outcome.INVALID
     return record
-
-
-def locked(error):
-    """SQLite's busy or locked answer: another writer holds the journal."""
-    return getattr(error, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or str(
-        error).startswith("database is locked")
 
 
 def pending(db, check_id):
@@ -168,7 +168,12 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
         raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
     if db.in_transaction:
         return Outcome.BUSY  # The caller's own transaction: never probed under it, written into or rolled back.
-    found = pending(db, check_id)
+    try:
+        found = pending(db, check_id)
+    except sqlite3.OperationalError as error:
+        if contention(error):
+            return Outcome.LOCKED
+        raise
     if found is None:
         return Outcome.MISSING
     run, requested, saved = found
@@ -183,19 +188,32 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
         return record
     if db.in_transaction:
         return Outcome.BUSY  # verify() left a transaction open on this connection: it stays the caller's.
+    return save(db, check_id, run, requested, record)
+
+
+def save(db, check_id, run, requested, record):
+    """The compare-and-set in a transaction this function begins and ends itself, explicitly, so it neither relies on
+    nor disturbs the connection's transaction handling (legacy control or autocommit=True; an autocommit=False
+    connection is always in a transaction, so it is refused as BUSY)."""
     text = json.dumps(record, sort_keys=True, separators=(",", ":"))
     try:
-        with db:  # Idle before BEGIN, so this commits or rolls back only the transaction it starts.
-            db.execute("BEGIN IMMEDIATE")
-            changed = db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
-                                 "AND verification IS NULL", (record["at"], text, check_id, run, requested)).rowcount
-            if changed != 1:
-                return Outcome.ALREADY  # Settled meanwhile by another caller: its result stands.
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as error:
+        if contention(error):
+            return Outcome.LOCKED
+        raise
+    try:
+        changed = db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
+                             "AND verification IS NULL", (record["at"], text, check_id, run, requested)).rowcount
+        if changed == 1:
             # Journal.write_update's rule for a report, without rewriting the run check_now recorded.
             db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'",
                        (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run))
-    except sqlite3.OperationalError as error:
-        if locked(error):
+        db.execute("COMMIT" if changed == 1 else "ROLLBACK")
+    except BaseException as error:
+        if db.in_transaction:
+            db.execute("ROLLBACK")  # Only this function's own transaction: it began idle.
+        if isinstance(error, sqlite3.OperationalError) and contention(error):
             return Outcome.LOCKED
         raise
-    return Outcome.SETTLED
+    return Outcome.SETTLED if changed == 1 else Outcome.ALREADY  # ALREADY: settled meanwhile; its result stands.

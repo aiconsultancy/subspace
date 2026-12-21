@@ -310,6 +310,71 @@ class Settle(unittest.TestCase):
         self.assertIs(self.settle(oversized, expected=check.expected_checks(sites=names)), Outcome.INVALID,
                       "complete, every name expected, but over the byte limit without saying it was cut")
 
+    def test_any_number_of_revisions_settles_within_the_byte_budget(self):
+        for count, truncated in ((65, False), (120, True)):
+            with self.subTest(count=count):
+                self.setUp()
+                inventory = {"components": {f"c{index:02d}": {"status": "match",
+                                                             "runningRevision": {"commit": "a" * 40}}
+                                            for index in range(count)}}
+                produced = engineer_verify.verify(scan=SCAN, inventory=inventory, sites=lambda: [], clock=self.clock,
+                                                  **self.probes)
+                self.assertEqual(produced.get("truncated", False), truncated)
+                self.assertIs(self.settle(lambda: produced), Outcome.SETTLED, "never left pending")
+                saved = status.check_result(self.db, self.check)["verification"]
+                self.assertIs(saved["healthy"], None if truncated else True)
+                if not truncated:
+                    self.assertEqual(len(saved["revisions"]), count)
+
+    def test_the_verdict_is_exactly_what_the_kept_evidence_shows(self):
+        def edited(change):
+            def build():
+                found = self.verify()
+                change(found)
+                return found
+            return build
+
+        def site_and_sentinel(found, truncated=False):
+            found["checks"] += [{"name": "site:*", "ok": None, "observed": "no post-deploy check runner", "at": 1100},
+                                {"name": "site:web", "ok": None, "observed": "not run", "at": 1100}]
+            found["healthy"] = None
+            if truncated:
+                found["truncated"] = True
+        web = check.expected_checks(sites=("web",))
+        cases = [(edited(lambda found: found.update(truncated=True, healthy=False)), None),
+                 (edited(lambda found: found["checks"][1].update(ok=False)), None),
+                 (edited(site_and_sentinel), web), (edited(lambda found: site_and_sentinel(found, True)), web)]
+        for verify, expected in cases:
+            with self.subTest(verify=verify):
+                self.setUp()
+                self.assertIs(self.settle(verify, expected=expected), Outcome.INVALID)
+        self.setUp()
+
+        def mixed():
+            found = self.verify(sites=None, migrations=lambda: (False, "migrations are pending"))
+            return found
+        self.assertIs(self.settle(mixed, expected=web), Outcome.SETTLED, "an unavailable runner and a failure")
+        self.assertIs(status.check_result(self.db, self.check)["verification"]["healthy"], False)
+
+    def test_contention_on_the_read_is_retryable_and_autocommit_connections_finish_their_own_write(self):
+        holder = sqlite3.connect(self.path)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN EXCLUSIVE")
+        quick = sqlite3.connect(self.path, timeout=0.05)
+        self.addCleanup(quick.close)
+        self.assertIs(self.settle(db=quick), Outcome.LOCKED)
+        self.assertEqual(self.calls, 0, "nothing probed")
+        holder.rollback()
+        automatic = sqlite3.connect(self.path, autocommit=True)
+        self.addCleanup(automatic.close)
+        self.assertIs(self.settle(db=automatic), Outcome.SETTLED)
+        self.assertFalse(automatic.in_transaction)
+        self.assertIs(status.check_result(self.db, self.check)["verification"]["healthy"], True, "committed")
+        self.setUp()
+        manual = sqlite3.connect(self.path, autocommit=False)
+        self.addCleanup(manual.close)
+        self.assertIs(self.settle(db=manual), Outcome.BUSY, "always in a transaction: refused")
+
     def test_an_expired_hold_is_not_recorded_by_a_settlement(self):
         deploys.hold(self.db, until=1050, clock=lambda: 1000)  # The fleet hold, expired by now (1100).
         before = self.tables(*DEPLOY_TABLES)
