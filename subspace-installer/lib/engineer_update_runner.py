@@ -3,7 +3,7 @@
 import argparse
 from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from datetime import date
 from functools import partial
 import json
@@ -19,7 +19,7 @@ import time
 from durable_file import sync_directory, write_durable
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
-from engineer_forge import branch_ref
+from engineer_forge import DeletionRuleUnverified, ForgeError, branch_ref
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import APP, ENGINEER_CONFIG, STATE, SUDO
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
@@ -32,7 +32,7 @@ from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
 from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
+from engineer_updates import Decisions, Outcome, Steps, check, compared, fork_inputs, kept_defaults, release_target, show
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -249,9 +249,40 @@ class Production:
         passed = receipts and all(item.outcome == "exited" and item.exit_code == 0 for item in receipts)
         return Outcome(StepState.DONE if passed else StepState.FAILED, {"receipts": summary})
 
+    def forge_for(self, repository):
+        url = remote_key(repository) or ""
+        prefix = "https://github.com/"
+        if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
+            raise ForgeError("No scoped publication credential for the recorded repository")
+        return self.forges[url[len(prefix):]]
+
+    def integrate_with_forge(self, plan, component, context):
+        forge = self.forge_for(fork_inputs(plan.base)[component].repository)
+        return self.integrate(plan, component, context, forge=forge)
+
+    def deploy_with_forge(self, plan, selected):
+        deployment = plan.base["deployment"]
+        repository = deployment["repository"]
+        forge = self.forge_for(repository)
+        if not (is_dataclass(self.deploy_repo) and hasattr(self.deploy_repo, "forge")):
+            return self.deploy_repo(plan, selected, forge=forge)
+        # DeployRepoStep takes owner/name, while the planner journals the proved remote URL.
+        bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
+        outcome = replace(self.deploy_repo, forge=forge)(bound, selected)
+        result = outcome.result or {}
+        if outcome.state is StepState.FAILED and result.get("error") == DeletionRuleUnverified.action:
+            return replace(outcome, state=StepState.BLOCKED, result={**result, "action": DeletionRuleUnverified.action})
+        part = outcome.selected or result.get("selected") or {}
+        chosen = part.get("deployment", {})
+        if outcome.state is StepState.DONE and chosen.get("repository") == forge.repository:
+            part = {**part, "deployment": {**chosen, "repository": repository}}
+            return replace(outcome, selected=part, result={**result, "selected": part})
+        return outcome
+
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
-                     integrate=self.integrate, deploy_repo=self.deploy_repo)
+                     integrate=self.integrate_with_forge if self.publication and self.integrate else self.integrate,
+                     deploy_repo=self.deploy_with_forge if self.publication and self.deploy_repo else self.deploy_repo)
 
     def run(self, db, deployment=None, *, clock=time.time):
         base = base_from_inventory(self.snapshot, self.inputs, deployment)

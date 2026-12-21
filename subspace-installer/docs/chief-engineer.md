@@ -360,8 +360,9 @@ enabled build can join an operator-provisioned `networkNamespace` under
 must enforce UDP/TCP port 53 itself; systemd's `IPAddressAllow` filters
 addresses, not ports. It also needs its own `/etc/netns/<name>/resolv.conf`.
 This does not grant GitHub or Decisions access. Publication requires an active
-rule restricting deletion of `engineer/*`, no rule bypass for the publishing
-identity, and automatic branch deletion off.
+rule restricting deletion of `engineer/*`, with no rule bypass for the publishing
+identity. The active branch rule also prevents automatic branch deletion after
+merge; checking it requires no repository administration permissions.
 
 Pair scratch uses the mounted tmpfs itself, with both a byte limit and an
 inode limit. Scratch and shared export directories are Engineer-owned,

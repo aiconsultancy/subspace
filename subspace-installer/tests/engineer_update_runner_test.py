@@ -2,6 +2,7 @@
 
 from base64 import urlsafe_b64decode
 from contextlib import closing, redirect_stdout
+from dataclasses import dataclass
 from datetime import date
 import json
 from io import StringIO
@@ -225,6 +226,46 @@ class InputTests(unittest.TestCase):
                 github_app.installation_token(Path("/fixture"), PUBLICATION_PERMISSIONS, ["fork"], opener,
                                               repository_owner="example-org")
         self.assertEqual(opener.calls, [("GET", "https://api.github.com/app/installations/42")])
+
+    def test_scoped_run_routes_fork_and_frozen_deployment_callbacks_to_distinct_forges(self):
+        fork, deployment = "example-org/fork", "example-other/deployment"
+        resources = {name: SimpleNamespace(repository=name) for name in (fork, deployment)}
+        seen = []
+
+        def integrate(plan, component, context, *, forge):
+            seen.append((component, forge))
+
+        @dataclass(frozen=True)
+        class Deploy:
+            forge: object = None
+
+            def __call__(self, plan, selected):
+                seen.append(("deployment", self.forge))
+                self_repository = plan.base["deployment"]["repository"]
+                return runner.Outcome(runner.StepState.DONE, {"selected": {"deployment": {"repository": self_repository}}})
+
+        @dataclass(frozen=True)
+        class FixturePlan:
+            base: dict
+
+        deploy = Deploy()
+        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
+                                       integrate=integrate, deploy_repo=deploy,
+                                       publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__))
+        fork_url, deploy_url = (f"https://github.com/{name}.git" for name in (fork, deployment))
+        base = {"forks": {"stargate": fork_url}, "components": {"stargate": {"branch": "main"}},
+                "deployment": {"repository": deploy_url}}
+
+        def check(db, steps, *, base, **_):
+            plan = FixturePlan(base)
+            steps.integrate(plan, "stargate", None)
+            outcome = steps.deploy_repo(plan, {})
+            self.assertEqual(outcome.selected["deployment"]["repository"], deploy_url)
+
+        with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check", side_effect=check):
+            production.run(None, deploy_url)
+        self.assertEqual(seen, [("stargate", resources[fork]), ("deployment", resources[deployment])])
+        self.assertIsNone(deploy.forge)
 
 
 if __name__ == "__main__":

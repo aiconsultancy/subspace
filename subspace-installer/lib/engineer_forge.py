@@ -53,6 +53,10 @@ class NoAnswer(ForgeError):
     """No readable response was received from GitHub."""
 
 
+class DeletionRuleUnverified(ForgeError):
+    action = "Verify an active GitHub deletion rule covering the Engineer publication branch"
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -241,11 +245,12 @@ class Forge:
     def require_no_deletion(self, branch):
         """Refuse writes unless an active ruleset restricts deletion of the publication branch."""
         branch = engineer_branch(branch)
-        rules = self._request("GET", f"/rules/branches/{quote(branch, safe='')}")
+        try:
+            rules = self._request("GET", f"/rules/branches/{quote(branch, safe='')}")
+        except (HTTPFailure, NoAnswer):
+            raise DeletionRuleUnverified(DeletionRuleUnverified.action) from None
         if not isinstance(rules, list) or not any(field(rule, "type") == "deletion" for rule in rules):
-            raise ForgeError("the publication branch must have an active rule restricting deletion")
-        if field(self._request("GET", ""), "delete_branch_on_merge") is not False:
-            raise ForgeError("the publication repository must leave automatic branch deletion off")
+            raise DeletionRuleUnverified(DeletionRuleUnverified.action)
 
 
 @dataclass(frozen=True)

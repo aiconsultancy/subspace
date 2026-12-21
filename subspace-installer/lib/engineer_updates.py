@@ -33,6 +33,7 @@ import time
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
+from engineer_forge import DeletionRuleUnverified
 from engineer_plan_model import FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import recommended_pair, release_candidates
@@ -282,6 +283,8 @@ class Planner:
             outcome = self.perform(plan, StepContext(name, inputs, claim.token, steps[name]), steps)
         except DecisionsUnavailable as error:
             outcome = Outcome(StepState.WAITING, {**(steps[name].result or {}), "error": str(error)[:256]})
+        except DeletionRuleUnverified as error:
+            outcome = Outcome(StepState.BLOCKED, {"action": error.action})
         except Exception as error:  # noqa: BLE001 - a seam's failure is the step's, never the planner's.
             outcome = Outcome(StepState.FAILED, {"error": type(error).__name__})
         due = int(self.clock()) + outcome.retry_after if outcome.state is StepState.WAITING and outcome.retry_after else 0

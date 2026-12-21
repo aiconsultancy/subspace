@@ -42,6 +42,7 @@ class LocalTransport(Forge):
         super().__init__("example-org/subspace", "fixture")
         self.local, self.repo = local, repo
         self.fail_status = False
+        self.allow_deletion_rule = True
 
     def _pull(self, row):
         return {**row, "state": "open" if row["state"] == "open" else "closed", "merged": row["state"] == "merged",
@@ -50,9 +51,9 @@ class LocalTransport(Forge):
 
     def _request(self, method, path, *, query=None, data=None):
         if path == "":
-            return {"default_branch": "main", "delete_branch_on_merge": False}
+            return {"default_branch": "main"}
         if method == "GET" and path.startswith("/rules/branches/"):
-            return [{"type": "deletion"}]
+            return [{"type": "deletion"}] if self.allow_deletion_rule else []
         if path.startswith("/git/ref/heads/"):
             branch = unquote(path.rsplit("/", 1)[-1])
             sha = self.local.ref(self.repo, branch)
@@ -214,6 +215,17 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(self.repaired[0].worktree.parent.exists())
         self.assertEqual(self.worker.claims, [(plan.id, "integrate:subspace:repair-1")])
         self.assertFalse(self.worker.workspaces[0].parent.exists())
+
+    def test_unknown_deletion_protection_blocks_the_plan_with_an_action(self):
+        fork = self.fork(self.fixture.breaking_release())
+        plan = self.plan(fork)
+        with self.integration(fork, self.repair(PORT)) as integration:
+            integration.publication(fork).forge.allow_deletion_rule = False
+            self.phase(integration, plan)
+            result = self.phase(integration, plan)
+        self.assertIn("Verify an active GitHub deletion rule", result["action"])
+        self.assertEqual(self.plans.step(plan.id, STEP).state, StepState.BLOCKED)
+        self.assertEqual(self.forge.load(), {"pushes": [], "pulls": []})
 
     def test_clean_merge_repairs_behaviour_and_follows_the_squash_without_retargeting(self):
         fork = self.fork(self.fixture.breaking_release())

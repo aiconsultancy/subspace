@@ -49,7 +49,6 @@ class FakeForge:
         self.replies = {}
         self.branch_commit = SHA
         self.default_branch = "main"
-        self.auto_delete = False
 
     def open(self, request, *, timeout):
         url = urlsplit(request.full_url)
@@ -64,7 +63,7 @@ class FakeForge:
         elif endpoint in self.replies:
             value = self.replies[endpoint]
         elif endpoint == "":
-            value = {"default_branch": self.default_branch, "delete_branch_on_merge": self.auto_delete}
+            value = {"default_branch": self.default_branch}
         elif endpoint == BRANCH_RULES:
             value = [{"type": "deletion"}]
         elif endpoint == BRANCH_REF:
@@ -104,7 +103,7 @@ class ForgeTests(unittest.TestCase):
         self.fake.lose_reply = True
         self.assertEqual(self.create(), Pull(17, SHA, "open", None))
         self.assertEqual(self.fake.calls, [("GET", "/pulls"), ("GET", ""),
-                                           ("GET", BRANCH_REF), ("GET", BRANCH_RULES), ("GET", ""),
+                                           ("GET", BRANCH_REF), ("GET", BRANCH_RULES),
                                            ("POST", "/pulls"), ("GET", "/pulls"), ("GET", "/pulls/17")])
         self.fake.row = pull(state="closed", merged=True, merge_commit_sha=MERGED)
         self.assertEqual(self.create().merged_commit, MERGED)
@@ -313,21 +312,21 @@ class ForgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ForgeError, "current default branch"):
                 self.publication().push(repo, self.no_push, SHA)
 
-    def test_creation_refuses_unprotected_or_automatically_deleted_branches_before_push(self):
+    def test_non_admin_repository_needs_a_verifiable_branch_rule_before_any_write(self):
         self.fake.branch_commit = None
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
-            self.fake.replies[BRANCH_RULES] = [{"type": "non_fast_forward"}]
-            with self.assertRaisesRegex(ForgeError, "restricting deletion"):
-                self.publication().push(repo, self.no_push, SHA)
-            del self.fake.replies[BRANCH_RULES]
-            self.fake.auto_delete = True
-            with self.assertRaisesRegex(ForgeError, "automatic branch deletion"):
-                self.publication().push(repo, self.no_push, SHA)
+            for rules in (None, {}, [], [{"type": "non_fast_forward"}]):
+                with self.subTest(rules=rules):
+                    self.fake.replies[BRANCH_RULES] = rules
+                    with self.assertRaisesRegex(ForgeError, "Verify an active GitHub deletion rule"):
+                        self.publication().push(repo, self.no_push, SHA)
             self.fake.branch_commit = SHA
-            with self.assertRaisesRegex(ForgeError, "automatic branch deletion"):
+            with self.assertRaisesRegex(ForgeError, "Verify an active GitHub deletion rule"):
                 self.create()
             self.assertNotIn(("POST", "/pulls"), self.fake.calls)
+            del self.fake.replies[BRANCH_RULES]
+            self.assertEqual(self.create().commit, SHA)
 
     def test_push_refuses_a_store_that_shares_or_borrows_objects(self):
         with tempfile.TemporaryDirectory() as temp:

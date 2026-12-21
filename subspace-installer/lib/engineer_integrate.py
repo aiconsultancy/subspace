@@ -20,7 +20,7 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
+from engineer_forge import DeletionRuleUnverified, ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_plan_model import PlanState, StepState
@@ -287,6 +287,8 @@ class RepairNotConfirmed(IntegrationError):
 
 
 def failure(error):
+    if isinstance(error, DeletionRuleUnverified):
+        return Outcome(StepState.BLOCKED, {"action": error.action})
     if isinstance(error, NoAnswer) or (isinstance(error, HTTPFailure) and (error.code == 429 or error.code >= 500)):
         return Outcome(StepState.WAITING, retry_after=60)
     if isinstance(error, RepairNotConfirmed):
@@ -615,7 +617,7 @@ class Integrator:
         if saved.phase is not Phase.PREPARE:
             _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
 
-    def __call__(self, plan, component, context) -> Outcome:
+    def __call__(self, plan, component, context, *, forge=None) -> Outcome:
         """Planner's integrate hook: advance one phase and let the planner settle its claim."""
         checkpoint = None
         previous = context.previous.result or {}
@@ -633,9 +635,10 @@ class Integrator:
                                          repair_paths=tuple(prepared["repairPaths"]))
                     outcome = replace(outcome, state=StepState.WAITING)
             else:
-                if self.publication is None:
+                if forge is None and self.publication is None:
                     raise IntegrationError("Configure the fork's integration forge")
-                publication = self.publication(fork)
+                publication = (ForgePublication(forge, self.mirror, fork, runner=self.runner)
+                               if forge is not None else self.publication(fork))
                 if checkpoint.phase is Phase.PUBLISH:
                     pull = self._publish(plan, fork, publication, checkpoint)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
