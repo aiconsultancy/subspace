@@ -50,7 +50,8 @@ def version(tag, pattern=STARGATE_TAG):
 
 def ordered_tags(tags, pattern=STARGATE_TAG):
     """The tags pattern matches, newest first."""
-    return sorted((tag for tag in tags if version(tag, pattern)), key=lambda tag: version(tag, pattern), reverse=True)
+    ranked = ((number, tag) for tag in tags if (number := version(tag, pattern)) is not None)
+    return [tag for _, tag in sorted(ranked, reverse=True)]
 
 
 def published_tag(row):

@@ -3171,6 +3171,14 @@ reports while IRC is down. A separate model worker takes novel faults
 and admitted operator requests one at a time. Health checks do not wait
 for model calls. Preparing updates comes in a later release.
 
+The inactive update planner discovers releases through GitHub’s public
+release catalogue and verifies the selected tags with Git. Private and
+non-GitHub catalogues are not supported by this discovery path; a Git
+credential alone does not grant catalogue access. If the catalogue is
+unavailable or rate limited, the planner does not fall back to Git tags.
+Each full Git transfer has a ten-minute cap, within the update unit’s
+twenty-minute limit for the whole run; cold transfers must fit together.
+
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
 seconds (300). `model` records the model it will use

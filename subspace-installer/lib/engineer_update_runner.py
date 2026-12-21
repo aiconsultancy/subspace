@@ -28,7 +28,7 @@ from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
-from engineer_releases import Stream, release_candidates, release_stream
+from engineer_releases import CatalogueError, Stream, release_stream
 from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
@@ -178,14 +178,14 @@ class Production:
     fails the step."""
 
     def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, integrate=None, decisions=None,
-                 publication=None, pair_runner=run_pair, effective_runner=effective_settings, today=date.today,
+                 publication=None, pair_runner=run_pair, effective_runner=effective_settings, catalogue=None,
                  deploy_step=DeployRepoStep, deployment_forge=None, check_runner=None, check_group=None,
                  deployment_repair=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
         self.integrate, self.decisions = integrate, decisions
         self.publication, self.forges = publication, {}
-        self.pair_runner, self.effective_runner, self.today = pair_runner, effective_runner, today
+        self.pair_runner, self.effective_runner, self.catalogue = pair_runner, effective_runner, catalogue
         self.deploy_step, self.resolve_forge = deploy_step, deployment_forge or self.forge_for
         self.check_group, self.deployment_repair = check_group, deployment_repair
         self.check_runner = check_runner or partial(run_check, spawn=supervisor, run=privileged)
@@ -202,13 +202,9 @@ class Production:
 
     def resolve(self, base):
         gateway = self.snapshot.components["stargate"]
-        targets = release_target(self.cache, self.stream("subspace"), gateway.upstream[1], today=self.today())
-        if targets is not None and gateway.provenance.model == "private-deployment":
-            release = next(release_candidates(self.cache, self.stream("stargate")), None)
-            if release is None:
-                return None
-            targets["stargate"] = {"repository": release.repo, "commit": release.commit, "tag": release.tag}
-        return targets
+        independent = self.stream("stargate") if gateway.provenance.model == "private-deployment" else None
+        return release_target(self.cache, self.stream("subspace"), gateway.upstream[1], catalogue=self.catalogue,
+                              stargate_stream=independent)
 
     def effective(self, base, target, answers):
         def evaluate(entry, config):
@@ -461,6 +457,8 @@ def main(argv=None):
             config = check_inventory(read_object(ENGINEER_CONFIG, ROOT))
             path = Path(config["stateDir"]) / "engineer.sqlite3"
             print(json.dumps(read_plan(path, args.plan)))
+    except CatalogueError as error:
+        parser.exit(1, f"Engineer update operation unavailable: {error}\n")
     except (OSError, RuntimeError, sqlite3.Error, TypeError, KeyError, ValueError) as error:
         parser.exit(1, f"Engineer update operation unavailable ({type(error).__name__}).\n")
 

@@ -479,15 +479,19 @@ def status(db):
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 
-def release_target(cache, stream, stargate_repo, *, today):
-    """The resolve seam for an OSS install: the stream's newest Subspace release and the Stargate its installer
-    recommends, each proved at its remote, as {component: {repository, tag, commit}}; None without a release."""
-    newest = next(release_candidates(cache, stream), None)
+def release_target(cache, stream, stargate_repo, *, catalogue=None, stargate_stream=None):
+    """Resolve only the chosen streams; admission needs the proved pins, not an unused hold diagnosis."""
+    newest = next(release_candidates(cache, stream, catalogue=catalogue), None)
     if newest is None:
         return None
-    pair = recommended_pair(cache, newest, stargate_repo, today=today)
+    if stargate_stream is None:
+        stargate = recommended_pair(cache, newest, stargate_repo).stargate
+    else:
+        stargate = next(release_candidates(cache, stargate_stream, catalogue=catalogue), None)
+        if stargate is None:
+            return None
     return {name: {"repository": release.repo, "tag": release.tag, "commit": release.commit}
-            for name, release in (("subspace", pair.subspace), ("stargate", pair.stargate))}
+            for name, release in (("subspace", newest), ("stargate", stargate))}
 
 
 def compared(cache, save_detail):

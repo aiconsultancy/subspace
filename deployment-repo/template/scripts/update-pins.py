@@ -29,7 +29,7 @@ def die(message):
     sys.exit(f"update-pins: {message}")
 
 
-def version(tag, pattern):
+def release_pattern(pattern):
     # This script is copied into standalone deployment repositories. Keep the literal grammar in stargate_pin.py
     # in sync; the installer regression runs both parsers on the same fixtures.
     if not isinstance(pattern, str) or len(pattern) > 160 or pattern.count("*") != 1:
@@ -38,7 +38,11 @@ def version(tag, pattern):
     if not all(re.fullmatch(r"(?:[A-Za-z0-9._+/\-]|\\[.+])*", part) for part in parts):
         die("a release tag pattern needs literal tag text around its version placeholder")
     prefix, suffix = (re.escape(re.sub(r"\\([.+])", r"\1", part)) for part in parts)
-    match = re.fullmatch(prefix + r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})" + suffix, tag)
+    return re.compile(prefix + r"([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})" + suffix)
+
+
+def version(tag, pattern):
+    match = pattern.fullmatch(tag)
     return tuple(int(part) for part in match.groups()) if match else None
 
 
@@ -69,7 +73,8 @@ def resolve(project, reference=None):
         if reference not in tags:
             die(f"{project['repository']} has no tag {reference}.")
         return {"release": reference, "commit": tags[reference]}
-    releases = [(version(tag, project["tag_pattern"]), tag) for tag in tags if version(tag, project["tag_pattern"])]
+    pattern = release_pattern(project["tag_pattern"])
+    releases = [(number, tag) for tag in tags if (number := version(tag, pattern)) is not None]
     if not releases:
         die(f"{project['repository']} has no release tag like {project['tag_pattern']}.")
     tag = max(releases)[1]

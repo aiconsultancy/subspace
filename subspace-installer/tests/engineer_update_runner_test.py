@@ -3,9 +3,8 @@
 from base64 import urlsafe_b64decode
 from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import dataclass, replace
-from datetime import date
 import json
-from io import StringIO
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import sqlite3
@@ -23,7 +22,8 @@ from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import Declaration, State  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
-from engineer_inventory_fixture import git  # noqa: E402
+from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cache  # noqa: E402
+from engineer_releases import GitHubReleases  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
@@ -84,9 +84,32 @@ class ProductionTests(unittest.TestCase):
         return [CheckReceipt.of("installer-plan", Outcome("exited", 0, 0))]
 
     def production(self, *, snapshot=None, pair_runner=None, **kwargs):
+        kwargs.setdefault("catalogue", GitTagCatalogue(self.cache))
         return runner.Production(self.cache, snapshot or self.snapshot(), self.inputs, self.scratch, self.state, "fixture-fleet",
                                  effective_runner=self.effective, pair_runner=pair_runner or self.pair,
-                                 today=lambda: date(2026, 12, 21), **kwargs)
+                                 **kwargs)
+
+    def test_resolve_does_not_read_an_unused_hold_or_latest_release(self):
+        candidate = self.fixture.clean_release()
+        upstream = "https://github.com/example/subspace.git"
+        gateway = "https://github.com/example/stargate.git"
+        self.cache = github_fixture_cache(self.root / "github-sources", {upstream: self.fixture.subspace_oss,
+                                                                        gateway: self.fixture.stargate_oss})
+        snapshot = InventorySnapshot({}, {
+            "subspace": self.report(upstream, self.fixture.base, tag("1.0.0")),
+            "stargate": self.report(gateway, self.fixture.st1, "v0.1.0")})
+        requests = []
+
+        def open_catalogue(request, *, timeout):
+            requests.append(request.full_url)
+            if request.full_url.endswith("/releases/latest"):
+                raise OSError("fixture latest endpoint is down")
+            body = [{"tag_name": tag("1.1.0"), "draft": False, "prerelease": False}]
+            return BytesIO(json.dumps(body).encode())
+
+        targets = self.production(snapshot=snapshot, catalogue=GitHubReleases(open_catalogue)).resolve({})
+        self.assertEqual((targets["subspace"]["commit"], targets["stargate"]["commit"]), (candidate, self.fixture.st2))
+        self.assertEqual(requests, ["https://api.github.com/repos/example/subspace/releases?per_page=100&page=1"])
 
     def integrated_fork(self, upstream):
         """A fixture landing with a changed default the merged runtime won't accept explicitly."""
@@ -232,7 +255,7 @@ def validate(config, *args, **kwargs):
 
         def fixture_production(*args, **kwargs):
             return production(*args, **kwargs, effective_runner=self.effective, pair_runner=self.pair,
-                              today=lambda: date(2026, 12, 21))
+                              catalogue=GitTagCatalogue(self.cache))
 
         with (patch.object(runner, "ENGINEER_CONFIG", config_path), patch.object(runner, "ROOT", {0, os.geteuid()}),
               patch.object(runner, "installed_gate", return_value=True),

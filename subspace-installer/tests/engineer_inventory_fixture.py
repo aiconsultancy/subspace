@@ -88,6 +88,32 @@ def installed_paths(test, fx):
         test.addCleanup(patcher.stop)
 
 
+class GitTagCatalogue:
+    """The offline fixture publishes every local Git tag; production never infers this from a URL."""
+
+    def __init__(self, cache):
+        self.cache = cache
+
+    def published(self, repo):
+        return self.cache.remote_tags(repo).keys()
+
+    def latest(self, repo):
+        from stargate_pin import ordered_tags
+
+        tags = ordered_tags(self.published(repo))
+        return tags[0] if tags else None
+
+
+def github_fixture_cache(root, remotes):
+    """Use real Git against local repos, mapped from the public names passed to the HTTP catalogue."""
+    from engineer_git import run
+    from engineer_source_cache import SourceCache
+
+    root.mkdir(mode=0o700)
+    rewrites = tuple((f"url.{local.as_uri()}.insteadOf", remote) for remote, local in remotes.items())
+    return SourceCache(root, run, schemes=("https", "file"), credentials=rewrites)
+
+
 def url(path):
     return f"file://{path}"
 

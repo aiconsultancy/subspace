@@ -1,6 +1,7 @@
 """Release selection against small, local Git remotes (no deployment or network)."""
 
 from datetime import date
+from io import BytesIO
 import json
 from pathlib import Path
 import runpy
@@ -8,17 +9,19 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_git import commit_file, run  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
 from engineer_inventory import COMPONENTS, LocalReport, Provenance  # noqa: E402
-from engineer_releases import (HOLD, RUNTIME, Follows, Release, Stream, recommended_pair, release_candidates,  # noqa: E402
-                               release_stream)
+from engineer_forge import MAX_REPLY  # noqa: E402
+from engineer_releases import (HOLD, RUNTIME, Follows, GitHubReleases, Release, Stream, recommended_pair,  # noqa: E402
+                               release_candidates, release_stream)
 from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
 from stargate_pin import PinError, ordered_tags, parse_pin, release_pattern, version, write_pin  # noqa: E402
-from engineer_inventory_fixture import git  # noqa: E402
+from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cache  # noqa: E402
 
 
 class ReleaseTests(unittest.TestCase):
@@ -29,6 +32,7 @@ class ReleaseTests(unittest.TestCase):
         store = self.root / "sources"
         store.mkdir(mode=0o700)
         self.cache = SourceCache(store, run, schemes=("file",))
+        self.catalogue = GitTagCatalogue(self.cache)
 
     def repo(self, name):
         path = self.root / name
@@ -55,14 +59,14 @@ class ReleaseTests(unittest.TestCase):
         pinned = declaration("pins.json", "deployment", repo.as_uri(), first)
         subspace = COMPONENTS["subspace"]
         oss = release_stream(subspace, LocalReport({}, (pinned, repo.as_uri()), False, Provenance(None, "oss", None)))
-        self.assertEqual(list(release_candidates(self.cache, oss)), [
+        self.assertEqual(list(release_candidates(self.cache, oss, catalogue=self.catalogue)), [
             Release(repo.as_uri(), "subspace-desktop-v1.10.0", second),
             Release(repo.as_uri(), "subspace-desktop-v1.9.0", first),
         ])
         deployment = release_stream(subspace,
                                     LocalReport({}, (pinned, repo.as_uri()), False,
                                                 Provenance(None, "private-deployment", None)), "product+v*")
-        self.assertEqual(list(release_candidates(self.cache, deployment)),
+        self.assertEqual(list(release_candidates(self.cache, deployment, catalogue=self.catalogue)),
                          [Release(repo.as_uri(), "product+v2.0.0", second)])
         forked = declaration("pins.json", "deployment", "file:///not-the-release-source", first)
         fork = release_stream(subspace, LocalReport({}, (forked, repo.as_uri()), False,
@@ -106,15 +110,29 @@ class ReleaseTests(unittest.TestCase):
 
     def test_deployment_and_planner_share_literal_patterns_and_legacy_escapes(self):
         script = Path(__file__).resolve().parents[2] / "deployment-repo/template/scripts/update-pins.py"
-        standalone = runpy.run_path(str(script))["version"]
-        for pattern in (r"product\+v*", "product+v*", "subspace-desktop-v*", "product.v*"):
+        standalone = runpy.run_path(str(script))
+        for pattern in (r"product\+v*", "product+v*", "subspace-desktop-v*", r"product\.v*"):
             for tag in ("product+v2.0.0", "product.v1.0.0", "productv2.0.0", "subspace-desktop-v1.2.3-rc.1",
                         "subspace-desktop-v1.2.3", "product+v١.0.0"):
                 with self.subTest(pattern=pattern, tag=tag):
-                    self.assertEqual(version(tag, release_pattern(pattern)), standalone(tag, pattern))
+                    self.assertEqual(version(tag, release_pattern(pattern)),
+                                     standalone["version"](tag, standalone["release_pattern"](pattern)))
         self.assertEqual(version("product+v2.0.0", release_pattern(r"product\+v*")), (2, 0, 0))
         with self.assertRaises(PinError):
             release_pattern("(a+)+v*")
+        with self.assertRaises(SystemExit):
+            standalone["release_pattern"]("(a+)+v*")
+
+    def test_numeric_ties_choose_the_same_tag_regardless_of_input_order(self):
+        repo = self.repo("ties")
+        first = self.commit(repo, {"README": "First"})
+        git("tag", "v1.02.3", cwd=repo)
+        second = self.commit(repo, {"README": "Second"})
+        git("tag", "v1.2.3", cwd=repo)
+        stream = Stream(repo.as_uri(), release_pattern("v*"))
+        self.assertEqual(list(release_candidates(self.cache, stream, catalogue=self.catalogue)),
+                         [Release(repo.as_uri(), "v1.2.3", second), Release(repo.as_uri(), "v1.02.3", first)])
+        self.assertEqual(ordered_tags(["v1.2.3", "v1.02.3"]), ordered_tags(["v1.02.3", "v1.2.3"]))
 
     def test_only_published_stable_candidates_are_fetched_and_proved(self):
         remote = "https://github.com/example/project.git"
@@ -122,16 +140,27 @@ class ReleaseTests(unittest.TestCase):
         commit = self.commit(repo, {"README": "Published candidate"})
         for tag in ("v1.0.0", "v2.0.0", "v3.0.0", "v4.0.0"):
             git("tag", tag, cwd=repo)
-        tags = self.cache.remote_tags(repo.as_uri())
+        cache = github_fixture_cache(self.root / "github", {remote: repo})
         rows = [{"tag_name": "v1.0.0", "draft": False, "prerelease": False},
                 {"tag_name": "v2.0.0", "draft": True, "prerelease": False},
                 {"tag_name": "v3.0.0", "draft": False, "prerelease": True}]
-        verify = self.cache.fetch_release
-        with (patch.object(self.cache, "remote_tags", return_value=tags),
-              patch.object(self.cache, "fetch_release", side_effect=lambda _, tag, sha: verify(repo.as_uri(), tag, sha)) as proof):
-            self.assertEqual(list(release_candidates(self.cache, Stream(remote, release_pattern("v*")),
-                                                     read=lambda *_: rows)), [Release(remote, "v1.0.0", commit)])
-            proof.assert_called_once_with(remote, "v1.0.0", commit)
+        requests = []
+
+        def open_page(request, *, timeout):
+            requests.append(request.full_url)
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIsNone(request.get_header("Authorization"))
+            page = [rows[1], rows[2]] * 50 if len(requests) == 1 else rows[:1]
+            return BytesIO(json.dumps(page).encode())
+
+        stream = Stream(remote, release_pattern("v*"))
+        self.assertEqual(list(release_candidates(cache, stream, catalogue=GitHubReleases(open_page))),
+                         [Release(remote, "v1.0.0", commit)])
+        self.assertEqual(requests, [f"https://api.github.com/repos/example/project/releases?per_page=100&page={page}"
+                                    for page in (1, 2)])
+        git("tag", "-d", "v1.0.0", cwd=repo)
+        with self.assertRaisesRegex(FetchError, "no verified remote tag"):
+            next(release_candidates(cache, stream, catalogue=GitHubReleases(open_page)))
 
     def test_hold_uses_github_latest_not_an_unpublished_or_higher_git_tag(self):
         subspace, stargate = self.repo("hold-subspace"), self.repo("hold-stargate")
@@ -144,20 +173,38 @@ class ReleaseTests(unittest.TestCase):
         git("tag", "v1.0.0", cwd=subspace)
         release = Release(subspace.as_uri(), "v1.0.0", head)
         remote = "https://github.com/example/stargate.git"
-        original_tags, original_fetch = self.cache.remote_tags, self.cache.fetch_release
+        cache = github_fixture_cache(self.root / "github", {remote: stargate})
 
-        def fetch(repo, *args, **kwargs):
-            return original_fetch(stargate.as_uri() if repo == remote else repo, *args, **kwargs)
+        def open_latest(request, *, timeout):
+            self.assertEqual(request.full_url, "https://api.github.com/repos/example/stargate/releases/latest")
+            return BytesIO(b'{"tag_name":"v1.1.0","draft":false,"prerelease":false}')
 
-        def read(repo, route):
-            self.assertEqual((repo, route), (remote, "/latest"))
-            return {"tag_name": "v1.1.0", "draft": False, "prerelease": False}
-
-        with (patch.object(self.cache, "remote_tags", side_effect=lambda _: original_tags(stargate.as_uri())),
-              patch.object(self.cache, "fetch_release", side_effect=fetch)):
-            pair = recommended_pair(self.cache, release, remote, today=date(2026, 12, 20), read=read)
+        pair = recommended_pair(cache, release, remote, today=date(2026, 12, 20), catalogue=GitHubReleases(open_latest))
         self.assertEqual(pair.hold.as_json(), hold)
         self.assertEqual(pair.stargate.commit, pin)
+
+    def test_public_catalogue_refuses_http_errors_oversized_data_and_unbounded_pages(self):
+        remote = "https://github.com/example/project.git"
+        calls = []
+
+        def full_page(request, *, timeout):
+            calls.append(request.full_url)
+            return BytesIO(json.dumps([{"tag_name": "v1.0.0", "draft": False, "prerelease": False}] * 100).encode())
+
+        with self.assertRaisesRegex(FetchError, "page bound"):
+            GitHubReleases(full_page).published(remote)
+        self.assertEqual(len(calls), 10)
+        with self.assertRaisesRegex(FetchError, "Could not read"), \
+                patch("engineer_forge.MAX_REPLY", 32):
+            GitHubReleases(lambda *_args, **_kw: BytesIO(b" " * 33)).latest(remote)
+        for code, error in ((302, "HTTP 302"), (404, "HTTP 404"), (429, "rate limited")):
+            def refuse(request, *, timeout):
+                raise HTTPError(request.full_url, code, "fixture", None, None)
+
+            with self.subTest(code=code), self.assertRaisesRegex(FetchError, error):
+                GitHubReleases(refuse).latest(remote)
+        with self.assertRaisesRegex(FetchError, "requires a public GitHub repository"):
+            GitHubReleases(full_page).published("https://git.example.com/team/project.git")
 
     def test_a_repointed_tag_cannot_use_an_old_target_already_in_the_cache(self):
         repo = self.repo("upstream")
@@ -184,12 +231,14 @@ class ReleaseTests(unittest.TestCase):
         tag = "subspace-desktop-v1.0.0"
         git("tag", tag, cwd=subspace)
         release = Release(subspace.as_uri(), tag, sha)
-        pair = recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
+        pair = recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20), catalogue=self.catalogue)
         self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
         self.assertEqual(pair.hold.as_json(), hold)
-        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 21)).hold)
+        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 21),
+                                          catalogue=self.catalogue).hold)
         git("tag", "v1.2.0", cwd=stargate)
-        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20)).hold)
+        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20),
+                                          catalogue=self.catalogue).hold)
         git("tag", "-f", "v1.0.0", cwd=stargate)
         with self.assertRaisesRegex(FetchError, "does not name"):
             recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
