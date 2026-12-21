@@ -1,6 +1,13 @@
 """The Engineer's command execution and systemd boundary."""
 
+import os
+import selectors
 import subprocess
+import time
+from typing import Callable, Literal, NamedTuple
+from uuid import uuid4
+
+from engineer_model import ENGINEER_PATH
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -37,3 +44,58 @@ def transient(root, unit, argv, *properties):
     return root("/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--unit=" + unit,
                 "--property=LogNamespace=subspace-fleet", *stderr,
                 *(f"--property={prop}" for prop in properties), *argv, timeout=None)
+
+
+class Outcome(NamedTuple):
+    status: Literal["launchFailed", "timedOut", "exited"]
+    exit_code: int | None = None
+
+
+def _read_output(child, argv, deadline, timeout, capture):
+    with selectors.DefaultSelector() as selector:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise subprocess.TimeoutExpired(argv, timeout)
+            chunk = os.read(child.stdout.fileno(), 8192)
+            if not chunk:
+                return
+            capture(chunk)
+
+
+def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, run=command,
+                  capture: Callable[[bytes], None] | None = None) -> Outcome:
+    """Run one bounded pipe-mode unit as a trusted supervisor. Deliver combined
+    output as chunks to the caller, or discard it without opening a pipe.
+    """
+    unit = f"{prefix}-{uuid4().hex}.service"
+    settings = (*properties, f"RuntimeMaxSec={timeout}s")
+    # ExecStart's $$ escape keeps argv literal, including on Debian 12's systemd 252.
+    literal_argv = tuple(str(arg).replace("$", "$$") for arg in argv)
+    launch = ("/usr/bin/systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--unit={unit}",
+              *(f"--property={prop}" for prop in settings), "--", *literal_argv)
+    # RuntimeMaxSec stops the unit; this separate deadline bounds its client.
+    client_timeout = timeout + 15
+    deadline = time.monotonic() + client_timeout
+    try:
+        child = spawn(launch, stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL if capture is None else subprocess.PIPE,
+                      stderr=subprocess.DEVNULL if capture is None else subprocess.STDOUT,
+                      env={"PATH": ENGINEER_PATH, "LANG": "C.UTF-8"})
+    except OSError:
+        return Outcome("launchFailed")
+
+    with child:
+        try:
+            if capture is not None:
+                _read_output(child, launch, deadline, client_timeout, capture)
+            return Outcome("exited", child.wait(timeout=max(0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            child.kill()
+        except BaseException:
+            child.kill()
+            raise
+
+    run(SYSTEMCTL, "stop", "--", unit, timeout=10)
+    return Outcome("timedOut")

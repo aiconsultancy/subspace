@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Exercise the journal's version 3 upgrade and the update plan store, without a planner."""
+"""Exercise the journal's additive schema and the update plan store, without a planner."""
 
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+from types import ModuleType
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
@@ -16,6 +19,8 @@ from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 
 SCOPE = "subspace+stargate"
 BASE = {"subspace": {"repo": "https://git.example.com/example-oss/subspace.git", "commit": "1" * 40}}
+# Last main journal before the plan store. Pin the source, not a moving local branch.
+PRE_PLAN_MAIN = "64c3be5b732622f1045e727c37e3f4e1a3982885"
 
 
 def target(commit):
@@ -61,14 +66,42 @@ class MigrationTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "engineer.sqlite3"
 
-    def test_a_version_2_journal_is_upgraded_in_place_and_keeps_its_records(self):
+    def test_a_version_2_journal_gains_plan_tables_without_changing_version_or_records(self):
         version_2(self.path)
         with closing(sqlite3.connect(self.path)) as db:
             PlanStore(db)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertLessEqual({"update_plans", "plan_steps", "plan_decisions", "runs", "model_jobs"}, tables(db))
             self.assertEqual(db.execute("SELECT message FROM reports").fetchall(), [("fixture report",)])
             self.assertEqual(Journal(db).job_counts(), {"queued": 1})
+
+    def test_the_previous_main_journal_can_read_and_write_after_plans_are_added(self):
+        version_2(self.path)
+        with closing(sqlite3.connect(self.path)) as db:
+            plan = PlanStore(db).create(SCOPE, target("a" * 40), BASE)
+
+        path = "subspace-installer/lib/engineer_journal.py"
+        try:
+            source = subprocess.run(["git", "show", f"{PRE_PLAN_MAIN}:{path}"], capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[2], check=False)
+        except FileNotFoundError:
+            self.skipTest("Git is unavailable; cannot load the pinned previous journal")
+        if source.returncode:
+            self.skipTest("The pinned previous journal is not available in this checkout")
+
+        previous = ModuleType("previous_engineer_journal")
+        with patch.dict(sys.modules, {previous.__name__: previous}):
+            exec(compile(source.stdout, f"{PRE_PLAN_MAIN}:{path}", "exec"), vars(previous))
+            self.assertEqual(previous.VERSION, 2)
+            self.assertEqual(previous.Journal.summary_at(self.path)["reports"], {"queued": 1})
+            with closing(sqlite3.connect(self.path)) as db:
+                journal = previous.Journal(db)
+                self.assertEqual(journal.job_counts(), {"queued": 1})
+                journal.set_status("fixture", "updated by the previous payload")
+
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(Journal(db).status("fixture"), "updated by the previous payload")
+            self.assertEqual(PlanStore(db).get(plan.id), plan)
 
     def test_a_reader_accepts_version_2_and_changes_nothing(self):
         version_2(self.path)
@@ -76,15 +109,32 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(Journal.summary_at(self.path)["reports"], {"queued": 1})
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_a_new_journal_is_version_3_and_upgrading_again_is_a_no_op(self):
+    def test_a_new_journal_is_version_2_and_preparing_again_is_a_no_op(self):
         with closing(sqlite3.connect(self.path)) as db:
             Journal(db)
+            statements = []
+            db.set_trace_callback(statements.append)
             PlanStore(db)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (engineer_journal.VERSION,))
             self.assertIn("update_plans", tables(db))
+            self.assertNotIn("BEGIN IMMEDIATE", statements)
+
+    def test_a_missing_schema_object_is_restored_without_removing_extra_tables(self):
+        schema = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+        with closing(sqlite3.connect(":memory:")) as db:
+            Journal(db)
+            expected = set(db.execute(schema))
+        for kind, name in sorted(expected):
+            with self.subTest(kind=kind, name=name), closing(sqlite3.connect(":memory:")) as db:
+                Journal(db)
+                db.execute("CREATE TABLE fixture_extra (note TEXT)")
+                db.execute(f'DROP {kind} "{name}"')
+                Journal(db)
+                self.assertEqual(set(db.execute(schema)), expected | {("table", "fixture_extra")})
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
 
     def test_unknown_versions_are_refused_by_writers_and_readers(self):
-        for version in (1, 4):
+        for version in (1, 3, 4):
             with self.subTest(version=version), closing(sqlite3.connect(self.path)) as db:
                 db.execute(f"PRAGMA user_version={version}")
                 with self.assertRaisesRegex(ValueError, "Unsupported Engineer journal schema"):
@@ -100,7 +150,7 @@ class PlanTest(Store):
         self.assertIs(first.state, PlanState.PREPARING)
         second = self.plans.create(SCOPE, target("b" * 40), BASE)
         third = self.plans.create(SCOPE, target("c" * 40), BASE)
-        self.assertEqual((second.state, second.follows, third.follows), (PlanState.QUEUED, first.id, second.id))
+        self.assertEqual((second.state, third.state), (PlanState.QUEUED, PlanState.QUEUED))
         self.assertEqual(self.plans.active(SCOPE), first)
         self.assertEqual(self.db.execute("SELECT count(*) FROM update_plans").fetchone(), (3,))
         self.assertIs(self.plans.create("stargate", target("b" * 40), BASE).state, PlanState.PREPARING, "own scope")
@@ -125,7 +175,17 @@ class PlanTest(Store):
         self.assertIs(self.plans.get(queued.id).state, PlanState.PREPARING)
         self.assertIsNone(self.plans.promote(SCOPE))
         later = self.plans.create(SCOPE, target("c" * 40), BASE)
-        self.assertEqual((later.state, later.follows), (PlanState.QUEUED, queued.id))
+        self.assertIs(later.state, PlanState.QUEUED)
+
+    def test_promotion_uses_plan_ids_and_skips_superseded_plans_without_a_second_order(self):
+        first = self.plans.create(SCOPE, target("a" * 40), BASE)
+        superseded = self.plans.create(SCOPE, target("b" * 40), BASE)
+        oldest = self.plans.create(SCOPE, target("c" * 40), BASE)
+        self.plans.create(SCOPE, target("d" * 40), BASE)
+        self.assertTrue(self.plans.transition(superseded, PlanState.SUPERSEDED))
+        self.assertTrue(self.plans.transition(first, PlanState.READY))
+        self.assertEqual(self.plans.promote(SCOPE).id, oldest.id)
+        self.assertNotIn("follows", {row[1] for row in self.db.execute("PRAGMA table_info(update_plans)")})
 
     def test_a_plan_read_before_another_change_cannot_overwrite_it(self):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE)
@@ -155,8 +215,9 @@ class StepTest(Store):
         self.inputs = {name: digest([name, 1]) for name in self.STEPS}
         self.assertEqual(self.plans.evaluate(self.plan, self.inputs), list(self.STEPS))
         for name in self.STEPS:
-            self.assertTrue(self.plans.start_step(self.plan, name, self.inputs[name]))
-            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE,
+            claim = self.plans.start_step(self.plan, name, self.inputs[name])
+            self.assertIsNotNone(claim)
+            self.assertTrue(self.plans.finish_step(self.plan, name, self.inputs[name], StepState.DONE, claim=claim,
                                                    result={"step": name}, external={"pr": 7}))
 
     def states(self):
@@ -165,6 +226,7 @@ class StepTest(Store):
     def test_unchanged_inputs_reset_nothing(self):
         self.assertEqual(self.plans.evaluate(self.plan, self.inputs), [])
         self.assertEqual(set(self.states().values()), {StepState.DONE})
+        self.assertEqual({step.name: step.input_digest for step in self.plans.steps(self.plan)}, self.inputs)
 
     def test_a_changed_input_resets_its_step_and_every_later_stage(self):
         reset = self.plans.evaluate(self.plan, {"compare": digest("moved upstream")})
@@ -186,21 +248,65 @@ class StepTest(Store):
     def test_a_result_from_moved_inputs_is_discarded(self):
         moved = digest("newer")
         self.plans.evaluate(self.plan, {"checks": moved})
-        self.assertTrue(self.plans.start_step(self.plan, "checks", moved))
+        claim = self.plans.start_step(self.plan, "checks", moved)
+        self.assertIsNotNone(claim)
         self.assertFalse(self.plans.start_step(self.plan, "checks", moved), "already running")
         self.plans.evaluate(self.plan, {"checks": digest("newest")})
-        self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, result={"old": True}))
+        self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, claim=claim, result={"old": True}))
         self.assertIs(self.states()["checks"], StepState.PENDING)
+
+    def test_old_attempt_cannot_settle_a_replacement_with_the_same_digest(self):
+        other = PlanStore(self.connect(), lambda: self.time)
+        key = self.inputs["checks"]
+        self.plans.evaluate(self.plan, {"compare": digest("first")})
+        old = self.plans.start_step(self.plan, "checks", key)
+        self.assertIsNotNone(old)
+        other.evaluate(self.plan, {"compare": digest("second")})
+        current = other.start_step(self.plan, "checks", key)
+        self.assertNotEqual(old, current)
+        self.assertFalse(self.plans.finish_step(self.plan, "checks", key, StepState.DONE, claim=old))
+        self.assertTrue(other.finish_step(self.plan, "checks", key, StepState.DONE, claim=current))
+
+    def test_reset_invalidates_an_earlier_ready_transition(self):
+        plan = self.plans.get(self.plan)
+        self.plans.evaluate(self.plan, self.inputs)
+        self.assertEqual(self.plans.get(self.plan).version, plan.version)
+        self.plans.evaluate(self.plan, {"compare": digest("moved")})
+        self.assertFalse(self.plans.transition(plan, PlanState.READY))
+
+    def test_resume_interrupted_poll_preserves_the_remote_reference(self):
+        name = "pr"
+        key = digest("branch")
+        self.plans.evaluate(self.plan, {name: key})
+        claim = self.plans.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, claim=claim, external={"pr": 8}, due=2000))
+        self.assertEqual(self.plans.recover_running(self.plan), 0)
+        self.assertFalse(self.plans.start_step(self.plan, name, key))
+        self.time = 2000
+        claim = self.plans.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
+        resumed = PlanStore(self.db, lambda: self.time)
+        self.assertEqual(resumed.recover_running(self.plan), 1)
+        self.assertEqual(resumed.recover_running(self.plan), 0)
+        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
+        claim = resumed.start_step(self.plan, name, key)
+        self.assertIsNotNone(claim)
+        step = next(s for s in resumed.steps(self.plan) if s.name == name)
+        self.assertEqual((step.external, step.attempts), ({"pr": 8}, 3))
+        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE, claim=claim))
 
     def test_a_step_waits_until_it_is_due(self):
         self.plans.evaluate(self.plan, {"checks": digest("retry")})
-        self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
-        self.assertTrue(self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.FAILED, due=2000))
+        claim = self.plans.start_step(self.plan, "checks", digest("retry"))
+        self.assertIsNotNone(claim)
+        self.assertTrue(self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.FAILED, claim=claim, due=2000))
         self.assertFalse(self.plans.start_step(self.plan, "checks", digest("retry")))
         self.time = 2000
-        self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
+        claim = self.plans.start_step(self.plan, "checks", digest("retry"))
+        self.assertIsNotNone(claim)
         with self.assertRaisesRegex(ValueError, "settles"):
-            self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.RUNNING)
+            self.plans.finish_step(self.plan, "checks", digest("retry"), StepState.RUNNING, claim=claim)
 
 
 class DecisionTest(Store):
@@ -208,14 +314,15 @@ class DecisionTest(Store):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE).id
         first = self.plans.ask(plan, "irc-auth")
         self.assertEqual(self.plans.ask(plan, "irc-auth", standing=True), first, "created once")
-        self.assertEqual((first.state, first.standing), ("open", False))
+        self.assertEqual((first.answered, first.standing), (None, False))
         self.assertTrue(self.plans.attach(plan, "irc-auth", "uuid-1", "D-00001-EXAMPLE"))
         self.assertFalse(self.plans.attach(plan, "irc-auth", "uuid-2", "D-00002-EXAMPLE"))
         self.assertTrue(self.plans.answer(plan, "irc-auth", "certificate"))
         self.assertFalse(self.plans.answer(plan, "irc-auth", "keep"))
         answered = self.plans.decision(plan, "irc-auth")
-        self.assertEqual((answered.identifier, answered.state, answered.answer),
-                         ("D-00001-EXAMPLE", "answered", "certificate"))
+        self.assertEqual((answered.identifier, answered.answered, answered.answer),
+                         ("D-00001-EXAMPLE", self.time, "certificate"))
+        self.assertNotIn("state", {row[1] for row in self.db.execute("PRAGMA table_info(plan_decisions)")})
         self.assertIsNone(self.plans.decision(plan, "absent"))
 
     def test_only_a_standing_answer_reaches_a_later_plan(self):
@@ -224,11 +331,13 @@ class DecisionTest(Store):
         self.plans.answer(first, "irc-auth", "keep")
         self.assertIsNone(self.plans.standing_answer("irc-auth"))
         later = self.plans.create(SCOPE, target("b" * 40), BASE).id
-        self.assertEqual(self.plans.ask(later, "irc-auth").state, "open", "the later plan asks for itself")
+        self.assertIsNone(self.plans.ask(later, "irc-auth").answered, "the later plan asks for itself")
         self.plans.ask(first, "retention", standing=True)
         self.assertIsNone(self.plans.standing_answer("retention"), "not answered yet")
+        self.time = 0
         self.plans.answer(first, "retention", "ninety days")
-        self.assertEqual(self.plans.standing_answer("retention").answer, "ninety days")
+        answer = self.plans.standing_answer("retention")
+        self.assertEqual((answer.answer, answer.answered), ("ninety days", 0))
 
 
 class ConcurrencyTest(Store):
@@ -259,7 +368,8 @@ class ConcurrencyTest(Store):
         plan = self.plans.create(SCOPE, target("a" * 40), BASE)
         self.plans.evaluate(plan.id, {"resolve": digest(1)})
         started = self.race(lambda store: store.start_step(plan.id, "resolve", digest(1)))
-        self.assertEqual(started.count(True), 1)
+        self.assertEqual(sum(token is not None for token in started), 1)
+        plan = self.plans.get(plan.id)
         moved = self.race(lambda store: store.transition(plan, PlanState.WAITING))
         self.assertEqual(moved.count(True), 1)
 

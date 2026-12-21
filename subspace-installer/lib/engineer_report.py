@@ -1,10 +1,12 @@
-"""The Chief Engineer's report on a settled run or an alert: one bounded IRC line. Standard library only."""
+"""The Chief Engineer's report on a settled run, an alert or a rollout change: one bounded IRC line. Standard library
+only."""
 
 from engineer_model import Action, Outcome, restored_count
 from irc_client import LINE_LIMIT
 
 # A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
 TARGET_LIMIT, DETAIL_LIMIT, IMPACT_LIMIT, PASSED_LIMIT = 75, 140, 65, 75
+REVISION_LIMIT = 12  # A commit as a report shows it.
 
 
 def label(fault):
@@ -23,9 +25,15 @@ def line(run, head, scan, channel, next_step, unverified=()):
         "none observed" if checks else "not checked")
     impact += "".join(f"; {check} unverified" for check in unverified)
     passed = ", ".join(name for name, ok in scan.endpoints.items() if ok)[:PASSED_LIMIT] if scan is not None else ""
-    summary = f"Engineer #{run}: {head}; passed: {passed or 'no endpoint checks'}; impact: {impact}"
-    suffix = f"; next: {next_step}."
-    return summary[:LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n") - len(suffix)] + suffix
+    return bounded(run, head, passed or "no endpoint checks", impact, channel, next_step)
+
+
+def bounded(run, head, passed, impact, channel, next_step):
+    """Engineer #run: head, passed, impact and next_step, cut so the next step survives within one IRC line."""
+    summary = f"Engineer #{run}: {head}; passed: {passed}; impact: {impact}"
+    budget = max(0, LINE_LIMIT - len(f"PRIVMSG {channel} :\r\n".encode()))
+    suffix = f"; next: {next_step[:DETAIL_LIMIT]}.".encode()[:budget]
+    return (summary.encode()[:budget - len(suffix)].decode(errors="ignore") + suffix.decode(errors="ignore"))
 
 
 def report_line(run, fault, outcome: Outcome, after, scan, channel, next_step, repair_error=None, unverified=()):
@@ -51,3 +59,29 @@ def fleet_line(run, fault, outcome: Outcome, units, scan, channel, next_step, re
     head = (f"{label(fault)} {outcome.value}, {restored_count(units)} units restored{waiting}{listed}; "
             f"{detail(fault, repair_error)}")
     return line(run, head, scan, channel, next_step, unverified)
+
+
+def short(revision):
+    return (revision or "unknown")[:REVISION_LIMIT]
+
+
+def ascii_text(text):
+    """text with anything but printable ASCII replaced, so a character cut is also a byte cut."""
+    return "".join(char if char.isascii() and char.isprintable() else "?" for char in text)
+
+
+def rollout_line(run, scope, event, channel, next_step, *, change=None, target=None, verification=None, impact=None):
+    """Engineer #run: a rollout of scope changed (event, on target if given), with change, (old, new) revisions, the
+    observed revisions and checks of verification (a deploy run's {"revisions": {component: commit}, "checks":
+    [{"name", "ok"}]}), and its impact: the failing checks unless impact names it, such as the fleets left untouched."""
+    moved = f" {short(change[0])}->{short(change[1])}" if change else ""
+    where = f" on {target[:TARGET_LIMIT]}" if target else ""
+    head = f"{scope[:TARGET_LIMIT]}{moved} {event[:DETAIL_LIMIT]}{where}"
+    checks = (verification or {}).get("checks", ())
+    revisions = (verification or {}).get("revisions", {})
+    if revisions:
+        head += "; observed " + " ".join(f"{name}={short(commit)}" for name, commit in sorted(revisions.items()))
+    passed = ", ".join(check["name"] for check in checks if check.get("ok") is True)[:PASSED_LIMIT]
+    failing = ", ".join(check["name"] for check in checks if check.get("ok") is not True)
+    found = impact or failing or ("none observed" if checks else "not checked")
+    return ascii_text(bounded(run, head, passed or "no checks", found[:IMPACT_LIMIT], channel, next_step))

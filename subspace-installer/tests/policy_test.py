@@ -60,6 +60,13 @@ def selection_args(verb, work):
     return ["--stage", str(stage)]
 
 
+def engineer_grant_under(work):
+    """The Engineer admission grant under work/etc, owned by the test's user: a run never reads or locks the host's
+    grant, which a fleet VM with the Engineer installed has, and the lock beside it."""
+    return patch.multiple(runtime.engineer_grant, OWNER=os.getuid(),
+                          PATH=work / "etc" / runtime.engineer_grant.FILENAME)
+
+
 # Tests never reach the network: Git's anonymous repository check is replaced here; RepositoryAccessTests
 # checks the real one.
 readable_without_credentials = runtime.readable_without_credentials
@@ -100,6 +107,72 @@ def api_secrets():
 def extra_snapshot(cfg, directory, previous, prune, installed=None, *, deferred=False):
     """runtime.extra_snapshot, whose installed and deferred are required keywords, with the tests' defaults."""
     return runtime.extra_snapshot(cfg, directory, previous, prune, installed=installed, deferred=deferred)
+
+
+class EffectiveConfigTests(unittest.TestCase):
+    @staticmethod
+    def effective_config(config, private):
+        """The effective-config verb's output for config and private, run as the installer runs it."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            for name, value in (("fleet.json", config), ("secrets.json", private)):
+                target = path / name
+                target.write_text(json.dumps(value))
+                target.chmod(0o600)
+            argv = [sys.executable, "-B", runtime.__file__, "effective-config", "--config", str(path / "fleet.json"),
+                    "--secrets", str(path / "secrets.json")]
+            return subprocess.run(argv, capture_output=True, text=True, check=True)
+
+    def test_effective_config_verb_never_prints_secret_values(self):
+        config, private = example_config(), officer_secrets()
+        config["name"] = f"Fixture with duplicated {private['proxyKey']}"
+        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SAMPLE_TOKEN": "fixture-monitor-value"}
+        completed = self.effective_config(config, private)
+
+        self.assertEqual(completed.stderr, "")
+        for secret in (private["proxyKey"], *private["ircPasswords"].values(), *private["incidentMonitoringEnv"].values()):
+            self.assertNotIn(secret, completed.stdout)
+        body = json.loads(completed.stdout)
+        self.assertEqual(body["settings"]["name"], "[redacted]")
+        self.assertEqual(body["settings"]["proxy"]["key"], "[redacted]")
+        self.assertIn({"path": ["proxyKey"], "length": len(private["proxyKey"])}, body["secretLengths"])
+
+    def test_runtime_starts_without_the_effective_config_module(self):
+        # An interrupted upgrade can publish runtime.py before engineer_effective.py: every other command still runs.
+        code = "import sys, runtime; sys.exit('engineer_effective' in sys.modules)"
+        subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(runtime.__file__).parent, check=True)
+
+    def test_effective_config_shows_only_the_monitoring_mode_and_source_type(self):
+        # Credentials written into fleet.json itself, which the secrets file cannot name as values to redact: under
+        # any key whose value validate() does not check, in any JSON type.
+        module_secret = "Server=db.example.com;Password=fixture-fleet-json-only"
+        sentry_secret = "https://fixture-key@sentry.example.com/1"
+        nested_secret = "postgres://app:fixture-nested-password@db.example.com/app"
+        label_secret = "0123456789abcdeffixture0123456789"  # shaped like any other label
+        numeric_secret = 802731946518  # a digits-only password written as a JSON number
+        config, private = example_config(), officer_secrets()
+        config["incidentMonitoring"] = [
+            {"id": "custom", "mode": "observe", "service": "web", "environment": {"DATABASE_URL": nested_secret},
+             "source": {"type": "module", "path": "/opt/example/monitor.ts",
+                        "options": {"connectionString": module_secret}}},
+            {"id": "errors", "mode": "observe", "service": "web", "environment": label_secret,
+             "pollIntervalSeconds": numeric_secret,
+             "source": {"type": "sentry", "organization": nested_secret, "project": "example-web",
+                        "tokenEnv": "STARGATE_MONITOR_SENTRY_TOKEN", "dsn": sentry_secret}}]
+        private["incidentMonitoringEnv"] = {"STARGATE_MONITOR_SENTRY_TOKEN": "fixture-sentry-token"}
+        completed = self.effective_config(config, private)
+
+        for secret in (module_secret, sentry_secret, "fixture-sentry-token", "fixture-nested-password", label_secret,
+                       str(numeric_secret)):
+            self.assertNotIn(secret, completed.stdout)
+        present = "[present]"
+        self.assertEqual(json.loads(completed.stdout)["settings"]["incidentMonitoring"], [
+            {"id": present, "mode": "observe", "service": present, "environment": present,
+             "source": {"type": "module", "path": present, "options": present}},
+            {"id": present, "mode": "observe", "service": present, "environment": present,
+             "pollIntervalSeconds": present,
+             "source": {"type": "sentry", "organization": present, "project": present, "tokenEnv": present,
+                        "dsn": present}}])
 
 
 class CrewMappingPolicyTests(unittest.TestCase):
@@ -3489,7 +3562,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
             for verb in ("plan", "prepare"):
                 with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
-                        patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+                        engineer_grant_under(work), \
                         self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *selection_args(verb, work), *map(str, paths), "false"])
@@ -3652,7 +3725,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
         output = io.StringIO()
         (self.work / "stage").mkdir(exist_ok=True)
         with patch.object(runtime, "ETC", self.work / "etc"), patch.object(runtime, "STATE", self.work / "state"), \
-                patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+                engineer_grant_under(self.work), \
                 patch.object(runtime, "readable_without_credentials", side_effect=readable) as check, \
                 patch.object(runtime, "require_officer_tool_sources"), contextlib.redirect_stdout(output):
             runtime.main([verb, *selection_args(verb, self.work), str(self.work / "fleet.json"),
@@ -4060,7 +4133,7 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
             output = io.StringIO()
             (work / "stage").mkdir(exist_ok=True)
             with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
-                    patch.object(runtime.engineer_grant, "OWNER", os.getuid()), \
+                    engineer_grant_under(work), \
                     contextlib.redirect_stdout(output):
                 runtime.main([verb, *selection_args(verb, work), str(work / "fleet.json"),
                               str(work / "fleet.secrets.json"), "false"])
@@ -4690,9 +4763,9 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                  ("uninstall", ["--no-systemd"], "Would remove installed programs and units."),
                  ("install", [], "Would install packages"), ("upgrade", [], "Would install packages"))
         for action, flags, plan in cases:
-            # Do not paste an inherited TMPDIR or shell settings into the fixture's Bash process.
-            with self.subTest(action=action, flags=flags), tempfile.TemporaryDirectory(prefix="subspace-dryrun-", dir="/tmp") as folder:
-                self.assertRegex(folder, r"\A/tmp/subspace-dryrun-[a-z0-9_]+\Z")
+            # Use the caller's temporary filesystem, but only pass our own scratch path to Bash.
+            with self.subTest(action=action, flags=flags), tempfile.TemporaryDirectory(prefix="subspace-dryrun-") as folder:
+                self.assertRegex(Path(folder).name, r"\Asubspace-dryrun-[a-z0-9_]+\Z")
                 root = Path(folder)
                 source = (installer / "install.sh").read_text()
                 # Keep the caller's fixture-only PATH instead of the installer's real system search path.

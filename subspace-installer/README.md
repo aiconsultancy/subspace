@@ -4221,6 +4221,9 @@ switch leaves the previous checkout, release tag and source receipt untouched.
 Guided setup stages its verified source, has `install.sh prepare-stargate`
 check and build it into a private stage, and later applies that stage with
 only the local API's new values; the dry run uses `--stargate-checkout DIR`.
+A built generation's receipt, which lists its dependency files, may be at
+most 16 MiB (about three times a current one): prepare refuses a revision
+whose receipt would be larger, as later checks of the generation would.
 Direct installs without `stargate.ref` keep following the installer's default
 pin on upgrades; the checkout's source receipt records what was installed.
 

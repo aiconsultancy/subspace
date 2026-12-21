@@ -38,7 +38,8 @@ record, including every attempt count, backoff and due time.
 
 A run's outcome is an Outcome (engineer_model.py). A ladder row (retry) holds, per target and
 action, how often it was tried, when it may be tried again, and the outcome and ID of the run that owns it.
-Version 3 adds the update plan tables (PLAN_SCHEMA), whose queries are engineer_plans.py's alone.
+The update plan (PLAN_SCHEMA) and rollout (ROLLOUT_SCHEMA) tables extend version 2 without changing its existing
+records.
 Standard library only.
 """
 
@@ -47,6 +48,10 @@ from dataclasses import dataclass, fields
 from engineer_model import LastPass, ReportState
 from engineer_model import (ANSWER_BYTES, CAUSE_BYTES, OBSERVED, OPEN, REQUEST_TEXT_LIMIT, RETIRABLE, Action, Fault,
                             Job, JobKind, JobState, ModelStatus, Outcome, Receipt, Request, clip, valid_request_number)
+from engineer_plan_model import EXPECTED_OBJECTS as PLAN_EXPECTED_OBJECTS
+from engineer_plan_model import PLAN_SCHEMA
+from engineer_rollout_model import EXPECTED_OBJECTS as ROLLOUT_EXPECTED_OBJECTS
+from engineer_rollout_model import ROLLOUT_SCHEMA
 from fleet_validate import UNIT_NAME_LIMIT
 BUSY_MS = 5000  # How long a connection waits for another writer's lock (prepare), at most once per lock.
 
@@ -107,8 +112,9 @@ CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS awaiting_runs ON runs (id) WHERE {awaiting};
 CREATE INDEX IF NOT EXISTS started_runs ON runs (id) WHERE {started};
 """.format(awaiting=AWAITING, started=STARTED)
-VERSION = 3
-READABLE = (2, VERSION)  # A read-only reader also accepts a version 2 journal that the service has not yet upgraded.
+CORE_EXPECTED_OBJECTS = (("table", "runs"), ("table", "retry"), ("table", "reports"), ("table", "status"),
+                         ("index", "awaiting_runs"), ("index", "started_runs"))
+VERSION = 2
 RECENT_RUN_LIMIT = 6
 JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, caller TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, target TEXT,
@@ -117,51 +123,39 @@ JOB_SCHEMA = ("""CREATE TABLE IF NOT EXISTS model_jobs (
     version INTEGER NOT NULL DEFAULT 0
 )""", """CREATE UNIQUE INDEX IF NOT EXISTS model_job_identity ON model_jobs(kind, caller, key)
     WHERE kind='request' OR state NOT IN ('done', 'failed')""")
-# Version 3: update plans (engineer_plans.py), their steps and the decisions they ask. Nothing outside engineer_plans.py
-# reads them. One plan in flight per scope; a plan waiting behind it is queued.
-PLAN_SCHEMA = ("""CREATE TABLE IF NOT EXISTS update_plans (
-    id INTEGER PRIMARY KEY, scope TEXT NOT NULL, target TEXT NOT NULL, base TEXT NOT NULL, state TEXT NOT NULL,
-    selected TEXT, follows INTEGER REFERENCES update_plans(id),
-    created INTEGER NOT NULL, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 0
-)""", """CREATE UNIQUE INDEX IF NOT EXISTS plan_target ON update_plans(scope, target)""",
-    """CREATE UNIQUE INDEX IF NOT EXISTS active_plan ON update_plans(scope)
-    WHERE state NOT IN ('queued', 'ready', 'superseded', 'abandoned')""",
-    """CREATE TABLE IF NOT EXISTS plan_steps (
-    plan INTEGER NOT NULL REFERENCES update_plans(id), step TEXT NOT NULL, state TEXT NOT NULL, inputs TEXT NOT NULL,
-    result TEXT, external TEXT, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (plan, step)
-)""", """CREATE TABLE IF NOT EXISTS plan_decisions (
-    plan INTEGER NOT NULL REFERENCES update_plans(id), key TEXT NOT NULL, standing INTEGER NOT NULL DEFAULT 0,
-    decision_id TEXT, identifier TEXT, state TEXT NOT NULL DEFAULT 'open', answer TEXT, answered INTEGER,
-    PRIMARY KEY (plan, key)
-)""")
+JOB_EXPECTED_OBJECTS = (("table", "model_jobs"), ("index", "model_job_identity"))
+EXPECTED_OBJECTS = (*CORE_EXPECTED_OBJECTS, *JOB_EXPECTED_OBJECTS, *PLAN_EXPECTED_OBJECTS,
+                    *ROLLOUT_EXPECTED_OBJECTS)
+SCHEMA_CHECK_ARGS = tuple(value for item in EXPECTED_OBJECTS for value in item)
+SCHEMA_CHECK_SQL = ("SELECT count(*) FROM sqlite_master WHERE (type, name) IN (VALUES "
+                    + ", ".join("(?, ?)" for _ in EXPECTED_OBJECTS) + ")")
 RUN_COLUMNS = "id, started, units, target, observed, cause, action, launch_boot_id, launch_boottime"
 Ladder = namedtuple("Ladder", "attempts after outcome run")
 
 
+def supported(version, create):
+    return version == VERSION or (create and version == 0)
+
+
 def prepare(db, *, create=True):
-    """Create the schema, upgrade a version 2 journal to 3 in one transaction, or refuse an unknown version. A reader
-    that may not create (create=False) changes nothing and also accepts version 2."""
+    """Prepare additive tables atomically. Read-only opens never change the schema."""
     db.execute(f"PRAGMA busy_timeout = {BUSY_MS}")
     version, = db.execute("PRAGMA user_version").fetchone()
-    if create and version == VERSION and db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='model_job_identity'").fetchone():
-        return
-    if create and version in (0, *READABLE):
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version, = db.execute("PRAGMA user_version").fetchone()
-            if version == 0:
-                for statement in SCHEMA.split(";"):
-                    db.execute(statement)
-                version = 2
-            if version in READABLE:
-                for statement in (*JOB_SCHEMA, *PLAN_SCHEMA):
-                    db.execute(statement)
-                db.execute(f"PRAGMA user_version={VERSION}")
-                version = VERSION
-    if version != VERSION and (create or version not in READABLE):
+    if not supported(version, create):
         raise ValueError("Unsupported Engineer journal schema")
+    if not create:
+        return
+    if version == VERSION and db.execute(SCHEMA_CHECK_SQL, SCHEMA_CHECK_ARGS).fetchone() == (len(EXPECTED_OBJECTS),):
+        return
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        version, = db.execute("PRAGMA user_version").fetchone()
+        if not supported(version, create):
+            raise ValueError("Unsupported Engineer journal schema")
+        for statement in (*SCHEMA.split(";"), *JOB_SCHEMA, *PLAN_SCHEMA, *ROLLOUT_SCHEMA):
+            db.execute(statement)
+        if version == 0:
+            db.execute(f"PRAGMA user_version={VERSION}")
 
 
 JOB_COLUMNS = ", ".join(field.name for field in fields(Job))
