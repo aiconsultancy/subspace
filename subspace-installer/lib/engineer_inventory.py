@@ -59,7 +59,7 @@ from engineer_observe import (Observed, Roster, containers, observe_deployed, ob
 from engineer_source_cache import FetchError, credential_config, source_cache
 import engineer_trust
 from engineer_trust import named_uids, trusted_uids
-from fleet_validate import Invalid, plain_absolute
+from fleet_validate import COMMIT_SHA, Invalid, plain_absolute
 from git_source import display_url, redact_urls, remote_key
 
 
@@ -377,13 +377,33 @@ def consensus(live):
     return next(iter(commits)) if len(commits) == 1 and None not in commits and clean and not live.unavailable else None
 
 
-def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None):
+def journal_base(objects, pin, base, records):
+    """Use a recorded integration only if the pin contains it and it advances the Git base."""
+    for record in records:
+        merged, upstream = record.get("mergedCommit"), record.get("incorporatedUpstream")
+        if (all(isinstance(sha, str) and COMMIT_SHA.fullmatch(sha) for sha in (merged, upstream))
+                and upstream != base and objects("merge-base", "--is-ancestor", merged, pin).ok
+                and objects("merge-base", "--is-ancestor", base, upstream).ok):
+            return upstream
+    return base
+
+
+def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None, plans=None):
     """The upstream base, with evidence of a verified fetch or why it is unknown. Without a fetch cache it is
     unknown, as the host's one note says."""
     if host.cache is None:
         return None
+    git_base = None
+
+    def refine(objects, verified_pin, base):
+        nonlocal git_base
+        git_base = base
+        return journal_base(objects, verified_pin, base, plans.incorporation_records(name, pin.repo))
+
     try:
         options = {"inspect_pin": inspect_pin} if inspect_pin is not None else {}
+        if plans is not None:
+            options["refine_base"] = refine
         base = host.cache.merge_base(pin.repo, pin.commit, oss, **options)
     except FetchError as error:
         evidence.append(f"{name}: {error}; incorporated upstream unknown")
@@ -391,6 +411,8 @@ def incorporated(name, pin, oss, host, evidence, *, inspect_pin=None):
     evidence.append(f"{name}: confirmed {pin.commit[:12]} at {display_url(pin.repo)}")
     if base is None:
         evidence.append(f"{name}: {pin.commit[:12]} shares no history with {display_url(oss)}")
+    elif git_base is not None and git_base != base:
+        evidence.append(f"{name}: a verified integration records upstream {base[:12]}")
     elif base == pin.commit:
         evidence.append(f"{name}: {pin.commit[:12]} is on the OSS default branch")
     else:
@@ -510,7 +532,7 @@ def component_names(specs, pin_names, evidence):
     return dict.fromkeys((*COMPONENTS, *specs, *valid))
 
 
-def inventory(config, host, *, deployment_failure=None):
+def inventory(config, host, *, deployment_failure=None, plans=None):
     """The inventory of every component a validated configuration and the installed files name."""
     entries = inventory_components(config["components"])
     deployment_path = config.get("deploymentRepository")
@@ -570,7 +592,8 @@ def inventory(config, host, *, deployment_failure=None):
     for name, (pin, oss) in fetches.items():
         report = reports[name]
         inspect = inspect_pin if name == "subspace" and commit == pin.commit and tree is None else None
-        report["incorporatedUpstream"] = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect)
+        report["incorporatedUpstream"] = incorporated(name, pin, oss, host, report["evidence"], inspect_pin=inspect,
+                                                      plans=plans)
     if derived_irc:
         attribute_irc(reports["irc"], parent, commit, tree)
     return redact({"fleet": config.get("fleet"), "deploymentRepository": deployment, "evidence": evidence,

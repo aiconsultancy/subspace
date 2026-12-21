@@ -104,7 +104,7 @@ class SourceCache:
         if not compacted.ok:
             raise FetchError(f"could not compact the cache: Git exit {compacted.returncode}")
 
-    def merge_base(self, repo, commit, oss, *, inspect_pin=None):
+    def merge_base(self, repo, commit, oss, *, inspect_pin=None, refine_base=None):
         """The unique merge base with oss's default branch, or None if they share no history, once
         repo itself has proved it serves commit. Under the cache's lock for oss, taken first so that a busy cache
         fetches nothing, it proves the pin and requests the history of the commit and the OSS default branch with a
@@ -132,14 +132,15 @@ class SourceCache:
                 raise FetchError("the cache history is shallow or its completeness is unknown")
             self.compact(dest)
             base = self.git(dest, "merge-base", "--all", pin, upstream)
-        if base.returncode == 1:
-            return None
-        candidates = base.stdout.splitlines()
-        if not base.ok or not candidates or not all(COMMIT_SHA.fullmatch(item) for item in candidates):
-            raise FetchError(f"could not read the merge base: Git exit {base.returncode}")
-        if len(candidates) != 1:
-            raise FetchError("the upstream merge base is ambiguous")
-        return candidates[0]
+            if base.returncode == 1:
+                return None
+            candidates = base.stdout.splitlines()
+            if not base.ok or not candidates or not all(COMMIT_SHA.fullmatch(item) for item in candidates):
+                raise FetchError(f"could not read the merge base: Git exit {base.returncode}")
+            if len(candidates) != 1:
+                raise FetchError("the upstream merge base is ambiguous")
+            return (refine_base(self.local_objects(dest), pin, candidates[0]) if refine_base is not None
+                    else candidates[0])
 
     def refresh_deployment(self, repo):
         """Publish the deployment repo's freshly fetched HEAD in its own bare store. Never check out remote files."""

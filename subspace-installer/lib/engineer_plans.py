@@ -252,16 +252,31 @@ class PlanStore:
                        "ON CONFLICT(plan, step) DO UPDATE SET token=excluded.token", (plan_id, step, claim))
             return claim
 
-    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim):
+    def finish_step(self, plan_id, step, input_digest, state, result=None, external=None, due=0, *, claim, selected=None):
         """Settle only the running attempt that produced this result, under the same writer lock as start_step."""
-        if state not in SETTLED:
+        if state not in SETTLED or (selected is not None and state != StepState.DONE):
             raise ValueError("A step settles as waiting, done, failed or blocked")
         with self.write() as db:
-            return db.execute("UPDATE plan_steps SET state=?, result=?, external=coalesce(?, external), due=? "
-                              "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
-                              "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
-                              (state.value, encoded(result), encoded(external), due, plan_id, step,
-                               input_digest, plan_id, step, claim)).rowcount > 0
+            changed = db.execute("UPDATE plan_steps SET state=?, result=?, external=coalesce(?, external), due=? "
+                                 "WHERE plan=? AND step=? AND input_digest=? AND state='running' AND EXISTS "
+                                 "(SELECT 1 FROM plan_step_claims WHERE plan=? AND step=? AND token=?)",
+                                 (state.value, encoded(result), encoded(external), due, plan_id, step,
+                                  input_digest, plan_id, step, claim)).rowcount > 0
+            if changed and selected is not None:
+                row = db.execute(f"SELECT selected FROM update_plans WHERE id=? AND {IN_FLIGHT_SQL}",
+                                 (plan_id,)).fetchone()
+                if row is None:
+                    raise ValueError("An inactive plan cannot select a build input")
+                db.execute("UPDATE update_plans SET selected=?, version=version+1, updated=? WHERE id=?",
+                           (encoded({**(loaded(row[0]) or {}), **selected}), self.now(), plan_id))
+            return changed
+
+    def incorporation_records(self, component, repo):
+        """Recent, completed merge proofs from this repository, newest plan first."""
+        for result, in self.db.execute("SELECT result FROM plan_steps WHERE step=? AND state='done' "
+                                       "AND json_extract(result, '$.repository')=? ORDER BY plan DESC LIMIT 64",
+                                       (f"merged:{component}", repo)):
+            yield loaded(result)
 
     def steps(self, plan_id):
         cursor = self.db.cursor()

@@ -6,10 +6,11 @@ view to its own sandbox and returns a patch; it never exposes Git metadata or
 allows the model to write to the supervisor's checkout.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
+import shutil
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Literal, Protocol
 
 from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
@@ -133,17 +134,38 @@ def _check_batch(worktree, execute):
     return summary, environment, tails
 
 
+def _verified_scratch(scratch, state_dir):
+    # Do not silently use the earlier device-only check on a pooled filesystem.
+    try:
+        from engineer_pair import _bounded_scratch, _read_mountinfo
+    except ImportError:
+        raise IntegrationError("The mount-aware scratch verifier must be installed before integrations run") from None
+    return _bounded_scratch(scratch, state_dir, read_mountinfo=_read_mountinfo)
+
+
 class Integrator:
-    def __init__(self, store, mirror, scratch, *, checks, repair, runner=run):
+    def __init__(self, store, mirror, scratch, *, state_dir, checks, repair, runner=run,
+                 verify_scratch=_verified_scratch, stat=Path.stat):
         self.store, self.mirror = store, mirror
-        self.scratch = scratch.resolve(strict=True)
+        self.scratch, self.device = verify_scratch(scratch, state_dir)
+        self.stat = stat
         self.checks, self.repair, self.runner = checks, repair, runner
 
+    def _same_device(self, path):
+        if self.stat(path).st_dev != self.device:
+            raise IntegrationError("The integration workspace moved off its verified scratch filesystem")
+
     def _git(self, worktree, *args, binary=False):
-        return git(self.runner, worktree / ".git", *args, work_tree=worktree, config=OFFLINE_GIT,
+        # Commands such as git apply resolve paths from the process directory,
+        # even when Git is given an explicit work tree.
+        def in_worktree(argv, *args, **kwargs):
+            return self.runner([argv[0], "-C", str(worktree), *argv[1:]], *args, **kwargs)
+
+        return git(in_worktree, worktree / ".git", *args, work_tree=worktree, config=OFFLINE_GIT,
                    env={"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}, grouped=True, binary=binary)
 
     def _worktree(self, plan, fork, *, create=False):
+        self._same_device(self.scratch)
         path = self.scratch / f"plan-{plan.id}-{fork.component}"
         if create:
             if path.exists() or path.is_symlink():
@@ -157,6 +179,7 @@ class Integrator:
                      "creation of the integration checkout")
         if not path.is_dir() or path.resolve(strict=True) != path:
             raise IntegrationError("The private integration checkout is unavailable")
+        self._same_device(path)
         return path
 
     def _prompt(self, fork, worktree, kind, round_number, paths=(), diagnostics=()):
@@ -168,17 +191,24 @@ class Integrator:
                             _safe_prompt_text(_checked(objects("diff", "--stat", fork.upstream_base, fork.head), "fork diff"), 4096))
 
     def _apply(self, plan, step, prompt):
-        result = self.repair(plan, step, prompt)
-        if not isinstance(result, RepairResult) or result.status not in {"patch", "blocked", "failed"}:
-            raise IntegrationError("The repair adapter returned an invalid result")
-        if result.status != "patch":
-            return StepState.BLOCKED if result.status == "blocked" else StepState.FAILED
-        if not isinstance(result.patch, bytes) or not 1 <= len(result.patch) <= MAX_PATCH:
-            raise IntegrationError("The repair patch is empty or exceeds its bound")
-        with NamedTemporaryFile(dir=self.scratch) as patch:
-            patch.write(result.patch)
-            patch.flush()
-            _checked(self._git(prompt.worktree, "apply", "--", patch.name), "application of the repair patch")
+        self._same_device(self.scratch)
+        with TemporaryDirectory(prefix="engineer-repair-", dir=self.scratch) as temporary:
+            scope = Path(temporary)
+            self._same_device(scope)
+            projection = scope / "source"
+            shutil.copytree(prompt.worktree, projection, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            self._same_device(projection)
+            result = self.repair(plan, step, replace(prompt, worktree=projection))
+            if not isinstance(result, RepairResult) or result.status not in {"patch", "blocked", "failed"}:
+                raise IntegrationError("The repair adapter returned an invalid result")
+            if result.status != "patch":
+                return StepState.BLOCKED if result.status == "blocked" else StepState.FAILED
+            if not isinstance(result.patch, bytes) or not 1 <= len(result.patch) <= MAX_PATCH:
+                raise IntegrationError("The repair patch is empty or exceeds its bound")
+            with NamedTemporaryFile(dir=scope) as patch:
+                patch.write(result.patch)
+                patch.flush()
+                _checked(self._git(prompt.worktree, "apply", "--", patch.name), "application of the repair patch")
         _checked(self._git(prompt.worktree, "add", "--all", "--", "."), "staging the repair")
         _checked(self._git(prompt.worktree, "diff", "--cached", "--check"), "checking the repaired stage")
         return None
@@ -252,7 +282,8 @@ class Integrator:
         delay = (RETRY_DELAYS[min(attempts - 1, len(RETRY_DELAYS) - 1)] if state in {StepState.FAILED, StepState.BLOCKED}
                  else 60 if state == StepState.WAITING else 0)
         due = self.store.now() + delay if delay else 0
-        if not self.store.finish_step(plan.id, name, key, state, result=result, due=due, claim=claim):
+        selected = result.get("selected") if state == StepState.DONE else None
+        if not self.store.finish_step(plan.id, name, key, state, result=result, due=due, claim=claim, selected=selected):
             raise IntegrationError("The integration step claim was retired")
         return result
 
