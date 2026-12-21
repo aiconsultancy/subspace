@@ -412,8 +412,7 @@ class SettingsTests(unittest.TestCase):
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                       "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
-                                      "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service",
-                                      engineer_model.ENGINEER_PAIR_MOUNT})
+                                      "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -469,13 +468,14 @@ class SettingsTests(unittest.TestCase):
             Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"),
             owner=(990, 991), memory_mib=memory, kernel=kernel)
         files = render(4096, "6.1.0-debian")
-        mount = files[engineer_model.ENGINEER_PAIR_MOUNT]
+        self.assertNotIn(engineer_model.ENGINEER_PAIR_MOUNT, files)
+        self.assertNotIn("RequiresMountsFor", files[engineer_model.UPDATE])
+        with patch.object(engineer_install, "UPDATE_ENABLED", True):
+            mount = render(4096, "6.1.0-debian")[engineer_model.ENGINEER_PAIR_MOUNT]
+            files = render(65536, "6.8.0-ubuntu")
         self.assertIn(f"Where={engineer_model.UPDATE_SCRATCH}\n", mount)
         self.assertIn("Options=mode=0700,uid=990,gid=991,size=1024M,nosuid,nodev\n", mount)
         self.assertNotIn("[Install]", mount)
-        self.assertNotIn("RequiresMountsFor", files[engineer_model.UPDATE])
-        with patch.object(engineer_install, "UPDATE_ENABLED", True):
-            files = render(65536, "6.8.0-ubuntu")
         mount, unit = (files[name] for name in (engineer_model.ENGINEER_PAIR_MOUNT, engineer_model.UPDATE))
         self.assertIn("Options=mode=0700,uid=990,gid=991,size=8192M,nosuid,nodev,noswap\n", mount)
         self.assertIn(f"RequiresMountsFor={engineer_model.UPDATE_SCRATCH}\n", unit)
@@ -582,7 +582,7 @@ class SettingsTests(unittest.TestCase):
                 runtime.provision_accounts(cfg)
                 self.assertEqual([call.args for call in account.call_args_list].count(identity), 1)
                 account.reset_mock()
-                runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
+                emitted = runtime.engineer_units(cfg, {"example-engineer": "fixture-password"}, [])
                 settings = json.loads((etc / "engineer.json").read_text())
                 profile = json.loads((etc / "engineer-opencode.json").read_text())
                 choice = cfg["engineer"]["model"]
@@ -603,8 +603,8 @@ class SettingsTests(unittest.TestCase):
                 self.assertNotIn(key, (etc / "engineer-opencode.json").read_text())
                 self.assertEqual(written, {"engineer.json": (0o640, 990),
                                            "engineer-opencode.json": (0o640, 990),
-                                           engineer_model.ENGINEER_PAIR_MOUNT: (0o644, "root"),
                                            **{unit: (0o644, "root") for unit in settings["units"]}})
+                self.assertEqual(tuple(emitted), engineer_install.UNITS)
                 self.assertEqual(sorted(path.name for path in etc.glob("engineer*")),
                                  ["engineer-opencode.json", "engineer.json"])
                 # A rotated key reaches the Engineer at the next install.
@@ -736,7 +736,7 @@ class SettingsTests(unittest.TestCase):
     def test_the_engineers_unit_inventory_is_one_tuple(self):
         files = engineer_install.unit_files(Path("/var/lib/subspace-fleet/engineer"),
                                             Path("/etc/subspace-fleet/engineer.json"), Path("/opt/subspace-fleet"), **UNIT_FIXTURE)
-        self.assertEqual(tuple(files), engineer_install.INSTALLED_UNITS)
+        self.assertEqual(tuple(files), engineer_install.UNITS)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             engineer_install.main(["units"])

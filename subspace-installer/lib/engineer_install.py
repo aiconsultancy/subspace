@@ -359,7 +359,9 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
         UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
                             scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=survey),
-        ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel),
+        # Older installers cannot retire mounts from their saved unit roster. Do not write or list this
+        # mount in the dormant release; activation must first provide a tested rollback path for it.
+        **({ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel)} if UPDATE_ENABLED else {}),
     }
 
 
