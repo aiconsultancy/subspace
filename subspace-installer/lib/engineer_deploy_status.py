@@ -73,8 +73,9 @@ def health(journal):
     if not isinstance(checks, dict) or type(last.get("at")) is not int:
         return {"at": None, "ok": None, "failing": []}
     failing = sorted(filter(None, (name(check) for check, ok in checks.items() if ok is False)))
-    known = all(ok is not None for ok in checks.values()) and not last.get("deferred")
-    return {"at": last["at"], "ok": (not failing and not last.get("faults")) if known else None,
+    # The display filter excludes real probe names such as "Subspace API". Decide from the raw verdicts.
+    known = bool(checks) and all(type(ok) is bool for ok in checks.values()) and not last.get("deferred")
+    return {"at": last["at"], "ok": (all(checks.values()) and not last.get("faults")) if known else None,
             "failing": failing[:DECISIONS]}
 
 
