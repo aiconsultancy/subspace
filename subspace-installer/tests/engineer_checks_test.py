@@ -113,6 +113,18 @@ class ManifestTests(unittest.TestCase):
                                 sources=[(files, files.__getitem__)])
         self.assertTrue(guard("verify"))
 
+    def test_make_recipe_and_its_helper_can_come_from_different_pins(self):
+        rules = {"Makefile": "verify: ; @bash " + chr(92) + "\n verify\n"}
+        helper = {"verify": "exit 1\n"}
+        checks = (Check("verify", ("make", "verify"), 30),)
+        sources = [(tree, tree.__getitem__) for tree in (rules, helper)]
+        guard = protected_paths(checks, included={"Makefile"}, sources=sources)
+        self.assertTrue(guard("verify"))
+        for recipe in ("verify: ; cd nested && bash verify", "override .RECIPEPREFIX := >"):
+            rules["Makefile"] = recipe
+            with self.assertRaises(ValueError):
+                protected_paths(checks, included={"Makefile"}, sources=sources)
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

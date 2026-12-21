@@ -123,8 +123,16 @@ def protected_paths(checks, *, included=(), sources=()):
     # Keep neighbouring check helpers (including JS imports) intact, without treating
     # a syntax-only argument as a verifier or declaring the whole product root immutable.
     folders = {str(Path(path).parent) for path in scripts if "/" in path}
-    for paths, read in sources:
-        available = set(paths)
+    # A wrapper and its helper may come from different parents. Trace both versions of
+    # every shared entry, with files unique to either parent visible in both traversals.
+    sources = [(set(paths), reader) for paths, reader in sources]
+    available = set().union(*(paths for paths, _ in sources))
+    for primary, reader in sources:
+        def read(path, primary=primary, reader=reader):
+            if path in primary:
+                return reader(path)
+            return next(other(path) for paths, other in sources if path in paths)
+
         recipes = set(included) & available if directories else set()
         helpers = shell_helpers((scripts - python) | recipes, available, read, directories)
         executables.update(helpers)
@@ -235,11 +243,13 @@ def shell_helpers(roots, paths, read, directories):
         if len(found) > 128:
             raise ValueError("Too many check helpers to verify for repair")
         for line in read(path).replace("\\\n", " ").splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            if ".RECIPEPREFIX" in line:
+                raise ValueError("Custom recipe prefixes need independent repair review")
             if makefile_path(path) and not line.startswith("\t"):
-                if line.lstrip().startswith(".RECIPEPREFIX"):
-                    raise ValueError("Custom recipe prefixes need independent repair review")
                 rule, separator, command = line.partition(";")
-                if not separator or ":" not in rule or rule.lstrip().startswith("#"):
+                if not separator or ":" not in rule:
                     continue
                 line = "\t" + command
             if (not line.lstrip().startswith("#") and
@@ -248,6 +258,8 @@ def shell_helpers(roots, paths, read, directories):
             recipe = makefile_path(path) and line.startswith("\t")
             if recipe:
                 line = line.lstrip().lstrip("@+-")
+            if re.search(r"""(?:^|[;&|()\s])['"]?(?:cd|pushd|popd)\b""", line):
+                raise ValueError("A verifier changing directory needs independent repair review")
             # Interpreter arguments can be bare filenames, including extensionless scripts at the root.
             if recipe or not makefile_path(path):
                 for word in re.findall(r"[a-zA-Z0-9._+@/-]+", line):
