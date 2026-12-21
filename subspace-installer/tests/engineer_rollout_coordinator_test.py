@@ -349,6 +349,12 @@ class LeaseTest(Rollout):
         host.running["irc"] = revision
         self.run_until(lambda: self.state() == S.DONE.value)
 
+    def test_a_failed_host_blocks_the_pipeline_even_when_the_pipeline_is_listed_first(self):
+        irc = {"component": "irc", "kind": "vm", "host": "fleet-b"}
+        self.fleets(shared=(*API, irc), owned={"fleet-b": ("irc",)}, outcomes={"fleet-b": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.pins.opened, 0)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")

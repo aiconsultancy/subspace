@@ -317,7 +317,7 @@ class Rollouts:
         run = self.deploy.get(self.db, id=run_id) if run_id is not None and check is None else None
         if isinstance(run, dict) and run.get("state") in ENDING:
             check = run.get("verification")
-            if not checked_since(check, document["sharedAt"]):
+            if run["state"] != "done" or not checked_since(check, document["sharedAt"]):
                 check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check}
 
@@ -495,7 +495,13 @@ class Rollouts:
             wave = rollout.waves[0 if state is RolloutState.CANARY_VERIFY else rollout.wave]
             return worst(self.fleet_verdict(rollout, fleet) for fleet in wave)
         if state is RolloutState.SHARED:
-            return worst(self.shared_verdict(rollout, item) for item in rollout.shared)
+            # A pins pull can merge independently. Do not open it until all hosted changes pass.
+            hosted = worst(self.shared_verdict(rollout, item) for item in rollout.shared
+                           if item["kind"] == SharedKind.VM.value)
+            if hosted is not Verdict.PASSED:
+                return hosted
+            return worst(self.shared_verdict(rollout, item) for item in rollout.shared
+                         if item["kind"] == SharedKind.PIPELINE.value)
         if state is RolloutState.COMPAT:
             return worst(self.compat_verdict(rollout, target.name) for target in
                          self.store.targets(rollout.id)
@@ -637,4 +643,11 @@ class Rollouts:
         check = status.get("checkNow") if status else None
         if not checked_since(check, rollout.shared_at) or not self.recent(check["at"]):
             return Verdict.WAITING
+        revisions = check.get("revisions")
+        components = status.get("components")
+        if not isinstance(revisions, dict) or not revisions or not isinstance(components, dict):
+            return Verdict.FAILED
+        if any(not isinstance(components.get(name), dict) or components[name].get("running") != commit
+               for name, commit in revisions.items()):
+            return Verdict.FAILED
         return Verdict.PASSED if check.get("healthy") is True else Verdict.FAILED
