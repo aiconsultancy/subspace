@@ -295,12 +295,21 @@ class SurveyTests(InventoryTestCase):
         self.assertEqual(result["components"]["stargate"]["desiredPin"]["commit"], self.fx.st2)
 
     def test_a_failed_survey_does_not_reannounce_the_findings_already_reported(self):
-        self.check(Runner(git_errors={str(self.state / "deployment.git"): "fixture"}))
+        store = self.state / "deployment.git"
+
+        class BadFetch(Runner):
+            def __call__(self, argv, *args, **kwargs):
+                if f"--git-dir={store}" in argv and "fetch" in argv:
+                    return Result(1, "", "")
+                return super().__call__(argv, *args, **kwargs)
+
+        first = self.check(BadFetch())
+        self.assertIn("could not fetch the deployment repository", first["deploymentRepositoryFetch"])
         before = len(self.reports())
         with patch.object(survey, "collect", side_effect=RuntimeError("fixture")):
             self.assertIsNone(self.check())
         self.assertEqual(len(self.reports()), before + 1, "only the failure")
-        self.check(Runner(git_errors={str(self.state / "deployment.git"): "fixture"}))
+        self.check(BadFetch())
         self.assertEqual(len(self.reports()), before + 1, "nothing announced again")
 
     def test_installed_payload_runs_inventory_without_fetch_or_checkout_imports(self):

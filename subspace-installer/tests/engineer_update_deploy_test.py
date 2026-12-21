@@ -318,6 +318,8 @@ class ForgeCheckTests(DeployStepTestCase):
         self.assertNotEqual(repaired, first)
         self.assertEqual({key: self.deploy(plan).external[key] for key in ("head", "intended", "repairs", "pull")},
                          {"head": first, "intended": repaired, "repairs": 1, "pull": number})
+        self.assertEqual(self.deploy(plan).due, self.clock.now + 60)
+        self.clock.now += 60
         self.assertEqual(self.plan()["state"], "waiting", "the repaired pull request is followed, not refused")
         recovered = self.deploy(plan).external
         self.assertEqual((recovered["head"], recovered["intended"]), (repaired, None))

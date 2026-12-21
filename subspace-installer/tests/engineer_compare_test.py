@@ -19,7 +19,7 @@ from engineer_compare import ComparisonError, DeploymentBaseline, bounded_record
 from engineer_git import GroupUncertain, Result, run  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_repository_lease import STAMP_BYTES, StoreNeedsReconciliation, intent_path
-from engineer_source_cache import FetchError, SourceCache, StoreBusy, StoreUnavailable  # noqa: E402
+from engineer_source_cache import CacheBusy, FetchError, SourceCache, StoreBusy, StoreUnavailable  # noqa: E402
 from stargate_source import Feature  # noqa: E402
 
 
@@ -178,7 +178,7 @@ class CompareTests(unittest.TestCase):
             with self.assertRaisesRegex(ComparisonError, "base is not an ancestor"):
                 compare(store.objects, candidate, base)
             other = SourceCache(self.cache.root, run, schemes=("file",))
-            with self.assertRaisesRegex(FetchError, "busy"), other.work_store(remote):
+            with self.assertRaisesRegex(CacheBusy, "busy"), other.work_store(remote):
                 self.fail("acquired the same integration cache twice")
 
     def test_a_work_store_copy_keeps_its_own_branches_and_takes_in_the_mirror_and_inputs(self):
