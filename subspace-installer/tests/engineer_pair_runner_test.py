@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +16,8 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_pair as pair  # noqa: E402
 import engineer_pair_stage as stage  # noqa: E402
+from engineer_checks import CheckReceipt  # noqa: E402
+from engineer_systemd import Outcome  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
 from payload import manifest_text, read_payload  # noqa: E402
@@ -103,8 +106,7 @@ class FleetVM:
 
     def check(self, check, worktree):
         self.checked.append((check, worktree))
-        return {"name": check.name, "outcome": "exited", "exitCode": self.results.get(check.name, 0),
-                "sha256": "fixture"}
+        return CheckReceipt.of(check.name, Outcome("exited", self.results.get(check.name, 0), 0), sha256="fixture")
 
 
 class PairTests(unittest.TestCase):
@@ -116,8 +118,9 @@ class PairTests(unittest.TestCase):
         self.state_dir.mkdir()
         self.devices = {Path("/"): 1, self.state_dir: 2, self.root: 3}
         self.filesystem = SimpleNamespace(f_blocks=pair.MAX_SCRATCH_BYTES // 4096, f_frsize=4096)
-        self.enterContext(patch.object(pair, "stat", side_effect=lambda path: SimpleNamespace(st_dev=self.devices[Path(path)])))
-        self.enterContext(patch.object(pair, "statvfs", return_value=self.filesystem))
+        self.fstype = "tmpfs"
+        self.mount_id = 22
+        self.switched_prefix = None
         self.inputs = pair.PlanInputs({"stargate": {"ref": "old"}}, {"proxyKey": "fictional-plan-only"})
         for name in ("subspace.git", "stargate.git", "cache"):
             (self.root / name).mkdir()
@@ -128,33 +131,99 @@ class PairTests(unittest.TestCase):
                                        self.root / "subspace.git", self.root / "stargate.git",
                                        self.root / "bun", stargate_source.file_digest(self.root / "bun"), self.root / "cache")
 
+    def stat(self, path):
+        path = self.root if isinstance(path, int) else Path(path)
+        if self.switched_prefix and path.parent == self.root and path.name.startswith(self.switched_prefix):
+            return SimpleNamespace(st_dev=7)
+        return SimpleNamespace(st_dev=self.devices.get(path, self.devices[self.root]))
+
+    def mountinfo(self):
+        device = self.devices[self.root]
+        path = str(self.root).replace(" ", r"\040")
+        return (f"21 20 0:1 / / rw - ext4 /dev/fixture rw\n22 21 {os.major(device)}:{os.minor(device)} / {path} rw "
+                f"- {self.fstype} fixture rw\n").encode()
+
+    @property
+    def probe(self):
+        return pair.Probe(self.mountinfo, lambda fd: self.mount_id, self.stat, lambda _: self.filesystem)
+
     def run_pair(self, **overrides):
         return pair.run_pair(overrides.pop("sources", self.sources), self.inputs, self.root,
                              state_dir=self.state_dir,
                              check_workspace=overrides.pop("check_workspace", self.vm.projection),
-                             spawn=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop, **overrides)
+                             spawn=self.vm.launch, check_runner=self.vm.check, run=self.vm.stop,
+                             probe=self.probe, **overrides)
 
     def test_refuses_shared_or_oversized_scratch_before_launching(self):
         for device, extra_blocks in ((1, 0), (2, 0), (3, 1)):
             with self.subTest(device=device, extra_blocks=extra_blocks):
                 self.devices[self.root] = device
                 self.filesystem.f_blocks = pair.MAX_SCRATCH_BYTES // 4096 + extra_blocks
-                with self.assertRaisesRegex(ValueError, "dedicated filesystem of at most 8 GiB"):
+                with self.assertRaisesRegex(ValueError, "dedicated tmpfs of at most 8 GiB"):
                     self.run_pair()
         self.assertEqual(self.vm.launches, [])
         self.assertEqual(self.vm.checked, [])
 
     def test_accepts_a_separate_filesystem_at_the_size_limit(self):
-        self.assertEqual(pair._bounded_scratch(self.root, self.state_dir), self.root)
+        scratch = pair.bounded_scratch(self.root, self.state_dir, self.probe)
+        self.assertEqual((scratch.path, scratch.device), (self.root, 3))
         self.vm.results["stage-pins"] = 1
         [result] = self.run_pair()
-        self.assertEqual((result["name"], result["exitCode"]), ("stage-pins", 1))
+        self.assertEqual((result.name, result.exit_code), ("stage-pins", 1))
         self.assertEqual(len(self.vm.launches), 1)
+
+    def test_refuses_every_filesystem_but_tmpfs_even_on_a_distinct_device(self):
+        # A small ext4 or xfs can be a loop image stored on /, and xfs quotas can be soft.
+        for fstype in ("ext4", "xfs", "btrfs", "zfs", "overlay", "bcachefs", "unexpected"):
+            self.fstype = fstype
+            with self.subTest(fstype=fstype), self.assertRaisesRegex(ValueError, "size-capped tmpfs"):
+                self.run_pair()
+        self.assertEqual(self.vm.launches, [])
+
+    def test_the_mount_is_the_opened_directory_s_not_the_deepest_path(self):
+        # A hidden submount at the same path, or a deeper mount listed later, does not stand in for the scratch's.
+        self.mount_id = 21
+        with self.assertRaisesRegex(ValueError, "names another device"):
+            self.run_pair()
+        self.mount_id = 99
+        with self.assertRaisesRegex(ValueError, "not in the mount information"):
+            self.run_pair()
+        self.assertEqual(self.vm.launches, [])
+
+    def test_mountinfo_is_read_as_kernel_bytes(self):
+        contents = (b"1 0 0:1 / / rw - ext4 fixture rw\n"
+                    + "3 1 0:4 / /mnt/Office\u2028Backup rw - ext4 fixture rw\n".encode()
+                    + b"2 1 0:3 / /mnt/sample\\040space\\012line\xff rw shared:1 - tmpfs tmpfs rw,size=8g\n")
+        self.assertEqual(pair._mount(contents, 2), pair.Mount("0:3", "tmpfs",
+                                                              Path(os.fsdecode(b"/mnt/sample space\nline\xff"))))
+        self.assertEqual(pair._mount(contents, 3).target, Path("/mnt/Office\u2028Backup"), "U+2028 is no separator")
+        for broken, message in ((b"2 1 0:3 / /x rw tmpfs\n", "malformed"), (contents + contents, "more than once"),
+                                (b"x 1 0:3 / /x rw - tmpfs t rw\n", "malformed")):
+            with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, message):
+                pair._mount(broken, 2)
+
+    @unittest.skipUnless(Path("/proc/self/mountinfo").is_file(), "needs Linux procfs")
+    def test_the_mount_id_comes_from_the_open_directory(self):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        mount = pair._mount(pair._read_mountinfo(), pair._mount_id(fd))
+        self.assertTrue(self.root.is_relative_to(mount.target))
+
+    def test_refuses_replaced_root_and_check_scope_devices(self):
+        self.switched_prefix = "engineer-pair-"
+        with self.assertRaisesRegex(ValueError, "moved off"):
+            self.run_pair()
+        self.assertEqual(self.vm.launches, [])
+        self.switched_prefix = "engineer-pair-checks-"
+        with self.assertRaisesRegex(ValueError, "moved off"):
+            self.run_pair()
+        self.assertEqual(len(self.vm.launches), 3)
+        self.assertEqual(self.vm.checked, [])
 
     def test_pins_plan_isolation_check_order_and_disposal(self):
         with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):
             results = self.run_pair()
-        self.assertEqual([r["name"] for r in results[:3]], ["stage-pins", "installer-plan", "stargate-dependencies"])
+        self.assertEqual([r.name for r in results[:3]], ["stage-pins", "installer-plan", "stargate-dependencies"])
         [stage, plan, deps] = [launch[0] for launch in self.vm.launches]
         self.assertEqual(stage[-4:], (SUBSPACE, REPO, STARGATE, "v1.2.3"))
         self.assertEqual(self.vm.config["stargate"], {"repo": REPO, "ref": STARGATE})
@@ -187,7 +256,7 @@ class PairTests(unittest.TestCase):
                     pair.Check("fixture", ("test", "-f", "fixture"), 12),
                     pair.Check("fixture", ("test", "-f", "fixture"), 12))
         self.assertEqual(tuple(check for check, _ in self.vm.checked), expected)
-        self.assertEqual([r["name"] for r in results[-2:]], ["repository:fixture", "stargate:fixture"])
+        self.assertEqual([r.name for r in results[-2:]], ["repository:fixture", "stargate:fixture"])
         self.assertFalse(any(path.exists() for path in self.vm.wrote))
         self.assertTrue((self.sources.bun_cache / "fixture").exists())
 
@@ -204,13 +273,13 @@ class PairTests(unittest.TestCase):
 
     def test_failed_stage_stops_and_failed_plan_keeps_other_results(self):
         self.vm.results["stage-pins"] = 1
-        self.assertEqual([r["name"] for r in self.run_pair()], ["stage-pins"])
+        self.assertEqual([r.name for r in self.run_pair()], ["stage-pins"])
         self.assertEqual(self.vm.checked, [])
         self.vm.results = {"installer-plan": 1, "stargate-dependencies": 1, "policy": 1}
         results = self.run_pair()
-        self.assertEqual([r["exitCode"] for r in results[:3]], [0, 1, 1])
-        self.assertEqual(next(r for r in results if r["name"] == "installer:policy")["exitCode"], 1)
-        self.assertFalse(any(r["name"].startswith("stargate:") for r in results))
+        self.assertEqual([r.exit_code for r in results[:3]], [0, 1, 1])
+        self.assertEqual(next(r for r in results if r.name == "installer:policy").exit_code, 1)
+        self.assertFalse(any(r.name.startswith("stargate:") for r in results))
 
     def test_rejects_bad_pin_live_mirror_or_projection_into_private_app(self):
         for bad in (replace(self.sources, subspace="main"), replace(self.sources, bun=Path("/etc"))):
@@ -232,19 +301,19 @@ class PairTests(unittest.TestCase):
         check = pair.Check("external", ("fixture",), 10, True)
         with patch.object(pair, "read_checks", return_value=(check,)):
             results = self.run_pair()
-        failures = [r for r in results if r["name"].endswith(":external")]
-        self.assertEqual([(r["outcome"], r["exitCode"]) for r in failures], [("notRun", None)] * 2)
+        failures = [r for r in results if r.name.endswith(":external")]
+        self.assertEqual([(r.outcome, r.exit_code) for r in failures], [("notRun", None)] * 2)
         self.assertFalse(any(c.network for c, _ in self.vm.checked))
 
     def test_missing_isolation_launcher_or_timeout_never_falls_back_to_the_host(self):
         with patch.object(self.vm, "launch", side_effect=FileNotFoundError()) as launch:
             [receipt] = self.run_pair()
-            self.assertEqual((receipt["name"], receipt["outcome"], receipt["exitCode"]), ("stage-pins", "launchFailed", None))
+            self.assertEqual((receipt.name, receipt.outcome, receipt.exit_code), ("stage-pins", "launchFailed", None))
             launch.assert_called_once()
 
         self.vm.results["stage-pins"] = subprocess.TimeoutExpired([], 1)
         [receipt] = self.run_pair()
-        self.assertEqual((receipt["name"], receipt["outcome"], receipt["exitCode"]), ("stage-pins", "timedOut", None))
+        self.assertEqual((receipt.name, receipt.outcome, receipt.exit_code), ("stage-pins", "timedOut", None))
         [(argv, _)] = self.vm.launches
         unit = next(arg.removeprefix("--unit=") for arg in argv if arg.startswith("--unit="))
         self.vm.children[0].kill.assert_called_once_with()

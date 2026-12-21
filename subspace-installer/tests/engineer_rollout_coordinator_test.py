@@ -310,6 +310,57 @@ class LeaseTest(Rollout):
         self.assertEqual(b.local().state, S.HALTED)
         self.assertEqual(b.store.target(b.local().id, "fleet-a").state, TargetState.FAILED)
 
+    def test_a_replaced_turn_before_admission_is_discarded(self):
+        a = self.fleets()["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+        doc = self.document()
+        stale = {**doc, "lease": {**doc["lease"], "expires": self.time}}
+        result = a.rollouts.member_step(stale, *a.rollouts.trusted(stale), a.deploy.snapshot(a.db), {})
+        self.assertEqual(result, {})
+        self.assertEqual(self.submits("fleet-a"), [])
+
+    def test_returning_holder_obtains_shared_vm_attempt_from_host(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-b"},)
+        fleet = self.fleets(shared=irc, owned={"fleet-b": ("irc",)})
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        b.rollouts.take_part()
+        name = "shared:irc"
+        key = b.store.target(b.local().id, name).deploy_key
+        a.store.set_target(a.local().id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
+        document = self.document()
+        document["targets"][name] = TargetState.HEALTHY.value
+        adopted = a.rollouts.rollout_for(document, adopt=True)
+        a.rollouts.shared_verdict(adopted, irc[0])
+        self.assertEqual(a.store.target(adopted.id, name).verification["attempt"], 1)
+
+    def test_repaired_shared_drift_releases_an_unstarted_host(self):
+        shared = ({"component": "irc", "kind": "vm", "host": "fleet-b"},
+                  {"component": "api", "kind": "vm", "host": "fleet-c"})
+        fleet = self.fleets(shared=shared, owned={"fleet-b": ("irc",), "fleet-c": ("api",)})
+        self.offline.add("fleet-c")
+        self.run_until(lambda: self.document() and self.document()["targets"]["shared:irc"] == "healthy")
+        host = fleet["fleet-b"].deploy
+        revision = host.running.pop("irc")
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.clear()
+        self.round()
+        self.assertEqual(self.submits("fleet-c"), [])
+        host.running["irc"] = revision
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_remote_drift_halts_pending_wave_until_observed_repair(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
+        self.offline.add("fleet-c")
+        self.run_until(lambda: self.document() and self.document()["targets"]["fleet-b"] == "healthy")
+        fleet["fleet-b"].deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.clear()
+        self.round()
+        self.assertEqual(self.submits("fleet-c"), [])
+        fleet["fleet-b"].deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_local_repair_releases_a_pending_peer_in_the_same_wave(self):
         fleet = self.fleets(waves=(("fleet-b",), ("fleet-a", "fleet-c")), shared=(),
                             outcomes={"fleet-a": ["failed", "done"]})
@@ -544,6 +595,28 @@ class FinalTest(Rollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
         self.assertEqual(self.submits("fleet-a"), [("submit", False)])
+
+    def test_local_completion_cannot_overwrite_a_standby_halt_on_drift(self):
+        fleet = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=())
+        write = self.exchange.write_rollout
+
+        def lose_done(scope, document, version):
+            if document["state"] == S.DONE.value:
+                self.exchange.write_rollout = write
+                fleet["fleet-a"].deploy.running = dict(PREVIOUS)
+                self.time += LEASE
+                fleet["fleet-b"].rollouts.coordinate()
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = lose_done
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.time += LEASE
+        fleet["fleet-a"].rollouts.tick()
+        fleet["fleet-a"].rollouts.tick()
+        self.assertEqual(self.state(), S.HALTED.value)
+        fleet["fleet-a"].deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
 
     def test_only_recent_observations_can_skip_work(self):
         coordinator = self.fleets()["fleet-a"].rollouts

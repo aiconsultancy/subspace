@@ -7,10 +7,31 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient  # noqa: E402
+import engineer_systemd  # noqa: E402
+from engineer_integration import Attempt  # noqa: E402
+from engineer_launcher import unit_name  # noqa: E402
+from engineer_systemd import BOUNDED_UNIT, Outcome, SYSTEMCTL, run_transient, stop_unit, unit_activity, wait_for_unit  # noqa: E402
 
 
 class TransientTests(unittest.TestCase):
+    def test_retirement_and_redacted_diagnostics_cover_both_attempt_types(self):
+        for unit in (unit_name(4), Attempt(4, "integrate:example/project").unit):
+            with self.subTest(unit=unit):
+                noisy = subprocess.CompletedProcess([], 0, "ActiveState=fixture secret\nUser=ignored\nJob=0\n")
+                queued = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=42\n")
+                missing = subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")
+                stopped = subprocess.CompletedProcess([], 0, "ActiveState=inactive\nJob=0\n")
+                self.assertEqual(unit_activity(unit, Mock(return_value=noisy)), "unknown")
+                self.assertEqual(unit_activity(unit, Mock(return_value=missing)), "unknown")
+                sleeper = Mock()
+                wait_for_unit(unit, Mock(side_effect=[queued, stopped]), sleeper)
+                sleeper.assert_called_once_with(1)
+                root = Mock()
+                stop_unit(unit, root, Mock(side_effect=[queued, stopped]))
+                root.assert_called_once_with(SYSTEMCTL, "stop", "--job-mode=replace", "--", unit)
+                with self.assertRaisesRegex(OSError, "Could not confirm unit stopped"):
+                    stop_unit(unit, root, Mock(return_value=queued))
+
     def test_discarded_output_is_never_piped_and_actual_exit_codes_are_kept(self):
         child = MagicMock(spec=subprocess.Popen)
         child.wait.return_value = 125
@@ -25,6 +46,7 @@ class TransientTests(unittest.TestCase):
         self.assertEqual(argv[-3:], ("/usr/bin/echo", "$${HOME}", "a b"))
         self.assertIn("--property=RuntimeMaxSec=2s", argv)
         self.assertIn("--property=MemoryMax=1G", argv)
+        self.assertIn("--property=SendSIGKILL=yes", argv)
         for prop in BOUNDED_UNIT:
             self.assertIn(f"--property={prop}", argv)
         self.assertEqual((options["stdout"], options["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))
@@ -58,11 +80,17 @@ class TransientTests(unittest.TestCase):
         self.assertEqual((result.status, result.exit_code), ("launchFailed", None))
         stop.assert_not_called()
 
-    def test_caller_cannot_override_the_baseline(self):
+    def test_caller_cannot_override_the_baseline_or_set_unlisted_properties(self):
         spawn = Mock()
-        with self.assertRaisesRegex(ValueError, "cannot be overridden"):
-            run_transient("fixture", ("MemorySwapMax=infinity",), ("true",), 2, spawn=spawn)
+        for property, message in (("MemorySwapMax=infinity", "overrides the baseline"),
+                                  ("SendSIGKILL=no", "overrides the baseline"),
+                                  ("RuntimeMaxSec=infinity", "overrides the baseline"),
+                                  ("TimeoutStopFailureMode=abort", "not allowlisted"),
+                                  ("ExecStop=/bin/true", "not allowlisted"), ("MemoryMax", "not allowlisted")):
+            with self.subTest(property=property), self.assertRaisesRegex(ValueError, message):
+                run_transient("fixture", (property,), ("true",), 2, spawn=spawn)
         spawn.assert_not_called()
+        self.assertFalse(engineer_systemd.UNIT_PROPERTIES & engineer_systemd.MANAGED_LIMITS)
 
 
 if __name__ == "__main__":

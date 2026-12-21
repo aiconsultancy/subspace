@@ -20,6 +20,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -753,10 +754,6 @@ def agent_dispatch_config(value, api, agents):
     return settings
 
 
-# The incident monitoring source types validate() accepts (Stargate's guide defines each one's fields).
-MONITORING_SOURCES = ("sentry", "application-insights", "supabase", "datadog", "module")
-
-
 def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
     require(isinstance(value, list) and len(value) <= 20, "incidentMonitoring must be an array of up to 20 watches.")
     require(not value or rear_harness == "opencode",
@@ -772,7 +769,7 @@ def incident_monitoring_config(value, api, dispatch, rear_harness="opencode"):
         mode = watch.get("mode", "file-only")
         require(mode in ("observe", "file-only", "dispatch"), "Incident monitoring mode must be observe, file-only or dispatch.")
         require(isinstance(watch["source"], dict)
-                and watch["source"].get("type") in MONITORING_SOURCES,
+                and watch["source"].get("type") in ("sentry", "application-insights", "supabase", "datadog", "module"),
                 "Choose Sentry, Application Insights, Supabase, Datadog or a trusted monitoring module.")
         if mode == "observe":
             require("subspace" not in watch, "Observe mode does not need a Subspace destination.")
@@ -1665,6 +1662,8 @@ def checkout_registry(*, allow_unreadable=False):
 EFFECTIVE_PRIVATE_PATHS = frozenset({
     ("proxy", "key"), ("passwords",), ("operatorPassword",), ("historyPassword",), ("token",),
     ("agentDispatch", "token"), ("incidentMonitoringEnv",), ("agentsview", "databaseUrl"), ("agentsview", "readerUrl"),
+    # File names in the secrets directory, but a pasted token would otherwise print.
+    ("sites", "readGateway", "credential"), ("sites", "fleetRead", "credential"),
 })
 
 
@@ -4055,8 +4054,7 @@ def render_web(cfg, ports, seed, tokens, after, *, owners, sites=None):
             routes = officer_code.roster(options, cfg["members"])
             blocks = officer_code.caddyfile(options, routes, ports, lambda officer: engine_password(seed, officer),
                                             web.tls(*(layout.settings / name for name in web.OFFICER_TLS)))
-            officer = web.Officer(blocks, Path(options["tlsCertificate"]).read_text(),
-                                  Path(options["tlsPrivateKey"]).read_text())
+            officer = web.Officer(blocks, *web.officer_tls(options))
             write(officer_sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
             write(officer_network, json_text({"operator_https": {route["url"]: options["address"]
                                                                  for route in routes.values()}}), 0o644)
@@ -6958,11 +6956,13 @@ def print_effective_config(options):
     import engineer_effective
 
     try:
-        with engineer_effective.quiet():
+        # Silence what reading and validating print: it may quote an input.
+        with (open(os.devnull, "w", encoding="utf-8") as devnull, contextlib.redirect_stdout(devnull),
+              contextlib.redirect_stderr(devnull)):
             credentials = read_json(options.secrets, private=True)
             # Only the supplied files: not the host's checkout registry.
             cfg = validate(read_json(options.config, private=True), credentials, check_files=False, checkout_rows=[])
-            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_presence(cfg["incidentMonitoring"])}
+            cfg = {**cfg, "incidentMonitoring": engineer_effective.monitoring_summary(cfg["incidentMonitoring"])}
             result = engineer_effective.redacted_report(cfg, credentials, EFFECTIVE_PRIVATE_PATHS)
     except Exception:
         # An error from a validator may quote a rejected input. Never publish it.
@@ -7124,6 +7124,14 @@ def prepare_flags(verb, tail):
 
 def main(args):
     verb, *tail = args
+    if verb == "render" and tail and tail[0].partition("=")[0] == "--root":
+        # A preview in its own process (render_root.py): it rebinds the installer's path globals and refuses every
+        # host change, so nothing it does can reach this process or this host.
+        child = subprocess.Popen([sys.executable, "-B", str(Path(__file__).with_name("render_root.py")), *tail])
+        for signum in (signal.SIGINT, signal.SIGTERM):  # The child removes its stage, then exits: wait for it.
+            signal.signal(signum, lambda number, _frame: child.send_signal(number))
+        code = child.wait()
+        sys.exit(code if code >= 0 else 128 - code)
     boundary = (engineer_admission.close_on_failure(engineer_grant.PATH, people.IdentityError)
                 if verb in {"render", "commission"} else nullcontext())
     with boundary:

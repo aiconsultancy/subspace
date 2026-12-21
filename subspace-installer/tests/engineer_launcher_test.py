@@ -25,63 +25,6 @@ from runtime import harness_model, opencode_models, session_model  # noqa: E402
 
 
 PINNED_CLI = Path("/opt/subspace-fleet/bin/opencode")
-
-
-class IntegrationLaunchTests(unittest.TestCase):
-    def test_runs_once_in_a_dynamic_unit_without_the_repair_lease_or_credentials(self):
-        with TemporaryDirectory() as temp:
-            state = Path(temp)
-            calls = []
-
-            def root(*args, **kwargs):
-                calls.append(args)
-                return subprocess.CompletedProcess(args, 0)
-
-            def systemd(*args, **kwargs):
-                self.assertEqual(args[-1], launcher.unit_name(42, integration=True))
-                return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\n")
-
-            with patch.object(launcher, "Lease", side_effect=AssertionError("repair lock used")):
-                result = launcher.integration_run(state, 42, ("/bin/true",), root, run=systemd)
-                self.assertEqual(result.status, ModelStatus.CHECK_REQUIRED)
-                self.assertEqual(launcher.recover_attempt(state, 42, integration=True, run=systemd), result)
-                self.assertEqual(launcher.integration_run(state, 42, ("/bin/true",), root, run=systemd), result)
-
-            self.assertEqual(len(calls), 1)
-            flags = calls[0]
-            workspace = launcher.integration_workspace(42)
-            for setting in ("DynamicUser=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateNetwork=yes",
-                            f"ReadWritePaths={workspace}", "RuntimeMaxSec=1200", "StandardError=null"):
-                self.assertIn(f"--property={setting}", flags)
-            self.assertNotIn("--property=StandardError=journal", flags)
-            self.assertFalse(any("Credential" in flag or ENGINEER_USER in flag for flag in flags))
-            self.assertEqual(flags[-5:-3], ("/usr/bin/env", "-i"))
-
-    def test_receipt_recovery_does_not_replay_a_lost_launch(self):
-        with TemporaryDirectory() as temp:
-            state = Path(temp)
-
-            def refused(*args, **kwargs):
-                raise OSError("delivery unknown")
-
-            def systemd(*args, **kwargs):
-                return subprocess.CompletedProcess(args, 0, "ActiveState=inactive\n")
-
-            with self.assertRaisesRegex(OSError, "delivery unknown"):
-                launcher.integration_run(state, 42, ("/bin/true",), refused, run=systemd)
-            result = launcher.integration_run(state, 42, ("/bin/true",), self.fail, run=systemd)
-            self.assertEqual(result.status, ModelStatus.STOPPED)
-
-    def test_profile_has_only_checkout_tools_and_no_provider_or_repair_settings(self):
-        profile = engineer_install.integration_profile("example/model")
-        self.assertEqual(profile["agents"]["integration"]["steps"], 30)
-        self.assertEqual({rule["action"] for rule in profile["permissions"] if rule["effect"] == "allow"},
-                         {"shell", "read", "glob", "grep", "edit"})
-        self.assertEqual(profile["plugins"], [])
-        self.assertEqual(profile["mcp"], {"servers": {}})
-        self.assertNotIn("providers", profile)
-
-
 STUB = r'''
 import json, os, subprocess, sys
 from pathlib import Path
@@ -176,10 +119,11 @@ class LauncherTest(unittest.TestCase):
         return result
 
     def run_systemctl(self, *args, **kwargs):
-        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState", "--",
+        self.assertEqual(args, ("/usr/bin/systemctl", "show", "--property=ActiveState,LoadState,Job", "--",
                                 "subspace-fleet-engineer-attempt-4.service"))
         self.assertTrue(kwargs["capture"])
-        output = "ActiveState=active\nLoadState=loaded\n" if self.active else "ActiveState=inactive\nLoadState=not-found\n"
+        output = ("ActiveState=active\nLoadState=loaded\n" if self.active
+                  else "ActiveState=inactive\nLoadState=not-found\n") + "Job=0\n"
         return subprocess.CompletedProcess(args, self.systemctl_rc, "" if self.systemctl_rc else output)
 
     def root(self, *args, **kwargs):
@@ -328,7 +272,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_failed_systemctl_query_does_not_claim_or_write_a_receipt(self):
         self.systemctl_rc = 125
-        with self.assertRaisesRegex(OSError, "Could not confirm model unit stopped"):
+        with self.assertRaisesRegex(OSError, "Could not confirm unit stopped"):
             self.run_model("launch-failed")
         private = launcher.attempt_path(self.state, 4)
         self.assertTrue(private.is_dir())

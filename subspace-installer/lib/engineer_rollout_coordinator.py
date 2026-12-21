@@ -32,7 +32,7 @@ import json
 import time
 from typing import Callable, Protocol
 
-from engineer_plans import PlanState, PlanStore, digest
+from engineer_plans import PlanStore, digest
 from engineer_report import rollout_line
 from engineer_rollout_exchange import INVALID, Unavailable
 from engineer_rollout_model import FINAL, Role, RolloutState, SharedKind, TargetState
@@ -188,8 +188,7 @@ class Rollouts:
     def ready_plan(self, target_digest=None):
         """This fleet's own ready plan for its scope: the newest, or the one whose selected inputs have
         target_digest."""
-        ready = self.plans.plans("WHERE scope=? AND state=? ORDER BY id DESC", self.settings.scope,
-                                 PlanState.READY.value)
+        ready = self.plans.ready_for_scope(self.settings.scope)
         return next((plan for plan in ready if target_digest is None or digest(plan.selected) == target_digest), None)
 
     def trusted(self, document):
@@ -200,9 +199,11 @@ class Rollouts:
             waves = checked_waves(document["waves"])
             shared = checked_shared(document["shared"], [fleet for wave in waves for fleet in wave])
             failures = document.get("failedAttempts", {})
-            if not isinstance(failures, dict) or not all(
+            pipelines = {SHARED_PREFIX + i["component"] for i in shared if i["kind"] == SharedKind.PIPELINE.value}
+            if not isinstance(failures, dict) or pipelines.intersection(failures) or not all(
                     document["targets"].get(name) == TargetState.FAILED.value and isinstance(value, dict)
                     and isinstance(value.get("key"), str) and type(value.get("attempt")) is int
+                    and 1 <= value["attempt"] <= 2**63 - 1
                     for name, value in failures.items()):
                 return None
             if document["scope"] != self.settings.scope or not well_formed(document, waves) or \
@@ -271,6 +272,9 @@ class Rollouts:
             if target.state is TargetState.PENDING and name in turns and (
                     name.startswith(SHARED_PREFIX) or
                     self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT):
+                current = self.exchange.read_rollout(self.settings.scope).document
+                if current != document or self.deferred():
+                    return {}  # Discard this stale turn and read the new document next tick.
                 _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=turns[name],
                                                rollout=document["key"])
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
@@ -301,6 +305,8 @@ class Rollouts:
         run's id, and publishes the run's verification once the run has ended. Retry a failed check after the freshness interval while halted."""
         same = previous.get("fleet") == self.settings.fleet and previous.get("rollout") == document["key"]
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
+        if check is not None and not isinstance(check, dict):
+            run_id, check = None, None
         checking = document["state"] == RolloutState.COMPAT.value
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
         if (checking or halted) and check and not self.recent(check.get("at")):
@@ -365,6 +371,12 @@ class Rollouts:
             # Publish the holder's terminal result even after a crash or a lost write.
             if not mine or lease.get("holder") != self.settings.fleet:
                 return
+            if rollout.state is RolloutState.DONE:
+                # A standby may have found drift after our final write lost the lease.
+                # Never replace its halt with an old success. The terminal local row is immutable.
+                if self.deferred() or any(self.fleet_verdict(rollout, fleet) is not Verdict.PASSED
+                                          for wave in rollout.waves for fleet in wave):
+                    return
         else:
             self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)
@@ -410,6 +422,12 @@ class Rollouts:
         if adopt or (document.get("lease") or {}).get("holder") != self.settings.fleet:
             settled = {name: state for name, state in document["targets"].items()
                        if state in (TargetState.HEALTHY.value, TargetState.SKIPPED.value)}
+            # A shared VM needs its own successful receipt, including the attempt number.
+            # Importing just HEALTHY would freeze an older keyed attempt on the returning holder.
+            if RolloutState.SHARED.value in (document["state"], document["haltedIn"], document["deferredFrom"]):
+                for item in shared:
+                    if item["kind"] == SharedKind.VM.value:
+                        settled.pop(SHARED_PREFIX + item["component"], None)
             self.store.follow(rollout, document["state"], document["wave"],
                               document["haltedIn"] and RolloutState(document["haltedIn"]),
                               document["deferredFrom"] and RolloutState(document["deferredFrom"]),
@@ -432,8 +450,21 @@ class Rollouts:
             failed = [t.name for t in self.store.targets(rollout.id)
                       if t.state is TargetState.FAILED or published.get(t.name) == TargetState.FAILED.value]
             verdict = self.verdict(rollout, rollout.halted_in)
-            if verdict is Verdict.PASSED or (verdict is Verdict.WAITING and failed and all(
-                    self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed)):
+            if verdict is Verdict.WAITING and rollout.halted_in is RolloutState.ROLLING:
+                # A peer may still be pending because a previously successful member drifted.
+                # Revalidate every settled member before releasing that peer.
+                active = [name for name in rollout.waves[rollout.wave]
+                          if self.store.target(rollout.id, name).state in (TargetState.HEALTHY, TargetState.FAILED)]
+                if active:
+                    verdict = worst(self.fleet_verdict(rollout, name) for name in active)
+            if verdict is Verdict.WAITING and rollout.halted_in is RolloutState.SHARED:
+                settled = [item for item in rollout.shared
+                           if self.store.target(rollout.id, SHARED_PREFIX + item["component"]).state
+                           in (TargetState.HEALTHY, TargetState.FAILED)]
+                if settled:
+                    verdict = worst(self.shared_verdict(rollout, item) for item in settled)
+            if verdict is Verdict.PASSED and all(
+                    self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed):
                 self.move(rollout, rollout.halted_in, "resumed after repair", "continue")
         else:
             verdict = self.verdict(rollout, state)
@@ -475,9 +506,21 @@ class Rollouts:
         state = self.settle(rollout, fleet, fleet)
         if state is TargetState.HEALTHY:
             status = self.fresh(fleet, rollout)
-            if not status or not self.recent((status.get("health") or {}).get("at")) or not running_target(
-                    self.plans.get(rollout.plan).selected, status):
+            if not status:
                 return Verdict.WAITING
+            entries = status.get("targets")
+            entry = entries.get(fleet) if isinstance(entries, dict) else None
+            run = entry.get("run") if isinstance(entry, dict) else None
+            target = self.store.target(rollout.id, fleet)
+            if accepted(target, run) is TargetState.FAILED:
+                return Verdict.FAILED
+            if not self.recent(status["health"].get("at")):
+                return Verdict.WAITING
+            if not running_target(self.plans.get(rollout.plan).selected, status):
+                verified = (target.verification or {}).get("at")
+                if type(verified) is int and status["health"]["at"] <= verified:
+                    return Verdict.WAITING
+                return Verdict.FAILED
         return passed(state)
 
     def settle(self, rollout, name, fleet):
@@ -550,8 +593,12 @@ class Rollouts:
                     return Verdict.WAITING
                 revisions = run["verification"].get("revisions")
                 revision = revisions.get(item["component"]) if isinstance(revisions, dict) else None
-                if not status or not revision or not self.recent(status["health"].get("at")) or not running_target(
-                        {"components": {item["component"]: {"commit": revision}}}, status):
+                if not status or not revision or not self.recent(status["health"].get("at")):
+                    return Verdict.WAITING
+                if not running_target({"components": {item["component"]: {"commit": revision}}}, status):
+                    verified = run["verification"].get("at")
+                    if type(verified) is int and status["health"]["at"] > verified:
+                        return Verdict.FAILED
                     return Verdict.WAITING
             return passed(state)
         if self.pins is None:
