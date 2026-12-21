@@ -2,6 +2,7 @@
 """Prove each update fixture shows the behaviour it claims, so the update tests can rely on it."""
 
 from functools import partial
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,7 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_update_fixture import (  # noqa: E402
     AMBIENT_PROXY, CHECKS, KIT_FIX, PORT, RESOLUTION, RUNTIME, TEMPLATE_HELPER, FakeDecisionsAPI,
     LocalForge, ResponseLost, ScriptedModel, UPDATE_PINS, UpdateFixture, checks_file, load_runtime, passed, run_checks,
-    tag)
+    run_check_locally, tag)
+from engineer_checks import Check, LIMIT  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git, url  # noqa: E402
 from engineer_deploy_repo import DeploymentStore, Move, Pin, ScratchCopy  # noqa: E402
 from engineer_forge import Pull, merge_record  # noqa: E402
@@ -276,7 +278,7 @@ class ForgeTests(FixtureTestCase):
         pull = self.forge.create("example-org/subspace", "engineer/upstream-subspace-example", "main", "Update", "")
         run = self.forge.run_ci("example-org/subspace", pull["number"])
         self.assertEqual((run["conclusion"], run["checks"][0]["exitCode"], run["checks"][0]["outcome"]),
-                         ("failure", None, "timedOut"))
+                         ("failure", 1, "exited"))
         self.assertEqual(self.forge.find_number("example-org/subspace", 1)["ci"], [run])
 
     def test_a_timed_out_check_cannot_write_into_the_next_check(self):
@@ -304,14 +306,20 @@ while not Path("helper-started").exists():
     time.sleep(0.01)
 time.sleep({5 if timed_out else 0})
 '''
-        next_check = 'from pathlib import Path; import time; Path("next-check").touch(); time.sleep(0.5)'
+        next_check = '''from pathlib import Path
+import time
+Path("next-check").touch()
+time.sleep(0.5)
+Path("seen-by-next-check").write_text(str(Path("late-write").exists()))
+'''
         manifest = work / CHECKS
         manifest.parent.mkdir()
         manifest.write_text(checks_file(("leader", (sys.executable, "-c", leader)),
-                                        ("next", (sys.executable, "-c", next_check)), timeout=1))
-        self.assertEqual([row["outcome"] for row in run_checks(work)], ["timedOut" if timed_out else "exited", "exited"])
+                                        ("next", (sys.executable, "-c", next_check)), timeout=1 if timed_out else 5))
+        self.assertEqual([(row["outcome"], row["exitCode"]) for row in run_checks(work)],
+                         [("exited", 1 if timed_out else 0), ("exited", 0)])
         self.assertTrue((work / "helper-started").exists())
-        self.assertTrue((work / "next-check").exists())
+        self.assertEqual((work / "seen-by-next-check").read_text(), "False")
         self.assertFalse((work / "late-write").exists())
 
     def test_an_escaped_output_pipe_aborts_after_the_bounded_drain(self):
@@ -334,7 +342,8 @@ while not Path("helper-started").exists():
 '''
         manifest = work / CHECKS
         manifest.parent.mkdir()
-        manifest.write_text(checks_file(("holder", (sys.executable, "-c", leader)), timeout=1))
+        manifest.write_text(checks_file(("holder", (sys.executable, "-c", leader)),
+                                        ("next", (sys.executable, "-c", 'open("next-check", "w").close()')), timeout=5))
         with patch("engineer_update_fixture.CHECK_DRAIN_SECONDS", 0.15), \
                 self.assertRaisesRegex(RuntimeError, "Incomplete local check cleanup: holder left its output pipe open"):
             run_checks(work)
@@ -344,6 +353,19 @@ while not Path("helper-started").exists():
         while not (work / "helper-released").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue((work / "helper-released").exists())
+        self.assertFalse((work / "next-check").exists(), "an open pipe aborts the fixture before its successor")
+
+    def test_local_checks_share_the_production_output_tail_and_digest(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        program = f'''import os, sys
+assert not sys.stdin.read()
+assert os.environ["LANG"] == "C.UTF-8"
+assert os.environ["TMPDIR"] == "/dev/shm"
+sys.stdout.buffer.write(b"prefix" + b"x" * {LIMIT})
+'''
+        receipt = run_check_locally(Check("log", (sys.executable, "-c", program), 5), work)
+        self.assertEqual((receipt.outcome, receipt.exit_code, receipt.tail), ("exited", 0, "x" * LIMIT))
+        self.assertEqual(receipt.sha256, hashlib.sha256(b"prefix" + b"x" * LIMIT).hexdigest())
 
     def test_squash_does_not_promote_earlier_trailers_into_production_evidence(self):
         branch = "engineer/trailers"
@@ -402,14 +424,21 @@ class DecisionsAPITests(unittest.TestCase):
 
         with FakeDecisionsAPI(token=verify) as api:
             with self.assertRaises(HTTPError) as refused:
-                self.call(api, "POST", "/api/v1/decisions", {})
+                self.call(api, "POST", "/api/v1/decisions?fixture=refused", {"title": "Fixture request"})
             self.assertEqual(refused.exception.code, 401)
             self.assertEqual(unlocked, [True])
+            self.assertEqual(api.requests[0], {"method": "POST", "path": "/api/v1/decisions", "query": "fixture=refused",
+                                               "body": {"title": "Fixture request"}, "status": 401})
             api.accepts = lambda token: True
             with patch.object(api, "route", side_effect=ValueError("fixture failure")), self.assertRaises(HTTPError) as failed:
                 self.call(api, "POST", "/api/v1/decisions", {})
             self.assertEqual(failed.exception.code, 500)
-            self.assertEqual([request["status"] for request in api.requests], [401, 500])
+            bad = Request(api.base_url + "/api/v1/decisions", method="POST", data=b"{invalid",
+                          headers={"Authorization": f"Bearer {FakeDecisionsAPI.TOKEN}"})
+            with self.assertRaises(HTTPError) as malformed:
+                build_opener().open(bad, timeout=5)
+            self.assertEqual(malformed.exception.code, 400)
+            self.assertEqual([request["status"] for request in api.requests], [401, 500, 400])
             self.assertEqual(api.created(), [])
 
     def test_create_search_by_tag_and_answer(self):

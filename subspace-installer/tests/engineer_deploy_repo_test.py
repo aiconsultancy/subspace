@@ -102,9 +102,9 @@ class DeploymentUpdateTest(Fixture):
         copy = deployment.export(base, work, "timeout-fixture")
         script = work / "slow.py"
         script.write_text('from pathlib import Path\nimport time\nPath("deployment/not-imported").touch()\ntime.sleep(10)\n')
-        with patch("engineer_deploy_repo.SCRIPT_SECONDS", 1), self.assertRaisesRegex(DeployRepoError, "timedOut") as error:
+        with patch("engineer_deploy_repo.SCRIPT_SECONDS", 1), self.assertRaisesRegex(DeployRepoError, "exit 1") as error:
             deployment.script(copy, "fixture-timeout", str(script))
-        self.assertEqual((error.exception.receipt.outcome, error.exception.receipt.exit_code), ("timedOut", None))
+        self.assertEqual((error.exception.receipt.outcome, error.exception.receipt.exit_code), ("exited", 1))
         self.assertFalse((copy.tree / "not-imported").exists())
         self.assertFalse((work / "deployment").exists())
 

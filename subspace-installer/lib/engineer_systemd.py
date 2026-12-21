@@ -150,6 +150,11 @@ class Outcome(NamedTuple):
     duration: float
 
 
+def client_outcome(code: int | None, duration: float) -> Outcome:
+    """The waited systemd-run client's verdict; None means the client itself timed out."""
+    return Outcome("timedOut" if code is None else "exited", code, duration)
+
+
 def _read_output(child, argv, deadline, timeout, capture):
     with selectors.DefaultSelector() as selector:
         selector.register(child.stdout, selectors.EVENT_READ)
@@ -196,11 +201,11 @@ def run_transient(prefix, properties, argv, timeout, *, spawn=subprocess.Popen, 
         code = _wait(child, launch, deadline, client_timeout, capture)
     except subprocess.TimeoutExpired:
         run(SYSTEMCTL, "stop", "--", unit, timeout=10)
-        return Outcome("timedOut", None, time.monotonic() - start)
+        return client_outcome(None, time.monotonic() - start)
     except BaseException:
         run(SYSTEMCTL, "stop", "--", unit, timeout=10)
         raise
-    return Outcome("exited", code, time.monotonic() - start)
+    return client_outcome(code, time.monotonic() - start)
 
 
 def _wait(child, launch, deadline, timeout, capture):

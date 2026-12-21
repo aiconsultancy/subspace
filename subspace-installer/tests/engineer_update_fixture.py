@@ -22,8 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_inventory_fixture import GIT_ENV, MAIN, Host, git, url  # noqa: E402
-from engineer_checks import Check, CheckReceipt, read_checks  # noqa: E402
-from engineer_systemd import Outcome  # noqa: E402
+from engineer_checks import Check, CheckReceipt, _Log, read_checks  # noqa: E402
+from engineer_systemd import Outcome, client_outcome  # noqa: E402
 
 TAG_PATTERN = "subspace-desktop-v*"
 CHECKS = ".subspace/engineer-checks.json"
@@ -71,34 +71,43 @@ def load_runtime(remote, commit):
 
 
 CHECK_DRAIN_SECONDS = 5
+VERIFY_SECONDS = 2  # Leave time for the Decisions client's HTTP round trip (10 seconds in production).
+
+
+def leader_exited(pid):
+    """Observe without reaping: the PID stays reserved until the group has been killed."""
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
-    """Run a Linux fixture check in one process group and stop its members even when its leader exits cleanly."""
+    """Run fixture checks whose helpers stay in the leader's process group.
+
+    Escaped descendants are outside this fixture's contract. A drained pipe proves only EOF, not containment.
+    """
     started = time.monotonic()
+    log = _Log()
     try:
-        child = subprocess.Popen(check.run, cwd=cwd, start_new_session=True, stdout=subprocess.PIPE,
+        child = subprocess.Popen(check.run, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, env={"PATH": os.environ["PATH"], "HOME": os.devnull,
+                                                                "TMPDIR": "/dev/shm", "LANG": "C.UTF-8",
                                                                 "GIT_CONFIG_NOSYSTEM": "1"})
     except OSError:
-        return CheckReceipt.of(check.name, Outcome("launchFailed", None, time.monotonic() - started))
+        return CheckReceipt.of(check.name, Outcome("launchFailed", None, time.monotonic() - started),
+                               tail=log.text(), sha256=log.digest.hexdigest())
 
-    tail = bytearray()
     with child.stdout as pipe, selectors.DefaultSelector() as selector:
         def drain(wait):
             if selector.select(wait):
                 chunk = os.read(pipe.fileno(), 8192)
                 if not chunk:
                     selector.unregister(pipe)
-                tail.extend(chunk)
-                del tail[:-4096]
+                log.append(chunk)
 
         deadline = started + check.timeout_seconds
         exited = False
         try:
             selector.register(pipe, selectors.EVENT_READ)
-            # Observe the leader without reaping it: its PID remains reserved until after killing the group.
-            while not (exited := os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None):
+            while not (exited := leader_exited(child.pid)):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -117,8 +126,9 @@ def run_check_locally(check: Check, cwd: Path) -> CheckReceipt:
                 raise RuntimeError(f"Incomplete local check cleanup: {check.name} did not exit") from None
             if selector.get_map():
                 raise RuntimeError(f"Incomplete local check cleanup: {check.name} left its output pipe open")
-    outcome = Outcome("exited" if exited else "timedOut", code if exited else None, time.monotonic() - started)
-    return CheckReceipt.of(check.name, outcome, tail=tail.decode(errors="replace"))
+    # Model RuntimeMaxSec expiring with an observed systemd-run failure, not a client deadline.
+    outcome = client_outcome(code if exited else 1, time.monotonic() - started)
+    return CheckReceipt.of(check.name, outcome, tail=log.text(), sha256=log.digest.hexdigest())
 
 
 def run_checks(directory):
@@ -524,29 +534,32 @@ class FakeDecisionsAPI:
                 self.reply(status, {"status": status, "detail": detail}, "application/problem+json")
 
             def handle_request(self, method):
-                request = {"method": method, "path": self.path, "query": "", "body": None, "status": 500}
-                with api.lock:
-                    api.requests.append(request)
-                scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+                path, _, query = self.path.partition("?")
+                body = None
                 try:
-                    accepted = scheme == "Bearer" and bool(token) and api.accepts(token) is True
-                except Exception:  # A broken fixture verifier must fail closed rather than drop the connection.
-                    accepted = False
-                if not accepted:
-                    status, reply = 401, "The bearer access token is invalid or expired."
+                    parts = urlsplit(self.path)
+                    path, query = parts.path, parts.query
+                    filters = parse_qs(query)
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length)) if length else None
+                except (ValueError, RecursionError):
+                    status, reply = 400, "Invalid request JSON."
                 else:
+                    scheme, _, token = self.headers.get("Authorization", "").partition(" ")
                     try:
-                        parts = urlsplit(self.path)
-                        length = int(self.headers.get("Content-Length") or 0)
-                        body = json.loads(self.rfile.read(length)) if length else None
-                        with api.lock:
-                            request.update(path=parts.path, query=parts.query, body=body)
-                            status, reply = api.route(method, parts.path, parse_qs(parts.query), body)
-                            request["status"] = status
-                    except Exception:
-                        status, reply = 500, "The fixture could not handle the request."
+                        accepted = scheme == "Bearer" and bool(token) and api.accepts(token) is True
+                    except Exception:  # A broken verifier must not drop the connection.
+                        accepted = False
+                    if not accepted:
+                        status, reply = 401, "The bearer access token is invalid or expired."
+                    else:
+                        try:
+                            with api.lock:
+                                status, reply = api.route(method, path, filters, body)
+                        except Exception:
+                            status, reply = 500, "The fixture could not handle the request."
                 with api.lock:
-                    request["status"] = status
+                    api.requests.append({"method": method, "path": path, "query": query, "body": body, "status": status})
                 return self.reply(status, reply) if status < 400 else self.problem(status, reply)
 
             def do_GET(self):
@@ -567,7 +580,7 @@ class FakeDecisionsAPI:
     def signed_by(certificate, audience):
         """Accept only the fixture's enrolled Ed25519 certificate and the intended service identity."""
         der = subprocess.run(("/usr/bin/openssl", "x509", "-in", certificate, "-outform", "DER"),
-                             check=True, capture_output=True, timeout=10).stdout
+                             check=True, capture_output=True, timeout=VERIFY_SECONDS).stdout
         fingerprint = hashlib.sha256(der).hexdigest()
 
         def verify(token):
@@ -589,7 +602,7 @@ class FakeDecisionsAPI:
                 data.write_bytes(message)
                 sig.write_bytes(raw_signature)
                 checked = subprocess.run(("/usr/bin/openssl", "pkeyutl", "-verify", "-rawin", "-certin", "-inkey",
-                                          certificate, "-in", data, "-sigfile", sig), capture_output=True, timeout=10)
+                                          certificate, "-in", data, "-sigfile", sig), capture_output=True, timeout=VERIFY_SECONDS)
                 return checked.returncode == 0
 
         return verify

@@ -1,5 +1,6 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
+from base64 import urlsafe_b64encode
 from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import dataclass, replace
 from datetime import date
@@ -326,14 +327,54 @@ class InputTests(unittest.TestCase):
                                 "-out", certificate, "-subj", "/CN=Fixture"), check=True, capture_output=True)
                 api.accepts = api.signed_by(certificate, api.base_url)
                 signer = decisions.client.credential
-                first, second = (token.split(".") for token in (signer(), signer()))
-                self.assertEqual(token_object(first[0])["typ"], "subspace-agent+jwt")
+                valid = signer()
+                first, second = valid.split("."), signer().split(".")
+                header = token_object(first[0])
+                self.assertEqual(header["typ"], "subspace-agent+jwt")
                 claims, later = token_object(first[1]), token_object(second[1])
                 self.assertEqual((claims["aud"], claims["exp"] - claims["iat"]), (api.base_url, 180))
                 self.assertNotEqual(claims["jti"], later["jti"])
                 self.assertIsNone(decisions.client.find(decisions.project_id, "engineer-fixture"))
                 self.assertEqual(len(api.requests), 1)
-                self.assertFalse(api.accepts(".".join([*first[:2], ""])))
+                self.assert_decision_token_refusals(api, decisions.project_id, key, header, claims)
+                client = runner.DecisionsClient(api.base_url, lambda: valid)
+                real_run = subprocess.run
+
+                def delayed_verifier(argv, **kwargs):
+                    self.assertEqual(argv[1:3], ("pkeyutl", "-verify"))
+                    self.assertLess(kwargs["timeout"], client.timeout)
+                    return real_run([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
+
+                with patch("engineer_update_fixture.subprocess.run", side_effect=delayed_verifier) as verify, \
+                        self.assertRaisesRegex(runner.DecisionsUnavailable, "Decisions API answered 401"):
+                    client.find(decisions.project_id, "engineer-fixture")
+                verify.assert_called_once()
+                self.assertEqual(api.requests[-1]["status"], 401)
+
+    def assert_decision_token_refusals(self, api, project, key, header, claims):
+        wrong_key = key.with_name("other-fixture-key.pem")
+        data = key.with_name("fixture-signing-input")
+        subprocess.run(("/usr/bin/openssl", "genpkey", "-algorithm", "Ed25519", "-out", wrong_key),
+                       check=True, capture_output=True, timeout=5)
+        for reason, changes_to_header, changes_to_claims, signing_key in (
+                ("other signing key", {}, {}, wrong_key),
+                ("issuer", {}, {"iss": "fixture-other-issuer"}, key),
+                ("subject", {}, {"sub": "0" * 64}, key),
+                ("key ID", {"kid": "0" * 64}, {}, key),
+                ("audience", {}, {"aud": "https://example.com"}, key)):
+            with self.subTest(reason=reason):
+                parts = (urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=")
+                         for part in ({**header, **changes_to_header}, {**claims, **changes_to_claims}))
+                message = b".".join(parts)
+                data.write_bytes(message)
+                raw = subprocess.check_output(("/usr/bin/openssl", "pkeyutl", "-sign", "-rawin", "-inkey",
+                                               signing_key, "-in", data), timeout=5)
+                self.assertEqual(len(raw), 64)
+                token = (message + b"." + urlsafe_b64encode(raw).rstrip(b"=")).decode("ascii")
+                client = runner.DecisionsClient(api.base_url, lambda: token)
+                with self.assertRaisesRegex(runner.DecisionsUnavailable, "Decisions API answered 401"):
+                    client.find(project, "engineer-fixture")
+                self.assertEqual(api.requests[-1]["status"], 401)
 
     def test_publication_tokens_are_cached_per_owner_and_bound_to_explicit_repositories(self):
         calls = []
