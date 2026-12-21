@@ -86,7 +86,9 @@ class Verdict(str, Enum):
 def gate(run):
     """HEALTHY only for a run done with verification.healthy, FAILED at any other ending state or held with a
     decision, otherwise None."""
-    if not isinstance(run, dict):
+    if not isinstance(run, dict) or not isinstance(run.get("state"), str):
+        return None
+    if run.get("verification") is not None and not isinstance(run["verification"], dict):
         return None
     if run.get("state") == "done" and (run.get("verification") or {}).get("healthy") is True:
         return TargetState.HEALTHY
@@ -252,10 +254,7 @@ class Rollouts:
             if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
                     plan.selected, snapshot):
                 run = None  # An older successful run for this key cannot certify the current installation.
-            verdict = accepted(target, run)
-            if verdict is not None:
-                self.store.set_target(rollout.id, name, verdict, target.state,
-                                      verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
+            if self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
                                "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
@@ -331,7 +330,7 @@ class Rollouts:
             if not mine or lease.get("holder") != self.settings.fleet:
                 return
         else:
-            self.advance(rollout)
+            self.advance(rollout, document["targets"] if mine else {})
         rollout = self.store.get(rollout.id)
         updated = document_of(rollout, self.store.targets(rollout.id))
         unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}
@@ -368,7 +367,7 @@ class Rollouts:
             rollout = self.store.get(rollout.id)
         return rollout
 
-    def advance(self, rollout):
+    def advance(self, rollout, published):
         """Move rollout at most one step, on the verdict of the step it is in."""
         deferred, state = self.deferred(), rollout.state
         if state is RolloutState.DEFERRED:
@@ -379,7 +378,9 @@ class Rollouts:
         elif state is RolloutState.PLANNED:
             self.move(rollout, RolloutState.CANARY, "canary started", "verify the canary")
         elif state is RolloutState.HALTED:
-            failed = [t.name for t in self.store.targets(rollout.id) if t.state is TargetState.FAILED]
+            # The member tick can settle our retry before this tick sees the local failure.
+            failed = [t.name for t in self.store.targets(rollout.id)
+                      if t.state is TargetState.FAILED or published.get(t.name) == TargetState.FAILED.value]
             verdict = self.verdict(rollout, rollout.halted_in)
             if verdict is Verdict.PASSED or (verdict is Verdict.WAITING and failed and all(
                     self.store.target(rollout.id, name).state is TargetState.HEALTHY for name in failed)):
@@ -441,19 +442,21 @@ class Rollouts:
         entry = targets.get(name, {}) if isinstance(targets, dict) else {}
         if not isinstance(entry, dict):
             return target.state
-        if target.state is TargetState.PENDING and entry.get("key"):
+        if target.state is TargetState.PENDING and isinstance(entry.get("key"), str) and entry["key"]:
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])
             target = self.store.target(rollout.id, name)
         run = entry.get("run")
-        verdict = accepted(target, run) if run else None
-        if verdict is not None:
-            self.store.set_target(rollout.id, name, verdict, target.state,
-                                  verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
-        elif target.state is TargetState.PENDING and name == fleet and \
-                self.recent((status.get("health") or {}).get("at")) and running_target(self.plans.get(rollout.plan).selected, status):
-            self.store.set_target(rollout.id, name, TargetState.HEALTHY, TargetState.PENDING,
-                                  verification={"at": status["health"]["at"], "healthy": True})
+        if (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
+                and name == fleet and self.recent(status["health"].get("at"))):
+            self.store.resume_from_observed(rollout.id, name, status)
         return self.store.target(rollout.id, name).state
+
+    def record_run(self, rollout, target, run):
+        verdict = accepted(target, run)
+        if verdict is None:
+            return False
+        return self.store.set_target(rollout.id, target.name, verdict, target.state,
+                                     verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
 
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]
@@ -467,7 +470,8 @@ class Rollouts:
                 run = entry.get("run") if isinstance(entry, dict) else None
                 if gate(run) is not TargetState.HEALTHY:
                     return Verdict.WAITING
-                revision = (run["verification"].get("revisions") or {}).get(item["component"])
+                revisions = run["verification"].get("revisions")
+                revision = revisions.get(item["component"]) if isinstance(revisions, dict) else None
                 if not status or not revision or not self.recent(status["health"].get("at")) or not running_target(
                         {"components": {item["component"]: {"commit": revision}}}, status):
                     return Verdict.WAITING
