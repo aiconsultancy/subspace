@@ -267,7 +267,8 @@ def validate(config, *args, **kwargs):
         self.assertEqual(production.steps().integrate, self.fail)
         self.assertEqual(production.steps().deploy_repo, self.fail)
         self.assertIsNone(self.production().steps().integrate)
-        self.assertIsNone(self.production().steps().deploy_repo)
+        production = self.production()
+        self.assertEqual(production.steps().deploy_repo, production.deploy, "the real step when none is injected")
 
     def test_base_refuses_a_dirty_revision_even_if_display_json_claims_a_match(self):
         snapshot = self.snapshot()

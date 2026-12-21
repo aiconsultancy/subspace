@@ -84,7 +84,7 @@ class Fixture(unittest.TestCase):
         git("clone", "--quiet", "--bare", str(remote), str(store))
         store.chmod(0o700)
         (scratch / "private").mkdir(mode=0o700)
-        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private"),
+        return (DeploymentStore(run, run_locally, store, self.sources, identity, scratch / "private", None),
                 git("rev-parse", "main", cwd=store))
 
     def workdir(self):

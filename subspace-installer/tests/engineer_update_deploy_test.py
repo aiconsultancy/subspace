@@ -5,6 +5,7 @@ AC1b (the deployment pin's pull request, followed to its squash merge), AC3a (a 
 the deployment's inputs) and AC3c (a failed check, failed or repaired forward). Local only."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 import json
 from pathlib import Path
@@ -14,6 +15,7 @@ import stat
 import sys
 from types import SimpleNamespace
 import unittest
+import uuid
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -22,14 +24,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engineer_deploy_repo import DeploymentStore  # noqa: E402
 from engineer_deploy_repo_test import IDENTITY, run_locally  # noqa: E402
-from engineer_forge import Forge  # noqa: E402
+from engineer_forge import Forge, ForgeError  # noqa: E402
 from engineer_git import Result, run  # noqa: E402
+from engineer_inventory_fixture import url  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
 from engineer_plans import PlanStore  # noqa: E402
 from engineer_update_acceptance_test import PlannerTestCase  # noqa: E402
 import engineer_update_deploy  # noqa: E402
 from engineer_update_deploy import STEP, Checkpoint  # noqa: E402
+from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_update_fixture import KIT_FIX, TEMPLATE_HELPER, LocalForge, git, tag  # noqa: E402
+import engineer_update_runner as runner  # noqa: E402
 import engineer_updates as updates  # noqa: E402
 
 REPO = "example-org/fleet-deployment"
@@ -188,7 +193,8 @@ class DeployStepTestCase(PlannerTestCase):
 
     def deploy_step(self):
         forge = Forge(REPO, TOKEN, opener=self.github.open)
-        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, self.repair)
+        return engineer_update_deploy.DeployRepoStep(forge, self.deployment, self.scratch, self.transport, CHECK_GID,
+                                                     self.repair)
 
     def plan(self):
         return self.check(self.steps(deploy_repo=self.deploy_step()))
@@ -433,6 +439,160 @@ class MergeVerificationTests(DeployStepTestCase):
         self.forge.merge(REPO, 1, "squash")  # A clean merge, but not of the inputs that were tested.
         self.assertEqual(self.plan()["state"], "blocked")
         self.assertIsNone(updates.show(self.db, plan)["selected"])
+
+
+class ProductionDeployTests(DeployStepTestCase):
+    """The deploy-repo step as Production composes it: the source cache's work stores, the check runner, the update
+    scratch shared with the check group, and the forge the publication credentials give for the proved remote."""
+
+    def production(self, forge=None, *, check_group=CHECK_GID, cache="production-cache", publication=None):
+        cache_root = self.root / cache
+        cache_root.mkdir(mode=0o700, exist_ok=True)
+        cache = SourceCache(cache_root, self.transport, schemes=("file",))
+        return runner.Production(cache, None, None, SimpleNamespace(path=self.scratch), self.state, "fleet",
+                                 deployment_forge=forge, check_runner=self.run_check, check_group=check_group,
+                                 deployment_repair=self.repair, publication=publication)
+
+    def deployment_forge(self, repository):
+        self.assertEqual(repository, self.base["deployment"]["repository"])
+        return Forge(REPO, TOKEN, opener=self.github.open)
+
+    def remote(self):
+        remote = self.deployment_remote()
+        self.base["deployment"]["repository"] = url(remote)  # The proved remote, as the inventory records it.
+        return remote
+
+    def plan_with(self, production):
+        return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
+
+    def test_ac1b_through_production_publishes_once_and_selects_the_merged_deployment_commit(self):
+        v110 = self.fx.clean_release()
+        remote = self.remote()
+        production = self.production(self.deployment_forge)
+        first = self.plan_with(production)
+        self.assertEqual(first["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        head = self.forge.ref(REPO, pull["head"])
+        self.assertEqual(sorted(git("diff", "--name-only", "main", head, cwd=remote).split()),
+                         sorted(["pins.json", HELPER]))
+        self.assertTrue(self.projected, "the scripts ran on their writable projection")
+        self.assertEqual(self.deploy(first["plan"]).external["head"], head)
+        self.forge.run_ci(REPO, pull["number"])
+        self.assertEqual(self.plan_with(production)["state"], "waiting")
+        merged = self.forge.merge(REPO, pull["number"], "squash")
+        self.assertEqual(self.plan_with(production), {"plan": first["plan"], "state": "ready"})
+        selected = updates.show(self.db, first["plan"])["selected"]
+        self.assertEqual(selected["deployment"], {"repository": url(remote), "commit": merged})
+        self.assertEqual(self.deploy(first["plan"]).result["selected"], {"deployment": selected["deployment"]},
+                         "the result names the same selection")
+        pins = json.loads(self.shown(merged, "pins.json"))
+        self.assertEqual((pins["subspace"]["commit"], pins["stargate"]["commit"]), (v110, self.fx.st2))
+        self.assertEqual(len(self.forge.pulls(REPO)), 1)
+        self.assertEqual(list(self.scratch.iterdir()), [], "no scratch area outlives its run")
+
+    def test_a_restart_after_publication_continues_the_same_branch_and_pull_request(self):
+        self.fx.clean_release()
+        self.deployment_remote(fixed=False)  # The kit check fails until the model's repair, new each time.
+        self.base["deployment"]["repository"] = url(self.forge.repositories[REPO])
+        repairs = []
+
+        def model_repair(prepared, failures):
+            repairs.append(uuid.uuid4().hex)
+
+            def change(tree):
+                fix_kit(prepared, failures)[0](tree)
+                (tree / "REPAIR.txt").write_text(repairs[-1] + "\n")
+
+            return change, "fix(kit): list the synced helper"
+
+        self.repair = model_repair
+        self.die_after_push = True
+        with self.assertRaises(SystemExit):  # The first run stops as soon as its repaired head is published.
+            self.plan_with(self.production(self.deployment_forge))
+        self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertEqual(len(repairs), 1)
+        # The restart has a new source cache, as each run of the update unit does, and the same state directory.
+        restarted = self.production(self.deployment_forge, cache="restarted-cache")
+        result = self.plan_with(restarted)
+        self.assertEqual(result["state"], "waiting")
+        pull, = self.forge.pulls(REPO)
+        commits = self.forge.commits(REPO, pull["number"])
+        self.assertEqual(len(commits), 2)
+        self.assertEqual(self.shown(commits[1], "REPAIR.txt"), repairs[0], "the first run's repair, continued")
+        self.assertEqual(len(repairs), 1, "never repaired again")
+        self.assertEqual(self.deploy(result["plan"]).external["repairs"], 1)
+
+    def test_missing_publication_inputs_block_the_step_with_what_to_provide(self):
+        self.fx.clean_release()
+        self.remote()
+
+        def unscoped(repository):
+            raise ForgeError("Repository is outside the Engineer publication scope")
+
+        minted = []
+        publication = SimpleNamespace(repositories=frozenset({REPO}), forge=lambda repo: minted.append(repo))
+        scoped = self.production(publication=publication)
+        scoped.forges = dict.fromkeys(publication.repositories)  # As Production.run sets it: nothing minted yet.
+        for production, action in ((scoped, "No scoped publication credential"),
+                                   (self.production(), "publication credential"),
+                                   (self.production(unscoped), "outside the Engineer publication scope"),
+                                   (self.production(self.deployment_forge, check_group=None),
+                                    "install the Engineer check group ss-fleet-engineer-check")):
+            with self.subTest(action=action):
+                result = self.plan_with(production)
+                self.assertEqual(result["state"], "blocked")
+                self.assertIn(action, self.deploy(result["plan"]).result["action"])
+        self.assertEqual(self.forge.pulls(REPO), [])
+        self.assertEqual(minted, [], "no token is requested for a repository outside the scope")
+
+
+@dataclass(frozen=True)
+class BoundPlan:
+    base: dict
+
+
+@dataclass(frozen=True)
+class ScriptedStep:
+    """An injected deploy step with a forge, as Production rebinds DeployRepoStep: it answers outcome."""
+    forge: object
+    outcome: object
+
+    def __call__(self, plan, selected, context):
+        return self.outcome
+
+
+class ProductionSelectionTests(unittest.TestCase):
+    """Production's publication paths name the deployment by the remote the plan records, keep the rest of the
+    selection, and pass every other outcome through as it is."""
+
+    REMOTE = f"https://github.com/{REPO}"
+
+    def production(self, outcome):
+        publication = SimpleNamespace(repositories=frozenset({REPO}),
+                                      forge=lambda repo: SimpleNamespace(repository=repo))
+        production = runner.Production(None, None, None, None, None, "fleet", publication=publication,
+                                       deploy_repo=ScriptedStep(None, outcome), check_group=CHECK_GID)
+        production.forges = dict.fromkeys(publication.repositories)
+        return production
+
+    def test_waiting_blocked_and_failed_outcomes_pass_through_the_injected_step(self):
+        plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})
+        for outcome in (updates.Outcome(StepState.WAITING, {"pull": 1}), updates.Outcome(StepState.BLOCKED,
+                        {"action": "reopen it"}), updates.Outcome(StepState.FAILED, {"error": "push"})):
+            with self.subTest(state=outcome.state):
+                self.assertEqual(self.production(outcome).steps().deploy_repo(plan, {}, None), outcome)
+
+    def test_a_selection_is_named_by_the_remote_keeping_its_other_keys_in_both_places(self):
+        plan = BoundPlan({"deployment": {"repository": self.REMOTE, "commit": "a" * 40}})
+        chosen = {"deployment": {"repository": REPO, "commit": "b" * 40}, "settings": {"a.b": 1}}
+        for outcome in (updates.done({"pull": 1}, selected=chosen), updates.done({"pull": 1, "selected": chosen})):
+            with self.subTest(selected_in="outcome" if outcome.selected else "result"):
+                mapped = self.production(outcome).steps().deploy_repo(plan, {}, None)
+                expected = {"deployment": {"repository": self.REMOTE, "commit": "b" * 40}, "settings": {"a.b": 1}}
+                self.assertEqual((mapped.selected, mapped.result["selected"], mapped.result["pull"]),
+                                 (expected, expected, 1))
+        unchanged = updates.done(selected={"deployment": {"repository": "other/repo", "commit": "c" * 40}})
+        self.assertIs(runner.remote_selection(unchanged, REPO, self.REMOTE), unchanged)
 
 
 class PreservedDefaultTests(DeployStepTestCase):
