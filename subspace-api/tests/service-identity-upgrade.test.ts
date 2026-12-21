@@ -29,7 +29,7 @@ async function upgradedFrom(start: Before, work: (fixture: Fixture) => Promise<v
   try {
     if ("revision" in start) {
       const archive = Bun.spawnSync(["git", "archive", start.revision, "subspace-api/drizzle"], {
-        cwd: apiRoot,
+        cwd: join(apiRoot, ".."),
       });
       if (archive.exitCode !== 0)
         throw new Error(`The upgrade fixture needs Git commit ${start.revision}.`);
