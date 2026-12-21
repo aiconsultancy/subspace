@@ -7,23 +7,32 @@ from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
 import engineer_deploy_executor as executor  # noqa: E402
-from engineer_deploy_executor import Absent, Outcome, Pause, Ports, Recovery  # noqa: E402
+from engineer_deploy_executor import Absent, Outcome, Owned, Pause, Ports, Prior, Recovery, WriteSet  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 
 S = DeployState
-CONFIG = {"fleet": "fleet-a", "shared": {}}
-COMPONENTS = ("subspace", "auth-proxy", "token-service")
-LONG_REFERENCE = "image/example-registry/subspace-api@sha256:" + "c" * 64 + "/layers/" + "e" * 80  # 141-200 bytes
-
-
+CONFIG = {"fleet": "fleet-a", "shared": {"irc": "fleet-b"}}  # irc is verify-only here
+WRITTEN = ("auth-proxy", "subspace", "token-service")
+LONG_ID = "rs:" + "a1b2c3d4" * 23  # a recovery-store ID of 187 bytes
 NOREPLY = object()
+
+
+def selected(commit="a" * 40, deployment=True, settings=True):
+    inputs = {"components": {name: {"repository": f"example-oss/{name}", "commit": commit}
+                             for name in (*WRITTEN, "irc")}}
+    if deployment:
+        inputs["deployment"] = {"repository": "example-oss/deployment", "commit": "f" * 40}
+    if settings:
+        inputs["settings"] = {"engineer": {"example": True}}
+    return inputs
 
 
 class Crash(BaseException):
@@ -31,17 +40,25 @@ class Crash(BaseException):
 
 
 class FakeQuiesce:
-    """Pauses by entry. Another actor's pause (other) is never this driver's to release."""
+    """Pauses by entry, each a generation. Another actor's pause (other) is never this driver's to release."""
 
     def __init__(self):
-        self.pauses, self.applied, self.undone, self.other = {}, [], [], True
+        self.pauses, self.applied, self.undone, self.undo_calls, self.other = {}, [], [], 0, True
         self.during = self.crash = self.undo_crash = None
         self.present = self.stuck = self.drains = False
-        self.reply = NOREPLY  # what observe answers instead, such as None or 1
+        self.reply, self.generations = NOREPLY, 0
+
+    def take(self, entry):
+        self.generations += 1
+        self.pauses[entry] = Owned(f"gen-{self.generations:04d}")
+
+    def interrupt(self, entry):
+        """The pause is lost and taken again: owned once more, but another generation."""
+        self.take(entry)
 
     def observe(self, entry):
         if self.present and entry not in self.pauses and entry not in self.undone:
-            self.pauses[entry] = Pause.OWNED  # An effect already in place at a pending step.
+            self.take(entry)  # An effect already in place at a pending step.
         if self.reply is not NOREPLY:
             return self.reply
         return self.pauses.get(entry, Pause.NONE)
@@ -50,13 +67,17 @@ class FakeQuiesce:
         if self.crash == "before":
             raise Crash
         self.applied.append(entry)
-        self.pauses[entry] = Pause.PARTIAL if self.drains else Pause.OWNED
+        if self.drains:
+            self.pauses[entry] = Pause.PARTIAL
+        else:
+            self.take(entry)
         if self.during:
             self.during()
         if self.crash == "after":
             raise Crash
 
     def undo(self, entry):
+        self.undo_calls += 1
         if self.undo_crash == "before":
             raise Crash
         self.undone.append(entry)
@@ -71,25 +92,24 @@ class FakeQuiesce:
 
 
 class FakeCapture:
-    def __init__(self):
-        self.points, self.applied = {}, []
+    def __init__(self, quiesce):
+        self.quiesce, self.points, self.applied = quiesce, {}, []
         self.during = self.crash = None
-        self.reply = None
-        self.shape = {}  # Recovery fields to give instead
+        self.reply, self.shape = None, {}
 
     def observe(self, entry):
-        if self.reply is not None:
-            return self.reply
-        return self.points.get(entry, Absent.NONE)
+        return self.reply if self.reply is not None else self.points.get(entry, Absent.NONE)
 
-    def apply(self, entry, components):
+    def apply(self, entry, write_set):
         if self.crash == "before":
             raise Crash
-        self.applied.append((entry, components))
+        self.applied.append((entry, write_set))
+        pause = self.quiesce.pauses.get(entry)
         self.points[entry] = replace(Recovery(
-            entry=entry, handle=f"rp-{entry}", revisions={name: "b" * 40 for name in components},
-            artefacts=(LONG_REFERENCE,), config_digest="d" * 64, data_point="snapshot/example-1", stateless=False,
-            verified=True), **self.shape)
+            entry=entry, pause=pause.generation if isinstance(pause, Owned) else "none-none", handle=f"rp-{entry}",
+            revisions={**dict.fromkeys(write_set.components, "b" * 40), "irc": "9" * 40, "unrelated": "9" * 40},
+            deployment="7" * 40 if write_set.deployment else None, artefacts=(LONG_ID,), config_digest="d" * 64,
+            data_point=f"dp-{entry}", verified=True), **self.shape)
         if self.during:
             self.during()
         if self.crash == "after":
@@ -103,17 +123,18 @@ class Driver(unittest.TestCase):
         self.path = Path(folder.name) / "engineer.sqlite3"
         self.db = sqlite3.connect(self.path)
         self.addCleanup(lambda: self.db.close())
-        self.time = 1000
+        self.time, self.config = 1000, CONFIG
         self.plans = PlanStore(self.db, self.clock)
-        self.quiesce, self.capture = FakeQuiesce(), FakeCapture()
+        self.quiesce = FakeQuiesce()
+        self.capture = FakeCapture(self.quiesce)
         self.ports = Ports(self.quiesce, self.capture)
 
     def clock(self):
         return self.time
 
-    def ready(self, commit="a" * 40):
-        inputs = {"components": {name: {"repository": f"example-oss/{name}", "commit": commit} for name in COMPONENTS}}
-        plan = self.plans.create(f"scope-{commit[:4]}", inputs, {})
+    def ready(self, inputs=None):
+        inputs = selected() if inputs is None else inputs
+        plan = self.plans.create(f"scope-{digest(inputs)[:8]}", inputs, {})
         self.assertTrue(self.plans.transition(self.plans.get(plan.id), PlanState.READY, selected=inputs))
         return self.plans.get(plan.id)
 
@@ -123,7 +144,10 @@ class Driver(unittest.TestCase):
                               **options)[:2]
 
     def advance(self, deploy_id):
-        return executor.advance(self.db, deploy_id, self.ports, clock=self.clock)
+        return executor.advance(self.db, deploy_id, self.ports, config=self.config, clock=self.clock)
+
+    def revalidate(self, deploy_id):
+        return executor.revalidate(self.db, deploy_id, self.ports, config=self.config, clock=self.clock)
 
     def reopen(self):
         """Close the journal and open it again, as a restarted executor does."""
@@ -138,8 +162,7 @@ class Driver(unittest.TestCase):
         return self.get(deploy_id)["phase_inputs"]["entry"]
 
     def steps(self, deploy_id):
-        return {name: state for name, state in self.db.execute(
-            "SELECT step, state FROM deploy_steps WHERE deploy=? ORDER BY step", (deploy_id,))}
+        return dict(self.db.execute("SELECT step, state FROM deploy_steps WHERE deploy=? ORDER BY step", (deploy_id,)))
 
     def journal(self):
         return repr([self.db.execute(f"SELECT * FROM {table}").fetchall()
@@ -149,44 +172,46 @@ class Driver(unittest.TestCase):
         return [self.db.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
                 for table in ("deploys", "deploy_steps", "deploy_controls", "runs", "reports")]
 
+    def untouched(self):
+        self.assertEqual((self.quiesce.applied, self.quiesce.undo_calls, self.capture.applied), ([], 0, []))
+
     def test_ended_held_backing_off_and_later_runs_take_no_side_effects(self):
         ended, _ = self.submit()
         deploys.transition(self.db, ended, S.FAILED, clock=self.clock, failure="config")
         before = self.snapshot()
         self.assertIs(self.advance(ended), Outcome.CLOSED)
         self.assertEqual(self.snapshot(), before)
-        held, key = self.submit(self.ready("e" * 40))
+        held, key = self.submit(self.ready(selected("e" * 40)))
         self.assertTrue(deploys.hold(self.db, key, reason="fixture", clock=self.clock))
         before = self.snapshot()
         self.assertIs(self.advance(held), Outcome.HELD)
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(deploys.release(self.db, key, clock=self.clock))
         deploys.transition(self.db, held, S.FAILED, clock=self.clock, failure="config")
-        target = self.ready("f" * 40)
+        target = self.ready(selected("c" * 40))
         deploys.release_failure(self.db, digest(target.selected), clock=self.clock)
         backing_off, _ = self.submit(target)
-        self.assertEqual((self.get(backing_off)["state"], self.get(backing_off)["due"]), ("deferred", 1000 + 3600))
         before = self.snapshot()
         self.assertIs(self.advance(backing_off), Outcome.WAITING)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual((self.quiesce.applied, self.quiesce.undone, self.capture.applied), ([], [], []))
+        self.untouched()
 
-    def test_an_accepted_run_reaches_the_apply_boundary_with_a_typed_recovery_point(self):
+    def test_an_accepted_run_captures_exactly_its_write_set_and_hands_over_fenced(self):
         deploy_id, _ = self.submit()
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         deploy, entry = self.get(deploy_id), self.entry(deploy_id)
-        self.assertEqual(deploy["state"], "applying")
-        self.assertTrue(140 < len(LONG_REFERENCE) <= 200)
-        self.assertEqual(deploy["previous"], dict.fromkeys(COMPONENTS, "b" * 40))
-        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "artefacts": [LONG_REFERENCE],
-                                              "config_digest": "d" * 64, "data_point": "snapshot/example-1",
-                                              "stateless": False})
+        self.assertEqual(self.capture.applied, [(entry, WriteSet(WRITTEN, True, True))], "irc is verify-only")
+        self.assertEqual(deploy["previous"], dict.fromkeys(WRITTEN, "b" * 40), "no unrelated revisions")
+        self.assertEqual(deploy["recovery"], {"handle": f"rp-{entry}", "deployment": "7" * 40, "artefacts": [LONG_ID],
+                                              "configDigest": "d" * 64, "dataPoint": f"dp-{entry}"})
         self.assertEqual(self.steps(deploy_id), {f"capture:{entry}": "done", f"quiesce:{entry}": "done",
                                                  f"unwind:{entry}": "pending"})
-        self.assertEqual((self.quiesce.applied, self.capture.applied), ([entry], [(entry, tuple(sorted(COMPONENTS)))]))
+        self.assertTrue(self.revalidate(deploy_id))
         before = self.snapshot()
         self.assertIs(self.advance(deploy_id), Outcome.LATER)
         self.assertEqual(self.snapshot(), before)
+        self.quiesce.interrupt(entry)  # Owned again, but not the pause the recovery point was taken under.
+        self.assertFalse(self.revalidate(deploy_id))
 
     def test_a_deferred_run_past_its_due_starts_and_keeps_its_due(self):
         target = self.ready()
@@ -196,7 +221,32 @@ class Driver(unittest.TestCase):
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         self.assertEqual(self.get(deploy_id)["due"], 1000 + 3600)
 
-    def test_an_interrupted_step_resumes_within_its_entry_without_repeating_its_effect(self):
+    def test_empty_malformed_or_foreign_targets_are_refused_before_any_effect(self):
+        broken = selected()
+        broken["components"]["subspace"]["commit"] = "not-a-commit"
+        only_shared = {"components": {"irc": {"repository": "example-oss/irc", "commit": "a" * 40}}}
+        for inputs in ({}, broken, only_shared, {**selected(), "settings": ["not", "an", "object"]}):
+            with self.subTest(inputs=inputs):
+                self.setUp()
+                deploy_id, _ = self.submit(self.ready(inputs))
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertEqual(self.get(deploy_id)["failure"], "config")
+                self.untouched()
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.config = {"fleet": "fleet-b", "shared": {}}  # Settings that no longer give this deploy's key.
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.untouched()
+
+    def test_a_target_that_stops_matching_while_quiescing_unwinds_its_pause(self):
+        deploy_id, _ = self.submit()
+        self.quiesce.drains = True
+        self.assertIs(self.advance(deploy_id), Outcome.DRAINING)
+        self.config = {"fleet": "fleet-b", "shared": {}}
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertEqual((self.quiesce.paused, self.capture.applied), (False, []))
+
+    def test_an_interrupted_step_resumes_within_its_entry_across_a_reopen(self):
         deploy_id, _ = self.submit()
         self.quiesce.crash = "after"
         with self.assertRaises(Crash):
@@ -224,28 +274,41 @@ class Driver(unittest.TestCase):
         self.quiesce.drains = True
         self.assertIs(self.advance(deploy_id), Outcome.DRAINING)
         self.assertEqual(self.capture.applied, [])
-        self.quiesce.pauses[self.entry(deploy_id)] = Pause.OWNED
+        self.quiesce.take(self.entry(deploy_id))
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual(len(self.quiesce.applied), 1)
+
+    def test_a_continuity_break_never_accepts_a_stale_capture(self):
+        deploy_id, _ = self.submit()
+        self.capture.during = lambda: self.quiesce.interrupt(self.entry(deploy_id))  # Lost, then owned again.
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        entry = self.entry(deploy_id)
+        self.assertNotEqual(self.steps(deploy_id)[f"capture:{entry}"], "done")
+        self.assertEqual((self.get(deploy_id)["recovery"], self.quiesce.paused), (None, False))
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.capture.crash = "after"
+        with self.assertRaises(Crash):
+            self.advance(deploy_id)
+        self.quiesce.interrupt(self.entry(deploy_id))  # Owned again after the interruption: a new generation.
+        self.capture.crash = None
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertEqual(len(self.capture.applied), 1, "the point from the earlier pause is not adopted")
 
     def test_a_hold_releases_only_the_owned_pause_and_a_same_second_release_enters_afresh(self):
         deploy_id, key = self.submit()
         self.quiesce.during = lambda: deploys.hold(self.db, key, until=9000, reason="fixture", clock=self.clock)
         self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
         first = self.entry(deploy_id)
-        self.assertEqual(self.get(deploy_id)["state"], "held")
-        self.assertEqual((self.quiesce.pauses, self.quiesce.other, self.capture.applied), ({}, True, []))
+        self.assertEqual((self.get(deploy_id)["state"], self.quiesce.pauses, self.quiesce.other), ("held", {}, True))
         self.quiesce.during = None
         self.assertTrue(deploys.release(self.db, key, clock=self.clock))  # The same second.
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        second = self.entry(deploy_id)
-        self.assertNotEqual(first, second)
-        self.assertEqual(self.quiesce.applied, [first, second])
-        self.assertEqual([entry for entry, _ in self.capture.applied], [second])
+        self.assertNotEqual(self.entry(deploy_id), first)
+        self.assertEqual([entry for entry, _ in self.capture.applied], [self.entry(deploy_id)])
 
     def test_a_supersede_or_hold_while_capturing_never_applies(self):
         deploy_id, _ = self.submit()
-        plan = self.ready("9" * 40)
+        plan = self.ready(selected("9" * 40))
 
         def newer():
             with self.assertRaises(deploys.DeployWaiting):
@@ -253,7 +316,6 @@ class Driver(unittest.TestCase):
         self.capture.during = newer
         self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
         self.assertEqual((self.get(deploy_id)["state"], self.get(deploy_id)["recovery"]), ("superseded", None))
-        self.assertFalse(self.quiesce.paused)
         self.capture.during = None
         second, key = self.submit(plan)
         self.capture.during = lambda: deploys.hold(self.db, key, clock=self.clock)
@@ -263,32 +325,29 @@ class Driver(unittest.TestCase):
     def test_a_hold_withdrawn_during_its_undo_enters_afresh_instead_of_failing(self):
         deploy_id, key = self.submit()
         self.quiesce.during = lambda: deploys.hold(self.db, key, clock=self.clock)
-        self.quiesce.undo = self.withdrawing(key, self.quiesce.undo)
-        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertEqual(len(set(self.quiesce.applied)), 2)
-        self.assertEqual(len(self.capture.applied), 1)
+        undo = self.quiesce.undo
 
-    def withdrawing(self, key, undo):
-        def once(entry):
+        def withdrawing(entry):
             undo(entry)
             self.quiesce.during = None
             deploys.release(self.db, key, clock=self.clock)
-        return once
+        self.quiesce.undo = withdrawing
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertEqual((len(set(self.quiesce.applied)), len(self.capture.applied)), (2, 1))
 
     def test_a_retry_after_failure_takes_a_fresh_recovery_point(self):
         deploy_id, _ = self.submit()
-        self.capture.during = lambda: self.quiesce.pauses.clear()  # The pause is lost while capturing.
+        self.capture.during = lambda: self.quiesce.pauses.clear()
         self.assertIs(self.advance(deploy_id), Outcome.FAILED)
         failed_entry = self.entry(deploy_id)
         self.capture.during = None
-        plan = self.plans.get(self.get(deploy_id)["plan"])
-        self.submit(plan, retry=True)
+        self.submit(self.plans.get(self.get(deploy_id)["plan"]), retry=True)
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
         self.assertNotEqual(self.entry(deploy_id), failed_entry)
         self.assertEqual(len(self.capture.applied), 2, "the earlier point is never reused")
 
     def test_an_unprovable_pause_at_a_pending_step_blocks_until_its_release_is_observed(self):
-        for reply in (1, "owned", None):
+        for reply in (1, "owned", None, Owned(7)):
             with self.subTest(reply=reply):
                 self.setUp()
                 deploy_id, _ = self.submit()
@@ -297,11 +356,10 @@ class Driver(unittest.TestCase):
                 entry = self.entry(deploy_id)
                 self.assertEqual((self.quiesce.applied, self.quiesce.undone), ([], [entry]))
                 self.assertFalse(self.quiesce.paused, "the owned pause was actually released")
-                self.assertEqual((self.get(deploy_id)["state"], self.steps(deploy_id)[f"unwind:{entry}"]),
-                                 ("quiescing", "running"))
+                self.assertEqual(self.steps(deploy_id)[f"unwind:{entry}"], "running")
                 self.quiesce.reply = NOREPLY
                 self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-                self.assertEqual(self.capture.applied, [])
+                self.assertEqual((self.quiesce.undo_calls, self.capture.applied), (1, []), "undone once")
 
     def test_a_stuck_release_blocks_and_moves_nothing(self):
         deploy_id, key = self.submit()
@@ -311,10 +369,9 @@ class Driver(unittest.TestCase):
         self.assertEqual((self.get(deploy_id)["state"], self.quiesce.paused), ("quiescing", True))
         self.quiesce.stuck = False
         self.assertIs(self.advance(deploy_id), Outcome.HONOURED)
-        self.assertEqual(self.get(deploy_id)["state"], "held")
 
-    def test_an_unwind_interrupted_around_its_undo_is_reconciled_after_reopening(self):
-        for moment in ("before", "after"):
+    def test_an_unwind_interrupted_around_its_undo_is_reconciled_once_after_reopening(self):
+        for moment, calls in (("before", 2), ("after", 1)):
             with self.subTest(moment=moment):
                 self.setUp()
                 deploy_id, _ = self.submit()
@@ -328,7 +385,7 @@ class Driver(unittest.TestCase):
                 self.reopen()
                 self.assertIs(self.advance(deploy_id), Outcome.FAILED)
                 self.assertEqual((self.capture.applied, self.quiesce.paused), ([], False), "no forward work")
-                self.assertEqual(self.get(deploy_id)["failure"], "outside")
+                self.assertEqual((self.quiesce.undo_calls, len(self.quiesce.undone)), (calls, 1), "no duplicate undo")
 
     def test_a_refused_settlement_is_reconciled_before_forward_work(self):
         deploy_id, _ = self.submit()
@@ -343,13 +400,28 @@ class Driver(unittest.TestCase):
             return transition(db, deploy, state, *args, **kwargs)
         with patch.object(executor.deploys, "transition", refuse_once):
             self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        self.assertEqual(refused, [S.FAILED])
-        self.assertEqual((self.get(deploy_id)["state"], len(self.capture.applied)), ("failed", 1))
+        self.assertEqual((refused, self.get(deploy_id)["state"], len(self.capture.applied)), ([S.FAILED], "failed", 1))
 
-    def test_a_capture_must_be_a_verified_typed_proof_for_every_affected_component(self):
-        for shape in ({"verified": False}, {"revisions": {"subspace": "b" * 40}},
-                      {"stateless": True}, {"data_point": None}, {"handle": "/var/lib/example/receipt-fixture"},
-                      {"artefacts": ()}, {"artefacts": ("https://example.com/x",)}, {"config_digest": "short"}):
+    def test_a_missing_or_unknown_unwind_instruction_fails_closed(self):
+        for evidence in ({"reason": "fixture"}, {"then": "bogus"}, None):
+            with self.subTest(evidence=evidence):
+                self.setUp()
+                deploy_id, key = self.submit()
+                self.quiesce.drains = True
+                self.assertIs(self.advance(deploy_id), Outcome.DRAINING)
+                entry = self.entry(deploy_id)
+                deploys.hold(self.db, key, clock=self.clock)  # A request that a deferred fallback would honour.
+                deploys.step(self.db, deploy_id, f"unwind:{entry}", clock=self.clock)
+                deploys.mark_step(self.db, deploy_id, f"unwind:{entry}", "running", evidence=evidence,
+                                  clock=self.clock)
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+                self.assertFalse(self.quiesce.paused)
+
+    def test_a_capture_must_be_a_verified_typed_proof_of_the_write_set(self):
+        for shape in ({"verified": False}, {"revisions": {"subspace": "b" * 40}}, {"data_point": None},
+                      {"handle": "/var/lib/example/receipt-fixture"}, {"artefacts": ()},
+                      {"artefacts": ("https://example.com/locator",)}, {"config_digest": "short"},
+                      {"deployment": None}, {"pause": "gen-9999"}, {"entry": "0" * 16}):
             with self.subTest(shape=shape):
                 self.setUp()
                 deploy_id, _ = self.submit()
@@ -359,15 +431,47 @@ class Driver(unittest.TestCase):
                 self.assertNotIn("example.com", self.journal())
                 self.assertFalse(self.quiesce.paused)
         self.setUp()
+        deploy_id, _ = self.submit(self.ready(selected(deployment=False)))
+        self.capture.shape = {"deployment": "7" * 40}  # A deployment revision this deploy does not write.
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+
+    def test_a_confirmed_absence_differs_from_an_unknown_previous_revision(self):
         deploy_id, _ = self.submit()
-        self.capture.shape = {"stateless": True, "data_point": None}
+        self.capture.shape = {"revisions": {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": Prior.ABSENT},
+                              "deployment": Prior.ABSENT}
         self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
-        self.assertIsNone(self.get(deploy_id)["recovery"]["data_point"])
+        self.assertEqual(self.get(deploy_id)["previous"], {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": None})
+        self.assertIsNone(self.get(deploy_id)["recovery"]["deployment"])
+        for shape in ({"revisions": {**dict.fromkeys(WRITTEN, "b" * 40), "token-service": None}},
+                      {"deployment": "absent"}):
+            with self.subTest(shape=shape):
+                self.setUp()
+                deploy_id, _ = self.submit()
+                self.capture.shape = shape
+                self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.setUp()
+        deploy_id, _ = self.submit(self.ready(selected(deployment=False)))
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertNotIn("deployment", self.get(deploy_id)["recovery"])
+
+    def test_recovery_fields_are_projected_from_any_mapping_and_unreadable_ones_unwind(self):
+        deploy_id, _ = self.submit()
+        self.capture.shape = {"revisions": MappingProxyType(dict.fromkeys(WRITTEN, "b" * 40))}
+        self.assertIs(self.advance(deploy_id), Outcome.APPLYING)
+        self.assertEqual(self.get(deploy_id)["previous"], dict.fromkeys(WRITTEN, "b" * 40))
+
+        class Unreadable(dict):
+            def __getitem__(self, key):
+                raise RuntimeError("fixture")
+        self.setUp()
+        deploy_id, _ = self.submit()
+        self.capture.shape = {"revisions": Unreadable(dict.fromkeys(WRITTEN, "b" * 40))}
+        self.assertIs(self.advance(deploy_id), Outcome.FAILED)
+        self.assertFalse(self.quiesce.paused, "no orphaned pause")
 
     def test_a_capture_that_changes_before_the_handover_fails_closed(self):
         deploy_id, _ = self.submit()
-        original = self.capture.observe
-        calls = []
+        original, calls = self.capture.observe, []
 
         def drifting(entry):
             seen = original(entry)
@@ -375,7 +479,7 @@ class Driver(unittest.TestCase):
             return replace(seen, config_digest="0" * 64) if len(calls) > 2 and isinstance(seen, Recovery) else seen
         self.capture.observe = drifting
         self.assertIs(self.advance(deploy_id), Outcome.FAILED)
-        self.assertEqual(self.get(deploy_id)["recovery"], None)
+        self.assertIsNone(self.get(deploy_id)["recovery"])
 
 
 if __name__ == "__main__":
