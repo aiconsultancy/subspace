@@ -44,7 +44,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
-import math
 import sqlite3
 import time
 import uuid
@@ -160,12 +159,7 @@ def canonical(value):
 
 def digest(value):
     """The SHA-256 of value's canonical JSON: a step stores the digest of what it read, never the inputs."""
-    return text_digest(canonical(value))
-
-
-def text_digest(text):
-    """digest() of the value whose canonical JSON is text."""
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
 def encoded(value):
@@ -176,50 +170,6 @@ def encoded(value):
     if len(text.encode()) > VALUE_LIMIT:
         raise ValueError("Plan value exceeds its stored limit")
     return text
-
-
-def stored_digest(value):
-    """digest(value) if value is a JSON object exactly as this store holds one, else None: only dicts with str keys,
-    lists, str, int, bool, None and finite floats (nothing encoding would coerce, such as a tuple, another key type or
-    NaN), within VALUE_LIMIT once encoded. Before anything is serialized, an iterative walk charges a lower bound of
-    each value's encoded bytes, a container's before its entries are visited, and stops past VALUE_LIMIT; encoded()
-    then applies the exact limit to the one canonical text, which is what is digested."""
-    if type(value) is not dict:
-        return None
-    budget, pending = VALUE_LIMIT, [value]
-    while pending:
-        item = pending.pop()
-        kind = type(item)
-        if kind is dict:
-            budget -= 2 + 3 * len(item)  # {} and, per entry, a key's quotes and its colon
-            if budget < 0 or not all(type(key) is str for key in item):
-                return None
-            budget -= sum(len(key) for key in item)  # at least a byte a character
-            pending.extend(item.values())
-        elif kind is list:
-            budget -= 2 + max(len(item) - 1, 0)  # [] and the commas
-            if budget < 0:
-                return None
-            pending.extend(item)
-        elif kind is str:
-            budget -= 2 + len(item)
-        elif kind is int:
-            budget -= (max(item.bit_length(), 1) - 1) * 3 // 10 + 1  # digits: log10(2) > 0.3, before any text
-        elif kind is float:
-            if not math.isfinite(item):
-                return None
-            budget -= 3  # repr is at least "0.0"
-        elif item is None or kind is bool:
-            budget -= 4
-        else:
-            return None
-        if budget < 0:
-            return None
-    try:
-        text = encoded(value)
-    except (ValueError, RecursionError):  # Past VALUE_LIMIT, or nested deeper than the encoder goes.
-        return None
-    return text_digest(text)
 
 
 def loaded(text):
