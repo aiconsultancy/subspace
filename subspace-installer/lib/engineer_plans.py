@@ -9,6 +9,7 @@ It records; the planner decides what to record.
     plans.promote(scope)                          the oldest queued plan starts once nothing is in flight
     plans.evaluate(plan_id, {step: input_digest}) record what each step reads; a changed digest resets that step and
                                                   every step of a later stage, and returns their names
+    plans.recover_running(plan_id)               requeue interrupted work once after acquiring updates.lock
     plans.start_step(plan_id, step, input_digest) a startable, due step runs if its digest is unchanged
     plans.finish_step(plan_id, step, input_digest, state, result=None, external=None, due=0)
                                                   settle a step only for the inputs its result came from
@@ -44,7 +45,7 @@ ALLOWED = {**{state: frozenset(PlanState) - {PlanState.QUEUED, state} for state 
            PlanState.QUEUED: frozenset({PlanState.SUPERSEDED, PlanState.ABANDONED})}
 
 
-STARTABLE = (StepState.PENDING, StepState.FAILED, StepState.BLOCKED)
+STARTABLE = (StepState.PENDING, StepState.WAITING, StepState.FAILED, StepState.BLOCKED)
 SETTLED = frozenset(StepState) - {StepState.PENDING, StepState.RUNNING}
 
 
@@ -205,6 +206,11 @@ class PlanStore:
             stored = dict(db.execute("SELECT step, input_digest FROM plan_steps WHERE plan=?", (plan_id,)))
             moved = {name: value for name, value in input_digests.items() if stored.get(name) != value}
             first = min(map(stage, moved), default=len(STAGES))
+            if moved:
+                # A plan read before this reset can no longer be declared ready.
+                if not db.execute("UPDATE update_plans SET version=version+1, updated=? WHERE id=?",
+                                  (self.now(), plan_id)).rowcount:
+                    raise ValueError("Unknown update plan")
             later = [name for name in stored if stage(name) > first and name not in moved]
             db.executemany("INSERT INTO plan_steps (plan, step, state, input_digest) VALUES (?, ?, 'pending', ?) "
                            "ON CONFLICT(plan, step) DO UPDATE SET input_digest=excluded.input_digest, "
@@ -213,6 +219,21 @@ class PlanStore:
             db.executemany("UPDATE plan_steps SET state='pending', result=NULL, attempts=0, due=0 "
                            "WHERE plan=? AND step=?", [(plan_id, name) for name in later])
         return sorted((*moved, *later), key=lambda name: (stage(name), name))
+
+    def recover_running(self, plan_id):
+        """Requeue interrupted work when resuming an active plan under the exclusive updates.lock.
+
+        Call once after acquiring the lock, before starting any steps. Only the lock holder settles steps.
+        Preserve attempts and external references so the next attempt can reconcile remote work first.
+        """
+        states, values = in_clause(IN_FLIGHT)
+        with self.write() as db:
+            count = db.execute("UPDATE plan_steps SET state='pending', due=0 WHERE plan=? AND state='running' "
+                               f"AND plan IN (SELECT id FROM update_plans WHERE state IN {states})",
+                               (plan_id, *values)).rowcount
+            if count:
+                db.execute("UPDATE update_plans SET version=version+1, updated=? WHERE id=?", (self.now(), plan_id))
+            return count
 
     def start_step(self, plan_id, step, input_digest):
         """Mark a startable, due step running and count the attempt if its input digest still matches."""

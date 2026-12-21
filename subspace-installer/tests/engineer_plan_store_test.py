@@ -254,6 +254,32 @@ class StepTest(Store):
         self.assertFalse(self.plans.finish_step(self.plan, "checks", moved, StepState.DONE, result={"old": True}))
         self.assertIs(self.states()["checks"], StepState.PENDING)
 
+    def test_reset_invalidates_an_earlier_ready_transition(self):
+        plan = self.plans.get(self.plan)
+        self.plans.evaluate(self.plan, self.inputs)
+        self.assertEqual(self.plans.get(self.plan).version, plan.version)
+        self.plans.evaluate(self.plan, {"compare": digest("moved")})
+        self.assertFalse(self.plans.transition(plan, PlanState.READY))
+
+    def test_resume_interrupted_poll_preserves_the_remote_reference(self):
+        name = "pr"
+        key = digest("branch")
+        self.plans.evaluate(self.plan, {name: key})
+        self.assertTrue(self.plans.start_step(self.plan, name, key))
+        self.assertTrue(self.plans.finish_step(self.plan, name, key, StepState.WAITING, external={"pr": 8}, due=2000))
+        self.assertEqual(self.plans.recover_running(self.plan), 0)
+        self.assertFalse(self.plans.start_step(self.plan, name, key))
+        self.time = 2000
+        self.assertTrue(self.plans.start_step(self.plan, name, key))
+        resumed = PlanStore(self.db, lambda: self.time)
+        self.assertEqual(resumed.recover_running(self.plan), 1)
+        self.assertEqual(resumed.recover_running(self.plan), 0)
+        self.assertFalse(self.plans.finish_step(self.plan, name, key, StepState.DONE))
+        self.assertTrue(resumed.start_step(self.plan, name, key))
+        step = next(s for s in resumed.steps(self.plan) if s.name == name)
+        self.assertEqual((step.external, step.attempts), ({"pr": 8}, 3))
+        self.assertTrue(resumed.finish_step(self.plan, name, key, StepState.DONE))
+
     def test_a_step_waits_until_it_is_due(self):
         self.plans.evaluate(self.plan, {"checks": digest("retry")})
         self.assertTrue(self.plans.start_step(self.plan, "checks", digest("retry")))
@@ -325,6 +351,7 @@ class ConcurrencyTest(Store):
         self.plans.evaluate(plan.id, {"resolve": digest(1)})
         started = self.race(lambda store: store.start_step(plan.id, "resolve", digest(1)))
         self.assertEqual(started.count(True), 1)
+        plan = self.plans.get(plan.id)
         moved = self.race(lambda store: store.transition(plan, PlanState.WAITING))
         self.assertEqual(moved.count(True), 1)
 
