@@ -48,26 +48,20 @@ The fictional Fleet API (`scripts/fleet_api_test_server.py --engineer`) serves
 the same states for app captures: `omitted` (the default, so the fleet keeps
 its old shape), `healthy`, `canary`, `halted` (the aurora fleet failed, fleet-b
 still pending) and `deferred` (an operator's defer and the fictional decision
-D-00042-FIX). Each state is the same document every run. `capture.sh` passes
+D-00042-FIX). Fixture timestamps use the server clock. `capture.sh` passes
 `CAPTURE_FLEET_ENGINEER` to it and refuses an unknown state or one without
 `CAPTURE_FLEET_API=1`.
 
 ## Evidence
 
-The section was rendered from the fixtures with the Space's stylesheet in a
-static page and captured with Playwright at 400 px wide, dark scheme, for
-review.
+We captured the fictional Aurora fleet in Twilight Two on macOS. We opened
+Fleet Console at 1440 × 900 and resized it to 1440 × 1400 before each shot
+so the whole Engineer section was visible. The base and the omitted-field
+fixture both show Ships immediately after System. The other four fixtures
+show Engineer between them.
 
-App captures run on macOS with the desktop toolchain: Fleet Console is a web
-Space, and Linux builds show no web Spaces. Each uses Twilight Two, the
-fictional Fleet API and a 1440 × 900 window, as
-[Isolated desktop capture](../../capture.md) shows under the Fleet Console
-Engineer section: first the base branch with no Engineer option
-(`dist/capture/engineer-base/fleet-console.png`), then the branch one state at
-a time (`dist/capture/engineer-<state>/fleet-console.png`). Each shows the
-aurora fleet's tier with the inspector's Engineer section after System, or no
-section for the base and `omitted`. If the section is cut off, capture every
-image again at one taller size, as the guide says.
+See [Isolated desktop capture](../../capture.md) for the fixture options.
+The source PNGs and Capn specifications are in `evidence/`.
 
 The review cards then come from Capn, run from the repository root, with a
 spec per card beside the captures in `evidence/`:
@@ -90,4 +84,4 @@ uv run tools/capn/capn.py subspace-desktop/docs/changes/fleet-console-engineer/e
 - [x] Fleet inspector section for every wire form, in every universe.
 - [x] Fixture matrix and tests.
 - [x] Fictional Fleet API states and capture option.
-- [ ] App captures and Capn review cards on a capture runner.
+- [x] App captures and Capn review cards on a capture runner.

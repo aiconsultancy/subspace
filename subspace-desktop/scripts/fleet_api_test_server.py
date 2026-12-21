@@ -617,7 +617,7 @@ ENGINEER_STATES = ('omitted', 'healthy', 'canary', 'halted', 'deferred')
 def engineer_status(state, fleet, now_ms):
     """The fleet's Engineer status (SUB-DOC-11 §5) for a capture state: a fictional version 1 document in the shape
     subspace-installer/lib/engineer_status_publish.py builds, or None for 'omitted', an older gateway that sends no
-    field. Fictional commits, fleets and decision identifiers only; the same state always gives the same document."""
+    field. Fictional commits, fleets and decision identifiers only. Timestamps follow the fixture clock."""
     if state == 'omitted':
         return None
     at = now_ms // 1000

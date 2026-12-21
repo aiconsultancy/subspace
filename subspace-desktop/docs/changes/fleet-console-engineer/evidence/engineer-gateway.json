@@ -1,0 +1,19 @@
+{
+  "title": "Engineer status in the fleet inspector",
+  "background": "#212730",
+  "layout": "side-by-side",
+  "crop": [
+    1184,
+    790,
+    1598,
+    1350
+  ],
+  "panels": [
+    {
+      "image": "base.png"
+    },
+    {
+      "image": "healthy.png"
+    }
+  ]
+}
