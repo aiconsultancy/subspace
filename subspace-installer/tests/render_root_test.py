@@ -1,6 +1,7 @@
 """runtime.py render --root (lib/render_root.py): a preview render into a directory, never onto the host."""
 
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ sys.path.insert(0, str(INSTALLER / "lib"))
 import render_root  # noqa: E402
 import sessions_test  # noqa: E402
 
+MANIFEST = ".render.json"
 GOLDEN = json.loads((TESTS / "golden/default-render.json").read_text())
 # The golden fixture's own generation, which the preview's --stargate checkout stands in for.
 GENERATION = ("/opt/subspace-fleet/src/stargate-9e99375e94ca858f136aaec3af888f2e39ede340-"
@@ -61,6 +63,12 @@ render_root.{step} = replace(render_root.{step})
 """
 
 
+def keyed(text):
+    """A private file's HMAC, keyed as render_root.finish derives it from SEED."""
+    key = hmac.new(bytes.fromhex(SEED), b"subspace render --root private file", "sha256").digest()
+    return hmac.new(key, text.encode(), "sha256")
+
+
 def secret_values(value):
     """The strings of 8 or more characters in value, a secrets file."""
     if isinstance(value, dict):
@@ -88,13 +96,13 @@ class RenderRootTest(unittest.TestCase):
         self.stargate = stargate(self.work / "stargate")
         self.fleets = sessions_test.InstalledFleet("test_the_default_modes_render_byte_for_byte_as_before").fleets()
 
-    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022, joined=False):
+    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022, joined=False, tokens=None):
         """Render mode into root, under umask (by default Ubuntu's, which would leave unmoded files world-readable)."""
         config, secrets = self.fleets[mode]
         inputs = self.work / f"inputs-{mode}"
         inputs.mkdir(exist_ok=True)
         for name, value in (("fleet.json", config), ("secrets.json", secrets),
-                            ("extra.json", {"tokens": sessions_test.MANAGEMENT_KEY, "cloud": {}})):
+                            ("extra.json", {"tokens": tokens or sessions_test.MANAGEMENT_KEY, "cloud": {}})):
             (inputs / name).write_text(json.dumps(value))
         argv = ["--root", str(root), "--config", str(inputs / "fleet.json"), "--secrets", str(inputs / "secrets.json"),
                 "--extra", str(inputs / "extra.json"), "--stargate", str(self.stargate), "--seed", seed]
@@ -151,13 +159,36 @@ class RenderRootTest(unittest.TestCase):
                     for old, new in (*PATHS, (GENERATION, str(self.stargate))):
                         text = text.replace(old, new)
                     entry = manifest["paths"]["/" + target]
-                    self.assertEqual(entry["sha256"], hashlib.sha256(text.encode()).hexdigest(), f"{mode}: {name}")
                     world = int(entry["mode"], 8) & 0o004
-                    self.assertEqual((root / target).read_text(), text if world else f"sha256:{entry['sha256']}\n")
+                    kind, value = ("sha256", hashlib.sha256(text.encode())) if world else ("hmac-sha256", keyed(text))
+                    self.assertEqual(entry[kind], value.hexdigest(), f"{mode}: {name}")
+                    self.assertEqual((root / target).read_text(), text if world else f"hmac-sha256:{entry[kind]}\n")
                 self.assertEqual(manifest["paths"]["/var/lib/subspace-fleet/engine.seed"]["owner"], "root:root")
                 self.assertTrue(any(path.startswith("/etc/systemd/system/" + unit) for unit in MAINTENANCE
                                     for path in manifest["paths"]))
                 self.assertIn("render_firewall", manifest["actions"])
+
+    def test_owners_and_modes_are_recorded_through_renames_and_short_secrets_are_not_hashed_plainly(self):
+        config, secrets = self.fleets["no-api"]
+        # Local IRC with a weak operator password, and a hosted API with the gateway's enrolment token.
+        config["irc"] = {**{key: value for key, value in config["irc"].items() if key not in ("host", "port")},
+                         "mode": "local", "compose": {"operator": "ircop", "ref": "0" * 40}}
+        config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
+        secrets["ircOperatorPassword"] = "hunter2"
+        root = self.work / "out"
+        tokens = {**sessions_test.MANAGEMENT_KEY, "subspace-enrolment-token": "senr1." + "A" * 64}
+        result = self.preview("no-api", root, tokens=tokens)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        paths = json.loads((root / MANIFEST).read_text())["paths"]
+        for path, mode, owner in (("/etc/subspace-fleet/stargate.json", "0640", "root:ss-fleet-gateway"),
+                                  ("/etc/subspace-fleet/irc/operator-password", "0440", "root:10001"),
+                                  ("/var/lib/subspace-fleet/gateway/subspace-enrolment-token", "0600",
+                                   "ss-fleet-gateway:ss-fleet-gateway")):
+            self.assertEqual((paths[path]["mode"], paths[path]["owner"]), (mode, owner), path)
+        plain = {hashlib.sha256(text).hexdigest() for text in (b"hunter2", b"hunter2\n")}
+        stub = (root / "etc/subspace-fleet/irc/operator-password").read_text()
+        self.assertTrue(stub.startswith("hmac-sha256:"))
+        self.assertFalse([value for value in plain if value in stub or value in (root / MANIFEST).read_text()])
 
     def test_owners_are_names_and_officer_files_are_the_officers(self):
         _, manifest = self.rendered("no-api")
@@ -260,7 +291,8 @@ class RenderRootTest(unittest.TestCase):
             root, manifests[umask] = self.rendered("local-api", f"umask-{umask:03o}", umask)
             seed = manifests[umask]["paths"]["/var/lib/subspace-fleet/engine.seed"]
             self.assertEqual(seed["mode"], "0600")
-            self.assertEqual((root / "var/lib/subspace-fleet/engine.seed").read_text(), f"sha256:{seed['sha256']}\n")
+            self.assertEqual((root / "var/lib/subspace-fleet/engine.seed").read_text(),
+                             f"hmac-sha256:{seed['hmac-sha256']}\n")
             self.assertEqual(manifests[umask]["paths"]["/etc/subspace-fleet"]["mode"], "0711")
         self.assertEqual(manifests[0o022], manifests[0o077])
 

@@ -24,10 +24,12 @@ as `sha256:<digest>`. DIR/.render.json lists each path's SHA-256 (of its rendere
 actions not taken."""
 
 import argparse
+from contextlib import suppress
 import builtins
 import errno
 import grp
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -179,11 +181,18 @@ def confine(root, owners, modes, emulate):
         shown = " ".join(map(str, command)) if isinstance(command, (list, tuple)) else str(command)
         raise Refused(f"render --root refuses the host command: {shown}")
 
-    def named(path):
-        return os.readlink(f"/proc/self/fd/{path}") if isinstance(path, int) else os.path.abspath(os.fsdecode(path))
+    def record(path, uid, gid, **kwargs):
+        owners[identity(path, **kwargs)] = (uid, gid)
 
-    def record(path, uid, gid, **_):
-        owners[named(path)] = (uid, gid)
+    def forgetting(function, index, name, keyword):
+        """function, first forgetting what was recorded for the file it removes or replaces, whose inode may be
+        reused."""
+        def forget(*args, **kwargs):
+            with suppress(OSError, LookupError):
+                gone = identity(args[index] if index < len(args) else kwargs[name], kwargs.get(keyword), False)
+                owners.pop(gone, None), modes.pop(gone, None)
+            return function(*args, **kwargs)
+        return forget
 
     real_chmod, real_fchmod, real_mkdir = os.chmod, os.fchmod, os.mkdir
 
@@ -191,13 +200,13 @@ def confine(root, owners, modes, emulate):
         return (mode & 0o777) | (0o700 if directory else 0o600)
 
     def chmod(path, mode, **kwargs):
-        modes[named(path)] = mode & 0o7777
-        directory = os.path.isdir(path) if not isinstance(path, int) else stat.S_ISDIR(os.fstat(path).st_mode)
+        modes[identity(path, **kwargs)] = mode & 0o7777
+        directory = stat.S_ISDIR(status(path, **kwargs).st_mode)
         return (real_fchmod if isinstance(path, int) else real_chmod)(path, usable(mode, directory), **kwargs)
 
     def mkdir(path, mode=0o777, **kwargs):
         real_mkdir(path, usable(mode, True), **kwargs)
-        modes[named(path)] = mode & 0o7777
+        modes[identity(path, **kwargs)] = mode & 0o7777
 
     real_os_open, path = os.open, (0, "path", "dir_fd")
     writing = guarded(real_os_open, path)
@@ -207,9 +216,11 @@ def confine(root, owners, modes, emulate):
                (os, "makedirs"): guarded(os.makedirs, (0, "name", None)),
                (os, "symlink"): guarded(os.symlink, (0, "src", None), (1, "dst", "dir_fd")),
                (shutil, "rmtree"): guarded(shutil.rmtree, path),
-               **{(os, name): guarded(getattr(os, name), path) for name in ("unlink", "remove", "rmdir", "utime")},
-               **{(os, name): guarded(getattr(os, name), (0, "src", "src_dir_fd"), (1, "dst", "dst_dir_fd"))
-                  for name in ("replace", "rename", "link")},
+               (os, "utime"): guarded(os.utime, path),
+               **{(os, name): guarded(forgetting(getattr(os, name), *path), path) for name in ("unlink", "remove",
+                                                                                               "rmdir")},
+               **{(os, name): guarded(forgetting(getattr(os, name), 1, "dst", "dst_dir_fd"), (0, "src", "src_dir_fd"),
+                                      (1, "dst", "dst_dir_fd")) for name in ("replace", "rename", "link")},
                **{(os, name): record for name in ("chown", "lchown", "fchown")},
                **{(subprocess, name): refuse for name in ("run", "Popen", "call", "check_call", "check_output")},
                **{(os, name): refuse for name in ("system", "execv", "execve", "posix_spawn")}}
@@ -262,6 +273,16 @@ def deterministic(seed):
     return token_bytes(32).hex()
 
 
+def status(path, dir_fd=None, follow_symlinks=True, **_):
+    return os.fstat(path) if isinstance(path, int) else os.stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+
+def identity(path, dir_fd=None, follow_symlinks=True, **_):
+    """The file's (device, inode): what owners and modes are recorded by, as a file keeps it through a rename."""
+    info = status(path, dir_fd, follow_symlinks)
+    return info.st_dev, info.st_ino
+
+
 def unprefixed(data, root):
     """data with root removed where it names a path: not inside another path, and before "/" or no name character
     (root alone stands for "/")."""
@@ -270,8 +291,10 @@ def unprefixed(data, root):
     return re.sub(boundary + re.escape(bytes(root)) + rb"(/|(?![\w.-]))", b"/", data)
 
 
-def finish(root, owners, modes, identities, actions):
-    """Remove root's prefix from contents, replace private files by their digest, and write the manifest."""
+def finish(root, owners, modes, identities, actions, seed):
+    """Remove root's prefix from contents, replace each private file by its HMAC keyed by the seed (unlike a plain
+    digest, useless for guessing a short secret without the inputs), and write the manifest."""
+    key = hmac.new(seed, b"subspace render --root private file", "sha256").digest()
     names = {uid: name for name, uid in identities.users.items()}
     groups = {gid: name for name, gid in identities.groups.items()}
     mine = (os.getuid(), os.getgid())
@@ -279,15 +302,17 @@ def finish(root, owners, modes, identities, actions):
     for path in sorted(root.rglob("*")):
         relative = "/" + str(path.relative_to(root))
         info = path.lstat()
-        uid, gid = owners.get(str(path), (0, 0))
-        uid, gid = (0, 0) if (uid, gid) == mine else (uid, gid)
-        entry = {"mode": f"{modes.get(str(path), stat.S_IMODE(info.st_mode)):04o}",
+        recorded = owners.get((info.st_dev, info.st_ino), mine)
+        uid, gid = (0 if value == real else value for value, real in zip(recorded, mine))
+        entry = {"mode": f"{modes.get((info.st_dev, info.st_ino), stat.S_IMODE(info.st_mode)):04o}",
                  "owner": f"{names.get(uid, uid)}:{groups.get(gid, gid)}"}
         if stat.S_ISREG(info.st_mode):
             data = unprefixed(path.read_bytes(), root)
-            entry["sha256"] = hashlib.sha256(data).hexdigest()
-            if not int(entry["mode"], 8) & stat.S_IROTH:
-                data = f"sha256:{entry['sha256']}\n".encode()
+            if int(entry["mode"], 8) & stat.S_IROTH:
+                entry["sha256"] = hashlib.sha256(data).hexdigest()
+            else:
+                entry["hmac-sha256"] = hmac.new(key, data, "sha256").hexdigest()
+                data = f"hmac-sha256:{entry['hmac-sha256']}\n".encode()
             path.write_bytes(data)
         elif stat.S_ISLNK(info.st_mode):
             entry["link"] = unprefixed(os.readlink(path).encode(), root).decode()
@@ -406,7 +431,7 @@ def render_stage(root, options, runtime):
             for path in command[5 if mode else 3:]:
                 if not Path(path).exists():  # As mkdir -p under install.sh's umask.
                     make(Path(path), int(mode or "700", 8), 0o700)
-                owners[str(Path(path).absolute())] = (identities.users[user], identities.groups[user])
+                owners[identity(path)] = (identities.users[user], identities.groups[user])
             return
         if user and command[0] == str(runtime.APP / "lib/runtime.py"):
             if emulate(["runuser", "-u", user, "--", *command], None):
@@ -432,7 +457,7 @@ def render_stage(root, options, runtime):
         finally:
             os.environ["HOME"], sys.stdin = saved[0] or "", saved[1]
         ids = (identities.users[user], identities.groups[user])
-        owners.update({str(path): ids for path in set(home.rglob("*")) - before})
+        owners.update({identity(path, follow_symlinks=False): ids for path in set(home.rglob("*")) - before})
         return True
 
     for name in PROVISIONING:
@@ -442,7 +467,7 @@ def render_stage(root, options, runtime):
                                                                                         _unit)[1])
     confine(root, owners, modes, emulate)
     # The directories install.sh makes before render (install -d -m), and the seed render would draw, as it writes it.
-    for path, mode in ((runtime.ETC, 0o711), (runtime.STATE, 0o755), (runtime.SYSTEMD, 0o755), (runtime.APP, 0o755),
+    for path, mode in ((runtime.ETC, 0o711), (runtime.STATE, 0o755), (runtime.SYSTEMD, 0o755), (runtime.APP / "bin", 0o755),
                        (runtime.AGENT_TMPFILES.parent, 0o755), (runtime.fleet_sections.RUN_ROOT, 0o711)):
         make(path, mode)
     create(runtime.STATE / "engine.seed", (options.seed or seed_text) + "\n", 0o600)
@@ -450,7 +475,7 @@ def render_stage(root, options, runtime):
     preview_web(runtime, cfg, actions)
     runtime.render(cfg, extra, features, bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=False))
     shutil.rmtree(root / ".tmp")
-    finish(root, owners, modes, identities, actions)
+    finish(root, owners, modes, identities, actions, seed)
 
 
 def main(argv):
