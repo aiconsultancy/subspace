@@ -89,8 +89,8 @@ class LocalGitHub:
         elif path == "/pulls" and request.method == "POST":
             self.posts += 1
             if self.post_error is not None:
-                code, headers = self.post_error
-                raise HTTPError(request.full_url, code, "fixture", headers, BytesIO(b"{}"))
+                code, headers, *body = self.post_error
+                raise HTTPError(request.full_url, code, "fixture", headers, BytesIO(body[0] if body else b"{}"))
             data = json.loads(request.data)
             value = self.row(self.forge.create(REPO, data["head"], data["base"], data["title"], data["body"]))
         elif path == "/pulls":
@@ -535,25 +535,6 @@ class ForgeCheckTests(DeployStepTestCase):
         self.clock.now += 3600
         self.assertEqual(self.plan()["state"], "waiting")
 
-    def test_refused_push_surfaces_an_action_and_ambiguous_pushes_are_bounded(self):
-        plan, _, _ = self.published()
-        self.push_error = Result(1, "!\tfixture\t[remote rejected] (GH013: protected branch)", "")
-        self.assertEqual(self.plan()["state"], "blocked")
-        row = self.deploy(plan)
-        self.assertIn("GH013: protected branch", row.result["action"])
-        self.assertEqual(row.failures, 1)
-        self.clock.now = row.due
-        self.push_error = Result(128, "", "unexpected disconnect")
-        expected = self.push_count + engineer_update_deploy.MAX_REDELIVERIES
-        for _ in range((engineer_update_deploy.REDELIVERY_POLLS + 1) * engineer_update_deploy.MAX_REDELIVERIES):
-            self.plan()
-            row = self.deploy(plan)
-            if row.state is StepState.BLOCKED:
-                break
-            self.clock.now = row.due
-        self.assertEqual((row.state, self.push_count), (StepState.BLOCKED, expected))
-        self.assertEqual(row.external["pending"]["redeliveries"], engineer_update_deploy.MAX_REDELIVERIES)
-
     def test_recovery_preparation_failure_settles_reservation_except_when_transient(self):
         plan, number, first = self.published()
         with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
@@ -688,6 +669,37 @@ class ProductionDeployTests(DeployStepTestCase):
 
     def plan_with(self, production):
         return self.check(self.steps(deploy_repo=production.steps().deploy_repo))
+
+    def test_mirror_outage_does_not_spend_the_reserved_final_local_repair(self):
+        self.fx.clean_release()
+        self.remote()
+        self.repair = add_notes
+        production = self.production(self.deployment_forge)
+        plan = self.plan_with(production)["plan"]
+        pull, = self.forge.pulls(REPO)
+        first = self.forge.ref(REPO, pull["head"])
+        self.forge.run_ci(REPO, pull["number"])
+        self.github.verdicts[first] = "failure"
+        record = engineer_update_deploy.Run.record
+
+        def interrupt(run, checkpoint):
+            if checkpoint.pending is not None:
+                raise SystemExit("after local repair, before push intent")
+            record(run, checkpoint)
+
+        with patch.object(engineer_update_deploy, "REPAIR_ROUNDS", 1):
+            with patch.object(engineer_update_deploy.Run, "record", interrupt), self.assertRaises(SystemExit):
+                self.plan_with(production)
+            with patch.object(production.cache, "fetch", return_value=Result(128, "", "fixture mirror offline")):
+                self.assertEqual(self.plan_with(production)["state"], "waiting")
+            row = self.deploy(plan)
+            self.assertIn("could not mirror", row.result["error"])
+            self.assertEqual((row.external["repairing"], row.external["repairs"], row.failures), (first, 1, 0))
+            self.clock.now = row.due
+            production.deployment_repair = self.fail
+            self.assertEqual(self.plan_with(production)["state"], "waiting")
+        self.assertEqual(len(self.forge.commits(REPO, pull["number"])), 2)
+        self.assertIsNone(self.deploy(plan).external["repairing"])
 
     def credential_production(self, credentials):
         production = self.production(publication=credentials)

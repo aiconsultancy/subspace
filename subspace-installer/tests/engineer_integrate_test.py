@@ -45,6 +45,8 @@ class LocalTransport(Forge):
         super().__init__("example-org/subspace", "fixture")
         self.local, self.repo = local, repo
         self.fail_status = False
+        self.numbered_missing = False
+        self.requests = []
 
     def _pull(self, row):
         return {**row, "state": "open" if row["state"] == "open" else "closed", "merged": row["state"] == "merged",
@@ -52,6 +54,7 @@ class LocalTransport(Forge):
                          "repo": {"full_name": self.repository}} for end in ("head", "base")}}
 
     def _request(self, method, path, *, query=None, data=None):
+        self.requests.append((method, path))
         if path == "":
             return {"default_branch": "main"}
         if path.startswith("/git/ref/heads/"):
@@ -66,6 +69,8 @@ class LocalTransport(Forge):
         if path == "/pulls" and method == "POST":
             return self._pull(self.local.create(self.repo, **data))
         if path.startswith("/pulls/"):
+            if self.numbered_missing:
+                raise HTTPFailure(404)
             if self.fail_status:
                 raise ForgeError("Fixture forge status unavailable")
             return self._pull(self.local.find_number(self.repo, int(path.rsplit("/", 1)[-1])))
@@ -414,7 +419,7 @@ class IntegrationTests(unittest.TestCase):
 
             now = self.plans.now()
             with patch.object(publication, "runner", side_effect=refuse), patch.object(self.plans, "clock", side_effect=lambda: now):
-                for _ in range(3):
+                for _ in range(4):
                     self.phase(integration, plan)
                     row = self.plans.step(plan.id, STEP)
                     if row.state is StepState.BLOCKED:
@@ -422,7 +427,63 @@ class IntegrationTests(unittest.TestCase):
                     self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
                     now = row.due
             self.assertEqual((row.state, row.failures, len(attempts)), (StepState.BLOCKED, 1, 3 if ambiguous else 1))
-            self.assertIn("guarded retries" if ambiguous else "missing workflows permission", row.result["action"])
+            action = row.result["action"]
+            self.assertIn("guarded retries" if ambiguous else "missing workflows permission", action)
+            with patch.object(publication, "runner", side_effect=self.fail), patch.object(self.plans, "clock", return_value=row.due):
+                self.assertEqual(self.phase(integration, plan)["action"], action)
+
+    def test_create_number_is_saved_before_a_delayed_numbered_read(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            self.phase(integration, plan)
+            publication = integration.publication(fork)
+            publication.forge.numbered_missing = True
+            self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            saved = row.external["integration"]
+            self.assertEqual((saved["phase"], saved["number"], row.state, row.failures), ("publish", 1, StepState.WAITING, 0))
+            publication.forge.requests.clear()
+            publication.forge.numbered_missing = False
+            with patch.object(self.plans, "clock", return_value=row.due):
+                self.phase(integration, plan)
+            self.assertEqual(publication.forge.requests, [("GET", "/pulls/1")])
+            self.assertEqual(self.plans.step(plan.id, STEP).external["integration"]["phase"], "follow")
+
+    def test_final_push_allowance_is_durable_and_a_lost_last_reply_is_reconciled(self):
+        fork = self.fork(self.fixture.newer_release())
+        with self.integration(fork, self.fail) as integration:
+            plan = self.plan(fork)
+            tested = self.phase(integration, plan)["testedHead"]
+            publication = integration.publication(fork)
+            runner = publication.runner
+            writes = []
+
+            def lost_reply(argv, env, **kwargs):
+                if "push" not in argv:
+                    return runner(argv, env, **kwargs)
+                writes.append(self.plans.step(plan.id, STEP).external["integration"]["push_attempts"])
+                if len(writes) == 3:
+                    self.assertTrue(runner(argv, env, **kwargs).ok)
+                    raise SystemExit("last write landed before the worker stopped")
+                return Result(128, "", "unexpected disconnect")
+
+            now = self.plans.now()
+            with patch.object(publication, "runner", side_effect=lost_reply), patch.object(self.plans, "clock", side_effect=lambda: now):
+                for _ in range(2):
+                    self.phase(integration, plan)
+                    row = self.plans.step(plan.id, STEP)
+                    self.assertEqual((row.state, row.failures), (StepState.WAITING, 0))
+                    now = row.due
+                with self.assertRaises(SystemExit):
+                    self.phase(integration, plan)
+                self.assertEqual(writes, [1, 2, 3])
+                self.assertEqual(self.forge.ref(fork.repository, fork.integration_branch), tested)
+                self.plans.recover_running(plan.id)
+                self.phase(integration, plan)
+            row = self.plans.step(plan.id, STEP)
+            self.assertEqual((row.external["integration"]["phase"], row.failures, len(writes)), ("follow", 0, 3))
+            self.assertEqual(len(self.forge.pulls()), 1)
 
     def test_unchanged_fork_selects_its_commit_during_a_stargate_update(self):
         fork = self.fork(self.fixture.base)

@@ -23,17 +23,18 @@ The commit a push is for, and the repairs counted, are saved to the journal unde
 request on the next run: never repaired or counted again, and delivered again if it never landed."""
 
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
-from engineer_forge import (BranchMissing, Forge, ForgeError, PushRejected, PushUnconfirmed, RetryableForgeError,
-                            Unconfirmed, VisibilityLag, require_commit)
+from engineer_forge import (CREATE_POLLS, BranchMissing, CreateLag, CreateRejected, Forge, ForgeError, PushRejected,
+                            RetryableForgeError, Unconfirmed, VisibilityLag, require_commit)
 from engineer_plan_model import StepState
 from engineer_plans import digest
+from engineer_source_cache import FetchError
 from engineer_updates import Outcome, done, error_text, forge_outcome
 from fleet_validate import COMMIT_SHA
 
@@ -49,6 +50,10 @@ PASSED = {"success", "neutral", "skipped"}  # check run conclusions that pass th
 FAILURES = {"failure", "timed_out", "action_required", "startup_failure"}
 
 
+class DeploymentUnavailable(FetchError):
+    """The selected deployment work stores could not be opened for this attempt."""
+
+
 @dataclass(frozen=True)
 class Pending:
     intended: str
@@ -56,6 +61,10 @@ class Pending:
     observations: int = 0  # Old ref reads before a guarded redelivery.
     visibility_polls: int = 0  # Successful reads that do not yet show the acknowledged result.
     redeliveries: int = 0
+    attempted: bool = False  # Written before calling Git, including when its return never arrives.
+    create_attempted: bool = False
+    create_polls: int = 0
+    refused: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,9 +96,10 @@ class Checkpoint:
             polls = stored.pop("delivery_polls", 0)
             stored.pop("create_pull", None)  # Legacy checkpoints cached PR text; the tested commit owns it now.
             if isinstance(stored.get("pending"), dict):
-                stored["pending"] = Pending(**stored["pending"])
+                stored["pending"] = Pending(**{"attempted": True, **stored["pending"]})
             elif intended is not None:
-                stored["pending"] = Pending(intended, delivered, 0 if delivered else polls, polls if delivered else 0)
+                stored["pending"] = Pending(intended, delivered, 0 if delivered else polls, polls if delivered else 0,
+                                            attempted=True)
             previous = cls(**{**stored, "superseded": tuple(stored.get("superseded") or ())})
         except TypeError:
             previous = cls("")
@@ -196,7 +206,11 @@ class DeployRepoStep:
         stored = context.previous.external if context.previous is not None else None
         run = Run(self, repository, base, move, settings, Checkpoint.resume(stored, inputs), context.save)
         try:
+            if context.previous is not None and context.previous.attempts == 0:
+                run.reset_refusal()
             outcome = run.advance()
+        except DeploymentUnavailable as error:
+            outcome = Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=60)
         except ForgeError as error:
             outcome = forge_outcome(error)
         except DeployRepoError as error:
@@ -226,6 +240,25 @@ class Run:
         if self.save is not None and not self.save(checkpoint.wire()):
             raise DeployRepoError("the deploy-repo step no longer holds its claim; nothing was pushed")
         self.checkpoint = checkpoint
+
+    def update_pending(self, **fields):
+        checkpoint = self.checkpoint
+        self.record(replace(checkpoint, pending=replace(checkpoint.pending, **fields)))
+
+    def reset_refusal(self):
+        pending = self.checkpoint.pending
+        if pending is not None and pending.refused is not None:
+            self.update_pending(refused=None, attempted=False, observations=0, redeliveries=0,
+                                create_attempted=False, create_polls=0)
+
+    @contextmanager
+    def deployment(self):
+        with ExitStack() as stack:
+            try:
+                store = stack.enter_context(self.step.deployment())
+            except FetchError as error:
+                raise DeploymentUnavailable(error_text(error)) from error
+            yield store
 
     def advance(self):
         """The Outcome after doing what is due: prepare and publish until a pull request exists, then follow it,
@@ -299,7 +332,7 @@ class Run:
     def publish(self, failures=()):
         try:
             return self.prepare_and_publish(failures)
-        except RetryableForgeError:
+        except (RetryableForgeError, DeploymentUnavailable):
             raise  # An unreadable transient reply does not settle a possibly completed repair.
         except Exception:
             self.clear_repair()  # Includes failures entering the store or preparing the recovered local tip.
@@ -311,7 +344,7 @@ class Run:
         published head failed, if any. A commit already intended for a push was repaired and counted: it is pushed as
         it is, never repaired or counted again."""
         step, checkpoint = self.step, self.checkpoint
-        with step.deployment() as store:
+        with self.deployment() as store:
             with store.scratch(step.scratch) as workdir:
                 prepared = store.prepare(self.base, self.move, workdir, settings=self.settings)
             if isinstance(prepared, Unchanged):
@@ -336,7 +369,15 @@ class Run:
         checkpoint = self.checkpoint
         pending = checkpoint.pending
         previous = checkpoint.head if checkpoint.head != pending.intended else None
-        publication.push(store.store, self.step.runner, pending.intended, previous=previous)
+        def reserve_write():
+            self.update_pending(attempted=True, redeliveries=pending.redeliveries + int(pending.attempted), observations=0)
+
+        try:
+            publication.push(store.store, self.step.runner, pending.intended, previous=previous,
+                             before_write=reserve_write)
+        except PushRejected as error:
+            self.update_pending(refused=error_text(error))
+            raise
         self.mark_delivered()
 
     def mark_delivered(self):
@@ -358,21 +399,16 @@ class Run:
 
     def create_message(self, intended):
         """Recover the untruncated message from the tested branch, not from checkpoint text."""
-        with self.step.deployment() as store:
+        with self.deployment() as store:
             objects = store.objects()
-            message = objects("show", "-s", "--format=%s%x00%b", intended)
+            # The first deployment commit owns the review text regardless of a repair commit's format.
+            chain = objects("rev-list", "--first-parent", "--reverse", f"{self.base}..{intended}")
+            if not chain.ok or not chain.stdout.splitlines():
+                raise DeployRepoError("Could not recover the original deployment commit's message")
+            message = objects("show", "-s", "--format=%s%x00%b", chain.stdout.splitlines()[0])
             if not message.ok:
-                raise DeployRepoError("Could not read the intended commit's pull request message")
+                raise DeployRepoError("Could not read the original deployment commit's message")
             title, _, body = message.stdout.partition("\0")
-            if not body.strip():
-                # Repair commits contain only a repair summary; the first deployment commit owns the review text.
-                chain = objects("rev-list", "--first-parent", "--reverse", f"{self.base}..{intended}")
-                if not chain.ok or not chain.stdout.splitlines():
-                    raise DeployRepoError("Could not recover the original deployment commit's message")
-                original = objects("show", "-s", "--format=%s%x00%b", chain.stdout.splitlines()[0])
-                if not original.ok:
-                    raise DeployRepoError("Could not read the original deployment commit's message")
-                title, _, body = original.stdout.partition("\0")
         return title, body.rstrip("\n") + "\n"
 
     def remember_pull(self, number):
@@ -384,16 +420,37 @@ class Run:
         try:
             if checkpoint.pull is None:
                 pull = publication.bind(pending.intended, lambda: self.create_message(pending.intended),
-                                        delivered=pending.delivered, remember=self.remember_pull)
+                                        delivered=pending.delivered, remember=self.remember_pull,
+                                        observing_create=pending.create_attempted,
+                                        before_create=lambda: self.update_pending(create_attempted=True),
+                                        retry_create=lambda: self.update_pending(create_attempted=False))
             else:
-                pull = publication.pending_status(checkpoint.pull)
-                pull = publication.require_head(pull, pending.intended, delivered=True)
+                return self.observe_delivered_pull(publication, publication.pending_status(checkpoint.pull))
+        except CreateLag as error:
+            polls = self.checkpoint.pending.create_polls + 1
+            self.update_pending(create_polls=polls)
+            if polls >= CREATE_POLLS:
+                return self.refuse_create(CreateRejected("Verify or restore the pull request before resetting the plan; GitHub did not confirm creation"))
+            return forge_outcome(error)
+        except CreateRejected as error:
+            return self.refuse_create(error)
         except VisibilityLag as error:
             return self.wait_delivery(error)
         self.confirm(pull)
         return pull
 
+    def refuse_create(self, error):
+        self.update_pending(refused=error_text(error))
+        return forge_outcome(error)
+
+    def closed_pending(self, pull):
+        if pull is not None and pull.commit != self.checkpoint.pending.intended and pull.state != "open":
+            return Outcome.blocked({"action": f"Review pull request #{pull.number}: it closed without the tested update"},
+                                   operator=pull.state == "closed")
+
     def observe_delivered_pull(self, publication, pull):
+        if closed := self.closed_pending(pull):
+            return closed
         try:
             publication.require_head(pull, self.checkpoint.pending.intended, delivered=True)
         except VisibilityLag as error:
@@ -403,8 +460,10 @@ class Run:
 
     def reconcile_delivery(self):
         checkpoint = self.checkpoint
-        publication = self.publication()
         pending = checkpoint.pending
+        if pending.refused is not None:
+            return Outcome.blocked({"action": pending.refused}, operator=False)
+        publication = self.publication()
         try:
             pull = publication.pending_status(checkpoint.pull) if checkpoint.pull is not None else None
         except VisibilityLag as error:
@@ -412,9 +471,8 @@ class Run:
         if pull is not None and pull.commit == pending.intended:
             self.confirm(pull)
             return pull
-        if pull is not None and pull.state != "open":
-            return Outcome.blocked({"action": f"Review pull request #{pull.number}: it closed without the tested update"},
-                                   operator=pull.state == "closed")
+        if closed := self.closed_pending(pull):
+            return closed
         if pending.delivered:
             return self.observe_delivered_pull(publication, pull) if pull is not None else self.bind_pending(publication)
         seen = self.step.forge.remote_head(checkpoint.branch)
@@ -422,21 +480,14 @@ class Run:
             self.mark_delivered()
             return self.observe_delivered_pull(publication, pull) if pull is not None else self.bind_pending(publication)
         require_commit(seen, checkpoint.head, "the remote Engineer branch")
-        if pending.redeliveries >= MAX_REDELIVERIES:
-            return forge_outcome(PushRejected("Git did not confirm delivery after guarded retries; verify the Engineer branch"))
-        if pending.observations < REDELIVERY_POLLS:
+        if pending.attempted and pending.observations < REDELIVERY_POLLS:
             self.record(replace(checkpoint, pending=replace(pending, observations=pending.observations + 1)))
             return forge_outcome(Unconfirmed("The Engineer branch has not confirmed the attempted push"))
+        if pending.redeliveries >= MAX_REDELIVERIES:
+            return forge_outcome(PushRejected("Git did not confirm delivery after guarded retries; verify the Engineer branch"))
         # Two read-only polls did not confirm delivery. Try the recorded commit under the original lease, no checks.
-        try:
-            with self.step.deployment() as store:
-                self.push_pending(store, publication)
-        except PushUnconfirmed as error:
-            self.record(replace(checkpoint, pending=replace(pending, observations=0,
-                                                           redeliveries=pending.redeliveries + 1)))
-            if self.checkpoint.pending.redeliveries >= MAX_REDELIVERIES:
-                return forge_outcome(PushRejected(f"Git did not confirm delivery after guarded retries: {error}"))
-            return forge_outcome(error)
+        with self.deployment() as store:
+            self.push_pending(store, publication)
         return self.bind_pending(publication)
 
     def follow(self, pull):

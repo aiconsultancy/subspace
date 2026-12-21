@@ -20,14 +20,15 @@ from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_repair_paths import make_invocation, protected_paths
-from engineer_forge import ForgeError, Pull, PushRejected, PushUnconfirmed, branch_ref, commit_sha, merge_record
+from engineer_forge import (CREATE_POLLS, CreateLag, CreateRejected, ForgeError, Pull, PushRejected, branch_ref,
+                            commit_sha, merge_record)
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
 from engineer_model import ENGINEER_IDENTITY
 from engineer_plan_model import PlanState, StepState
 from engineer_plans import digest, encoded
 from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
-from engineer_updates import Outcome, StepContext, forge_outcome, fork_inputs
+from engineer_updates import Outcome, StepContext, error_text, forge_outcome, fork_inputs
 from git_source import remote_key
 
 
@@ -82,7 +83,7 @@ class Fork:
         return {"components": {self.component: {"repository": self.repository, "commit": commit}}}
 
 
-MAX_PUSH_FAILURES = 3  # One initial push and two ambiguous redeliveries; full delivery sharing follows #579.
+MAX_PUSH_ATTEMPTS = 3  # One initial push and two ambiguous redeliveries; reads do not spend this budget.
 
 
 class Phase(str, Enum):
@@ -103,7 +104,11 @@ class Checkpoint:
     number: int | None = None
     checks_run: int = 0
     repair_paths: tuple[str, ...] = ()
-    push_failures: int = 0
+    push_attempts: int = 0
+    delivered: bool = False
+    create_attempted: bool = False
+    create_polls: int = 0
+    refused: str | None = None
 
     @classmethod
     def prepare(cls, plan_id, fork):
@@ -116,7 +121,10 @@ class Checkpoint:
         row = (external or {}).get("integration")
         if row is None:
             return None
-        saved = cls(**{**row, "phase": Phase(row["phase"]), "repair_paths": tuple(row["repair_paths"])})
+        fields = dict(row)
+        attempts = fields.pop("push_failures", 0)
+        saved = cls(**{"push_attempts": attempts, **fields, "phase": Phase(row["phase"]),
+                       "repair_paths": tuple(row["repair_paths"])})
         branch_ref(saved.branch)
         commit_sha(saved.fork_head)
         if (not re.fullmatch(r"[0-9a-f]{64}", saved.pins)
@@ -127,7 +135,7 @@ class Checkpoint:
             commit_sha(saved.tested_head)
             if type(saved.checks_run) is not int or saved.checks_run < 1:
                 raise IntegrationError("The stored integration has no checked candidate")
-        if saved.phase is Phase.FOLLOW and (type(saved.number) is not int or saved.number < 1):
+        if (saved.phase is Phase.FOLLOW or saved.number is not None) and (type(saved.number) is not int or saved.number < 1):
             raise IntegrationError("The stored integration has no pull request number")
         return saved
 
@@ -197,9 +205,49 @@ class ForgePublication:
         self.forge, self.mirror, self.runner = forge, mirror, runner
         self.pull = forge.publication(fork.integration_branch, fork.branch)
 
-    def publish(self, commit, title, body):
-        self.pull.push(self.mirror.path, self.runner, commit)
-        return self.pull.find_or_create(commit, title, body)
+    def publish(self, commit, title, body, checkpoint, record):
+        def remember(number):
+            record(number=number)
+
+        if checkpoint.refused is not None:
+            raise PushRejected(checkpoint.refused)
+        if checkpoint.number is not None:
+            return self.pull.require_head(self.pull.pending_status(checkpoint.number), commit, delivered=True)
+        delivered = checkpoint.delivered
+        if not delivered and checkpoint.push_attempts:
+            delivered = self.forge.remote_head(checkpoint.branch) == commit
+            if not delivered:
+                # The last reply could have been lost. Reconcile both the ref and PR before refusing.
+                existing = self.pull.find(commit, remember=remember)
+                if existing is not None:
+                    return existing
+                if checkpoint.push_attempts >= MAX_PUSH_ATTEMPTS:
+                    raise PushRejected("Verify the Engineer branch: Git did not confirm delivery after guarded retries")
+        if not delivered:
+            try:
+                self.pull.push(self.mirror.path, self.runner, commit,
+                               before_write=lambda: record(push_attempts=checkpoint.push_attempts + 1))
+            except PushRejected as error:
+                record(refused=error_text(error))
+                raise
+        if not checkpoint.delivered:
+            record(delivered=True)
+        try:
+            return self.pull.bind(commit, lambda: (title, body), delivered=True, remember=remember,
+                                  observing_create=checkpoint.create_attempted,
+                                  before_create=lambda: record(create_attempted=True),
+                                  retry_create=lambda: record(create_attempted=False))
+        except CreateLag:
+            polls = checkpoint.create_polls + 1
+            if polls < CREATE_POLLS:
+                record(create_polls=polls)
+                raise
+            action = "Verify or restore the pull request before resetting the plan; GitHub did not confirm creation"
+            record(create_polls=polls, refused=action)
+            raise CreateRejected(action) from None
+        except CreateRejected as error:
+            record(refused=error_text(error))
+            raise
 
     def status(self, number):
         return self.pull.status(number)
@@ -626,6 +674,15 @@ class Integrator:
         """Planner's integrate hook: advance one phase and let the planner settle its claim."""
         checkpoint = None
         previous = context.previous.result or {}
+        prior = context.previous.external or {}
+
+        def record(**fields):
+            nonlocal checkpoint
+            changed = replace(checkpoint, **fields)
+            if context.save is not None and not context.save(self._external(changed, prior)):
+                raise IntegrationError("The integration step no longer holds its publication claim")
+            checkpoint = changed
+
         try:
             fork = Fork.from_plan(plan, component)
             checkpoint = self._checkpoint(plan, fork, context)
@@ -645,17 +702,13 @@ class Integrator:
                 publication = (ForgePublication(forge, self.mirror, fork, runner=self.runner)
                                if forge is not None else self.publication(fork))
                 if checkpoint.phase is Phase.PUBLISH:
-                    if checkpoint.push_failures >= MAX_PUSH_FAILURES:
-                        raise PushRejected("Verify the Engineer branch: Git did not confirm delivery after guarded retries")
-                    pull = self._publish(plan, fork, publication, checkpoint)
+                    if checkpoint.refused is not None and context.previous.attempts == 0:
+                        record(refused=None, push_attempts=0, create_attempted=False, create_polls=0)
+                    pull = self._publish(plan, fork, publication, checkpoint, record)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)
                     outcome = Outcome(StepState.WAITING)
                 else:
                     outcome = self._follow(fork, publication, checkpoint)
-        except PushUnconfirmed as error:
-            checkpoint = replace(checkpoint, push_failures=checkpoint.push_failures + 1)
-            outcome = failure(PushRejected(f"Verify the Engineer branch after guarded retries: {error}")
-                              if checkpoint.push_failures >= MAX_PUSH_FAILURES else error)
         except INTEGRATION_FAILURES as error:
             outcome = failure(error)
         result = {key: previous[key] for key in ("repairs", "checks", "repairPaths", "firstFailure") if key in previous}
@@ -670,24 +723,29 @@ class Integrator:
                 details["checks"] = result["checks"]
             if details:
                 result["firstFailure"] = details
-        external = context.previous.external or {}
+        external = prior
         if checkpoint:
-            earlier = dict(external.get("earlier", {}))
-            saved = external.get("integration")
-            if saved and saved["pins"] != checkpoint.pins:
-                earlier[saved["pins"]] = saved
-            earlier.pop(checkpoint.pins, None)
-            external = checkpoint.external()
-            if earlier:
-                external["earlier"] = earlier
-                try:
-                    encoded(external)
-                except ValueError:
-                    return Outcome.blocked({"reason": "Fork checkpoint history needs reconciliation"},
-                                           context.previous.external, operator=True)
+            try:
+                external = self._external(checkpoint, prior)
+            except ValueError:
+                return Outcome.blocked({"reason": "Fork checkpoint history needs reconciliation"},
+                                       context.previous.external, operator=True)
         return replace(outcome, result=result, external=external or None)
 
-    def _publish(self, plan, fork, publication, prepared):
+    @staticmethod
+    def _external(checkpoint, prior):
+        earlier = dict(prior.get("earlier", {}))
+        saved = prior.get("integration")
+        if saved and saved["pins"] != checkpoint.pins:
+            earlier[saved["pins"]] = saved
+        earlier.pop(checkpoint.pins, None)
+        external = checkpoint.external()
+        if earlier:
+            external["earlier"] = earlier
+            encoded(external)
+        return external
+
+    def _publish(self, plan, fork, publication, prepared, record):
         commit = prepared.tested_head
         ref = f"refs/heads/{prepared.branch}"
         if _checked(self.mirror.objects("rev-parse", "--verify", f"{ref}^{{commit}}"), "publication branch") != commit:
@@ -699,7 +757,7 @@ class Integrator:
                 f"Preserve fork behaviour; all {count} local checks passed on `{commit}`.\n\n"
                 f"Files changed by repair:\n\n{listing}\n"
                 f"Upstream-Base: {fork.upstream_base}\nUpstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}\n")
-        pull = publication.publish(commit, title, body)
+        pull = publication.publish(commit, title, body, prepared, record)
         if pull.commit != commit:
             raise IntegrationError("The pull request does not name the tested head")
         return pull

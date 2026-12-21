@@ -63,6 +63,10 @@ class PushRejected(ForgeError):
     """Git rejected the write, or failed without evidence that its reply was lost."""
 
 
+class CreateRejected(ForgeError):
+    """GitHub refused creation or never confirmed the bounded read-only reconciliation."""
+
+
 class VisibilityLag(Unconfirmed):
     """A successful read did not yet report a tested ref or an identified PR."""
 
@@ -71,14 +75,22 @@ class BranchMissing(VisibilityLag):
     """An acknowledged first push is not visible at the Engineer ref."""
 
 
+class CreateLag(VisibilityLag):
+    """A complete lookup did not find the PR after an attempted create; never repeat that POST."""
+
+
+CREATE_POLLS = 5
+
+
 class StaleHead(ForgeError):
     """A branch or pull request names a commit other than the expected one."""
 
 
 class HTTPFailure(ForgeError):
-    def __init__(self, code):
+    def __init__(self, code, *, validation=None):
         super().__init__(f"GitHub returned HTTP {code}")
         self.code = code
+        self.validation = validation
 
 
 class NoAnswer(RetryableForgeError):
@@ -105,6 +117,28 @@ def direct_opener():
     return build_opener(ProxyHandler({}), NoRedirect()).open
 
 
+def create_validation(response):
+    """Classify a bounded 422 body, never keeping or reporting its untrusted text."""
+    try:
+        raw = response.read(8193)
+        row = json.loads(raw) if len(raw) <= 8192 else None
+    except (OSError, ValueError, RecursionError, AttributeError, http.client.HTTPException):
+        return None
+    if not isinstance(row, dict):
+        return None
+    errors = row.get("errors")
+    errors = [item for item in errors if isinstance(item, dict)] if isinstance(errors, list) else []
+    messages = [row.get("message"), *(item.get("message") for item in errors)]
+    messages = [text.strip().lower() for text in messages if isinstance(text, str)]
+    if any(text.startswith("a pull request already exists") for text in messages):
+        return "duplicate"
+    if any(text.startswith("no commits between") for text in messages):
+        return "no-commits"
+    if any(item.get("code") in ("invalid", "missing", "missing_field") for item in errors):
+        return "invalid"
+    return None
+
+
 def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None):
     """The bounded GitHub REST transport for a proved owner/repository, public or authenticated."""
     if not is_pins_repository(repository):
@@ -126,11 +160,12 @@ def github_json(repository, method, path, *, opener: GitHubOpener, token=None, q
     except HTTPError as error:
         try:
             delay = throttle_delay(error.code, error.headers, response=error)
+            validation = create_validation(error) if (method, path, error.code) == ("POST", "/pulls", 422) else None
         finally:
             error.close()
         if delay is not None:
             raise RateLimited(f"GitHub rate limited the request (HTTP {error.code})", retry_after=delay) from None
-        raise HTTPFailure(error.code) from None
+        raise HTTPFailure(error.code, validation=validation) from None
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise NoAnswer("GitHub did not return a readable response") from None
 
@@ -438,7 +473,7 @@ class Publication:
                 require_commit(bound, commit, "a pull request from this branch")
         return True
 
-    def push(self, store, runner, commit, *, previous=None):
+    def push(self, store, runner, commit, *, previous=None, before_write=None):
         """Publish commit on the Engineer branch, under the caller's work-store lock, and never rewrite it.
 
         previous=None creates the branch only, under an empty lease, and refuses a name a pull request already binds
@@ -456,6 +491,8 @@ class Publication:
             if not self._needs_write(store, runner, objects, commit, previous):
                 return
             env = self.forge.push_environment()
+            if before_write is not None:
+                before_write()
             pushed = objects("push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
                              f"--force-with-lease={self.ref}:{previous or ''}", "--", self.forge.push_url,
                              f"{commit}^{{commit}}:{self.ref}", config=PUSH_CONFIG, env=env)
@@ -491,6 +528,10 @@ class Publication:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
                                                                 "title": title, "body": body})
         except HTTPFailure as error:
+            if error.code == 422 and error.validation == "no-commits":
+                raise CreateRejected("GitHub refused the pull request: no commits between its base and head. Verify the plan inputs.") from None
+            if error.code == 422 and error.validation == "invalid":
+                raise CreateRejected("GitHub refused pull request validation. Verify the publication inputs before resetting the plan.") from None
             if error.code != 408 and error.code < 500:
                 raise
             raise Unconfirmed("GitHub did not confirm pull request creation") from error
@@ -515,20 +556,31 @@ class Publication:
     def find_or_create(self, commit, title, body, *, delivered=False, remember=None):
         return self.bind(commit, lambda: (title, body), delivered=delivered, remember=remember)
 
-    def bind(self, commit, message, *, delivered=False, remember=None):
+    def bind(self, commit, message, *, delivered=False, remember=None, observing_create=False,
+             before_create=None, retry_create=None):
         """A deterministic head owns one PR, even after it closes or merges. Never blindly retry a POST."""
         pull = self.find(commit, delivered=delivered, remember=remember)
         if pull is None:
+            if observing_create:
+                raise CreateLag("The pull request is not yet visible after an unconfirmed create")
             visible = self._published_head()
             if visible is None:
                 raise BranchMissing("The Engineer branch is not visible; it may be missing or the ref read may lag")
             if visible != commit:
                 raise VisibilityLag("The Engineer branch does not yet report the tested commit")
             title, body = message()
+            if before_create is not None:
+                before_create()
             try:
                 number = self._create(title, body)
+            except RateLimited:
+                if retry_create is not None:
+                    retry_create()
+                raise
             except (Unconfirmed, HTTPFailure) as error:
                 if isinstance(error, HTTPFailure) and error.code != 422:
+                    if retry_create is not None:
+                        retry_create()  # A definite non-validation HTTP refusal is not lost delivery.
                     raise
                 try:
                     pull = self._find(remember)  # Typed retryable reads keep their original delay.
@@ -537,7 +589,7 @@ class Publication:
                         raise
                     raise Unconfirmed("Could not look up the pull request after an unconfirmed create") from lookup_error
                 if pull is None:
-                    raise VisibilityLag("The pull request is not yet visible after an unconfirmed create") from error
+                    raise CreateLag("The pull request is not yet visible after an unconfirmed create") from error
             else:
                 if remember is not None:
                     remember(number)

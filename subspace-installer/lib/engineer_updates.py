@@ -35,7 +35,8 @@ from typing import Literal
 from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
-from engineer_forge import CredentialUnavailable, HTTPFailure, PublicationScopeError, PushRejected, RetryableForgeError
+from engineer_forge import (CreateRejected, CredentialUnavailable, HTTPFailure, PublicationScopeError, PushRejected,
+                            RetryableForgeError)
 from engineer_plan_model import PLAN_FINAL, PlanState, StepState
 from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import Release, RecommendedStargate, ReleaseCatalogue, Stream, recommended_stargate, release_candidates
@@ -93,7 +94,7 @@ def forge_outcome(error):
         return credential_blocked(error)
     if isinstance(error, PublicationScopeError):
         return scope_blocked(error)
-    if isinstance(error, PushRejected):
+    if isinstance(error, (PushRejected, CreateRejected)):
         return Outcome.blocked({"action": error_text(error)}, operator=False)
     if isinstance(error, RetryableForgeError):
         return Outcome(StepState.WAITING, {"error": error_text(error)}, retry_after=error.retry_after)
