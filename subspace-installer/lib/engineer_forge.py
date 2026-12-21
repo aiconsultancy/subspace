@@ -1,7 +1,6 @@
 """Repository-bound GitHub publication for update plans. No service loads it yet."""
 
 import base64
-from collections.abc import Callable
 from dataclasses import dataclass
 import http.client
 import json
@@ -21,11 +20,14 @@ from github_policy import is_pins_repository
 CREDENTIAL = "engineer-forge-token"
 TOKEN = re.compile(r"[A-Za-z0-9._-]{1,2048}")
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,240}")
-# Any branch name Git accepts, as GitHub may report for the default branch: wider than the names the Engineer uses.
-GIT_BRANCH = re.compile(r"[^\x00-\x20\x7f~^:?*\[\\]{1,255}")
 MAX_REPLY = 4 * 1024 * 1024
 PAGE_SIZE = 100
 MAX_CHECK_PAGES = 10
+# Publication's Git: HTTPS only, no redirects, credential helpers or tags.
+PUSH_CONFIG = (("protocol.allow", "never"), ("protocol.https.allow", "always"), ("http.followRedirects", "false"),
+               ("credential.helper", ""), ("push.followTags", "false"))
+# The store's original objects only: no replace refs, and no commit-graph standing in for the commits.
+ORIGINAL_OBJECTS = {"GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 class ForgeError(RuntimeError):
@@ -69,29 +71,10 @@ def engineer_branch(branch):
     return branch
 
 
-def default_branch_name(value):
-    """GitHub's reported default branch: any valid Git branch name, checked apart from the publication naming
-    policy, so an unusual default branch (_main) never blocks publication elsewhere."""
-    if (not isinstance(value, str) or not GIT_BRANCH.fullmatch(value) or value.startswith(("-", "/"))
-            or value.endswith((".", "/", ".lock")) or ".." in value or "//" in value or "@{" in value):
-        raise ForgeError("GitHub reported an invalid default branch")
-    return value
-
-
-def publication_pair(branch, base):
-    """The one check of a publication's names: an Engineer branch, a valid base, and not the same branch."""
-    engineer_branch(branch)
-    branch_ref(base)
-    if branch == base:
-        raise ForgeError("the publication head and base must differ")
-    return branch, base
-
-
-def require_tested(observed, commit, what):
-    """observed, if it is the tested commit; StaleHead otherwise."""
-    if observed != commit:
-        raise StaleHead(f"{what} no longer names the tested commit")
-    return observed
+def require_tested(observed, expected, what):
+    """The one refusal of a branch or pull request that names a commit other than the expected one."""
+    if observed != expected:
+        raise StaleHead(f"{what} does not name the expected commit")
 
 
 def commit_sha(value):
@@ -124,20 +107,18 @@ def pull_number(number):
 
 @dataclass(frozen=True)
 class Listing:
-    """One of GitHub's check listings for a commit: where it is, the fields kept with their types, and the commits
-    a reply names."""
+    """One of GitHub's check listings for a commit: where it is, the fields kept with their types, and where each
+    item names its commit (item_sha on each item, or None for the reply's own sha)."""
     endpoint: str
     items: str
-    query: dict
-    fields: dict
-    commits: Callable[[dict, list], set]
+    query: dict[str, str]
+    fields: dict[str, tuple[type, ...]]
+    item_sha: str | None
 
 
 CHECK_RUNS = Listing("check-runs", "check_runs", {"filter": "latest"},
-                     {"name": (str,), "status": (str,), "conclusion": (str, type(None))},
-                     lambda reply, items: {field(item, "head_sha") for item in items})
-STATUSES = Listing("status", "statuses", {}, {"context": (str,), "state": (str,)},
-                   lambda reply, items: {field(reply, "sha")})
+                     {"name": (str,), "status": (str,), "conclusion": (str, type(None))}, "head_sha")
+STATUSES = Listing("status", "statuses", {}, {"context": (str,), "state": (str,)}, None)
 
 
 class Forge:
@@ -184,7 +165,12 @@ class Forge:
             raise NoAnswer("GitHub did not return a readable response") from None
 
     def _default_branch(self):
-        return default_branch_name(field(self._request("GET", ""), "default_branch"))
+        """GitHub's reported default branch, apart from the publication naming policy: _main is fine. Only compared,
+        or quoted into a path whose ref echo _branch_head checks."""
+        name = field(self._request("GET", ""), "default_branch")
+        if not isinstance(name, str) or not 0 < len(name) <= 255:
+            raise ForgeError("GitHub reported an invalid default branch")
+        return name
 
     def _branch_head(self, branch):
         row = self._request("GET", f"/git/ref/heads/{quote(branch, safe='')}")
@@ -201,76 +187,15 @@ class Forge:
                 return None
             raise
 
-    def _guard(self, branch, base):
-        """Refuse the plan base and the current default branch, by name, immediately before a write."""
-        publication_pair(branch, base)
-        if branch == self._default_branch():
-            raise ForgeError("the publication branch must not be the current default branch")
+    @property
+    def push_url(self):
+        return f"https://github.com/{self.repository}.git"
 
-    def _pulls(self, branch):
-        """Every pull request from branch, in any state: a complete lookup or ForgeError."""
-        owner = self.repository.split("/")[0]
-        rows = self._request("GET", "/pulls",
-                             query={"state": "all", "head": f"{owner}:{branch}", "per_page": PAGE_SIZE})
-        if not isinstance(rows, list) or len(rows) >= PAGE_SIZE or any(not isinstance(row, dict) for row in rows):
-            raise ForgeError("GitHub did not return a complete pull request lookup")
-        return rows
-
-    def _destination(self, store, runner, url, config):
-        """Refuse a store whose configuration would send a push for url anywhere else: Git rewrites a URL by the
-        longest matching url.<base>.insteadOf or pushInsteadOf prefix, so none may match. The store's own
-        configuration is the only one Git reads here (engineer_git.GIT_ENV)."""
-        rules = git(runner, store, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$",
-                    config=config, grouped=True)
-        resolved = git(runner, store, "ls-remote", "--get-url", "--", url, config=config, grouped=True)
-        if rules.returncode not in (0, 1) or not resolved.ok:
-            raise ForgeError("could not read the work store's URL rules")
-        prefixes = [line.partition(" ")[2] for line in rules.stdout.splitlines()] if rules.returncode == 0 else []
-        if any(url.startswith(prefix) for prefix in prefixes) or resolved.stdout.splitlines() != [url]:
-            raise ForgeError("the work store rewrites the publication URL")
-
-    def push(self, store, runner, branch, commit, *, base, previous=None):
-        """Publish commit on an Engineer branch, under the caller's work-store lock, and never rewrite one.
-
-        previous=None creates the branch only, under an empty lease, and refuses a name a pull request already binds
-        to another commit (GitHub can delete a merged branch). previous=<sha> fast-forwards the branch from exactly
-        that published tip: the lease names it, and commit must descend from it. Publication's checks and reviews
-        then run again on the new head. Push stays on Forge because it needs the store, the runner and the
-        credential, and the fork and deployment repository steps publish before any pull request exists."""
-        branch, _ = publication_pair(branch, base)
-        commit = commit_sha(commit)
-        previous = None if previous is None else commit_sha(previous)
-        store = Path(store)
-        if private(store):
-            raise ForgeError("publication needs a private bare work store")
-        ref = f"refs/heads/{branch}"
-        url = f"https://github.com/{self.repository}.git"
-        config = (("protocol.allow", "never"), ("protocol.https.allow", "always"), ("http.followRedirects", "false"),
-                  ("credential.helper", ""), ("push.followTags", "false"))
-        head = git(runner, store, "rev-parse", "--verify", f"{ref}^{{commit}}", config=config, grouped=True)
-        require_tested(head.stdout.strip() if head.ok else None, commit, "the local Engineer branch")
-        if previous is not None and not git(runner, store, "merge-base", "--is-ancestor", previous, commit,
-                                            config=config, grouped=True).ok:
-            raise ForgeError("the new commit does not descend from the published tip")
-        self._destination(store, runner, url, config)
-        self._guard(branch, base)
-        remote = self._remote_head(branch)
-        if remote == commit:
-            return  # Already published; no second write.
-        if remote != previous:
-            raise StaleHead("the remote Engineer branch is not at the expected published tip")
-        if previous is None and any(field(row, "head", "sha") != commit for row in self._pulls(branch)):
-            raise ForgeError("the Engineer branch name is already bound to another commit")
-        # Git configuration from the child environment only. No token in the URL, command, file or diagnostics.
+    def _push_credential(self):
+        """Git configuration for the child's environment only. No token in the URL, command, file or diagnostics."""
         basic = base64.b64encode(f"x-access-token:{self._token}".encode()).decode()
-        environment = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{url}.extraHeader",
-                       "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
-        # The lease is the published tip (empty: creation only); without + the refspec is a fast-forward only.
-        pushed = git(runner, store, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-                     f"--force-with-lease={ref}:{previous or ''}", "--", url, f"{commit}^{{commit}}:{ref}",
-                     config=config, env=environment, grouped=True)
-        if not pushed.ok:
-            raise ForgeError(f"Git did not confirm publication (exit {pushed.returncode})")
+        return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"http.{self.push_url}.extraHeader",
+                "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}"}
 
     def publication(self, branch, base):
         return Publication(self, branch, base)
@@ -286,7 +211,8 @@ class Forge:
             full = bounded and isinstance(items, list) and len(items) == min(PAGE_SIZE, count - len(rows))
             if not (bounded and stable and full):
                 raise ForgeError("GitHub did not return a complete check listing")
-            if listing.commits(reply, items) - {commit}:
+            named = [field(item, listing.item_sha) for item in items] if listing.item_sha else [field(reply, "sha")]
+            if any(sha != commit for sha in named):  # Compared, never hashed: a non-string is just another commit.
                 raise ForgeError("GitHub returned checks for a different commit")
             for item in items:
                 number = field(item, "id")
@@ -295,7 +221,7 @@ class Forge:
                 seen.add(number)
                 if any(not isinstance(field(item, key), types) for key, types in listing.fields.items()):
                     raise ForgeError("GitHub returned an invalid check state")
-            rows.extend({key: item[key] for key in listing.fields} for item in items)
+            rows.extend({key: field(item, key) for key in listing.fields} for item in items)
             total = count
             if len(rows) == total:
                 return rows
@@ -318,7 +244,10 @@ class Publication:
     base: str
 
     def __post_init__(self):
-        publication_pair(self.branch, self.base)
+        engineer_branch(self.branch)
+        branch_ref(self.base)
+        if self.branch == self.base:
+            raise ForgeError("the publication head and base must differ")
 
     def _identity(self, row):
         matches = (field(row, "head", "ref") == self.branch and field(row, "base", "ref") == self.base
@@ -341,18 +270,94 @@ class Publication:
         return Pull(number, commit_sha(field(row, "head", "sha")), "merged" if merged else state,
                     commit_sha(field(row, "merge_commit_sha")) if merged else None)
 
+    def _before_write(self):
+        """Immediately before a write: refuse the current default branch, and return the published head (None when
+        GitHub has no such branch)."""
+        if self.branch == self.forge._default_branch():
+            raise ForgeError("the publication branch must not be the current default branch")
+        return self.forge._remote_head(self.branch)
+
+    def _pulls(self):
+        """Every pull request from the branch, in any state: a complete lookup or ForgeError."""
+        owner = self.forge.repository.split("/")[0]
+        rows = self.forge._request("GET", "/pulls",
+                                   query={"state": "all", "head": f"{owner}:{self.branch}", "per_page": PAGE_SIZE})
+        if not isinstance(rows, list) or len(rows) >= PAGE_SIZE or any(not isinstance(row, dict) for row in rows):
+            raise ForgeError("GitHub did not return a complete pull request lookup")
+        return rows
+
+    def _destination(self, store, runner):
+        """Refuse a store whose configuration could send the push anywhere but push_url. Git takes the operand as the
+        name of a configured remote first, whatever it looks like, and then rewrites a URL by the longest matching
+        url.<base>.insteadOf or pushInsteadOf prefix: so no remote may carry that name, and no rule may match. The
+        store's own configuration, with its includes, is the only one Git reads here (engineer_git.GIT_ENV)."""
+        url = self.forge.push_url
+        found = git(runner, store, "config", "-z", "--get-regexp", r"^(remote|url)\.", config=PUSH_CONFIG,
+                    grouped=True)
+        if found.returncode not in (0, 1):
+            raise ForgeError("could not read the work store's remotes and URL rules")
+        for record in filter(None, found.stdout.split("\0") if found.returncode == 0 else ()):
+            key, _, value = record.partition("\n")
+            section, _, rest = key.partition(".")
+            name, _, variable = rest.rpartition(".")
+            if section == "remote" and name == url:
+                raise ForgeError("the work store has a remote named after the publication URL")
+            if section == "url" and variable in ("insteadof", "pushinsteadof") and url.startswith(value):
+                raise ForgeError("the work store rewrites the publication URL")
+
+    def _lease(self, store, runner, commit, previous):
+        """Every check before the write: the lease to push under, or None when commit is already published."""
+        if private(store):
+            raise ForgeError("publication needs a private bare work store")
+        if any(os.path.lexists(store / name) for name in ("shallow", "info/grafts")):
+            raise ForgeError("publication needs a work store with complete, ungrafted history")
+        ref = f"refs/heads/{self.branch}"
+        head = git(runner, store, "rev-parse", "--verify", f"{ref}^{{commit}}", config=PUSH_CONFIG, grouped=True)
+        require_tested(head.stdout.strip() if head.ok else None, commit, "the local Engineer branch")
+        if previous is not None and not git(runner, store, "--no-replace-objects", "merge-base", "--is-ancestor",
+                                            previous, commit, config=(*PUSH_CONFIG, ("core.commitGraph", "false")),
+                                            env=ORIGINAL_OBJECTS, grouped=True).ok:
+            raise ForgeError("the new commit does not descend from the published tip")
+        self._destination(store, runner)
+        remote = self._before_write()
+        if remote == commit:
+            return None  # Already published; no second write.
+        require_tested(remote, previous, "the remote Engineer branch")
+        if previous is None and any(field(row, "head", "sha") != commit for row in self._pulls()):
+            raise ForgeError("the Engineer branch name is already bound to another commit")
+        return previous or ""
+
+    def push(self, store, runner, commit, *, previous=None):
+        """Publish commit on the Engineer branch, under the caller's work-store lock, and never rewrite it.
+
+        previous=None creates the branch only, under an empty lease, and refuses a name a pull request already binds
+        to another commit (GitHub can delete a merged branch). previous=<sha> moves the branch on from exactly that
+        published tip: the lease names it, and commit must descend from it in the store's original objects. A
+        matching lease lets Git force the update, so that ancestry check, not the refspec, is what makes it a
+        fast-forward. The checks and reviews then run again on the new head."""
+        commit = commit_sha(commit)
+        previous = None if previous is None else commit_sha(previous)
+        store = Path(store)
+        lease = self._lease(store, runner, commit, previous)
+        if lease is None:
+            return
+        ref = f"refs/heads/{self.branch}"
+        pushed = git(runner, store, "--no-replace-objects", "push", "--porcelain", "--no-follow-tags",
+                     "--recurse-submodules=no", f"--force-with-lease={ref}:{lease}", "--", self.forge.push_url,
+                     f"{commit}^{{commit}}:{ref}", config=PUSH_CONFIG,
+                     env={**ORIGINAL_OBJECTS, **self.forge._push_credential()}, grouped=True)
+        if not pushed.ok:
+            raise ForgeError(f"Git did not confirm publication (exit {pushed.returncode})")
+
     def _find(self):
-        rows = self.forge._pulls(self.branch)
+        rows = self._pulls()
         if len(rows) > 1:
             raise ForgeError("the Engineer branch does not identify a unique pull request")
         if not rows:
             return None
         return self.status(self._identity(rows[0]))  # A retargeted PR is a refusal, not an absent PR.
 
-    def _create(self, commit, title, body):
-        self.forge._guard(self.branch, self.base)
-        if self.forge._remote_head(self.branch) != commit:
-            raise StaleHead("the Engineer branch is not published at the tested commit")
+    def _create(self, title, body):
         try:
             row = self.forge._request("POST", "/pulls", data={"head": self.branch, "base": self.base,
                                                                 "title": title, "body": body})
@@ -372,8 +377,9 @@ class Publication:
         commit_sha(commit)
         pull = self._find()
         if pull is None:
+            require_tested(self._before_write(), commit, "the published Engineer branch")
             try:
-                pull = self._create(commit, title, body)
+                pull = self._create(title, body)
             except (Unconfirmed, HTTPFailure) as error:
                 if isinstance(error, HTTPFailure) and error.code != 422:
                     raise
