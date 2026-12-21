@@ -14,6 +14,7 @@ import stat
 from urllib.parse import urlsplit
 
 from engineer_git import object_id, read_repository, run as git_run, verified_tree
+from engineer_model import INSTALLED_UNITS as ENGINEER_UNITS
 import engineer_trust
 import fleet_records
 from fleet_validate import (COMMIT_SHA, ETC, HTTPS_GIT_URL, LOOPBACK, LOOPBACK_HOSTS, MEMBER_ID, UUID, Invalid,
@@ -477,17 +478,21 @@ RETIRED_UNITS = ETC / "retired-units"
 INSTALLER_UNIT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,155}\.(?:service|timer|socket)")
 
 
+def installed_unit_name(name):
+    return bool(INSTALLER_UNIT.fullmatch(name) or name in ENGINEER_UNITS)
+
+
 def encode_unit_list(names):
     """The installer's LF-delimited roster, with one full unit name per line."""
     names = tuple(names)
-    require(all(INSTALLER_UNIT.fullmatch(name) for name in names), "Invalid name in the installer unit list.")
+    require(all(installed_unit_name(name) for name in names), "Invalid name in the installer unit list.")
     return "".join(f"{name}\n" for name in names)
 
 
 def decode_unit_list(text):
     """(Valid names in order, number of malformed lines); never treat other characters as line breaks."""
     lines = text.removesuffix("\n").split("\n") if text else ()
-    valid = tuple(name for name in lines if INSTALLER_UNIT.fullmatch(name))
+    valid = tuple(name for name in lines if installed_unit_name(name))
     return valid, len(lines) - len(valid)
 
 

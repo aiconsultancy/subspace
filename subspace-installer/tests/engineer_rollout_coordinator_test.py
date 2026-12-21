@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_rollout_coordinator import Rollouts, Settings, accepted, gate  # noqa: E402
 from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
+from engineer_rollout_exchange import INVALID, Read  # noqa: E402
 from engineer_rollout_model import Role, RolloutState, TargetState  # noqa: E402
 from engineer_rollouts import Target, rollout_key  # noqa: E402
 
@@ -547,6 +548,42 @@ class LeaseTest(Rollout):
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.pins.opened, 1)
         self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
+
+
+class InvalidMidTick(MemoryExchange):
+    """The test's exchange, whose controls read as usable the first `usable` times in a tick, then INVALID."""
+
+    def __init__(self, shared, usable):
+        super().__init__()
+        self.files, self.usable, self.served = shared.files, usable, False
+
+    def read_controls(self, scope):
+        self.usable -= 1
+        if self.usable >= 0:
+            return super().read_controls(scope)
+        self.served = True
+        return Read(INVALID, 1)
+
+
+class ControlsTest(Rollout):
+    def test_controls_turning_invalid_part_way_through_a_tick_stop_it_without_a_rollout_write(self):
+        self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        stopped = 0
+        for usable in range(1, 8):
+            for name, fleet in self.fleet.items():
+                with self.subTest(usable=usable, fleet=name):
+                    broken = InvalidMidTick(self.exchange, usable)
+                    fleet.rollouts.exchange = broken
+                    try:
+                        ticked = fleet.rollouts.tick()
+                    finally:
+                        fleet.rollouts.exchange = self.exchange
+                    if broken.served:
+                        stopped += 1
+                        self.assertIs(ticked, False)
+                        self.assertNotIn(f"rollouts/{SCOPE}.json", broken.writes)
+        self.assertGreater(stopped, 0, "some tick met INVALID controls after its first check")
 
 
 class TrustTest(Rollout):

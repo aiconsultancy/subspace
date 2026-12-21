@@ -17,7 +17,7 @@ settled under a claim, so a step interrupted by a restart is requeued once (reco
 selected, a READY plan's exact build inputs:
     {"components": {name: {"repository", "commit"}}, "deployment"?: {"repository", "commit"}, "settings"?: {...}}
 
-Nothing renders a unit or registers a request for this yet (SUB-174 PR 13). Standard library only."""
+The installed check entry point remains release-gated. Standard library only."""
 
 import argparse
 from collections.abc import Callable
@@ -361,8 +361,8 @@ def status(db):
     """The plans not yet final, and the latest ready plan of each scope: the `updates` part of status."""
     store = PlanStore.reader(db)
     if store is None:
-        return {"updates": []}
-    return {"updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
+        return {"plans": {}, "updates": []}
+    return {"plans": store.counts(), "updates": [{"plan": plan.id, "scope": plan.scope, "state": plan.state.value}
                         for plan in (*store.unfinished(), *store.latest_ready())]}
 
 

@@ -234,9 +234,13 @@ class Journal:
     @classmethod
     def summary_at(cls, path):
         if not path.exists():
-            return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
+            return cls.empty_summary()
         with cls.read_only(path) as journal:
             return journal.summary()
+
+    @staticmethod
+    def empty_summary():
+        return {"modelJobs": {}, "lastPass": None, "lastRun": None, "reports": {}, "ircRejected": None}
 
     def _rows(self, sql, params=()):
         cursor = self.db.cursor()
@@ -291,7 +295,8 @@ class Journal:
             if run["verification"] is not None:
                 run["verification"] = json.loads(run["verification"])
         jobs = self.job_counts() if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='model_jobs'").fetchone() else {}
-        return {"modelJobs": jobs, "lastPass": self.status(LAST_PASS), "lastRun": run, "ircRejected": self.status(REJECTED),
+        return {"modelJobs": jobs, "lastPass": self.status(LAST_PASS), "lastRun": run,
+                "ircRejected": self.status(REJECTED),
                 "reports": dict(self.db.execute("SELECT state, COUNT(*) FROM reports GROUP BY state"))}
 
     def now(self):

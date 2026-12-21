@@ -125,6 +125,27 @@ class AcceptanceDryRun(unittest.TestCase):
         return next(path for path in self.paths.out.with_name(self.paths.out.name + "-private").iterdir()
                     if path.is_dir())
 
+    def test_prepare_update_uses_its_fixture_without_loading_installed_settings(self):
+        self.config_path.unlink()
+        with patch("engineer_acceptance_update.require_disposable") as marker, \
+                patch("engineer_acceptance_update.exercise", return_value={"sharedDevice": True}) as fixture, \
+                patch.object(acceptance, "survey_inventory", side_effect=AssertionError("started a live survey")):
+            code, outcome, text = self.run_scenario("prepare-update", "--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual(outcome, "passed")
+        self.assertIn('"sharedDevice"', text)
+        marker.assert_called_once_with(self.marker)
+        fixture.assert_called_once_with(self.marker, self.runner)
+
+    def test_prepare_update_requires_both_disposable_marker_and_yes(self):
+        with patch("engineer_acceptance_update.exercise") as fixture:
+            with self.assertRaisesRegex(SystemExit, "pass --yes"):
+                acceptance.main(["prepare-update"], self.paths, require_root=False, run=self.runner)
+            self.marker.unlink()
+            with self.assertRaisesRegex(SystemExit, "not marked disposable"):
+                acceptance.main(["prepare-update", "--yes"], self.paths, require_root=False, run=self.runner)
+            fixture.assert_not_called()
+
     def baseline_then_reboot(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, acceptance.main(["boot-baseline"], self.paths, require_root=False,
@@ -1080,6 +1101,18 @@ class SourceEvidenceTest(unittest.TestCase):
 
 
 class InstalledLibraryTests(unittest.TestCase):
+    def test_timeout_fixture_recovers_the_claim_without_waiting(self):
+        from engineer_acceptance_update_child import timeout_plan
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            with self.assertRaises(KeyboardInterrupt):
+                timeout_plan(scratch, pause=interrupt)
+            self.assertTrue(timeout_plan(scratch))
+
     def test_missing_and_old_installed_libraries_give_one_reinstall_line(self):
         with tempfile.TemporaryDirectory() as folder:
             tree, install = (Path(folder) / name for name in ("installer", "installed"))
@@ -1089,6 +1122,7 @@ class InstalledLibraryTests(unittest.TestCase):
             script = tree / "tests/engineer_acceptance.py"
             script.write_text(Path(acceptance.__file__).read_text().replace("/opt/subspace-fleet/lib", str(install / "lib")))
             source = Path(acceptance.model.__file__)
+            (tree / "lib" / source.name).write_text('raise RuntimeError("installed scenarios must ignore checkout libraries")\n')
             for old_library in (False, True):
                 with self.subTest(old_library=old_library):
                     if old_library:
