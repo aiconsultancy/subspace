@@ -4383,20 +4383,23 @@ records it in a job ledger:
   head that already landed, refuses a remote that has moved elsewhere, and
   pushes exactly that SHA with the normal hooks from a clean checkout of the
   branch at that head. It needs the remote's single push URL, after URL
-  rewriting, and refuses one that rewriting would change again. The push
-  goes by the remote's name, so the hooks receive that name and the checked
-  URL (`PRE_COMMIT_REMOTE_NAME` and `PRE_COMMIT_REMOTE_URL` under prek),
-  through a pre-push hook that refuses any other URL and then runs the
-  checkout's own. The push reads the checkout once before it starts: the
-  branch, HEAD, the index, tracked changes and untracked files. That
-  snapshot must be clean and at the head, and if the checkout differs from
-  it when the push ends, the push is recorded `failed`
-  (`checkout-changed-during-push`) with the remote SHA it read back, as its
-  hooks did not check that commit; run them again. Do not change a checkout
-  while a push from it runs. The checkout's lock, taken before the others,
-  only keeps a second `fleet-job push` from that checkout waiting (or exiting
-  75 with `--no-wait`); it does not stop edits, commits or other Git
-  commands there. `--signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an
+  rewriting, and refuses one that rewriting would change again. The push goes
+  by the remote's name, so the hooks receive that name and the checked URL
+  (`PRE_COMMIT_REMOTE_NAME` and `PRE_COMMIT_REMOTE_URL` under prek), through a
+  pre-push hook that refuses any other URL and then runs the checkout's own.
+  The push reads the checkout once before it starts: the branch, HEAD, the
+  index, tracked changes and untracked files. That snapshot must be clean and
+  at the head, and if the checkout differs from it when the push ends, the
+  push is recorded `failed` (`checkout-changed-during-push`) with the remote
+  SHA it read back, as its hooks did not check that commit; run them again.
+  The push sends that one ref and nothing else, whatever the configuration
+  says: no following tags, submodules, signed push, push options, mirror,
+  configured `receivepack` command or remote helper, and only over HTTPS, SSH
+  or local paths. Do not change a checkout while a push from it runs. The
+  checkout's lock, taken before the others, only keeps a second `fleet-job
+  push` from that checkout waiting (or exiting 75 with `--no-wait`); it does
+  not stop edits, commits or other Git commands there. `--signed` is refused
+  for now: Stargate's signed adapter publishes the checkout's HEAD, not an
   expected head, so use `subspace-github-officer push` directly until it takes
   one.
 - `fleet-job status [--json]` shows the running job, then the waiting jobs in

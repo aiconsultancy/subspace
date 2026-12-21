@@ -76,6 +76,9 @@ SHOWN_ENDED = ("left-queue", "refused", "interrupted")
 EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
 POLL = 0.2
 GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
+# The transports any git command of a push may use: no remote helper (`vcs::url`, remote.<name>.vcs) or ext.
+TRANSPORTS = ("-c", "protocol.allow=never",
+              *(item for name in ("https", "ssh", "file") for item in ("-c", f"protocol.{name}.allow=always")))
 # The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
 # own path so that it finds what sits beside it (prek's pre-push.legacy).
 GUARD_HOOK = """#!/bin/sh
@@ -312,7 +315,8 @@ class Supervisor:
         """One git command in the checkout, its output as raw bytes: no input or prompt, every untracked file
         shown whatever the configuration, no optional index write, and never longer than GIT_TIMEOUT."""
         try:
-            result = subprocess.run(["git", "-c", "status.showUntrackedFiles=all", "--no-optional-locks", *args],
+            result = subprocess.run(["git", *TRANSPORTS, "-c", "status.showUntrackedFiles=all", "--no-optional-locks",
+                                     *args],
                                     cwd=self.spec["cwd"], stdin=subprocess.DEVNULL, capture_output=True,
                                     timeout=GIT_TIMEOUT, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         except subprocess.TimeoutExpired as error:
@@ -331,6 +335,8 @@ class Supervisor:
         urls = self.lines("remote", "get-url", "--push", "--all", "--end-of-options", self.spec["remote"])
         if len(urls) != 1:
             return None, "push-destination-ambiguous"
+        if "::" in urls[0] or self.lines("config", "--get", f"remote.{self.spec['remote']}.vcs"):
+            return None, "push-destination-helper"
         if self.lines("ls-remote", "--get-url", "--end-of-options", urls[0]) != urls:
             return None, "push-destination-rewritten"
         return urls[0], None
@@ -413,11 +419,18 @@ class Supervisor:
                        "FLEET_JOB_REFUSED": str(refused)}
 
     def push_command(self, hooks):
-        """The push of exactly the checked head: git pushes the commit itself, by the remote's name so the hooks
-        read it as an ordinary push to that remote, through the guard that refuses any URL but the checked one."""
-        branch, head = self.record["branch"], self.record["head"]
-        return ["git", "-c", f"core.hooksPath={hooks}", "push", "--end-of-options", self.spec["remote"],
-                f"{commit(head)}:refs/heads/{branch}"]
+        """The push of exactly the checked head and nothing else: git pushes the commit itself, by the remote's
+        name so the hooks read it as an ordinary push to that remote, through the guard that refuses any URL but
+        the checked one. The explicit refspec wins over remote.<name>.push and push.default; the rest of the
+        configuration that would send more, or send it otherwise, is overridden here: tags that follow
+        (push.followTags), submodules (push.recurseSubmodules, submodule.recurse), a signed push (push.gpgSign),
+        push options for the server (push.pushOption), a mirror (remote.<name>.mirror) and a command run for
+        the push (remote.<name>.receivepack). TRANSPORTS rules out a remote helper (remote.<name>.vcs)."""
+        branch, head, remote = self.record["branch"], self.record["head"], self.spec["remote"]
+        return ["git", *TRANSPORTS, "-c", f"core.hooksPath={hooks}", "-c", "push.pushOption=",
+                "-c", f"remote.{remote}.mirror=false",
+                "push", "--no-follow-tags", "--recurse-submodules=no", "--no-signed",
+                "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
         if self.child is not None:
