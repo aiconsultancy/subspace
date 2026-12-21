@@ -362,6 +362,30 @@ class LeaseTest(Rollout):
         self.assertEqual(a.local().key, current.key)
         self.assertEqual(self.state(), S.CANARY.value)
 
+    def test_standby_rediscovers_the_failed_pipeline_pull_while_halted(self):
+        self.fleets()
+        self.run_until(lambda: self.pins.opened)
+        self.pins.close(1)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.round()
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() != S.HALTED.value)
+        self.assertEqual(self.pins.opened, 1)
+
+    def test_an_observed_running_attempt_rules_out_older_successes(self):
+        fleet = self.fleets(coordinator="fleet-b", standby=None, shared=(), outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        b = fleet["fleet-b"]
+        rollout = b.local()
+        target = b.store.target(rollout.id, "fleet-a")
+        b.rollouts.record_run(rollout, target, {"key": target.deploy_key, "attempts": 3, "state": "running"})
+        target = b.store.target(rollout.id, "fleet-a")
+        self.assertFalse(b.rollouts.record_run(rollout, target, {"key": target.deploy_key, "attempts": 2,
+                                                                "state": "done", "verification": {"healthy": True}}))
+        self.assertEqual(b.store.target(rollout.id, "fleet-a").state, TargetState.FAILED)
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()

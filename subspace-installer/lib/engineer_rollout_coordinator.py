@@ -479,6 +479,11 @@ class Rollouts:
     def record_run(self, rollout, target, run):
         verdict = accepted(target, run)
         if verdict is None:
+            # Observing attempt N in progress proves all prior attempts have ended.
+            if (target.state is TargetState.FAILED and isinstance(run, dict) and target.deploy_key
+                    and run.get("key") == target.deploy_key and type(run.get("attempts")) is int
+                    and run["attempts"] - 1 > (target.verification or {}).get("attempt", 0)):
+                return self.store.record_failure_retry(target, rollout.id, {"attempt": run["attempts"] - 1})
             return False
         verification = {**(run.get("verification") or {}), "attempt": run["attempts"]}
         if verdict is target.state is TargetState.FAILED:
@@ -518,7 +523,9 @@ class Rollouts:
             return Verdict.FAILED
         if target.state is TargetState.PENDING:
             components = [entry["component"] for entry in rollout.shared if entry["kind"] == SharedKind.PIPELINE.value]
-            if not self.owns_rollout(rollout):
+            # A standby that inherited a halt must rediscover the existing pull. The publication
+            # callback remains false while halted, so recovery cannot open a new pull.
+            if rollout.state is not RolloutState.HALTED and not self.owns_rollout(rollout):
                 return Verdict.WAITING
             pull = self.pins.open_or_find(rollout.key, components, self.plans.get(rollout.plan).selected,
                                           lambda: self.owns_rollout(rollout))
