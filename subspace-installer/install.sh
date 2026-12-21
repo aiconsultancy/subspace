@@ -647,6 +647,7 @@ contains() {
 }
 
 validate_unit_names() {
+    # Accept only fleet units and the local demo's replaced gateway (web.REPLACED_UNITS in lib/web.py).
     # Mounts must be in the trusted Engineer unit inventory from the selected installer payload.
     local unit
     for unit; do
@@ -966,7 +967,20 @@ start_engineer() {
         rm -f -- "$etc/engineer.json" "$etc/engineer-opencode.json"
         return
     fi
-    activate_units true "${engineer_unit_names[@]}"
+    # A dormant render keeps the Engineer but omits the update mount. Retire a mount left by an earlier enabled
+    # build before reloading the Engineer, even if an interrupted install never put it in the installed roster.
+    local unit
+    local -a rendered=() active=() stale=()
+    mapfile -t rendered < "$etc/units" || return
+    for unit in "${engineer_unit_names[@]}"; do
+        if [[ $unit == *.mount ]] && ! contains "$unit" "${rendered[@]}"; then
+            stale+=("$unit")
+        else
+            active+=("$unit")
+        fi
+    done
+    if (( ${#stale[@]} )); then retire_unit_files --defer-reload "${stale[@]}" || return; fi
+    activate_units true "${active[@]}"
 }
 
 prepare_fleet_cutover() {

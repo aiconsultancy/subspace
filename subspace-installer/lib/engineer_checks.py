@@ -17,7 +17,7 @@ from engineer_systemd import LaunchStatus, Outcome, command, run_transient
 LIMIT = 64 * 1024
 MANIFEST = ".subspace/engineer-checks.json"
 # A check given a read-only tree copies it into this tmpfs, private to its unit's mount namespace, and runs there.
-PRIVATE_COPY = "/engineer-check"
+PRIVATE_COPY = "/run/engineer-check"
 COPY_IN = f'cp -R -- "$0"/. {PRIVATE_COPY}/ && cd {PRIVATE_COPY} && exec "$@"'
 MAX_TIMEOUT = 3600
 DEFAULT_MEMORY_MIB = 1024
@@ -115,8 +115,8 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
 
 
 def parse_checks(data: bytes | str) -> tuple[Check, ...]:
-    """The checks a manifest's contents (MANIFEST, at most LIMIT bytes) declare; ValueError if it is malformed."""
-    if len(data) > LIMIT:
+    """Validate the common declaration format, including from a pinned Git blob."""
+    if len(data if isinstance(data, bytes) else data.encode()) > LIMIT:
         raise ValueError("Engineer check manifest exceeds 64 KiB.")
     try:
         manifest = json.loads(data, object_pairs_hook=_object)
