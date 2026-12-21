@@ -2,43 +2,46 @@
 queued is verified without deploying anything, and its §3 result saved once. Nothing calls it outside tests: it is
 unwired, and the verification is injected (engineer_verify.verify with this attempt's evidence, in a later wiring).
 
-    expected_checks(sites=None, active_work=False) -> frozenset   the check names a complete result must hold
+    expected_checks(sites=None, active_work=False) -> frozenset   the check names a complete result holds
     settle(db, check_id, verify, *, expected, clock) -> Outcome
 
 The rules:
-- The trusted caller says which checks a complete result holds (expected): at least BASELINE, the §3 checks
-  engineer_verify.verify always gives, and the site checks, "site:*" when there is no site check runner, else one
-  "site:<name>" per configured site check; "active-work" only when the caller adds it (verify does not give it yet).
-  A result must hold exactly those names, each once: a missing, repeated or unexpected check is INVALID, so health
-  is never certified on partial evidence.
-- verify() runs outside any transaction and returns the §3 result. It is accepted only when it is current and well
-  formed (Settled), with exact plain types (dict, list, str, int, bool or None) throughout: at is a time from the
-  request to now, each check is {name, ok, observed, at} with ok true, false or null, at from the request to the
-  result's at, and observed already clean (engineer_verify.observed leaves it unchanged, so it fits its byte limit),
-  revisions are {component: commit}, healthy agrees with the checks (false if any failed, true only if all passed,
-  else null) and the whole fits engineer_verify.RESULT_LIMIT. A provider outage or any unknown probe stays unknown
-  (healthy null), never unhealthy. An older or future result is STALE; a malformed one, including text that cannot
-  be encoded, INVALID; a verify() that raises is UNAVAILABLE. None of those raises or writes anything: the check
-  stays pending for a later attempt.
-- A check already settled is not verified again. The compare-and-set below means one result and one report write;
-  it does not stop two callers each running verify() before either settles. Wiring therefore needs a single settling
-  worker or a verify() that is safe to repeat (it is read-only here): a gate, not provided here.
-- The result is saved with an exact compare-and-set on the pending request (its id, run and requested time, and no
-  verification yet), in one IMMEDIATE transaction that writes nothing else of the deploy record and records no hold
-  expiry. The check keeps the run check_now gave it, so the result is found by that run.
-- Reports: check_now queued the run's one report ("requested"); a run has at most one report. In the same
-  transaction its message becomes the result while it is still queued, by Journal.write_update's rule for a report
-  (the runs row is left as check_now wrote it); once it was sent, it stays as it went and the result is not reported
-  again. That is a gap of the existing report model, not filled here: a second report would need a second run,
-  which would break the check's run.
+- The trusted caller says which checks a complete result holds (expected): BASELINE, the §3 checks
+  engineer_verify.verify always gives; "site:*" when there is no site check runner, else one "site:<name>" per
+  configured site check; and "active-work" only when the caller adds it (verify does not give it yet).
+- Only complete evidence certifies health: every expected check exactly once, all passing, and revisions present.
+  A result the verifier had to cut down (truncated) or whose site runner was unavailable ("site:*", always unknown,
+  standing for every expected site check) is incomplete: it still settles, never healthy, false if a kept check
+  failed, else null, so a large manifest or a missing runner never pins the request. A repeated or unexpected check,
+  a passing "site:*", a passing revisions check without revisions, or a health that does not follow from the checks
+  is INVALID.
+- verify() returns the §3 result. It is accepted only when current and well formed, with exact plain types (dict
+  with str keys, list, str, int, bool or None): at from the request to now, each check {name, ok, observed, at} with
+  ok true, false or null and at from the request to the result's at, observed as engineer_verify.observed leaves it
+  (bounded, one line, no URL or host), revisions {component: commit}, the whole within engineer_verify.RESULT_LIMIT.
+  A provider outage or unknown probe stays unknown, never unhealthy. An older or future result is STALE; a malformed
+  one, including text that cannot be encoded, INVALID; a verify() that raises UNAVAILABLE. None of those raises or
+  writes: the check stays pending.
+- The caller's transaction is never touched: a connection already in a transaction is refused (BUSY) before verify()
+  and again before the write, without probing, writing or rolling anything back. The write is one IMMEDIATE
+  transaction of this function's own: an exact compare-and-set on the pending request (id, run, requested time, no
+  verification yet) that writes nothing else of the deploy record and records no hold expiry. SQLite's busy or locked
+  answer is LOCKED, to retry; any other database error propagates. The check keeps the run check_now gave it.
+- Reports: check_now queued the run's one report ("requested"). In the same transaction its message becomes the
+  result while it is still queued, by Journal.write_update's rule; once sent, it stays as it went.
+- Not delivered here, prerequisites for wiring: evidence collected for this attempt and checked for age (verify()
+  stamps the time it ran, not when the evidence was collected); a single settling worker or repeat-safe probes (the
+  compare-and-set means one result and report write, not one verification); a report sender that claims and reads
+  a message at once (one may send the "requested" text after settlement replaced it), and the already-sent report
+  gap (a second report needs a second run); and verifier inputs scoped to the deploy's own configuration.
 """
 
 from enum import Enum
 import json
 import re
+import sqlite3
 import time
 
-import engineer_deploys as deploys
 from engineer_config import COMPONENT_NAME
 from engineer_verify import OBSERVED, RESULT_LIMIT, observed
 
@@ -55,6 +58,8 @@ class Outcome(str, Enum):
     SETTLED = "settled"  # the result was saved on the pending check
     ALREADY = "already"  # the check is settled, by an earlier attempt or another caller: nothing repeated
     MISSING = "missing"  # no such check, or a journal without deploy checks
+    BUSY = "busy"  # the caller's connection is in a transaction: nothing probed, written or rolled back
+    LOCKED = "locked"  # another writer holds the journal: nothing written, try again
     UNAVAILABLE = "unavailable"  # verify() raised: nothing saved
     STALE = "stale"  # the result is not of this request's time: nothing saved
     INVALID = "invalid"  # the result is malformed: nothing saved
@@ -62,6 +67,13 @@ class Outcome(str, Enum):
 
 def stamp(value):
     return value if type(value) is int and value >= 0 else None
+
+
+def keys(value, allowed):
+    """Whether value is a dict whose keys are exact str and exactly allowed (a set) or within it (a tuple)."""
+    if type(value) is not dict or not all(type(key) is str for key in value):
+        return False
+    return set(value) == allowed if isinstance(allowed, (set, frozenset)) else set(value) <= set(allowed)
 
 
 def expected_checks(sites=None, active_work=False):
@@ -79,45 +91,66 @@ def checked(result, requested, now, expected):
         return Outcome.INVALID
 
 
+def clean(text):
+    return (type(text) is str and len(text.encode("utf-8")) <= OBSERVED and observed(text) == text)
+
+
 def projected(result, requested, now, expected):
-    if type(result) is not dict or not RESULT_KEYS <= set(result) <= RESULT_KEYS | {"truncated"}:
+    if not keys(result, (*RESULT_KEYS, "truncated")) or not RESULT_KEYS <= set(result):
         return Outcome.INVALID
-    at, checks, revisions = stamp(result["at"]), result["checks"], result["revisions"]
-    if at is None:
+    at, checks, revisions, truncated = stamp(result["at"]), result["checks"], result["revisions"], result.get(
+        "truncated", False)
+    if at is None or truncated is not True and "truncated" in result:
         return Outcome.INVALID
     if not requested <= at <= now:
         return Outcome.STALE
-    if (type(revisions) is not dict or len(revisions) > CHECKS
-            or not all(type(name) is str and COMPONENT_NAME.fullmatch(name) and type(commit) is str
-                       and COMMIT.fullmatch(commit) for name, commit in revisions.items())
-            or type(checks) is not list or not checks or len(checks) > CHECKS
-            or "truncated" in result and result["truncated"] is not True):
+    if (not keys(revisions, tuple(revisions) if type(revisions) is dict else ()) or len(revisions) > CHECKS
+            or not all(COMPONENT_NAME.fullmatch(name) and type(commit) is str and COMMIT.fullmatch(commit)
+                       for name, commit in revisions.items())
+            or type(checks) is not list or not checks or len(checks) > CHECKS + len(BASELINE) + 1):
         return Outcome.INVALID
-    for check in checks:
-        if (type(check) is not dict or set(check) != {"name", "ok", "observed", "at"}
-                or not (type(check["name"]) is str and CHECK_NAME.fullmatch(check["name"]))
-                or type(check["ok"]) not in (bool, type(None))
-                or type(check["observed"]) is not str or len(check["observed"].encode("utf-8")) > OBSERVED
-                or observed(check["observed"]) != check["observed"]):
+    kept = []
+    for entry in checks:
+        if (not keys(entry, {"name", "ok", "observed", "at"}) or type(entry["name"]) is not str
+                or not CHECK_NAME.fullmatch(entry["name"]) or type(entry["ok"]) not in (bool, type(None))
+                or not clean(entry["observed"]) or stamp(entry["at"]) is None):
             return Outcome.INVALID
-        if stamp(check["at"]) is None:
-            return Outcome.INVALID
-        if not requested <= check["at"] <= at:
+        if not requested <= entry["at"] <= at:
             return Outcome.STALE
-    names = [check["name"] for check in checks]
-    if len(set(names)) != len(names) or set(names) != expected:
-        return Outcome.INVALID  # A missing, repeated or unexpected check: never certified on partial evidence.
-    oks = [check["ok"] for check in checks]
-    healthy = False if False in oks else True if all(ok is True for ok in oks) else None
-    if result.get("truncated") and healthy is True:
-        healthy = None  # A truncated result never claims health (engineer_verify.verify).
-    if type(result["healthy"]) not in (bool, type(None)) or result["healthy"] is not healthy:
+        kept.append({"name": entry["name"], "ok": entry["ok"], "observed": entry["observed"], "at": entry["at"]})
+    names = [entry["name"] for entry in kept]
+    by_name = {entry["name"]: entry["ok"] for entry in kept}
+    runner_missing = "site:*" in by_name and "site:*" not in expected
+    allowed = expected | ({"site:*"} if runner_missing else set())
+    if len(set(names)) != len(names) or not set(names) <= allowed:
+        return Outcome.INVALID  # A repeated or unexpected check.
+    if by_name.get("site:*", None) is not None or by_name.get("revisions") is True and not revisions and not truncated:
+        return Outcome.INVALID  # site:* never passes; a passing revisions check names its revisions.
+    sites_covered = runner_missing and all(not name.startswith("site:") or name == "site:*" for name in names)
+    complete = not truncated and (set(names) == expected or sites_covered and set(names) == (
+        {name for name in expected if not name.startswith("site:")} | {"site:*"}))
+    if not truncated and not complete:
+        return Outcome.INVALID  # Missing checks the verifier did not say it cut.
+    oks = list(by_name.values())
+    if False in oks:
+        healthy = False
+    elif complete and not runner_missing and "site:*" not in by_name and all(ok is True for ok in oks):
+        healthy = True
+    else:
+        healthy = None
+    if not (result["healthy"] is healthy or truncated and result["healthy"] is False and healthy is None):
         return Outcome.INVALID
-    record = {"at": at, "healthy": healthy, "revisions": dict(revisions),
-              "checks": [dict(check) for check in checks], **({"truncated": True} if result.get("truncated") else {})}
+    record = {"at": at, "healthy": result["healthy"], "revisions": dict(revisions), "checks": kept,
+              **({"truncated": True} if truncated else {})}
     if len(json.dumps(record).encode("utf-8")) > RESULT_LIMIT:
         return Outcome.INVALID
     return record
+
+
+def locked(error):
+    """SQLite's busy or locked answer: another writer holds the journal."""
+    return getattr(error, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or str(
+        error).startswith("database is locked")
 
 
 def pending(db, check_id):
@@ -133,6 +166,8 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
     if (type(expected) is not frozenset or not BASELINE <= expected
             or not all(type(name) is str and CHECK_NAME.fullmatch(name) for name in expected)):
         raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
+    if db.in_transaction:
+        return Outcome.BUSY  # The caller's own transaction: never probed under it, written into or rolled back.
     found = pending(db, check_id)
     if found is None:
         return Outcome.MISSING
@@ -146,13 +181,21 @@ def settle(db, check_id, verify, *, expected, clock=time.time):
     record = checked(result, requested, int(clock()), expected)
     if isinstance(record, Outcome):
         return record
+    if db.in_transaction:
+        return Outcome.BUSY  # verify() left a transaction open on this connection: it stays the caller's.
     text = json.dumps(record, sort_keys=True, separators=(",", ":"))
-    with deploys.writing(db, clock, housekeeping=False):
-        changed = db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
-                             "AND verification IS NULL", (record["at"], text, check_id, run, requested)).rowcount
-        if changed != 1:
-            return Outcome.ALREADY  # Settled meanwhile by another caller: its result stands.
-        # Journal.write_update's rule for a report, without rewriting the run check_now recorded.
-        db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'",
-                   (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run))
+    try:
+        with db:  # Idle before BEGIN, so this commits or rolls back only the transaction it starts.
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE deploy_checks SET at=?, verification=? WHERE id=? AND run=? AND requested=? "
+                                 "AND verification IS NULL", (record["at"], text, check_id, run, requested)).rowcount
+            if changed != 1:
+                return Outcome.ALREADY  # Settled meanwhile by another caller: its result stands.
+            # Journal.write_update's rule for a report, without rewriting the run check_now recorded.
+            db.execute("UPDATE reports SET message=? WHERE run=? AND state='queued'",
+                       (f"Engineer #{run}: deploy check {check_id} {REPORT[record['healthy']]}", run))
+    except sqlite3.OperationalError as error:
+        if locked(error):
+            return Outcome.LOCKED
+        raise
     return Outcome.SETTLED

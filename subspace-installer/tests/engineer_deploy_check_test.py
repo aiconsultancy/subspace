@@ -206,6 +206,110 @@ class Settle(unittest.TestCase):
                 self.assertIs(self.settle(verify), Outcome.INVALID)
                 self.assertEqual(self.tables("deploy_checks", "runs", "reports"), before)
 
+    def test_a_callers_transaction_is_never_probed_under_written_into_or_rolled_back(self):
+        self.db.execute("INSERT INTO status (key, value) VALUES ('sentinel', '1')")  # The caller's, uncommitted.
+        self.assertIs(self.settle(), Outcome.BUSY)
+        self.assertEqual(self.calls, 0, "nothing probed")
+        self.db.commit()
+        self.assertEqual(self.db.execute("SELECT value FROM status WHERE key='sentinel'").fetchone(), ("1",))
+
+        def opening():
+            found = self.verify()
+            self.db.execute("INSERT INTO status (key, value) VALUES ('opened', '1')")  # Left open by the probe.
+            return found
+        self.assertIs(self.settle(opening), Outcome.BUSY)
+        self.db.commit()
+        self.assertEqual(self.db.execute("SELECT value FROM status WHERE key='opened'").fetchone(), ("1",))
+        self.assertIsNone(status.check_result(self.db, self.check)["verification"], "still pending")
+
+    def test_a_held_writer_lock_is_retryable_and_other_database_errors_propagate(self):
+        holder = sqlite3.connect(self.path)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN IMMEDIATE")
+        quick = sqlite3.connect(self.path, timeout=0.05)
+        self.addCleanup(quick.close)
+        self.assertIs(self.settle(db=quick), Outcome.LOCKED)
+        holder.rollback()
+        self.assertIsNone(status.check_result(self.db, self.check)["verification"])
+        self.db.execute("DROP TABLE reports")
+        self.db.commit()
+        with self.assertRaises(sqlite3.OperationalError):
+            self.settle()
+        self.assertIsNone(status.check_result(self.db, self.check)["verification"], "its own write rolled back")
+
+    def receipts(self, count, ok=True):
+        return [SimpleNamespace(name=f"site-check-{index:02d}-" + "n" * 40, outcome="exited",
+                                exit_code=0 if ok or index else 1) for index in range(count)]
+
+    def test_a_cut_down_or_runner_less_result_settles_explicitly_not_healthy(self):
+        sites = self.receipts(64)
+        expected = check.expected_checks(sites=[site.name for site in sites])
+        produced = self.verify(sites=lambda: sites)
+        self.assertTrue(produced["truncated"], "the verifier itself had to cut it down")
+        self.assertIs(self.settle(lambda: produced, expected=expected), Outcome.SETTLED)
+        saved = status.check_result(self.db, self.check)["verification"]
+        self.assertEqual((saved["healthy"], saved["truncated"]), (None, True))
+        self.setUp()
+        failing = self.receipts(64, ok=False)
+        self.assertIs(self.settle(partial(self.verify, sites=lambda: failing),
+                                  expected=check.expected_checks(sites=[site.name for site in failing])),
+                      Outcome.SETTLED)
+        self.assertIs(status.check_result(self.db, self.check)["verification"]["healthy"], False, "a kept failure")
+        self.setUp()
+
+        def unavailable():
+            raise OSError("fixture runner unavailable")
+        self.assertIs(self.settle(partial(self.verify, sites=unavailable),
+                                  expected=check.expected_checks(sites=("web", "docs"))), Outcome.SETTLED)
+        saved = status.check_result(self.db, self.check)["verification"]
+        self.assertIsNone(saved["healthy"])
+        self.assertIn({"name": "site:*", "ok": None, "observed": "no post-deploy check runner", "at": 1100},
+                      saved["checks"])
+
+    def test_check_specific_meanings_are_enforced(self):
+        def edited(**changes):
+            def build():
+                found = self.verify(sites=None)
+                for entry in found["checks"]:
+                    entry.update(changes.get(entry["name"], {}))
+                found["healthy"] = changes.get("healthy", found["healthy"])
+                found["revisions"] = changes.get("revisions", found["revisions"])
+                return found
+            return build
+        no_runner = check.expected_checks()
+        cases = [(edited(**{"site:*": {"ok": True}}, healthy=True), no_runner),
+                 (edited(revisions={}), no_runner)]
+        for verify, expected in cases:
+            with self.subTest(verify=verify):
+                self.setUp()
+                self.assertIs(self.settle(verify, expected=expected), Outcome.INVALID)
+
+        class Key(str):
+            pass
+        self.setUp()
+        self.assertIs(self.settle(lambda: {Key(key) if key == "at" else key: value
+                                           for key, value in self.verify().items()}), Outcome.INVALID)
+
+    def test_diagnostics_clipped_at_the_byte_limit_still_settle_and_the_size_limit_holds(self):
+        for text in ("x" * 139 + " tail", "y" * 134 + " see example.com/path", "z" * 138 + "  é"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.assertIs(self.settle(partial(self.verify, migrations=lambda text=text: (True, text))),
+                              Outcome.SETTLED)
+                saved = [entry for entry in status.check_result(self.db, self.check)["verification"]["checks"]
+                         if entry["name"] == "migrations"][0]
+                self.assertLessEqual(len(saved["observed"].encode()), engineer_verify.OBSERVED)
+        self.setUp()
+        names = [f"site-{index:02d}" for index in range(30)]
+
+        def oversized():
+            found = self.verify()
+            found["checks"] += [{"name": f"site:{name}", "ok": True, "observed": "w" * 140, "at": 1100}
+                                for name in names]
+            return found
+        self.assertIs(self.settle(oversized, expected=check.expected_checks(sites=names)), Outcome.INVALID,
+                      "complete, every name expected, but over the byte limit without saying it was cut")
+
     def test_an_expired_hold_is_not_recorded_by_a_settlement(self):
         deploys.hold(self.db, until=1050, clock=lambda: 1000)  # The fleet hold, expired by now (1100).
         before = self.tables(*DEPLOY_TABLES)
