@@ -398,6 +398,16 @@ class Tick(unittest.TestCase):
                 self.assertIs(self.tick(deploy_id), Outcome.NOT_APPLYING, "the new owner has nothing to repeat")
                 self.assertEqual(len(self.port.applied), 1)
 
+    def test_resume_observes_drift_at_the_guard_boundary_before_settlement(self):
+        deploy_id = self.applying()
+        self.port.crash = "after"
+        with self.assertRaises(Crash):
+            self.tick(deploy_id)
+        self.port.crash = None
+        self.guard.before_write = lambda: setattr(self.port, "receipt", None)
+        self.assertIs(self.tick(deploy_id), Outcome.RECOVERING)
+        self.assertEqual(len(self.port.applied), 1)
+
     def test_only_the_current_lease_holder_settles_and_it_resumes_the_durable_intent(self):
         deploy_id = self.applying()
         self.port.crash = "after"  # The process stops after the effect, before the receipt is durable.

@@ -121,7 +121,7 @@ class Installed:
 
 class Guard(Protocol):
     def lease(self) -> str | None: ...
-    def guarded(self, lease: str, generation: str | None, write) -> bool: ...
+    def guarded(self, lease: str, generation: str | None, write) -> Outcome | bool: ...
     def handoff(self, deploy: Mapping) -> Handoff | None: ...
     def fenced(self, handoff: Handoff) -> bool: ...
 
@@ -288,20 +288,27 @@ class Driver:
         record = {"intent": intent.id, **bound}
         if kind != "none" and evidence != record:
             return self.recover(entry, attempts, Failure.APPLY)  # Recorded for another handoff.
+        return self.section(lambda: self.reconcile(handoff, attempts, record, intent, kind, saved),
+                            handoff.generation)
+
+    def reconcile(self, handoff, attempts, record, intent, kind, saved):
+        """Observe and use the evidence under the same lease and pause generation."""
+        entry = handoff.entry
+        if not self.consistent(entry, attempts):
+            return False
         seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
         if seen is None:
             return Outcome.BLOCKED
         revisions, receipt = seen
         if kind != "none":
-            if seen == (dict(pins), intent.id) and (kind == "running" or saved == intent.id):
-                return self.section(lambda: self.settle(handoff, attempts, record, intent, revisions),
-                                    handoff.generation)
-            return self.recover(entry, attempts, Failure.APPLY)  # Never applied again; a missing proof recovers.
+            if seen == (dict(intent.pins), intent.id) and (kind == "running" or saved == intent.id):
+                return self.settle(handoff, attempts, record, intent, revisions)
+            return self.recovering(entry, attempts, Failure.APPLY)  # Never applied again; a missing proof recovers.
         if receipt == intent.id or revisions != dict(handoff.previous):
             # This intent's receipt with no record of it is ambiguous, even at the baseline; any other change is
             # not ours. Neither is applied.
-            return self.recover(entry, attempts, Failure.OUTSIDE)
-        return self.section(lambda: self.apply_once(handoff, attempts, record, intent), handoff.generation)
+            return self.recovering(entry, attempts, Failure.OUTSIDE)
+        return self.apply_once(handoff, attempts, record, intent)
 
     def apply_once(self, handoff, attempts, record, intent):
         """Inside one section: commit the running intent and read it back, make the one effect, observe it and
