@@ -176,7 +176,8 @@ class ManifestTests(unittest.TestCase):
                 protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
 
     def test_escaped_newlines_and_literal_quotes_cannot_hide_a_helper(self):
-        for command in ("echo a" + chr(92) + "\n#b; make verify",
+        for command in ("\f#b; make verify", "\v#b; make verify", "\r#b; make verify", "\u00a0#b; make verify",
+                        "echo a" + chr(92) + "\n#b; make verify",
                         "echo ok # note" + chr(92) + "\nmake verify", "echo x" + chr(92) + "\r\nmake verify #",
                         "echo done" + chr(92) * 2 + "\nmake verify", """. "./verify's.sh" """):
             files = {"wrapper": command}

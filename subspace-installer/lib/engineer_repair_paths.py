@@ -249,10 +249,10 @@ def shell_helpers(roots, paths, read, directories, recipes):
             raise ValueError("Too many check helpers to verify for repair")
         # In a shell a trailing backslash does not continue a comment.
         physical = read(path).split("\n")
-        if any(before.endswith(chr(92)) and after.lstrip().startswith("#")
+        if any(before.endswith(chr(92)) and after.lstrip(" \t").startswith("#")
                for before, after in zip(physical, physical[1:])):
             raise ValueError("A continued command before a hash needs independent repair review")
-        lines = [line if not line.lstrip().startswith("#") else "" for line in physical]
+        lines = [line if not line.lstrip(" \t").startswith("#") else "" for line in physical]
         content = "\n".join(lines)
         if any(line.endswith(chr(92) * 2) or (line.endswith(chr(92)) and "#" in line)
                or (chr(92) + "\r") in line for line in lines):
@@ -268,12 +268,12 @@ def shell_helpers(roots, paths, read, directories, recipes):
                 if not separator or ":" not in rule:
                     continue
                 line = "\t" + command
-            if (not line.lstrip().startswith("#") and
+            if (not line.lstrip(" \t").startswith("#") and
                     re.search(r"""(?:^|[;&|()\s])["']?[^\s;&|()]*[$`]""", line)):
                 raise ValueError("Dynamic verifier commands need independent repair review")
             recipe = path in recipes and line.startswith("\t")
             if recipe:
-                line = line.lstrip().lstrip("@+-")
+                line = line.lstrip(" \t").lstrip("@+-")
             # Adjacent quoted and escaped fragments can form one command or argument.
             words = shlex.split(line)
             if any(set(word) & {"'", '"', chr(92)} for word in words):
