@@ -13,6 +13,7 @@ TESTS = Path(__file__).resolve().parent
 INSTALLER = TESTS.parent
 sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(INSTALLER / "lib"))
+import render_root  # noqa: E402
 import sessions_test  # noqa: E402
 
 GOLDEN = json.loads((TESTS / "golden/default-render.json").read_text())
@@ -42,6 +43,17 @@ SEED = "00" * 32
 # (setup_stubs.OfflineStargateTest).
 CHILD = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import runtime; "
          "runtime.require_stargate_capabilities = lambda *_: None; import render_root; render_root.main(sys.argv[1:])")
+# A render that fails part-way, after the seed and the first files are written: {} is the failure.
+FAILING = CHILD.replace("import render_root;", "import render_root, subprocess; runtime.render_mockups = {};")
+
+
+def secret_values(value):
+    """The strings of 8 or more characters in value, a secrets file."""
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in secret_values(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in secret_values(item)]
+    return [value] if isinstance(value, str) and len(value) >= 8 else []
 
 
 def stargate(directory):
@@ -62,7 +74,7 @@ class RenderRootTest(unittest.TestCase):
         self.stargate = stargate(self.work / "stargate")
         self.fleets = sessions_test.InstalledFleet("test_the_default_modes_render_byte_for_byte_as_before").fleets()
 
-    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022):
+    def preview(self, mode, root, *, seed=SEED, entry=None, umask=0o022, joined=False):
         """Render mode into root, under umask (by default Ubuntu's, which would leave unmoded files world-readable)."""
         config, secrets = self.fleets[mode]
         inputs = self.work / f"inputs-{mode}"
@@ -72,6 +84,7 @@ class RenderRootTest(unittest.TestCase):
             (inputs / name).write_text(json.dumps(value))
         argv = ["--root", str(root), "--config", str(inputs / "fleet.json"), "--secrets", str(inputs / "secrets.json"),
                 "--extra", str(inputs / "extra.json"), "--stargate", str(self.stargate), "--seed", seed]
+        argv[:2] = [f"--root={root}"] if joined else argv[:2]
         command = entry or [sys.executable, "-B", "-c", CHILD, str(INSTALLER / "lib")]
         return subprocess.run([*command, *argv], capture_output=True, text=True, timeout=300,
                               env={**os.environ, "HOME": str(self.work)}, preexec_fn=lambda: os.umask(umask))
@@ -111,21 +124,36 @@ class RenderRootTest(unittest.TestCase):
 
     def test_no_secret_value_is_written(self):
         root, _ = self.rendered("local-api")
-        config, secrets = self.fleets["local-api"]
+        self.assertNoSecret(root)
 
-        def values(value):
-            if isinstance(value, dict):
-                return [text for item in value.values() for text in values(item)]
-            if isinstance(value, list):
-                return [text for item in value for text in values(item)]
-            return [value] if isinstance(value, str) and len(value) >= 8 else []
-
-        secret = {*values(secrets), *values(sessions_test.MANAGEMENT_KEY), SEED}
+    def assertNoSecret(self, root):
+        secret = {*secret_values(self.fleets["local-api"][1]), *secret_values(sessions_test.MANAGEMENT_KEY), SEED}
         self.assertTrue(secret)
         for path in root.rglob("*"):
-            if path.is_file():
+            if path.is_file() and "inputs-" not in str(path):
                 text = path.read_text(errors="replace")
                 self.assertFalse([value for value in secret if value in text], path)
+
+    def test_a_failed_render_leaves_nothing(self):
+        empty = self.work / "empty"
+        empty.mkdir()
+        for failure, why in (("lambda *_, **__: subprocess.run(['true'])", "refuses the host command: true"),
+                             ("lambda *_, **__: 1 / 0", "ZeroDivisionError")):
+            for root in (self.work / "absent", empty):
+                with self.subTest(failure=failure, root=root):
+                    entry = [sys.executable, "-B", "-c", FAILING.format(failure), str(INSTALLER / "lib")]
+                    result = self.preview("local-api", root, entry=entry)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(why, result.stderr)
+                    self.assertEqual(list(root.iterdir()) if root.exists() else None, [] if root == empty else None)
+        self.assertNoSecret(self.work)
+
+    def test_the_staging_path_is_removed_only_where_it_names_a_path(self):
+        stage = Path("/tmp/out/.render-ab")
+        data = (b'"/tmp/out/.render-ab/etc" /tmp/out/.render-ab /tmp/out/.render-abc /tmp/out/.render-ab-1 '
+                b'/a/tmp/out/.render-ab/b')
+        self.assertEqual(render_root.unprefixed(data, stage),
+                         b'"/etc" / /tmp/out/.render-abc /tmp/out/.render-ab-1 /a/tmp/out/.render-ab/b')
 
     def test_the_same_inputs_render_the_same_manifest(self):
         _, first = self.rendered("plain-names", "first")
@@ -154,16 +182,29 @@ class RenderRootTest(unittest.TestCase):
         # The guard itself: writes, directories and commands outside the root are refused, not made.
         probe = self.work / "probe"
         probe.mkdir()
-        outside = self.work / "outside"
+        outside, out = self.work / "outside", self.work / "outdir"
+        out.mkdir()
+        (out / "victim").write_text("kept")
+        (out / "victim").chmod(0o600)
+        (probe / "esc").symlink_to(out)
+        (probe / "esclink").symlink_to(out / "victim")
         script = f"""
 import os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, {str(INSTALLER / "lib")!r})
 import render_root
+outside_fd = os.open({str(out)!r}, os.O_RDONLY)
 render_root.confine(Path({str(probe)!r}), {{}}, {{}}, lambda *_: False)
 for attempt in (lambda: open({str(outside)!r}, "w"), lambda: os.mkdir({str(outside)!r}),
                 lambda: Path({str(outside)!r}).write_text("x"), lambda: subprocess.run(["true"]),
-                lambda: os.replace({str(probe / "a")!r}, {str(outside)!r})):
+                lambda: os.replace({str(probe / "a")!r}, {str(outside)!r}),
+                # .. out of the root, a link in the root as a parent or as the target, and a directory outside it.
+                lambda: open({str(probe)!r} + "/../escape", "w"), lambda: open({str(probe / "esc/new")!r}, "w"),
+                lambda: open({str(probe / "esclink")!r}, "w"), lambda: os.chmod({str(probe / "esclink")!r}, 0o777),
+                lambda: os.unlink({str(probe / "esc/victim")!r}),
+                lambda: os.open("new", os.O_WRONLY | os.O_CREAT, dir_fd=outside_fd),
+                lambda: os.mkdir("new", dir_fd=outside_fd), lambda: os.unlink("victim", dir_fd=outside_fd),
+                lambda: os.rename("victim", "moved", src_dir_fd=outside_fd, dst_dir_fd=outside_fd)):
     try:
         attempt()
     except render_root.Refused as error:
@@ -171,8 +212,10 @@ for attempt in (lambda: open({str(outside)!r}, "w"), lambda: os.mkdir({str(outsi
 open({str(probe / "inside")!r}, "w").write("ok")
 """
         result = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.stdout.count("refused"), 5, result.stdout + result.stderr)
-        self.assertFalse(outside.exists())
+        self.assertEqual(result.stdout.count("refused"), 14, result.stdout + result.stderr)
+        self.assertFalse(outside.exists() or (self.work / "escape").exists())
+        self.assertEqual([path.name for path in out.iterdir()], ["victim"])
+        self.assertEqual(((out / "victim").read_text(), (out / "victim").stat().st_mode & 0o777), ("kept", 0o600))
         self.assertEqual((probe / "inside").read_text(), "ok")
 
     def test_unsafe_roots_are_refused(self):
@@ -187,9 +230,10 @@ open({str(probe / "inside")!r}, "w").write("ok")
                           (Path("/opt"), "inside a live"), (Path("/var/lib/subspace-fleet/preview"), "inside a live"),
                           (full, "not an empty directory"), (link, "symbolic link")):
             with self.subTest(root=root):
-                result = self.preview("no-api", root, entry=runtime)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(why, result.stderr)
+                for joined in (False, True):  # --root DIR and --root=DIR.
+                    result = self.preview("no-api", root, entry=runtime, joined=joined)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(why, result.stderr)
         self.assertEqual(list(full.iterdir()), [full / "file"])
 
 

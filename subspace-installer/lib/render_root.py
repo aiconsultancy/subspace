@@ -1,33 +1,31 @@
 """runtime.py render --root DIR: render a fleet's generated files into DIR, never onto this host.
 
-A preview for a deployment or a canary: what an install of --config and --secrets with the --stargate checkout would
-write, rendered as install mode does (render with install=True: install=False re-renders an installed fleet from its
-installed gateway settings and unit roster, which a preview root does not have). It runs in its own process, because
-the installer's paths are module globals: every absolute path global of the installer's modules (APP, ETC, STATE,
-SYSTEMD, tmpfiles, run directories, officer homes under STATE) is rebound under DIR, and nothing outside DIR may be
-written, created, moved or removed. Host commands are refused, failing the render with the refusal, except:
+A preview of what an install of --config and --secrets with the --stargate checkout would write, rendered in install
+mode (install=False re-renders an installed fleet from its installed settings, which a preview does not have). In
+its own process, as the installer's paths are module globals: every absolute path global of its modules (APP, ETC,
+STATE, SYSTEMD, tmpfiles, run directories, officer homes) is rebound under a private staging directory in DIR with an
+unguessable name, outside which nothing may be written, created, moved or removed (confine). Only a complete render
+is published into DIR; a failure removes the staging directory, and DIR if the preview made it. Host commands are
+refused, failing the render, except:
 - commands that only read their arguments (READ_COMMANDS), run for real;
 - an officer's own directories (runuser ... mkdir), made in DIR and owned by the officer;
-- the installer's own runtime.py helpers an officer runs to write its role, workspace and key files, run in this
-  process as that officer (HOME its home in DIR);
-- host provisioning that installs software or reaches the network (PROVISIONING: toolchains, screenshot tools, Git
-  settings, repository clones) and the firewall, whose rules come from live DNS answers (NETWORK): not made, and
-  each listed under "actions" in the manifest.
+- the installer's runtime.py helpers an officer runs (role, workspace and key files), run in this process as the
+  officer (HOME its home in DIR);
+- host provisioning (PROVISIONING: toolchains, screenshot tools, Git settings, clones) and the firewall, whose rules
+  come from live DNS answers (NETWORK): not made, and listed under "actions" in the manifest.
 
 Host state is replaced, never read:
-- Linux accounts and groups: a synthetic passwd and group table. Fleet service accounts get UIDs from 2100 in the
-  order render provisions them, any other name (an operator, say) from 3000; root is 0. The manifest has names.
-- Ownership: chown is recorded for the manifest, never applied; modes are recorded as asked, applied without
-  setuid, setgid or sticky bits. The umask is install.sh's (077), never the caller's, and every file and directory
-  the preview makes itself has an explicit mode, so the caller's umask changes nothing.
-- Memory: the engines' limits are sized for --memory-mib (default 64154, a 64 GB VM), never /proc/meminfo.
-- Randomness: the engine seed (--seed, by default the SHA-256 of the inputs) keys every secrets token, so the same
-  inputs render the same tree.
+- Accounts and groups: a synthetic table. Service accounts get UIDs from 2100 in the order render provisions them,
+  other names from 3000, root 0. The manifest has names.
+- chown is recorded, never applied; modes are recorded as asked, applied without setuid, setgid or sticky bits. The
+  umask is install.sh's (077) and everything the preview makes itself has an explicit mode.
+- Memory is --memory-mib (default 64154, a 64 GB VM), never /proc/meminfo.
+- The engine seed (--seed, by default the SHA-256 of the inputs) keys every secrets token.
 - Repository readability, a network check in validate, is not checked.
 
-The tree's paths read as they would install: DIR's prefix is removed from file contents. A file that is not
-world-readable may hold secrets and is written only as `sha256:<digest of its contents>`. DIR/.render.json lists every
-path with its SHA-256 (of its rendered contents), mode and owner, and the actions not taken."""
+Paths read as they would install: the staging path is removed from contents and link targets where it names a path
+(unprefixed). A file that is not world-readable may hold secrets and is written only as `sha256:<digest>`.
+DIR/.render.json lists every path's SHA-256 (of its rendered contents), mode and owner, and the actions not taken."""
 
 import argparse
 import builtins
@@ -38,6 +36,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -65,7 +64,8 @@ class Refused(Exception):
 
 
 def checked_root(path):
-    """DIR, made if absent: refused if it is a link, not an empty directory, or inside a live system path."""
+    """DIR, made if absent, and whether it was: refused if it is a link, not an empty directory, or inside a live
+    system path."""
     path = Path(path).absolute()
     if path.is_symlink():
         raise Refused(f"{path} is a symbolic link.")
@@ -75,9 +75,9 @@ def checked_root(path):
     if path.exists():
         if not path.is_dir() or any(path.iterdir()):
             raise Refused(f"{path} is not an empty directory.")
-    else:
-        path.mkdir(mode=0o700)
-    return resolved
+        return resolved, False
+    path.mkdir(mode=0o700)
+    return resolved, True
 
 
 class Identities:
@@ -123,22 +123,38 @@ def confine(root, owners, modes, emulate):
     """Refuse host commands (unless emulate(argv, input) handles one) and writes outside root. Record chown and
     each mode asked for, for the manifest: a mode is applied without setuid, setgid or sticky bits, and never
     without the owner's own access, so the preview stays readable."""
-    def inside(path):
-        try:
-            target = Path(os.fsdecode(path)).absolute()
-        except TypeError:
-            return True  # A descriptor: opened under root already.
-        return target == root or target.is_relative_to(root) or target == Path(os.devnull)
+    def inside(path, dir_fd=None):
+        """Whether path, relative to dir_fd if given, names root or a path under it, as the kernel resolves it: the
+        parent's symbolic links and .. resolved, and never a final symbolic link (which would be followed)."""
+        if isinstance(path, int) or dir_fd is not None:
+            fd = path if isinstance(path, int) else dir_fd
+            if dir_fd is not None and not stat.S_ISDIR(os.fstat(fd).st_mode):
+                return False
+            base = os.readlink(f"/proc/self/fd/{fd}")
+            name = base if isinstance(path, int) else os.path.join(base, os.fsdecode(path))
+        else:
+            name = os.path.join(os.getcwd(), os.fsdecode(path))
+        if name == os.devnull:
+            return True
+        parent, last = os.path.split(name.rstrip("/") or "/")
+        if last in ("", ".", ".."):
+            target = Path(os.path.realpath(name))
+        elif os.path.islink(name) and not isinstance(path, int):
+            return False
+        else:
+            target = Path(os.path.realpath(parent)) / last
+        return target == root or target.is_relative_to(root)
 
-    def guarded(function, *positions):
+    def guarded(function, *specs):
+        """function, refused unless each (position, dir_fd keyword) path argument is inside root."""
         def check(*args, **kwargs):
-            for index in positions:
-                if index < len(args) and not inside(args[index]) and not kwargs.get("dir_fd"):
+            for index, keyword in specs:
+                if index < len(args) and not inside(args[index], kwargs.get(keyword) if keyword else None):
                     raise Refused(f"render --root refuses to change {args[index]}, outside {root}.")
             return function(*args, **kwargs)
         return check
 
-    real_open, real_os_open = builtins.open, os.open
+    real_open = builtins.open
 
     def checked_open(file, mode="r", *args, **kwargs):
         if any(flag in mode for flag in "wax+") and not isinstance(file, int) and not inside(file):
@@ -146,10 +162,8 @@ def confine(root, owners, modes, emulate):
         return real_open(file, mode, *args, **kwargs)
 
     def checked_os_open(path, flags, *args, **kwargs):
-        writes = flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)
-        if writes and not kwargs.get("dir_fd") and not inside(path):
-            raise Refused(f"render --root refuses to write {path}, outside {root}.")
-        return real_os_open(path, flags, *args, **kwargs)
+        opener = writing if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC) else real_os_open
+        return opener(path, flags, *args, **kwargs)
 
     real_run, real_popen = subprocess.run, subprocess.Popen
 
@@ -184,26 +198,26 @@ def confine(root, owners, modes, emulate):
         return (mode & 0o777) | (0o700 if directory else 0o600)
 
     def chmod(path, mode, **kwargs):
-        if not isinstance(path, int) and not inside(path):
-            raise Refused(f"render --root refuses to change {path}, outside {root}.")
         modes[named(path)] = mode & 0o7777
         directory = os.path.isdir(path) if not isinstance(path, int) else stat.S_ISDIR(os.fstat(path).st_mode)
         return (real_fchmod if isinstance(path, int) else real_chmod)(path, usable(mode, directory), **kwargs)
 
     def mkdir(path, mode=0o777, **kwargs):
-        if not inside(path):
-            raise Refused(f"render --root refuses to change {path}, outside {root}.")
         real_mkdir(path, usable(mode, True), **kwargs)
         modes[named(path)] = mode & 0o7777
 
+    real_os_open = os.open
+    writing = guarded(real_os_open, (0, "dir_fd"))
     builtins.open = io.open = checked_open
     os.open = checked_os_open
-    os.chmod, os.fchmod, os.mkdir = chmod, lambda fd, mode: chmod(fd, mode), mkdir
+    os.chmod, os.mkdir = guarded(chmod, (0, "dir_fd")), guarded(mkdir, (0, "dir_fd"))
+    os.fchmod = lambda fd, mode: os.chmod(fd, mode)
     for name in ("makedirs", "unlink", "remove", "rmdir", "utime"):
-        setattr(os, name, guarded(getattr(os, name), 0))
-    for name in ("replace", "rename", "link", "symlink"):
-        setattr(os, name, guarded(getattr(os, name), 0, 1))
-    shutil.rmtree = guarded(shutil.rmtree, 0)
+        setattr(os, name, guarded(getattr(os, name), (0, "dir_fd")))
+    for name in ("replace", "rename", "link"):
+        setattr(os, name, guarded(getattr(os, name), (0, "src_dir_fd"), (1, "dst_dir_fd")))
+    os.symlink = guarded(os.symlink, (0, None), (1, "dir_fd"))
+    shutil.rmtree = guarded(shutil.rmtree, (0, "dir_fd"))
     os.chown = os.lchown = os.fchown = record
     for name in ("run", "Popen", "call", "check_call", "check_output"):
         setattr(subprocess, name, refuse)
@@ -256,9 +270,14 @@ def deterministic(seed):
     return token_bytes(32).hex()
 
 
+def unprefixed(data, root):
+    """data with root removed where it names a path: not inside another path, and before "/" or no name character
+    (root alone stands for "/")."""
+    return re.sub(rb"(?<![\w./])" + re.escape(bytes(root)) + rb"(/|(?![\w.-]))", b"/", data)
+
+
 def finish(root, owners, modes, identities, actions):
     """Remove root's prefix from contents, replace private files by their digest, and write the manifest."""
-    prefix = str(root).encode()
     names = {uid: name for name, uid in identities.users.items()}
     groups = {gid: name for name, gid in identities.groups.items()}
     mine = (os.getuid(), os.getgid())
@@ -271,25 +290,42 @@ def finish(root, owners, modes, identities, actions):
         entry = {"mode": f"{modes.get(str(path), stat.S_IMODE(info.st_mode)):04o}",
                  "owner": f"{names.get(uid, uid)}:{groups.get(gid, gid)}"}
         if stat.S_ISREG(info.st_mode):
-            data = path.read_bytes().replace(prefix, b"")
+            data = unprefixed(path.read_bytes(), root)
             entry["sha256"] = hashlib.sha256(data).hexdigest()
             if not int(entry["mode"], 8) & stat.S_IROTH:
                 data = f"sha256:{entry['sha256']}\n".encode()
             path.write_bytes(data)
         elif stat.S_ISLNK(info.st_mode):
-            entry["link"] = os.readlink(path).replace(str(root), "")
+            entry["link"] = unprefixed(os.readlink(path).encode(), root).decode()
         entries[relative] = entry
     manifest = {"paths": entries, "actions": actions}
     descriptor = os.open(root / MANIFEST, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     os.fchmod(descriptor, 0o644)
     with os.fdopen(descriptor, "w") as manifest_file:
-        manifest_file.write(json.dumps(manifest, indent=1, sort_keys=True).replace(str(root), "") + "\n")
+        manifest_file.write(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
 
 
 def render_root(options):
+    """Render into a staging directory in DIR, published into DIR only once the render is complete."""
     os.umask(0o077)  # install.sh's.
     import runtime
-    root = checked_root(options.root)
+    root, made = checked_root(options.root)
+    rename, rmtree, rmdir = os.rename, shutil.rmtree, os.rmdir  # The real ones, before confine.
+    stage = root / f".render-{os.urandom(16).hex()}"
+    try:
+        stage.mkdir(mode=0o700)
+        render_stage(stage, options, runtime)
+        for child in stage.iterdir():
+            rename(child, root / child.name)
+        rmdir(stage)
+    except BaseException:
+        rmtree(stage, ignore_errors=True)
+        if made:
+            rmdir(root)
+        raise
+
+
+def render_stage(root, options, runtime):
     config, secrets = (json.loads(Path(path).read_text()) for path in (options.config, options.secrets))
     extra = json.loads(Path(options.extra).read_text()) if options.extra else {"tokens": {}, "cloud": {}}
     stargate = Path(options.stargate).resolve()
