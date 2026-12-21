@@ -429,7 +429,8 @@ class Driver:
         if state is None or state is StepState.PENDING and evidence is None:
             return None, None
         valid = (state in (StepState.RUNNING, StepState.DONE) and isinstance(evidence, dict)
-                 and set(evidence) == {"reason", "then"} and evidence["reason"] in REASONS
+                 and set(evidence) == {"reason", "then"} and type(evidence["reason"]) is str
+                 and type(evidence["then"]) is str and evidence["reason"] in REASONS
                  and evidence["then"] in (FAILED, DEFERRED) and (evidence["then"] == DEFERRED) == (
                      evidence["reason"] == "request"))
         return state if valid else "malformed", evidence["then"] if valid else None

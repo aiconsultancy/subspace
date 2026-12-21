@@ -467,6 +467,11 @@ class Driver(unittest.TestCase):
         request = {"reason": "request", "then": "deferred"}
         cases = [("running", json.dumps({"reason": "fixture-only", "then": "deferred"})),
                  ("running", json.dumps({"reason": "capture-unknown", "then": "deferred"})),
+                 ("running", json.dumps({"reason": None, "then": "failed"})),
+                 ("running", json.dumps({"reason": ["request"], "then": "deferred"})),
+                 ("running", json.dumps({"reason": {"request": 1}, "then": "deferred"})),
+                 ("running", json.dumps({"reason": "request", "then": ["deferred"]})),
+                 ("done", json.dumps({"reason": {"request": 1}, "then": {"deferred": 1}})),
                  ("running", json.dumps({**request, "extra": 1})), ("running", json.dumps(["deferred"])),
                  ("running", "not json"), ("running", None), ("failed", json.dumps(request)),
                  ("skipped", json.dumps(request)), ("pending", json.dumps(request)),
@@ -482,9 +487,11 @@ class Driver(unittest.TestCase):
                 self.db.commit()
                 self.quiesce.stuck = True
                 self.assertIs(self.advance(deploy_id), Outcome.BLOCKED)
+                self.assertEqual((self.get(deploy_id)["state"], self.quiesce.paused), ("quiescing", True))
                 self.quiesce.stuck = False
                 self.assertIs(self.advance(deploy_id), Outcome.FAILED)
                 self.assertEqual((self.quiesce.paused, self.capture.applied), (False, []))
+                self.assertEqual((self.get(deploy_id)["failure"], self.quiesce.undone[-1]), ("outside", entry))
 
     def test_a_stale_done_unwind_with_its_pause_back_is_released_and_fails(self):
         deploy_id, key, entry = self.draining()
