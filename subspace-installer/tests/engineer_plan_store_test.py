@@ -458,6 +458,33 @@ class StepApiTest(Store):
             "settings": {"irc.auth": "certificate"},
             "deployment": {"repository": "example-org/fleet", "commit": "b" * 40}})
 
+    def test_components_refuses_invalid_writes_and_legacy_sections_do_not_crash_reads(self):
+        first, later = "integrate:subspace", "merged:subspace"
+        key = digest("fixture")
+        self.plans.evaluate(self.plan, {first: key, later: key})
+        claim = self.plans.start_step(self.plan, first, key)
+        for invalid in (None, [], "fixture"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "sections must be objects"):
+                self.plans.finish_step(self.plan, first, key, StepState.DONE, claim=claim.token,
+                                       selected={"components": invalid})
+        self.assertTrue(self.plans.finish_step(self.plan, first, key, StepState.DONE, claim=claim.token,
+                                               selected={"components": {}}))
+        self.db.execute("UPDATE plan_step_outcomes SET selected=? WHERE plan=? AND step=?",
+                        ('{"components": null}', self.plan, first))
+        self.db.commit()
+        self.assertEqual(self.plans.selection(self.plan), {"components": None})
+        replacement = {"components": {"subspace": {"commit": "b" * 40}}}
+        self.settle(later, key, StepState.DONE, selected=replacement)
+        self.assertEqual(self.plans.selection(self.plan), replacement)
+
+    def test_reader_refuses_direct_report_even_in_a_writable_transaction(self):
+        reader = PlanStore.reader(self.db)
+        with self.plans.write():
+            with self.assertRaisesRegex(PermissionError, "reader cannot write"):
+                reader.report(self.plan, SCOPE, PlanState.READY, lambda _: "Fixture report")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM runs").fetchone(), (0,))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM reports").fetchone(), (0,))
+
     def test_ensure_step_is_one_transaction_and_refuses_other_inputs_untouched(self):
         self.plans.ensure_step(self.plan, "compare", digest(1))
         version = self.plans.get(self.plan).version
