@@ -175,6 +175,12 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Nested make"):
                 protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
 
+    def test_escaped_newlines_and_literal_quotes_cannot_hide_a_helper(self):
+        for command in ("echo done" + chr(92) * 2 + "\nmake verify", """. "./verify's.sh" """):
+            files = {"wrapper": command}
+            with self.assertRaises(ValueError):
+                protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

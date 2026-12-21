@@ -5,6 +5,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from posixpath import normpath
 import re
+import shlex
 
 
 MAKEFILES = frozenset({"GNUmakefile", "Makefile", "makefile"})
@@ -249,6 +250,8 @@ def shell_helpers(roots, paths, read, directories, recipes):
         # In a shell a trailing backslash does not continue a comment.
         lines = [line if not line.lstrip().startswith("#") else "" for line in read(path).splitlines()]
         content = "\n".join(lines)
+        if any(line.endswith(chr(92) * 2) for line in lines):
+            raise ValueError("Ambiguous verifier line endings need independent repair review")
         if path in recipes:
             # GNU make strips one recipe prefix before the shell joins a continued command.
             content = content.replace("\\\n\t", "")
@@ -267,7 +270,10 @@ def shell_helpers(roots, paths, read, directories, recipes):
             if recipe:
                 line = line.lstrip().lstrip("@+-")
             # Adjacent quoted and escaped fragments can form one command or argument.
-            line = line.translate(str.maketrans("", "", "'\"\\"))
+            words = shlex.split(line)
+            if any(set(word) & {"'", '"', chr(92)} for word in words):
+                raise ValueError("Literal quotes or escapes in check paths need independent repair review")
+            line = " ".join(words)
             if re.search(r"""(?:^|[;&|()\s])['"]?(?:cd|pushd|popd)\b""", line) or \
                     re.search(r"\b(?:env|git)\s+.*(?:-C|--chdir)", line):
                 raise ValueError("A verifier changing directory needs independent repair review")
