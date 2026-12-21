@@ -316,6 +316,23 @@ class LeaseTest(Rollout):
         self.round()
         self.assertEqual(self.state(), S.HALTED.value)
 
+    def test_rejected_replacement_keeps_serving_the_shared_rollout(self):
+        from unittest.mock import patch
+        a = self.fleets()["fleet-a"]
+        self.round()
+        old = a.local()
+        plans = PlanStore(a.db, self.clock)
+        selected = {**SELECTED, "settings": {"changed": True}}
+        plan = plans.create(SCOPE, selected, {})
+        plans.transition(plan, PlanState.READY, selected=selected)
+        with patch.object(self.exchange, "write_rollout", return_value=False):
+            a.rollouts.coordinate()
+        self.assertEqual(a.local(), old)
+        self.assertEqual(self.document()["key"], old.key)
+        a.rollouts.coordinate()
+        self.assertNotEqual(a.local().key, old.key)
+        self.assertEqual(self.document()["key"], a.local().key)
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()

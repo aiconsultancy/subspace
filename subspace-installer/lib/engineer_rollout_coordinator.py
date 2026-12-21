@@ -322,7 +322,7 @@ class Rollouts:
         # A crash can separate a successful lease write from the local import.
         # Repeat that import before acting until publication clears the marker.
         adopting = lease.get("adopting") is True
-        rollout = self.rollout_for(document, adopt=adopting)
+        rollout = self.rollout_for(document, adopt=adopting, version=read.version)
         if rollout is None:
             return
         mine = document is not None and document["key"] == rollout.key
@@ -344,17 +344,33 @@ class Rollouts:
         updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
         self.exchange.write_rollout(self.settings.scope, updated, read.version)
 
-    def rollout_for(self, document, adopt=False):
+    def rollout_for(self, document, adopt=False, version=None):
         """The local rollout to coordinate: on the designated coordinator, the newest ready plan's, which supersedes
         another document; otherwise the document's, taking on its state from a previous holder."""
         plan = self.ready_plan()
         if not adopt and plan is not None and self.settings.fleet == self.settings.coordinator:
             waves = checked_waves(self.settings.waves)
             shared = checked_shared(self.settings.shared, [fleet for wave in waves for fleet in wave])
-            if document is None or document["key"] != rollout_key(self.settings.scope, digest(plan.selected),
-                                                                  waves, shared):
+            key = rollout_key(self.settings.scope, digest(plan.selected), waves, shared)
+            if document is None:
                 return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
                                          role=Role.COORDINATOR)
+            if document["key"] != key:
+                # The exchange owns supersession. Until it accepts this replacement, keep serving the old rollout.
+                if self.store.find(key) is not None:
+                    return None
+                names = [name for wave in waves for name in wave]
+                names.extend(SHARED_PREFIX + item["component"] for item in shared)
+                replacement = {"key": key, "scope": self.settings.scope, "targetDigest": digest(plan.selected),
+                               "waves": [list(wave) for wave in waves], "shared": list(shared),
+                               "state": RolloutState.PLANNED.value, "wave": 0, "haltedIn": None,
+                               "deferredFrom": None, "sharedAt": None, "failedAttempts": {},
+                               "targets": dict.fromkeys(names, TargetState.PENDING.value),
+                               "lease": {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}}
+                if self.exchange.write_rollout(self.settings.scope, replacement, version):
+                    self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
+                                      role=Role.COORDINATOR)
+                return None
         found = self.trusted(document) if document else None
         if found is None:
             return None
