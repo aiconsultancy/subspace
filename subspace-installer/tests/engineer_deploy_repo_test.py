@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_deploy_repo import DeploymentStore, DeployRepoError, Move, inside, pins_url_variable  # noqa: E402
 from engineer_forge import Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
@@ -28,7 +29,7 @@ def run_locally(check, worktree):
     """The check runner's receipt for check, run directly in worktree: the sandbox is engineer_checks' to test."""
     done = subprocess.run(check.run, cwd=worktree, capture_output=True, text=True, timeout=check.timeout_seconds,
                           env={"PATH": os.environ["PATH"], "HOME": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
-    return {"name": check.name, "outcome": "exited", "exitCode": done.returncode, "tail": done.stdout + done.stderr}
+    return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
 
 
 class LocalPublication:
@@ -94,9 +95,10 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual(prepared.settings, ("stargate.exampleTimeout",), "a set value is never replaced")
         self.assertEqual(sorted(prepared.changed), ["fleet/fleet.json", "pins.json", HELPER])
         self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), prepared.commit)
-        kit = next(receipt for receipt in prepared.receipts if receipt["name"] == "kit")
-        self.assertNotEqual(kit["exitCode"], 0, "the synced helper is not yet in scripts/kit-files.txt")
-        self.assertIn("new-helper.sh", kit["tail"])
+        kit = next(receipt for receipt in prepared.receipts if receipt.name == "kit")
+        self.assertNotEqual(kit.exit_code, 0, "the synced helper is not yet in scripts/kit-files.txt")
+        self.assertIn("new-helper.sh", kit.tail)
+        self.assertEqual(kit.wire()["outcome"], "exited")
 
     def test_a_rerun_makes_the_same_commit_and_finds_the_same_pull_request(self):
         deployment, base = self.store(self.remote)
@@ -125,7 +127,7 @@ class DeploymentUpdateTest(Fixture):
 
         fixed = deployment.add_fix(prepared, self.workdir(), fix, "fix(kit): list the synced helper")
         self.assertEqual(git("rev-parse", f"{fixed.commit}^", cwd=deployment.store), prepared.commit)
-        self.assertEqual([receipt["exitCode"] for receipt in fixed.receipts], [0])
+        self.assertEqual([receipt.exit_code for receipt in fixed.receipts], [0])
         again = deployment.publish(LocalPublication(forge), fixed, "main")
         self.assertEqual(again.number, first.number)
         self.assertEqual(forge.run_ci(REPO, again.number)["conclusion"], "success")
@@ -169,7 +171,7 @@ class DeploymentUpdateTest(Fixture):
         pins = json.loads(self.shown(deployment, prepared.commit, "pins.json"))
         self.assertEqual((pins["stargate"]["commit"], pins["stargate"]["release"]), (private, ""))
         self.assertEqual(self.shown(deployment, prepared.commit, "agent-kit/synced.txt"), self.candidate)
-        self.assertEqual([receipt["name"] for receipt in prepared.receipts[:3]],
+        self.assertEqual([receipt.name for receipt in prepared.receipts[:3]],
                          ["update-pins-subspace", "update-pins-stargate", "agent-kit"])
 
     def test_nothing_to_change_makes_no_commit_and_bad_pins_stop_the_update(self):
@@ -217,7 +219,7 @@ class DeploymentUpdateTest(Fixture):
             {"name": "online", "run": ["true"], "timeoutSeconds": 10, "network": True}]})}, "chore: a network check")
         deployment, base = self.store(self.remote)
         receipt = deployment.prepare(base, self.move, self.workdir()).receipts[-1]
-        self.assertEqual((receipt["name"], receipt["outcome"]), ("online", "notRun"))
+        self.assertEqual((receipt.name, receipt.status), ("online", "notRun"))
         self.fx.commit_files(self.remote, {CHECKS: "not json\n"}, "chore: a broken manifest")
         deployment, base = self.store(self.remote)
         with self.assertRaisesRegex(DeployRepoError, "check manifest"):
@@ -247,13 +249,66 @@ class DeploymentUpdateTest(Fixture):
         with self.assertRaisesRegex(DeployRepoError, "cannot hold stargate.exampleTimeout"):
             deployment.prepare(base, self.move, self.workdir(), settings={("stargate", "exampleTimeout"): 30})
 
-    def test_template_paths_cannot_leave_the_repository(self):
+    def test_a_link_anywhere_on_a_path_is_refused(self):
         workdir = self.workdir()
         tree = workdir / "deployment"
-        tree.mkdir()
+        (tree / "real" / "deeper").mkdir(parents=True)
         (tree / "scripts").symlink_to(workdir)
-        with self.assertRaisesRegex(DeployRepoError, "leaves the deployment repository"):
-            inside(tree, HELPER)
+        (tree / "real" / "link").symlink_to(tree / "real" / "deeper")
+        (tree / "real" / "file").symlink_to(tree / "real" / "deeper")
+        for relative in (HELPER, "real/link/helper.sh", "real/file"):
+            with self.subTest(relative=relative), self.assertRaisesRegex(DeployRepoError, "passes through a link"):
+                inside(tree, relative)
+        for relative in ("../outside", "/etc/passwd", ""):
+            with self.subTest(relative=relative), self.assertRaisesRegex(DeployRepoError, "not a path inside"):
+                inside(tree, relative)
+        self.assertEqual(inside(tree, "real/deeper/helper.sh"), tree / "real/deeper/helper.sh")
+
+    def test_pins_json_must_be_a_regular_file(self):
+        work = self.workdir() / "clone"
+        git("clone", "--quiet", str(self.remote), str(work))
+        (work / "real-pins.json").write_text((work / "pins.json").read_text())
+        (work / "pins.json").unlink()
+        (work / "pins.json").symlink_to("real-pins.json")
+        git("add", "--all", cwd=work)
+        git("commit", "--quiet", "-m", "chore: pins through a link", cwd=work)
+        git("push", "--quiet", "origin", "HEAD:main", cwd=work)
+        deployment, base = self.store(self.remote)
+        with self.assertRaisesRegex(DeployRepoError, "no pins.json as a regular file"):
+            deployment.prepare(base, self.move, self.workdir())
+
+    def test_a_directory_in_the_way_keeps_the_template_file_for_review(self):
+        self.fx.commit_files(self.remote, {f"{HELPER}/inside.txt": "a directory, not the helper\n"},
+                             "chore: a directory named like the helper")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        self.assertEqual(prepared.kept, {HELPER: "a directory is where the template file goes"})
+
+    def test_an_explicit_null_is_kept_and_unrelated_formatting_is_untouched(self):
+        text = ('{\n    "irc": {\n        "auth": "password"\n    },\n'
+                '    "stargate": {\n        "exampleTimeout": null\n    }\n}\n')
+        self.fx.commit_files(self.remote, {"fleet/fleet.json": text}, "chore: four-space inputs with a null")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir(),
+                                      settings={("stargate", "exampleTimeout"): 30,
+                                                ("stargate", "exampleRetries"): None})
+        written = self.shown(deployment, prepared.commit, "fleet/fleet.json") + "\n"
+        self.assertEqual(json.loads(written), {"irc": {"auth": "password"},
+                                               "stargate": {"exampleTimeout": None, "exampleRetries": None}})
+        self.assertEqual(prepared.settings, ("stargate.exampleRetries",), "an explicit null is a setting, kept")
+        self.assertTrue(written.startswith('{\n    "irc": {\n        "auth": "password"'), "its own indentation")
+
+    def test_empty_release_tags_move_by_commit_and_publication_checks_its_branch(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, Move(self.candidate, self.fx.st2, {"subspace": "", "stargate": ""}),
+                                      self.workdir())
+        pins = json.loads(self.shown(deployment, prepared.commit, "pins.json"))
+        self.assertEqual((pins["subspace"]["release"], pins["stargate"]["release"]), ("", ""))
+        git("update-ref", f"refs/heads/{prepared.branch}", base, cwd=deployment.store)
+        forge = LocalForge(self.root / "forge", {REPO: self.remote})
+        with self.assertRaisesRegex(DeployRepoError, "no longer names the prepared commit"):
+            deployment.publish(LocalPublication(forge), prepared, "main")
+        self.assertEqual(forge.pulls(), [])
 
 
 class PreservedDefaultsTest(Fixture):
