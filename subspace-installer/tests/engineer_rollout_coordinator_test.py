@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Exercise the rollout coordinator end to end: fake fleets, each with its own journal and stream A, sharing one
+in-memory exchange and pins pull request store (acceptance check 3 of SUB-175)."""
+
+from pathlib import Path
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
+from engineer_rollout_coordinator import Rollouts, Settings, accepted, gate  # noqa: E402
+from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakeDeploy, FakePins, MemoryExchange  # noqa: E402
+from engineer_rollout_model import Role, RolloutState, TargetState  # noqa: E402
+from engineer_rollouts import Target, rollout_key  # noqa: E402
+
+S = RolloutState
+SELECTED = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": "a" * 40},
+                           "stargate": {"repository": "example-oss/stargate", "commit": "b" * 40}}}
+DIGEST = digest(SELECTED)
+WAVES = (("fleet-a",), ("fleet-b",), ("fleet-c",))
+API = ({"component": "api", "kind": "pipeline"},)
+LEASE, STALE = 600, 300
+
+
+class Fleet:
+    """One fake fleet: its journal with a ready plan, its stream A and its Rollouts."""
+
+    def __init__(self, case, name, waves, shared, coordinator, standby, outcomes=(), owned=(), running=PREVIOUS):
+        self.name = name
+        self.db = sqlite3.connect(Path(case.folder.name) / f"{name}.sqlite3")
+        case.addCleanup(self.db.close)
+        plans = PlanStore(self.db, case.clock)
+        plan = plans.create(SCOPE, SELECTED, {"subspace": {"commit": "0" * 40}})
+        plans.transition(plan, PlanState.READY, selected=SELECTED)
+        self.plan = plans.get(plan.id)
+        self.deploy = FakeDeploy(name, outcomes, owned=owned, running=running, clock=case.clock)
+        settings = Settings(name, SCOPE, waves, shared, coordinator, standby, "#fixture-engineer", LEASE, STALE)
+        self.rollouts = Rollouts(self.db, settings, self.deploy, case.exchange, case.pins, case.clock)
+        self.store = self.rollouts.store
+
+    def reports(self):
+        return self.db.execute("SELECT count(*) FROM reports").fetchone()[0]
+
+    def local(self):
+        return self.store.active(SCOPE) or self.store.rollouts("ORDER BY id DESC LIMIT 1")[0]
+
+
+class Rollout(unittest.TestCase):
+    def setUp(self):
+        self.folder = TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.time = 10_000
+        self.exchange, self.pins = MemoryExchange(), FakePins()
+        self.offline = set()
+
+    def clock(self):
+        return self.time
+
+    def fleets(self, waves=WAVES, shared=API, coordinator="fleet-a", standby="fleet-b", outcomes=None, owned=None,
+               running=None):
+        names = [name for wave in waves for name in wave]
+        self.fleet = {name: Fleet(self, name, waves, shared, coordinator, standby, (outcomes or {}).get(name, ()),
+                                  (owned or {}).get(name, ()), (running or {}).get(name, PREVIOUS))
+                      for name in names}
+        return self.fleet
+
+    def round(self):
+        for name, fleet in self.fleet.items():
+            if name not in self.offline:
+                fleet.rollouts.tick()
+        self.time += 10
+
+    def run_until(self, done, limit=60):
+        for _ in range(limit):
+            if done():
+                return
+            self.round()
+        self.fail("the rollout did not get there")
+
+    def document(self):
+        return self.exchange.read_rollout(SCOPE).document
+
+    def state(self):
+        return (self.document() or {}).get("state")
+
+    def submits(self, name):
+        return self.fleet[name].deploy.submitted()
+
+    def quiet(self, rounds=10):
+        """Everything that would show a change: the document and its version, submits, pins and reports."""
+        before = (self.exchange.read_rollout(SCOPE), {n: list(f.deploy.calls) for n, f in self.fleet.items()},
+                  self.pins.opened, sum(f.reports() for f in self.fleet.values()))
+        for _ in range(rounds):
+            self.round()
+        after = (self.exchange.read_rollout(SCOPE),
+                 {n: [c for c in f.deploy.calls] for n, f in self.fleet.items()},
+                 self.pins.opened, sum(f.reports() for f in self.fleet.values()))
+        self.assertEqual(after, before)
+
+
+class AcceptanceTest(Rollout):
+    def test_a_failed_canary_leaves_the_others_untouched_and_resumes_after_a_retry_without_duplicates(self):
+        fleet = self.fleets(outcomes={"fleet-a": ["restored", "done"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        document = self.document()
+        self.assertEqual(document["haltedIn"], S.CANARY.value)
+        self.assertEqual({name: document["targets"][name] for name in ("fleet-b", "fleet-c", "shared:api")},
+                         dict.fromkeys(("fleet-b", "fleet-c", "shared:api"), TargetState.PENDING.value))
+        self.assertEqual((fleet["fleet-b"].deploy.calls, fleet["fleet-c"].deploy.calls, self.pins.opened), ([], [], 0))
+        self.quiet(5)  # halted stays halted: no retry is made for the operator
+
+        # The repair: a retry on the same key, which A reopens as the same row with one more attempt.
+        a = fleet["fleet-a"]
+        _, key, reused = a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+        self.assertTrue(reused)
+        self.assertEqual(a.store.target(a.local().id, "fleet-a").deploy_key, key)
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
+        self.assertEqual(self.pins.opened, 1, "the shared service is deployed once")
+        self.assertEqual(self.submits("fleet-a"), [("submit", False), ("submit", True)])
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([("submit", False)], [("submit", False)]))
+        self.assertEqual([len(f.deploy.rows) for f in fleet.values()], [1, 1, 1])
+        self.assertIn(("check-now", False), fleet["fleet-c"].deploy.calls, "compat checks the fleets still behind")
+        self.assertEqual(set(self.document()["targets"].values()), {TargetState.HEALTHY.value})
+        self.assertGreater(self.document()["sharedAt"], 0)
+        self.quiet()  # a rerun is a no-op
+
+    def test_a_canary_hosting_a_vm_component_deploys_it_under_its_own_key_once(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-a"},)
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=irc, owned={"fleet-a": ("irc",)})
+        self.run_until(lambda: self.state() == S.DONE.value)
+        a = fleet["fleet-a"].deploy
+        self.assertEqual(a.components, [None, ["irc"]])
+        self.assertEqual(sorted(row["scope"] for row in a.rows.values()), ["fleet", "shared:irc"])
+        self.assertEqual(len({row["key"] for row in a.rows.values()}), 2)
+        self.assertEqual(self.submits("fleet-b"), [("submit", False)])
+        with self.assertRaises(ValueError):
+            fleet["fleet-b"].deploy.submit(None, 1, DIGEST, components=["irc"])
+        self.quiet()
+
+    def test_a_fleet_already_running_the_target_is_never_submitted(self):
+        self.fleets(shared=(), running={"fleet-c": TARGET})
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.submits("fleet-c"), [])
+        self.assertEqual(self.document()["targets"]["fleet-c"], TargetState.HEALTHY.value)
+
+    def test_held_with_a_decision_halts(self):
+        self.fleets(outcomes={"fleet-a": ["held-decision"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
+
+    def test_controls_defer_and_resume_the_rollout(self):
+        fleet = self.fleets()
+        self.exchange.set_controls(SCOPE, {"defer": True})
+        self.run_until(lambda: self.state() == S.DEFERRED.value)
+        self.quiet(5)
+        self.assertEqual(self.submits("fleet-a"), [])
+        self.exchange.set_controls(SCOPE, {"defer": False})
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
+
+
+class LeaseTest(Rollout):
+    def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
+        self.fleets()
+        self.round()
+        read = self.exchange.read_rollout(SCOPE)
+        self.assertEqual(read.document["lease"]["holder"], "fleet-a")
+        self.fleet["fleet-b"].rollouts.coordinate()
+        self.assertEqual(self.exchange.read_rollout(SCOPE).version, read.version, "the standby waits")
+        self.assertTrue(self.exchange.write_rollout(SCOPE, read.document, read.version))
+        self.assertFalse(self.exchange.write_rollout(SCOPE, read.document, read.version), "compare and swap")
+
+    def test_the_standby_takes_over_after_expiry_and_finishes_without_repeating_the_shared_step(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.round()
+        document = self.document()
+        self.assertEqual(document["lease"]["holder"], "fleet-b")
+        b = fleet["fleet-b"].local()
+        self.assertEqual((b.state, b.role, b.shared), (S.SHARED, Role.MEMBER, API), "role and order stay as created")
+        self.offline.discard("fleet-a")
+        self.round()
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b", "the coordinator waits for the lease")
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.pins.opened, 1)
+        self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
+
+
+class TrustTest(Rollout):
+    def forged(self, target_digest, waves=WAVES, key=None, **fields):
+        document = {"key": key or rollout_key(SCOPE, target_digest, waves, API), "scope": SCOPE,
+                    "targetDigest": target_digest, "waves": [list(w) for w in waves], "shared": list(API),
+                    "state": S.ROLLING.value, "wave": 1, "haltedIn": None, "deferredFrom": None, "sharedAt": 1,
+                    "targets": {}, "lease": {"holder": "fleet-z", "expires": self.time + LEASE}, **fields}
+        self.assertTrue(self.exchange.write_rollout(SCOPE, document, self.exchange.read_rollout(SCOPE).version))
+
+    def test_a_document_for_a_target_this_fleet_has_not_made_ready_in_that_scope_is_ignored(self):
+        fleet = self.fleets(coordinator="fleet-z", standby=None)
+        other = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": "c" * 40}}}
+        plans = PlanStore(fleet["fleet-b"].db, self.clock)
+        elsewhere = plans.create("other-scope", other, {})
+        plans.transition(elsewhere, PlanState.READY, selected=other)  # ready, but for another scope
+        for document, fields in (((digest(other),), {}), ((DIGEST, WAVES, "f" * 64), {}),
+                                 ((DIGEST,), {"wave": 7}), ((DIGEST,), {"targets": None}),
+                                 ((DIGEST,), {"haltedIn": "anywhere"}), ((DIGEST,), {"sharedAt": "soon"})):
+            with self.subTest(document=document, fields=fields):
+                self.forged(*document, **fields)
+                self.round()
+                self.assertEqual(self.submits("fleet-b"), [])
+                self.assertNotIn("rollout", self.exchange.read_status("fleet-b").document)
+
+    def test_a_stale_missing_or_misattributed_status_blocks_progress(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.offline.add("fleet-c")
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        self.round()
+        b = self.exchange.read_status("fleet-b").document
+        self.assertGreater(b["checkNow"]["at"], self.document()["sharedAt"])
+        self.exchange.write_status("fleet-c", b, self.exchange.read_status("fleet-c").version)  # fleet-b's, misfiled
+        for _ in range(2):  # within its freshness: refused because it is another fleet's
+            self.round()
+        self.assertEqual(self.state(), S.COMPAT.value)
+        for _ in range(STALE // 10 + 3):
+            self.round()
+        self.assertEqual(self.state(), S.COMPAT.value)
+        self.assertEqual(self.document()["targets"]["fleet-c"], TargetState.PENDING.value)
+        self.offline.discard("fleet-c")
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual([len(f.deploy.submitted()) for f in fleet.values()], [1, 1, 1])
+
+    def test_a_status_older_than_stale_seconds_verifies_nothing(self):
+        self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.COMPAT.value)
+        self.offline.add("fleet-a")  # the coordinator misses the fleets' checks
+        self.round()
+        self.round()
+        self.offline.update({"fleet-b", "fleet-c"})
+        self.time += STALE
+        self.offline.discard("fleet-a")
+        self.round()
+        self.assertEqual(self.state(), S.COMPAT.value)
+        self.offline.clear()
+        self.run_until(lambda: self.state() != S.COMPAT.value)
+
+    def test_a_delayed_result_from_an_earlier_attempt_never_passes_after_a_retry(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), coordinator="fleet-b", standby=None,
+                            outcomes={"fleet-a": ["restored", "running"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        a = fleet["fleet-a"]
+        _, key, _ = a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)  # attempt 2, still running
+        self.round()
+        self.offline.add("fleet-a")
+        status = self.exchange.read_status("fleet-a")
+        delayed = {**status.document, "at": self.time, "targets": {"fleet-a": {
+            "state": "started", "key": key, "run": {"key": key, "state": "done", "attempts": 1, "decision": None,
+                                                     "verification": {"healthy": True}}}}}
+        self.exchange.write_status("fleet-a", delayed, status.version)
+        self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+        self.offline.discard("fleet-a")
+        a.deploy.advance()  # attempt 2 ends healthy
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.submits("fleet-b"), [("submit", False)])
+
+
+class FinalTest(Rollout):
+    def test_a_final_rollout_is_never_reopened_or_rewritten(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
+        a = fleet["fleet-a"]
+        self.assertTrue(a.store.transition(a.local(), S.ABANDONED))
+        self.quiet(5)
+        del self.exchange.files[f"rollouts/{SCOPE}.json"]
+        for _ in range(5):
+            self.round()
+        self.assertIsNone(self.document(), "the same key is not started again")
+        self.assertEqual((self.submits("fleet-b"), self.submits("fleet-c")), ([], []))
+
+
+class GateTest(unittest.TestCase):
+    def target(self, state, attempt=None, key="k"):
+        return Target("fleet-a", state, key, None if attempt is None else {"attempt": attempt}, None, 0)
+
+    def test_the_gate(self):
+        self.assertIs(gate({"state": "done", "verification": {"healthy": True}}), TargetState.HEALTHY)
+        for run in ({"state": "done", "verification": {"healthy": False}}, {"state": "restored"}, {"state": "failed"},
+                    {"state": "superseded"}, {"state": "held", "decision": {"identifier": "D-1"}}):
+            self.assertIs(gate(run), TargetState.FAILED)
+        for run in (None, {"state": "applying"}, {"state": "held"}, {"state": "deferred"}):
+            self.assertIsNone(gate(run))
+
+    def test_only_the_latest_attempt_for_the_recorded_key_settles_a_target(self):
+        done = {"key": "k", "state": "done", "attempts": 2, "verification": {"healthy": True}}
+        self.assertIs(accepted(self.target(TargetState.STARTED), done), TargetState.HEALTHY)
+        self.assertIs(accepted(self.target(TargetState.FAILED, attempt=1), done), TargetState.HEALTHY)
+        self.assertIsNone(accepted(self.target(TargetState.FAILED, attempt=2), done), "the failed attempt itself")
+        self.assertIsNone(accepted(self.target(TargetState.FAILED, attempt=3), done), "an earlier attempt")
+        self.assertIsNone(accepted(self.target(TargetState.STARTED, key="other"), done), "another deploy")
+        self.assertIsNone(accepted(self.target(TargetState.STARTED), {**done, "attempts": None}))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,6 +20,7 @@ from engineer_plans import PlanState, PlanStore, digest  # noqa: E402
 from engineer_report import rollout_line  # noqa: E402
 from engineer_rollout_model import FINAL, RolloutState, TargetState  # noqa: E402
 from engineer_rollouts import Resume, Role, RolloutStore, rollout_key  # noqa: E402
+from engineer_rollout_fakes import FakeDeploy  # noqa: E402
 from irc_client import LINE_LIMIT  # noqa: E402
 
 S = RolloutState
@@ -44,70 +45,6 @@ def published(subspace="a" * 40, stargate="b" * 40, ok=True):
 
 def tables(db):
     return {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
-class FakeDeploy:
-    """Stream A's in-process API (SUB-DOC-10 rev 2 §5) for one fleet. A makes the key, sha256(fleet, scope, target
-    digest); a submit of an existing target returns its row, and only retry reopens a restored or failed one, the same
-    row, which a back-off can hold in deferred until advance()."""
-
-    ENDING = ("done", "restored", "failed", "superseded")
-
-    def __init__(self, fleet, outcomes=(), backoff=False):
-        self.fleet, self.outcomes, self.backoff = fleet, list(outcomes), backoff
-        self.rows, self.calls, self.held = {}, [], {}
-
-    def settled(self, row):
-        state = self.outcomes.pop(0) if self.outcomes else "done"
-        healthy = state == "done"
-        row.update(state=state, verification={"at": 2000, "healthy": healthy, "revisions": {"subspace": "a" * 40},
-                                              "checks": [{"name": "api", "ok": healthy}]})
-
-    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False):
-        self.calls.append(("submit", retry))
-        key = digest({"fleet": self.fleet, "scope": SCOPE, "target": target_digest})
-        row = self.rows.get(key)
-        if row is None:
-            row = self.rows[key] = {"id": len(self.rows) + 1, "key": key, "plan": plan, "rollout": rollout,
-                                    "attempts": 1}
-            self.settled(row)
-            return row["id"], key, False
-        if retry and row["state"] in ("restored", "failed"):
-            row["attempts"] += 1
-            if self.backoff:
-                row["state"] = "deferred"
-            else:
-                self.settled(row)
-        return row["id"], key, True
-
-    def advance(self):
-        """The back-off ends: deferred rows resume and settle."""
-        for row in self.rows.values():
-            if row["state"] == "deferred":
-                self.settled(row)
-
-    def get(self, db, key=None, id=None):
-        return next((row for row in self.rows.values() if row["key"] == key or row["id"] == id), None)
-
-    def runs_for_rollout(self, db, rollout):
-        return [row for row in self.rows.values() if row["rollout"] == rollout]
-
-    def check_now(self, db):
-        self.calls.append(("check-now", False))
-        return {"at": 3000, "healthy": True, "revisions": {"subspace": "0" * 40},
-                "checks": [{"name": "api", "ok": True}]}
-
-    def hold(self, db, key=None, until=None, reason=""):
-        self.held[key] = (until, reason)
-
-    def release(self, db, key=None):
-        self.held.pop(key, None)
-
-    def snapshot(self, db):
-        return {"fleet": self.fleet, "activeRun": None, "paused": bool(self.held)}
-
-    def submitted(self):
-        return [call for call in self.calls if call[0] == "submit"]
 
 
 class Store(unittest.TestCase):

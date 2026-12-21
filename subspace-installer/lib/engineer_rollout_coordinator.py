@@ -1,0 +1,400 @@
+"""One Engineer's part in a rollout across fleets (SUB-DOC-11 §2-§4): a tick that takes part as a member and, on the
+designated coordinator or its standby, also coordinates. Everything outside the journal comes through injected ports:
+the exchange between fleets (engineer_rollout_exchange.Exchange), this fleet's deploy API (SUB-DOC-10 rev 3 §5) and
+the pins pull request for pipeline components.
+
+    Rollouts(db, settings, deploy, exchange, pins=None, clock=time.time).tick()
+
+A member acts only on a rollout document whose key matches its contents and whose target digest is the digest of a
+ready plan its own planner made for the document's scope: a document can permit, order or hold a deploy, never choose
+revisions. Its targets are its fleet and each vm component it hosts. When a target's turn comes it is marked healthy
+from what the fleet runs, or submitted once, and the key stream A returns is kept: the fleet's own deploy without
+components, a hosted component's with components=[it], which stream A keys apart. Each tick it publishes its status:
+what it runs, each target's run, and in the compatibility step a fresh check.
+
+A status verifies something only when it names the fleet it was read for and the current rollout, and was published
+within stale_seconds; anything else counts as not verified. A run passes the gate only when done with
+verification.healthy, and fails at any other ending state or when held with a decision. A result counts only for the
+target's recorded deploy key and only from its latest attempt; a failed attempt's result never heals it, so a delayed
+result cannot pass after a retry. A member never retries: a retry is a repair, made on the same key.
+
+The coordinator holds the document's lease: it takes it when free (the standby only once it has expired) and renews
+it with every write. Taking over from another holder, it first takes on the document's state. Each tick moves the
+rollout at most one step, on the verdict of the step it is in. A failed verdict halts it, and it returns to that step
+once the step no longer fails. The scope's controls defer and resume it. A finished rollout is never written or moved
+again, whatever its key: recovering one is an explicit operator action. Standard library only.
+"""
+
+from dataclasses import dataclass
+from enum import Enum
+import json
+import time
+from typing import Protocol
+
+from engineer_plans import PlanState, PlanStore, digest
+from engineer_report import rollout_line
+from engineer_rollout_model import FINAL, Role, RolloutState, SharedKind, TargetState
+from engineer_rollouts import (SHARED_PREFIX, Resume, RolloutStore, after, checked_shared, checked_waves,
+                               rollout_key, running_target)
+
+ENDING = frozenset({"done", "restored", "failed", "superseded"})  # SUB-DOC-10 rev 3 §2
+RUN_FIELDS = ("key", "state", "attempts", "verification", "decision")
+STATES = frozenset(state.value for state in RolloutState)
+
+
+class DeployPort(Protocol):
+    """This fleet's deploy API, as stream A provides it in process (SUB-DOC-10 rev 3 §5)."""
+
+    def submit(self, db, plan, target_digest, components=None, rollout=None, retry=False, now=False): ...
+    def get(self, db, key=None, id=None): ...
+    def check_now(self, db): ...
+    def snapshot(self, db): ...
+
+
+class PinsPort(Protocol):
+    """The deployment repository's pins pull request for a rollout's pipeline components."""
+
+    def open_or_find(self, rollout_key: str, components: list, selected: dict) -> dict:
+        """The rollout's pull request, found by its branch before one is opened."""
+
+    def merged(self, pull: dict) -> bool | None:
+        """True once merged through the repository's own process, False if closed unmerged, otherwise None."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    fleet: str
+    scope: str
+    waves: tuple
+    shared: tuple = ()
+    coordinator: str | None = None
+    standby: str | None = None
+    channel: str = "#engineer"
+    lease_seconds: int = 6 * 3600
+    stale_seconds: int = 15 * 60
+
+
+class Verdict(str, Enum):
+    PASSED = "passed"
+    FAILED = "failed"
+    WAITING = "waiting"
+
+
+def gate(run):
+    """HEALTHY only for a run done with verification.healthy, FAILED at any other ending state or held with a
+    decision, otherwise None."""
+    if not isinstance(run, dict):
+        return None
+    if run.get("state") == "done" and (run.get("verification") or {}).get("healthy") is True:
+        return TargetState.HEALTHY
+    if run.get("state") in ENDING or run.get("state") == "held" and run.get("decision"):
+        return TargetState.FAILED
+    return None
+
+
+def accepted(target, run):
+    """What run settles target as: its gate, only for the target's deploy key and from its latest attempt, never the
+    failed attempt itself again; None when it settles nothing."""
+    verdict = gate(run)
+    if verdict is None or verdict is target.state or run.get("key") != target.deploy_key:
+        return None
+    attempt, seen = run.get("attempts"), (target.verification or {}).get("attempt")
+    if not isinstance(attempt, int) or seen is not None and (
+            attempt < seen or attempt == seen and target.state is TargetState.FAILED):
+        return None
+    return verdict
+
+
+def well_formed(document, waves):
+    """Whether a rollout document's step fields have the shapes document_of writes."""
+    return (document["state"] in STATES and {document["haltedIn"], document["deferredFrom"]} <= {*STATES, None}
+            and isinstance(document["wave"], int) and 0 <= document["wave"] < len(waves)
+            and isinstance(document["targets"], dict) and isinstance(document.get("lease") or {}, dict)
+            and (document["sharedAt"] is None or isinstance(document["sharedAt"], int)))
+
+
+def checked_since(check, at):
+    """Whether check is a check-now result made after at."""
+    return isinstance(check, dict) and isinstance(check.get("at"), int) and check["at"] > (at or 0)
+
+
+def worst(verdicts):
+    verdicts = set(verdicts)
+    return next((verdict for verdict in (Verdict.FAILED, Verdict.WAITING) if verdict in verdicts), Verdict.PASSED)
+
+
+def passed(state):
+    return {TargetState.HEALTHY: Verdict.PASSED, TargetState.SKIPPED: Verdict.PASSED,
+            TargetState.FAILED: Verdict.FAILED}.get(state, Verdict.WAITING)
+
+
+def document_of(rollout, targets):
+    """The shared copy of rollout, its lease aside."""
+    def value(state):
+        return None if state is None else state.value
+    return {"key": rollout.key, "scope": rollout.scope, "targetDigest": rollout.target_digest,
+            "waves": [list(wave) for wave in rollout.waves], "shared": list(rollout.shared),
+            "state": rollout.state.value, "wave": rollout.wave, "haltedIn": value(rollout.halted_in),
+            "deferredFrom": value(rollout.deferred_from), "sharedAt": rollout.shared_at,
+            "targets": {target.name: target.state.value for target in targets}}
+
+
+class Rollouts:
+    def __init__(self, db, settings, deploy, exchange, pins=None, clock=time.time):
+        self.db, self.settings, self.deploy, self.exchange, self.pins = db, settings, deploy, exchange, pins
+        self.clock = clock
+        self.store, self.plans = RolloutStore(db, clock), PlanStore(db, clock)
+
+    def now(self):
+        return int(self.clock())
+
+    def tick(self):
+        self.take_part()
+        if self.settings.fleet in (self.settings.coordinator, self.settings.standby):
+            self.coordinate()
+
+    def deferred(self):
+        return (self.exchange.read_controls(self.settings.scope).document or {}).get("defer") is True
+
+    def ready_plan(self, target_digest=None):
+        """This fleet's own ready plan for its scope: the newest, or the one whose selected inputs have
+        target_digest."""
+        ready = self.plans.plans("WHERE scope=? AND state=? ORDER BY id DESC", self.settings.scope,
+                                 PlanState.READY.value)
+        return next((plan for plan in ready if target_digest is None or digest(plan.selected) == target_digest), None)
+
+    def trusted(self, document):
+        """(waves, shared, this fleet's matching ready plan) for a document to act on, else None: malformed, of
+        another scope, with a key that is not its contents', without this fleet, or for a target this fleet has not
+        made ready in that scope."""
+        try:
+            waves = checked_waves(document["waves"])
+            shared = checked_shared(document["shared"], [fleet for wave in waves for fleet in wave])
+            if document["scope"] != self.settings.scope or not well_formed(document, waves) or \
+                    document["key"] != rollout_key(document["scope"], document["targetDigest"], waves, shared):
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
+        if all(self.settings.fleet not in wave for wave in waves):
+            return None
+        plan = self.ready_plan(document["targetDigest"])
+        return None if plan is None else (waves, shared, plan)
+
+    def fresh(self, fleet, rollout):
+        """fleet's own status for rollout, published within stale_seconds, else None."""
+        status = self.exchange.read_status(fleet).document
+        if not isinstance(status, dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
+            return None
+        at = status.get("at")
+        return status if isinstance(at, int) and self.now() - at <= self.settings.stale_seconds else None
+
+    # Member.
+
+    def take_part(self):
+        snapshot = self.deploy.snapshot(self.db) or {}
+        own = self.exchange.read_status(self.settings.fleet)
+        status = {"fleet": self.settings.fleet, "at": self.now(), "components": snapshot.get("components", {}),
+                  "health": snapshot.get("health")}
+        document = self.exchange.read_rollout(self.settings.scope).document
+        found = self.trusted(document) if document else None
+        if found is not None:
+            status.update(self.member_step(document, *found, snapshot, own.document or {}))
+        self.exchange.write_status(self.settings.fleet, status, own.version)
+
+    def turns(self, document):
+        """{target: components} of this fleet's targets whose turn it is: the fleet in its wave, a hosted vm
+        component in the shared step until it is healthy."""
+        state, fleet = RolloutState(document["state"]), self.settings.fleet
+        if state is RolloutState.SHARED:
+            return {SHARED_PREFIX + item["component"]: [item["component"]] for item in document["shared"]
+                    if item.get("host") == fleet and
+                    document["targets"].get(SHARED_PREFIX + item["component"]) != TargetState.HEALTHY.value}
+        wave = document["waves"][document["wave"]] if state in (RolloutState.CANARY, RolloutState.ROLLING) else ()
+        return {fleet: None} if fleet in wave else {}
+
+    def member_step(self, document, waves, shared, plan, snapshot, previous):
+        rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
+        turns = {} if self.deferred() else self.turns(document)
+        names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in shared
+                                        if item.get("host") == self.settings.fleet)]
+        published = {}
+        for name in names:
+            target = self.store.target(rollout.id, name)
+            if target.state is TargetState.PENDING and name in turns and (
+                    name.startswith(SHARED_PREFIX) or
+                    self.store.resume_from_observed(rollout.id, name, snapshot) is Resume.SUBMIT):
+                _, key, _ = self.deploy.submit(self.db, plan.id, document["targetDigest"], components=turns[name],
+                                               rollout=document["key"])
+                self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
+            target = self.store.target(rollout.id, name)
+            run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
+            verdict = accepted(target, run)
+            if verdict is not None:
+                self.store.set_target(rollout.id, name, verdict, target.state,
+                                      verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
+                target = self.store.target(rollout.id, name)
+            published[name] = {"state": target.state.value, "key": target.deploy_key,
+                               "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
+        check = previous.get("checkNow") if previous.get("rollout") == document["key"] else None
+        if document["state"] == RolloutState.COMPAT.value and not checked_since(check, document["sharedAt"]) and \
+                published[self.settings.fleet]["state"] != TargetState.HEALTHY.value:
+            check = self.deploy.check_now(self.db)
+        return {"rollout": document["key"], "targets": published, "checkNow": check}
+
+    # Coordinator.
+
+    def may_hold(self, document):
+        """Whether this fleet may write document: it holds the lease, or takes it when it is free or has expired,
+        the standby only once a holder's lease has expired."""
+        lease = (document or {}).get("lease") or {}
+        if lease.get("holder") == self.settings.fleet:
+            return True
+        lapsed = not isinstance(lease.get("expires"), int) or lease["expires"] <= self.now()
+        if self.settings.fleet == self.settings.coordinator:
+            return document is None or lapsed
+        return document is not None and lapsed and bool(lease.get("holder"))
+
+    def coordinate(self):
+        read = self.exchange.read_rollout(self.settings.scope)
+        document = read.document
+        if not self.may_hold(document):
+            return
+        rollout = self.rollout_for(document)
+        if rollout is None or rollout.state in FINAL:
+            return  # nothing to coordinate, or a finished rollout, which only an explicit recovery reopens
+        mine = document is not None and document["key"] == rollout.key
+        self.advance(rollout)
+        rollout = self.store.get(rollout.id)
+        updated = document_of(rollout, self.store.targets(rollout.id))
+        lease = (document or {}).get("lease") or {}
+        unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}
+        renewing = lease.get("holder") != self.settings.fleet or \
+            lease.get("expires", 0) - self.now() <= self.settings.lease_seconds // 2
+        if unchanged and not renewing:
+            return
+        updated["lease"] = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
+        self.exchange.write_rollout(self.settings.scope, updated, read.version)
+
+    def rollout_for(self, document):
+        """The local rollout to coordinate: on the designated coordinator, the newest ready plan's, which supersedes
+        another document; otherwise the document's, taking on its state from a previous holder."""
+        plan = self.ready_plan()
+        if plan is not None and self.settings.fleet == self.settings.coordinator:
+            waves = checked_waves(self.settings.waves)
+            shared = checked_shared(self.settings.shared, [fleet for wave in waves for fleet in wave])
+            if document is None or document["key"] != rollout_key(self.settings.scope, digest(plan.selected),
+                                                                  waves, shared):
+                return self.store.create(plan.id, self.settings.scope, digest(plan.selected), waves, shared,
+                                         role=Role.COORDINATOR)
+        found = self.trusted(document) if document else None
+        if found is None:
+            return None
+        waves, shared, plan = found
+        rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
+        if (document.get("lease") or {}).get("holder") != self.settings.fleet:
+            settled = {name: state for name, state in document["targets"].items()
+                       if state in (TargetState.HEALTHY.value, TargetState.SKIPPED.value)}
+            self.store.follow(rollout, document["state"], document["wave"],
+                              document["haltedIn"] and RolloutState(document["haltedIn"]),
+                              document["deferredFrom"] and RolloutState(document["deferredFrom"]),
+                              document["sharedAt"], settled)
+            rollout = self.store.get(rollout.id)
+        return rollout
+
+    def advance(self, rollout):
+        """Move rollout at most one step, on the verdict of the step it is in."""
+        deferred, state = self.deferred(), rollout.state
+        if state is RolloutState.DEFERRED:
+            if not deferred:
+                self.move(rollout, rollout.deferred_from, "resumed", "continue")
+        elif deferred:
+            self.move(rollout, RolloutState.DEFERRED, "deferred", "resume when the control is cleared")
+        elif state is RolloutState.PLANNED:
+            self.move(rollout, RolloutState.CANARY, "canary started", "verify the canary")
+        elif state is RolloutState.HALTED:
+            if self.verdict(rollout, rollout.halted_in) is not Verdict.FAILED:
+                self.move(rollout, rollout.halted_in, "resumed after repair", "continue")
+        else:
+            verdict = self.verdict(rollout, state)
+            if verdict is Verdict.FAILED:
+                targets = self.store.targets(rollout.id)
+                failed = ", ".join(t.name for t in targets if t.state is TargetState.FAILED) or "a check"
+                untouched = ", ".join(t.name for t in targets if t.state is TargetState.PENDING) or "none"
+                self.move(rollout, RolloutState.HALTED, f"{state.value} halted on {failed}", "repair, then resume",
+                          impact=f"{untouched} untouched")
+            elif verdict is Verdict.PASSED:
+                if state is RolloutState.SHARED and rollout.shared_at is None:
+                    self.store.confirm_shared(rollout, self.now())
+                    rollout = self.store.get(rollout.id)
+                following = after(state, rollout)
+                self.move(rollout, following, following.value, "monitor" if following in FINAL else "continue")
+
+    def move(self, rollout, state, event, next_step, impact=None):
+        self.store.transition(rollout, state, report=lambda run: rollout_line(
+            run, self.settings.scope, event, self.settings.channel, next_step, impact=impact))
+
+    def verdict(self, rollout, state):
+        """The verdict of step state for rollout, recording what the fleets' fresh statuses show of its targets."""
+        if state is RolloutState.CANARY:
+            settled = self.settle(rollout, rollout.waves[0][0], rollout.waves[0][0])
+            return {TargetState.PENDING: Verdict.WAITING, TargetState.FAILED: Verdict.FAILED}.get(settled,
+                                                                                               Verdict.PASSED)
+        if state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING):
+            wave = rollout.waves[0 if state is RolloutState.CANARY_VERIFY else rollout.wave]
+            return worst(passed(self.settle(rollout, fleet, fleet)) for fleet in wave)
+        if state is RolloutState.SHARED:
+            return worst(self.shared_verdict(rollout, item) for item in rollout.shared)
+        if state is RolloutState.COMPAT:
+            return worst(self.compat_verdict(rollout, target.name) for target in
+                         self.store.targets(rollout.id)
+                         if not target.name.startswith(SHARED_PREFIX) and target.state is not TargetState.HEALTHY)
+        return Verdict.WAITING
+
+    def settle(self, rollout, name, fleet):
+        """Record what fleet's fresh status shows of target name: its deploy key and its run's accepted result, or,
+        for a fleet never submitted, healthy when it runs the plan's selected inputs and its check is healthy. The
+        target's state afterwards."""
+        target = self.store.target(rollout.id, name)
+        status = self.fresh(fleet, rollout)
+        if target.state in (TargetState.HEALTHY, TargetState.SKIPPED) or status is None:
+            return target.state
+        entry = (status.get("targets") or {}).get(name) or {}
+        if target.state is TargetState.PENDING and entry.get("key"):
+            self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])
+            target = self.store.target(rollout.id, name)
+        run = entry.get("run")
+        verdict = accepted(target, run) if run else None
+        if verdict is not None:
+            self.store.set_target(rollout.id, name, verdict, target.state,
+                                  verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
+        elif target.state is TargetState.PENDING and name == fleet and \
+                running_target(self.plans.get(rollout.plan).selected, status):
+            self.store.set_target(rollout.id, name, TargetState.HEALTHY, TargetState.PENDING,
+                                  verification={"at": status["health"]["at"], "healthy": True})
+        return self.store.target(rollout.id, name).state
+
+    def shared_verdict(self, rollout, item):
+        name = SHARED_PREFIX + item["component"]
+        target = self.store.target(rollout.id, name)
+        if item["kind"] == SharedKind.VM.value:
+            return passed(self.settle(rollout, name, item["host"]))
+        if target.state is TargetState.PENDING:
+            pull = self.pins.open_or_find(rollout.key, [item["component"]], self.plans.get(rollout.plan).selected)
+            self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING,
+                                  deploy_key=json.dumps(pull, sort_keys=True))
+            target = self.store.target(rollout.id, name)
+        if target.state is TargetState.STARTED:
+            outcome = {True: TargetState.HEALTHY, False: TargetState.FAILED}.get(
+                self.pins.merged(json.loads(target.deploy_key)))
+            if outcome is not None:
+                self.store.set_target(rollout.id, name, outcome, TargetState.STARTED)
+        return passed(self.store.target(rollout.id, name).state)
+
+    def compat_verdict(self, rollout, fleet):
+        """A fleet still on the previous version passes once its own fresh check, made after the shared components
+        were confirmed, is healthy, and fails if that check is not."""
+        status = self.fresh(fleet, rollout)
+        check = status.get("checkNow") if status else None
+        if not checked_since(check, rollout.shared_at):
+            return Verdict.WAITING
+        return Verdict.PASSED if check.get("healthy") is True else Verdict.FAILED
