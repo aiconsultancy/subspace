@@ -1,25 +1,25 @@
 """Offline pair preparation; no scheduler or live-install entry point."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
-from os import stat, statvfs
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-from engineer_checks import Check, read_checks, run_check
+from engineer_checks import Check, CheckReceipt, read_checks, run_check
 from engineer_model import ENGINEER_PATH, STATE
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
-from engineer_systemd import Outcome, Receipt, command as systemd_command, run_transient
+from engineer_systemd import command as systemd_command, run_transient
 from fleet_validate import HTTPS_GIT_URL
 import stargate_source
 
 
+# Reject live installation paths independently of the configured state device.
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -30,6 +30,8 @@ DEFAULT_TESTS = (
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 MAX_SCRATCH_BYTES = 8 * 1024**3
+SCRATCH_FILESYSTEMS = frozenset({"tmpfs", "ext4", "xfs"})
+MOUNT_ESCAPE = re.compile(r"\\(040|011|012|134)")
 
 
 @dataclass(frozen=True)
@@ -110,14 +112,14 @@ def _sandbox(app, mounts, command):
     return (*argv, "--remount-ro", "/dev", "--remount-ro", "/", "--", *map(str, command))
 
 
-def _phase(name, app, mounts, command, timeout, spawn, run):
+def _phase(name, app, mounts, command, timeout, spawn, run) -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
     properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
                             spawn=spawn, run=run)
-    return Receipt(name, outcome).wire()
+    return CheckReceipt.of(name, outcome)
 
 
 def _isolated_helper(function, *args):
@@ -139,7 +141,32 @@ def _scratch(path):
     return resolved
 
 
-def _bounded_scratch(path, state_dir):
+def _read_mountinfo():
+    return Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
+
+
+def _mount_filesystem(path, device, contents):
+    """Find the deepest mount containing path and match its device to stat."""
+    deepest, filesystems = -1, set()
+    for line in contents.splitlines():
+        mount, separator, after = line.partition(" - ")
+        fields, filesystem = mount.split(), after.split()
+        if not separator or len(fields) < 6 or not filesystem:
+            raise ValueError("Invalid scratch mount information.")
+        target = Path(MOUNT_ESCAPE.sub(lambda match: chr(int(match[1], 8)), fields[4]))
+        if not target.is_absolute():
+            raise ValueError("Invalid scratch mount path.")
+        if not path.is_relative_to(target):
+            continue
+        depth = len(target.parts)
+        if depth > deepest:
+            deepest, filesystems = depth, set()
+        if depth == deepest and fields[2] == f"{os.major(device)}:{os.minor(device)}":
+            filesystems.add(filesystem[0])
+    return next(iter(filesystems)) if len(filesystems) == 1 else None
+
+
+def _bounded_scratch(path, state_dir, *, read_mountinfo=_read_mountinfo, stat=os.stat, statvfs=os.statvfs):
     """Require a small separate filesystem, not merely available space or a different path."""
     path = _scratch(path)
     if not path.is_dir():
@@ -148,46 +175,57 @@ def _bounded_scratch(path, state_dir):
         device = stat(path).st_dev
         shared = {stat("/").st_dev, stat(state_dir).st_dev}
         filesystem = statvfs(path)
+        fstype = _mount_filesystem(path, device, read_mountinfo())
     except OSError:
         raise ValueError("Cannot verify the Engineer pair scratch filesystem limit.") from None
     if device in shared or not 0 < filesystem.f_blocks * filesystem.f_frsize <= MAX_SCRATCH_BYTES:
         raise ValueError(f"Engineer pair scratch must be on a dedicated filesystem of at most "
                          f"{MAX_SCRATCH_BYTES // 1024**3} GiB, separate from / and the Engineer state filesystem.")
-    return path
+    # Distinct device numbers do not isolate space on pooled filesystems such as Btrfs.
+    if fstype not in SCRATCH_FILESYSTEMS:
+        raise ValueError("Engineer pair scratch must use a verified tmpfs, ext4 or xfs mount.")
+    return path, device
+
+
+def _require_scratch_device(path, device, stat):
+    if stat(path).st_dev != device:
+        raise ValueError("Engineer pair scratch moved off its verified filesystem.")
 
 
 def _named(prefix, checks):
     return tuple((f"{prefix}:{check.name}", check) for check in checks)
 
 
-def _run_group(checks, source, scratch_parent, check_workspace, check_runner):
+def _run_group(checks, source, scratch_parent, device, stat, check_workspace, check_runner):
     # A disposable projection is provisioned by the trusted caller for
     # DynamicUser access; it never includes APP, its inputs, or Git credentials.
     if not checks:
         return
     with TemporaryDirectory(prefix="engineer-pair-checks-", dir=scratch_parent) as projection:
         scope = Path(projection)
+        _require_scratch_device(scope, device, stat)
         with check_workspace(source, scope) as worktree:
             worktree = _scratch(worktree)
             if worktree == scope or not worktree.is_relative_to(scope):
                 raise ValueError("The check projection must be separate from APP, inside its own scratch directory.")
+            _require_scratch_device(worktree, device, stat)
             for name, check in checks:
                 if check.network:
-                    yield Receipt(name, Outcome("notRun", None, 0),
-                                  reason="Network access is not available during the offline pair test.").wire()
+                    yield CheckReceipt.not_run(name, "Network access is not available during the offline pair test.")
                     continue
                 result = check_runner(check, worktree)
-                yield {**result, "name": name}
+                yield replace(result, name=name)
 
 
 def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, state_dir: Path, check_workspace,
-             spawn=subprocess.Popen, check_runner=run_check, run=systemd_command):
+             spawn=subprocess.Popen, check_runner=run_check, run=systemd_command,
+             read_mountinfo=_read_mountinfo, stat=os.stat, statvfs=os.statvfs) -> list[CheckReceipt]:
     """Prepare two exact commits, run the dry plan, and collect ordered check receipts.
 
     check_workspace is a trusted context manager factory for credential-free
     projections of staged source trees into a separate supplied scratch
-    directory. It must provision DynamicUser access and put the projection on
-    a dedicated size-limited filesystem or under a hard filesystem quota.
+    directory. It provisions DynamicUser access; the projection must remain
+    inside the verified scratch filesystem.
     The supervisor supplies the configured Engineer state_dir and keeps a
     small, dedicated filesystem mounted for scratch_parent. The phase units'
     tmpfs and cgroup limits do not bound disk writes to the source, dependency
@@ -198,7 +236,8 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
             or not HTTPS_GIT_URL.fullmatch(selected.repo)
             or selected.release and not stargate_source.RELEASE.fullmatch(selected.release)):
         raise ValueError("Pair checks need exact commit pins and a resolved Stargate release.")
-    scratch_parent = _bounded_scratch(scratch_parent, state_dir)
+    scratch_parent, device = _bounded_scratch(scratch_parent, state_dir, read_mountinfo=read_mountinfo,
+                                             stat=stat, statvfs=statvfs)
     for path in (sources.subspace_mirror, sources.stargate_mirror, sources.bun, sources.bun_cache):
         if _scratch(path) != path:
             raise ValueError("Pair inputs must be canonical, staged paths outside the live installation.")
@@ -207,13 +246,14 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
     stargate_source.verify_bun(sources.bun, sources.bun_digest)
     with TemporaryDirectory(prefix="engineer-pair-", dir=scratch_parent) as scratch:
         root = Path(scratch)
+        _require_scratch_device(root, device, stat)
         app = root / "sources"
         app.mkdir(mode=0o700)
         helper = (LIB, HELPER_LIB)
         stage_mounts = (helper, (sources.subspace_mirror, SUBSPACE_MIRROR), (sources.stargate_mirror, STARGATE_MIRROR))
         stage_command = _isolated_helper("stage-pins", sources.subspace, selected.repo, selected.ref, selected.release)
         staged = _phase("stage-pins", app, stage_mounts, stage_command, STAGING_TIMEOUT, spawn, run)
-        if staged["exitCode"] != 0:
+        if staged.exit_code != 0:
             return [staged]
         subspace, stargate = app / SUBSPACE_TREE, app / STARGATE_TREE
         repository = read_checks(subspace)
@@ -234,9 +274,9 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         receipts = [staged, plan, deps]
         defaults = default_checks(shellcheck=shutil.which("shellcheck", path=ENGINEER_PATH) is not None)
         receipts.extend(_run_group((*_named("installer", defaults), *_named("repository", repository)),
-                                   subspace, scratch_parent,
+                                   subspace, scratch_parent, device, stat,
                                    check_workspace, check_runner))
-        if deps["exitCode"] == 0:
-            receipts.extend(_run_group(_named("stargate", gateway), stargate, scratch_parent,
+        if deps.exit_code == 0:
+            receipts.extend(_run_group(_named("stargate", gateway), stargate, scratch_parent, device, stat,
                                        check_workspace, check_runner))
         return receipts

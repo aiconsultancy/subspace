@@ -26,7 +26,6 @@ INSTALL_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_LIMIT, RECEIPT_LIMIT = 512 * 1024, ATTEMPT_RECEIPT_BYTES
 EXPORT_LIMIT = (MODEL_STEPS + 1) * OUTPUT_LIMIT  # Run stream plus the stored native steps and metadata.
 RUNTIME_SECONDS = 300
-INTEGRATION_RUNTIME_SECONDS = 1200
 ATTEMPT_STARTED = "started"
 PROJECT_FILES = (".git", ".opencode", ".claude", "opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md")
 MANAGED_CONFIG = Path("/etc/opencode")
@@ -161,13 +160,12 @@ def attempt_path(state_dir, job_id):
     return state_dir / "attempts" / str(job_id)
 
 
-def unit_name(job_id, *, integration=False):
-    lane = "integration" if integration else "attempt"
-    return f"subspace-fleet-engineer-{lane}-{job_id}.service"
+def unit_name(job_id):
+    return f"subspace-fleet-engineer-attempt-{job_id}.service"
 
 
-def active_attempt(run, job_id, *, integration=False):
-    return unit_state(unit_name(job_id, integration=integration), run) not in STOPPED_UNIT_STATES
+def active_attempt(run, job_id):
+    return unit_state(unit_name(job_id), run) not in STOPPED_UNIT_STATES
 
 
 def discard_attempt(state_dir, job_id):
@@ -284,11 +282,11 @@ def recover(private):
     return result
 
 
-def recover_attempt(state_dir, job_id, *, integration=False, run=command, sleep=time.sleep):
+def recover_attempt(state_dir, job_id, *, run=command, sleep=time.sleep):
     """Recover an existing attempt without launching inference; None means no directory was published."""
     private = attempt_path(state_dir.resolve(), job_id)
     if private.is_dir():
-        wait_for_unit(unit_name(job_id, integration=integration), run, sleep)
+        wait_for_unit(unit_name(job_id), run, sleep)
         return recover(private)
     return None
 
@@ -301,50 +299,7 @@ def model_run(settings, state_dir, context, job_id, root, *, run=command, sleep=
     if publish_attempt(private, context):
         transient(root, unit, (sys.executable, str(Path(__file__).resolve()), str(private), str(settings.resolve())),
                   f"User={ENGINEER_USER}", "UMask=0077", f"RuntimeMaxSec={RUNTIME_SECONDS}",
-                  "TimeoutStopSec=5", "StandardOutput=null")
-    wait_for_unit(unit, run, sleep)
-    return recover(private)
-
-
-def integration_workspace(job_id):
-    """The disposable, systemd-owned checkout, never the Engineer's shared Git store."""
-    if type(job_id) is not int or job_id <= 0:
-        raise ValueError("Invalid integration job identifier")
-    return Path("/var/lib") / unit_name(job_id, integration=True).removesuffix(".service")
-
-
-def integration_run(state_dir, job_id, argv, root, *, run=command, sleep=time.sleep):
-    """Run a trusted launch recipe in a private checkout, never through the repair launcher or its lease.
-
-    The planner must stage only disposable data in the managed workspace. It supplies a trusted executable and
-    arguments, not a command from a repository or journal row. The recipe has no access to the repair service's
-    settings; inference transport and verified patch import are the enabling caller's responsibility.
-    """
-    workspace = integration_workspace(job_id)
-    state_dir = state_dir.resolve()
-    if (not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir))
-            or workspace.is_relative_to(state_dir) or state_dir.is_relative_to(workspace)):
-        raise ValueError("Integration state must be separate from the disposable workspace")
-    if not argv or not Path(argv[0]).is_absolute():
-        raise ValueError("Integration needs a trusted absolute executable")
-    private = attempt_path(state_dir, job_id)
-    private.parent.mkdir(mode=0o700, exist_ok=True)
-    unit = unit_name(job_id, integration=True)
-    if publish_attempt(private, {}) and claim(private):
-        # The receipt stays outside the sandbox. A lost systemd response or a restart never restarts this attempt.
-        launched = transient(root, unit, ("/usr/bin/env", "-i", f"HOME={workspace}", f"PATH={ENGINEER_PATH}", *argv),
-                             "DynamicUser=yes", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "UMask=0077",
-                             "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
-                             "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "ProtectProc=invisible",
-                             f"StateDirectory={workspace.name}", "StateDirectoryMode=0700",
-                             f"WorkingDirectory={workspace}", f"ReadWritePaths={workspace}",
-                             f"InaccessiblePaths=-/etc/subspace-fleet -/run/credentials {state_dir}",
-                             f"RuntimeMaxSec={INTEGRATION_RUNTIME_SECONDS}", "TimeoutStopSec=5",
-                             "StandardOutput=null", "StandardError=null")
-        wait_for_unit(unit, run, sleep)
-        result = ModelResult(ModelStatus.CHECK_REQUIRED if launched.returncode == 0 else ModelStatus.UNVERIFIED)
-        write_receipt(private, result)
-        return result
+                  "TimeoutStopSec=5", "StandardOutput=null", stderr="journal")
     wait_for_unit(unit, run, sleep)
     return recover(private)
 
