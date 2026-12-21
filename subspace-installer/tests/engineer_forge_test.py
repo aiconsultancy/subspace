@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from engineer_forge import (CREDENTIAL, Forge, ForgeError, HTTPFailure, Pull, StaleHead, Unconfirmed,  # noqa: E402
                             merge_record)
-from engineer_git import Result, git as hardened_git, run  # noqa: E402
+from engineer_git import ISOLATED, ORIGINAL_OBJECTS, Result, git as hardened_git, run  # noqa: E402
 from engineer_inventory_fixture import GIT_ENV, git  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
 
@@ -274,8 +274,8 @@ class ForgeTests(unittest.TestCase):
                     self.assertEqual(argv[-2:], [URL, f"{SHA}^{{commit}}:refs/heads/{BRANCH}"])
                     self.assertIn(f"--force-with-lease=refs/heads/{BRANCH}:", argv)
                     self.assertIn("core.hooksPath=/dev/null", argv)
-                    self.assertIn("--no-replace-objects", argv)
                     self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+                    self.assertFalse(Path(env["GIT_GRAFT_FILE"]).exists())
                     self.assertNotIn("--force", argv)
                     return Result(1, TOKEN, TOKEN)
                 self.assertNotIn("GIT_CONFIG_VALUE_0", env)
@@ -304,10 +304,10 @@ class ForgeTests(unittest.TestCase):
     def test_push_refuses_shallow_or_grafted_stores(self):
         with tempfile.TemporaryDirectory() as temp:
             repo = self.store(temp)
-            for name in ("shallow", "info/grafts"):
+            for name in ("commondir", "shallow", "info/grafts"):
                 with self.subTest(name=name):
                     (repo / name).write_text(f"{SHA}\n")
-                    with self.assertRaisesRegex(ForgeError, "complete, ungrafted history"):
+                    with self.assertRaisesRegex(ForgeError, "self-contained work store"):
                         self.publication().push(repo, self.no_push, SHA)
                     (repo / name).unlink()
 
@@ -331,9 +331,10 @@ class ForgeTests(unittest.TestCase):
                         return Result(0, "", "")
                     if "merge-base" in argv:
                         self.assertEqual(argv[-2:], [MERGED, SHA])
-                        self.assertIn("--no-replace-objects", argv)
                         self.assertIn("core.commitGraph=false", argv)
+                        self.assertIn("protocol.allow=never", argv)
                         self.assertEqual(env["GIT_NO_REPLACE_OBJECTS"], "1")
+                        self.assertFalse(Path(env["GIT_GRAFT_FILE"]).exists())
                     return self.answer(argv, ancestor=ancestor)
                 return answer
 
@@ -439,6 +440,62 @@ class ForgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ForgeError, "does not descend"):
                 self.publication().push(store, self.transport(remote), diverged, previous=tested)
             self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
+
+    def test_real_git_refuses_a_store_whose_common_directory_grafts_a_fast_forward(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, store, remote, tested, other = self.real_git(root)
+            ref = f"refs/heads/{BRANCH}"
+            git("push", "--quiet", str(remote), f"{tested}:{ref}", cwd=repo)
+            git("checkout", "--quiet", "--orphan", "diverged", cwd=repo)
+            git("commit", "--allow-empty", "-qm", "Diverged", cwd=repo)
+            diverged = git("rev-parse", "HEAD", cwd=repo)
+            git("push", "--quiet", "--force", str(store), f"{diverged}:{ref}", cwd=repo)
+            common = root / "common.git"
+            git("clone", "--quiet", "--bare", "--mirror", str(store), str(common))
+            (common / "info").mkdir(exist_ok=True)
+            (common / "info/grafts").write_text(f"{diverged} {tested}\n")
+            (store / "commondir").write_text(f"{common}\n")
+            self.assertFalse((store / "info/grafts").exists())
+            fooled = subprocess.run(["git", f"--git-dir={store}", "-c", "advice.graftFileDeprecated=false",
+                                     "merge-base", "--is-ancestor", tested, diverged], env=GIT_ENV)
+            self.assertEqual(fooled.returncode, 0, "plain Git applies the common directory's graft")
+            self.fake.branch_commit = tested
+            with self.assertRaisesRegex(ForgeError, "self-contained work store"):
+                self.publication().push(store, self.transport(remote), diverged, previous=tested)
+            self.assertEqual(git("rev-parse", ref, cwd=remote), tested)
+
+    def test_real_git_ancestry_ignores_a_graft_file_wherever_git_would_look(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo, store, remote, tested, other = self.real_git(Path(temp))
+            git("checkout", "--quiet", "--orphan", "diverged", cwd=repo)
+            git("commit", "--allow-empty", "-qm", "Diverged", cwd=repo)
+            diverged = git("rev-parse", "HEAD", cwd=repo)
+            git("push", "--quiet", str(store), f"{diverged}:refs/heads/diverged", cwd=repo)
+            (store / "info").mkdir(exist_ok=True)
+            (store / "info/grafts").write_text(f"{diverged} {tested}\n")
+            proof = ("-c", "advice.graftFileDeprecated=false", "merge-base", "--is-ancestor", tested, diverged)
+            self.assertEqual(hardened_git(run, store, *proof, config=ISOLATED).returncode, 0, "plain Git is fooled")
+            self.assertEqual(hardened_git(run, store, *proof, config=ISOLATED, env=ORIGINAL_OBJECTS).returncode, 1)
+
+    def test_real_git_refuses_store_http_routing_and_tls_overrides(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo, store, remote, tested, other = self.real_git(Path(temp))
+            self.fake.branch_commit = None
+            for key, value in (("http.proxy", "http://proxy.example:3128"),
+                               (f"http.{URL}.proxy", "http://proxy.example:3128"),
+                               ("http.https://github.com/.curloptResolve", "github.com:443:192.0.2.1"),
+                               (f"http.{URL}.sslVerify", "false"), ("http.sslCAInfo", "/tmp/elsewhere.pem"),
+                               ("http.https://github.com.followRedirects", "true")):
+                with self.subTest(key=key):
+                    git("config", key, value, cwd=store)
+                    seen = []
+                    with self.assertRaisesRegex(ForgeError, "HTTP proxy, host resolution, redirect or TLS"):
+                        self.publication().push(store, self.transport(remote, seen), tested)
+                    self.assertEqual(seen, [])
+                    git("config", "--unset-all", key, cwd=store)
+            git("config", f"http.{URL}.lowSpeedLimit", "1", cwd=store)  # Other HTTP settings stay allowed.
+            self.publication().push(store, self.transport(remote), tested)
 
     def test_real_git_refuses_a_store_that_rewrites_the_publication_url(self):
         with tempfile.TemporaryDirectory() as temp:
