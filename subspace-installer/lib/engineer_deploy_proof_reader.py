@@ -1,6 +1,8 @@
 """A private, read-only reader for a scoped re-proof (SUB-DOC-10 revision 6 §2 to §5): one coherent snapshot of a
-done deploy, a plan row and a check row, each named by the caller's own id. It is unwired: nothing calls it outside
-tests. It reads; it never certifies trust or claims proof, and never writes.
+deploy row, a plan row and a check row, each named by the caller's own id. It is unwired: nothing calls it outside
+tests. It reads and never writes. It returns what is stored: a deploy in any state (done or not), a plan in any
+state, a check pending or settled, and parts the journal may not link (the deploy's plan need not be the plan read,
+nor the check its own). Judging them, and any proof, is the caller's; nothing here certifies trust or a DONE deploy.
 
     read(db, *, deploy, plan, check) -> Snapshot | Refusal
 
@@ -15,10 +17,10 @@ tests. It reads; it never certifies trust or claims proof, and never writes.
   per row, and no projected value of an invalid row. Ids, runs and times must be non-negative integers, and text
   within its stored limit in bytes: engineer_plans.VALUE_LIMIT for the plan's selection and the deploy's JSON fields
   (engineer_plans.encoded writes them), engineer_verify.RESULT_LIMIT for the verification (the settlement writes it),
-  64 for the deploy key (a SHA-256 digest), the longest DeployState or PlanState value for a state, and
-  engineer_plans.NAME_LIMIT for the scope. Then the bytes are decoded as strict UTF-8 (the journal's default
-  encoding; another encoding reads as MALFORMED), JSON fields parsed as objects, the key checked as a digest and the
-  states as DeployState and PlanState.
+  64 for the deploy key (a SHA-256 digest), the longest DeployState or PlanState value for a state, and VALUE_LIMIT
+  for the scope too (SCOPE_LIMIT says why: a valid scope's names come from a selection within that limit). Each
+  column is one Field, its SQL and its decoder together: strict UTF-8 (the journal's default encoding; another
+  encoding reads as MALFORMED), a JSON object, a digest, or a DeployState or PlanState.
 - Only SQL NULL is absent: a stored JSON null, or any non-object where an object belongs, is MALFORMED. A check is
   pending when its at and verification are both NULL (Check with both None); the settlement writes them together,
   so one without the other is MALFORMED.
@@ -40,7 +42,7 @@ from engineer_deploy_executor import DIGEST
 from engineer_deploy_model import DeployState
 from engineer_journal import VERSION, bounded, contention, integer, text
 from engineer_plan_model import PlanState
-from engineer_plans import NAME_LIMIT, VALUE_LIMIT
+from engineer_plans import VALUE_LIMIT
 from engineer_verify import RESULT_LIMIT
 
 
@@ -82,39 +84,93 @@ class Snapshot(NamedTuple):
     check: "Check | Refusal"
 
 
+class Field(NamedTuple):
+    """One stored column: its SQL check and projection (engineer_journal.text or integer), and how a valid row's
+    projected value becomes the field, raising ValueError (or UnicodeDecodeError, RecursionError) for a bad one."""
+    name: str
+    sql: tuple
+    decode: object
+
+
+def number(value):
+    return value  # Its SQL check already made it a non-negative integer, or NULL where that is allowed.
+
+
+def utf8(value):
+    return value.decode("utf-8")
+
+
+def json_object(value):
+    """A JSON object; SQL NULL stays None, while a stored JSON null or any other value is refused."""
+    if value is None:
+        return None
+    found = json.loads(utf8(value))
+    if type(found) is not dict:
+        raise ValueError("not a JSON object")
+    return found
+
+
+def sha256(value):
+    found = utf8(value)
+    if not DIGEST.fullmatch(found):
+        raise ValueError("not a digest")
+    return found
+
+
+def state(kind):
+    return lambda value: kind(utf8(value))
+
+
 def width(states):
-    return max(len(state.value) for state in states)
+    return max(len(member.value) for member in states)
+
+
+def ids(name, nullable=False):
+    return Field(name, integer(name, nullable=nullable, nonnegative=True), number)
 
 
 MAX_ID = 2 ** 63 - 1  # SQLite's largest INTEGER
-DEPLOY = {"id": integer("id", nonnegative=True), "key": text("key", 64),
-          "plan": integer("plan", nullable=True, nonnegative=True), "scope": text("scope", NAME_LIMIT),
-          "state": text("state", width(DeployState)), "target": text("target", VALUE_LIMIT),
-          "phase": text("phase", VALUE_LIMIT), "phase_inputs": text("phase_inputs", VALUE_LIMIT, nullable=True)}
-PLAN = {"id": integer("id", nonnegative=True), "state": text("state", width(PlanState)),
-        "selected": text("selected", VALUE_LIMIT, nullable=True)}
-CHECK = {"id": integer("id", nonnegative=True), "run": integer("run", nonnegative=True),
-         "requested": integer("requested", nonnegative=True), "at": integer("at", nullable=True, nonnegative=True),
-         "verification": text("verification", RESULT_LIMIT, nullable=True)}
-OBJECTS = frozenset({"target", "phase", "phase_inputs", "selected", "verification"})  # JSON objects when present
-ENUMS = {(Deploy, "state"): DeployState, (PlanRow, "state"): PlanState}
+# The scope is "fleet" or "shared:" and a comma-separated list of component names the plan selects (derive_scope).
+# Each name is a key of the selection's components object, whose encoded JSON (engineer_plans.encoded, at most
+# VALUE_LIMIT) spends more on it (quotes, colon, its object) than the scope does (one comma), and the envelope more
+# than "shared:"; so a scope a valid write stores is within VALUE_LIMIT, the bound used here, not NAME_LIMIT.
+SCOPE_LIMIT = VALUE_LIMIT
+DEPLOY = (ids("id"), Field("key", text("key", 64), sha256), ids("plan", nullable=True),
+          Field("scope", text("scope", SCOPE_LIMIT), utf8),
+          Field("state", text("state", width(DeployState)), state(DeployState)),
+          Field("target", text("target", VALUE_LIMIT), json_object),
+          Field("phase", text("phase", VALUE_LIMIT), json_object),
+          Field("phase_inputs", text("phase_inputs", VALUE_LIMIT, nullable=True), json_object))
+PLAN = (ids("id"), Field("state", text("state", width(PlanState)), state(PlanState)),
+        Field("selected", text("selected", VALUE_LIMIT, nullable=True), json_object))
+CHECK = (ids("id"), ids("run"), ids("requested"), ids("at", nullable=True),
+         Field("verification", text("verification", RESULT_LIMIT, nullable=True), json_object))
 
 
-def source(table, columns, parameter):
-    """table's one row with id :parameter, as (valid, each column only when valid), from the main schema."""
-    projected, valid = bounded(columns)
-    return (f"(SELECT valid, {projected} FROM (SELECT {', '.join(columns)}, {valid} AS valid "
-            f"FROM main.{table} WHERE id = :{parameter}))")
+class Part(NamedTuple):
+    kind: type
+    table: str
+    fields: tuple
+    parameter: str
+    alias: str
 
 
-PARTS = ((Deploy, "deploys", DEPLOY, "deploy", "d"), (PlanRow, "update_plans", PLAN, "plan", "p"),
-         (Check, "deploy_checks", CHECK, "check", "c"))
+PARTS = (Part(Deploy, "deploys", DEPLOY, "deploy", "d"), Part(PlanRow, "update_plans", PLAN, "plan", "p"),
+         Part(Check, "deploy_checks", CHECK, "check", "c"))
+
+
+def source(part):
+    """part's one row with id :parameter, as (valid, each column only when valid), from the main schema."""
+    projected, valid = bounded({field.name: field.sql for field in part.fields})
+    return (f"(SELECT valid, {projected} FROM (SELECT {', '.join(field.name for field in part.fields)}, "
+            f"{valid} AS valid FROM main.{part.table} WHERE id = :{part.parameter}))")
+
+
 QUERY = ("SELECT v.user_version, "
-         + ", ".join(f"{alias}.valid, " + ", ".join(f"{alias}.{column}" for column in columns)
-                     for _, _, columns, _, alias in PARTS)
+         + ", ".join(f"{part.alias}.valid, " + ", ".join(f"{part.alias}.{field.name}" for field in part.fields)
+                     for part in PARTS)
          + " FROM (SELECT user_version FROM main.pragma_user_version) AS v"
-         + "".join(f" LEFT JOIN {source(table, columns, parameter)} AS {alias} ON 1"
-                   for _, table, columns, parameter, alias in PARTS))
+         + "".join(f" LEFT JOIN {source(part)} AS {part.alias} ON 1" for part in PARTS))
 
 
 def read(db, *, deploy, plan, check):
@@ -133,31 +189,20 @@ def read(db, *, deploy, plan, check):
         raise
     if row[0] != VERSION:
         return Refusal.UNAVAILABLE
-    values, parts = iter(row[1:]), []
-    for kind, _, columns, _, _ in PARTS:
-        valid, found = next(values), {column: next(values) for column in columns}
-        parts.append(Refusal.MISSING if valid is None else Refusal.MALFORMED if not valid else record(kind, found))
+    parts, start = [], 1
+    for part in PARTS:  # Each part's columns are its valid flag, then its fields in order (QUERY).
+        valid, values = row[start], row[start + 1:start + 1 + len(part.fields)]
+        start += 1 + len(part.fields)
+        parts.append(Refusal.MISSING if valid is None else Refusal.MALFORMED if not valid else record(part, values))
     deploy_row, plan_row, check_row = parts
     if type(check_row) is Check and (check_row.at is None) != (check_row.verification is None):
         check_row = Refusal.MALFORMED  # The settlement writes both at once: pending is neither, settled both.
     return Snapshot(deploy_row, plan_row, check_row)
 
 
-def record(kind, found):
-    """kind from a valid row's projected values, text decoded and checked, or MALFORMED."""
+def record(part, values):
+    """part's record from a valid row's projected values, each decoded by its field, or MALFORMED."""
     try:
-        for column, value in found.items():
-            if type(value) is bytes:
-                value = value.decode("utf-8")
-                if column in OBJECTS:
-                    value = json.loads(value)
-                    if type(value) is not dict:
-                        return Refusal.MALFORMED  # A JSON null or other value is never SQL NULL.
-                elif (kind, column) in ENUMS:
-                    value = ENUMS[kind, column](value)
-                found[column] = value
-    except (UnicodeDecodeError, ValueError, RecursionError):  # Not UTF-8, not JSON, nested too deep, no such state.
+        return part.kind(**{field.name: field.decode(value) for field, value in zip(part.fields, values, strict=True)})
+    except (UnicodeDecodeError, ValueError, RecursionError):  # Not UTF-8, not a JSON object or digest, no such state.
         return Refusal.MALFORMED
-    if kind is Deploy and not DIGEST.fullmatch(found["key"]):
-        return Refusal.MALFORMED
-    return kind(**found)

@@ -14,9 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploy_proof_reader as reader  # noqa: E402
 from engineer_deploy_proof_reader import Check, Deploy, PlanRow, Refusal, Snapshot, read  # noqa: E402
 from engineer_deploy_model import DeployState  # noqa: E402
+import engineer_deploys as deploys  # noqa: E402
 from engineer_journal import VERSION, Journal  # noqa: E402
 from engineer_plan_model import PlanState  # noqa: E402
-from engineer_plans import VALUE_LIMIT, digest, encoded  # noqa: E402
+from engineer_plans import NAME_LIMIT, VALUE_LIMIT, PlanStore, digest, encoded  # noqa: E402
 from engineer_verify import RESULT_LIMIT  # noqa: E402
 
 A = "a" * 40
@@ -59,6 +60,21 @@ class Read(unittest.TestCase):
                    phase_inputs=INPUTS),
             PlanRow(id=7, state="ready", selected=SELECTED),
             Check(id=1, run=9, requested=1100, at=1150, verification=RESULT)))
+
+    def test_a_submitted_shared_scope_longer_than_a_name_is_read_whatever_its_state(self):
+        names = [f"shared-component-{index:02d}-" + "x" * 30 for index in range(6)]
+        selected = {"components": {name: {"repository": f"https://github.com/example-oss/{name}", "commit": A}
+                                   for name in names}}
+        plans = PlanStore(self.db, lambda: 1200)
+        plan = plans.create("shared-fixture", {"shared": "main"}, {})
+        self.assertTrue(plans.transition(plans.get(plan.id), PlanState.READY, selected=selected))
+        config = {"fleet": "fleet-a", "shared": dict.fromkeys(names, "fleet-a")}
+        deploy_id, _, _ = deploys.submit(self.db, plan.id, digest(selected), names, config=config, clock=lambda: 1200)
+        snapshot = self.read(deploy=deploy_id, plan=plan.id)
+        self.assertEqual(snapshot.deploy.scope, "shared:" + ",".join(sorted(names)))
+        self.assertGreater(len(snapshot.deploy.scope.encode()), NAME_LIMIT, "longer than any plan name")
+        self.assertIsNot(snapshot.deploy.state, DeployState.DONE, "a stored state, not a done guarantee")
+        self.assertEqual((snapshot.plan.id, snapshot.plan.state), (plan.id, PlanState.READY))
 
     def test_another_ready_row_with_the_same_selection_keeps_its_own_id_and_absent_rows_are_missing(self):
         self.plan(8, SELECTED)
@@ -162,7 +178,8 @@ class Read(unittest.TestCase):
                 self.db.commit()
                 self.assertIs(getattr(self.read(), part), Refusal.MALFORMED)
         for statement, arguments in (("UPDATE deploys SET key=? WHERE id=3", ("a" * 65,)),
-                                     ("UPDATE deploys SET state=? WHERE id=3", ("d" * 100,))):
+                                     ("UPDATE deploys SET state=? WHERE id=3", ("d" * 100,)),
+                                     ("UPDATE deploys SET scope=? WHERE id=3", ("shared:" + "s" * VALUE_LIMIT,))):
             with self.subTest(statement=statement):  # refused in SQL: nothing of the row is projected
                 self.setUp()
                 self.db.execute(statement, arguments)
