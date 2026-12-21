@@ -144,7 +144,8 @@ def document_of(rollout, targets):
             "waves": [list(wave) for wave in rollout.waves], "shared": list(rollout.shared),
             "state": rollout.state.value, "wave": rollout.wave, "haltedIn": value(rollout.halted_in),
             "deferredFrom": value(rollout.deferred_from), "sharedAt": rollout.shared_at,
-            "failedAttempts": {t.name: {"key": t.deploy_key, "attempt": t.verification["attempt"]}
+            "failedAttempts": {t.name: {"key": t.deploy_key, "attempt": t.verification["attempt"],
+                                          **({"driftAt": t.verification["driftAt"]} if "driftAt" in t.verification else {})}
                                for t in targets if t.state is TargetState.FAILED and
                                (t.verification or {}).get("attempt")},
             "targets": {target.name: target.state.value for target in targets}}
@@ -256,9 +257,12 @@ class Rollouts:
 
     def member_step(self, document, waves, shared, plan, snapshot, previous):
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
-        if rollout.state in FINAL:
+        # DONE can be durable locally before its publication wins. Keep serving the new
+        # holder fresh evidence, without starting more work on a finished rollout.
+        finished = rollout.state is RolloutState.DONE
+        if rollout.state in FINAL and not finished:
             return {}
-        turns = {} if self.deferred() else self.turns(document)
+        turns = {} if finished or self.deferred() else self.turns(document)
         names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in shared
                                         if item.get("host") == self.settings.fleet)]
         published = {}
@@ -279,13 +283,15 @@ class Rollouts:
                 observed = (snapshot.get("health") or {}).get("at")
                 verified = run["verification"].get("at")
                 if self.recent(observed) and isinstance(verified, int) and observed > verified:
-                    run = {**run, "verification": {"at": observed, "healthy": False, "drift": True}}
+                    run = {**run, "verification": {"at": observed, "healthy": False, "driftAt": observed}}
                 else:
                     run = None
-            if self.record_run(rollout, target, run):
+            if not finished and self.record_run(rollout, target, run):
                 target = self.store.target(rollout.id, name)
             published[name] = {"state": target.state.value, "key": target.deploy_key,
                                "run": None if run is None else {field: run.get(field) for field in RUN_FIELDS}}
+        if finished:
+            return {"rollout": document["key"], "targets": published}
         return {"rollout": document["key"], "targets": published,
                 **self.compat_check(document, published[self.settings.fleet]["state"], previous)}
 
@@ -328,6 +334,8 @@ class Rollouts:
         read = self.exchange.read_rollout(self.settings.scope)
         document = read.document
         if document is not None and (not isinstance(document, dict) or not document.get("key")):
+            return
+        if document and not isinstance(document.get("state"), str):
             return
         if not self.may_hold(document):
             return
@@ -488,7 +496,16 @@ class Rollouts:
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])
             target = self.store.target(rollout.id, name)
         run = entry.get("run")
-        if (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
+        drift = (target.verification or {}).get("driftAt")
+        observed = status["health"].get("at")
+        if (name == fleet and target.state is TargetState.FAILED and type(drift) is int
+                and self.recent(observed) and observed > drift and gate(run) is TargetState.HEALTHY
+                and run.get("key") == target.deploy_key and run.get("attempts") == target.verification["attempt"]
+                and running_target(self.plans.get(rollout.plan).selected, status)):
+            # An observation failed after a successful deploy. Only a newer healthy observation repairs drift.
+            self.store.set_target(rollout.id, name, TargetState.HEALTHY, target.state,
+                                  verification={"healthy": True, "at": observed, "attempt": run["attempts"]})
+        elif (not self.record_run(rollout, target, run) and target.state is TargetState.PENDING
                 and name == fleet and self.recent(status["health"].get("at"))):
             self.store.resume_from_observed(rollout.id, name, status)
         return self.store.target(rollout.id, name).state
@@ -508,11 +525,12 @@ class Rollouts:
         return self.store.set_target(rollout.id, target.name, verdict, target.state, verification=verification)
 
     def owns_rollout(self, rollout):
+        if self.deferred():
+            return False
         document = self.exchange.read_rollout(self.settings.scope).document or {}
         lease = document.get("lease") or {}
         return (document.get("key") == rollout.key and document.get("state") == RolloutState.SHARED.value
-                and lease.get("holder") == self.settings.fleet and lease.get("expires", 0) > self.now()
-                and not self.deferred())
+                and lease.get("holder") == self.settings.fleet and lease.get("expires", 0) > self.now())
 
     def shared_verdict(self, rollout, item):
         name = SHARED_PREFIX + item["component"]
@@ -550,6 +568,10 @@ class Rollouts:
                 return Verdict.WAITING
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING,
                                   deploy_key=json.dumps(pull, sort_keys=True))
+            if rollout.state is RolloutState.HALTED:
+                previous = self.exchange.read_rollout(self.settings.scope).document or {}
+                if previous.get("key") == rollout.key and previous["targets"].get(name) == TargetState.FAILED.value:
+                    self.store.set_target(rollout.id, name, TargetState.FAILED, TargetState.STARTED)
             target = self.store.target(rollout.id, name)
         if target.state in (TargetState.STARTED, TargetState.FAILED):
             pull = json.loads(target.deploy_key)

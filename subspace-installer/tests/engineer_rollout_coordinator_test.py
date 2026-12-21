@@ -252,6 +252,9 @@ class LeaseTest(Rollout):
 
         self.assertEqual(self.state(), S.HALTED.value)
 
+        a.deploy.running = dict(TARGET)
+        self.run_until(lambda: self.pins.opened)
+
     def test_lease_expiring_during_pins_lookup_cannot_authorise_a_write(self):
         a = self.fleets()["fleet-a"]
         self.run_until(lambda: self.state() == S.SHARED.value)
@@ -371,6 +374,10 @@ class LeaseTest(Rollout):
         self.time += LEASE
         self.round()
         self.pins.merge(1)
+        self.pins.deployed = lambda *_: None
+        self.round()
+        self.assertEqual(self.document()["targets"]["shared:api"], TargetState.FAILED.value)
+        self.pins.deployed = lambda *_: True
         self.run_until(lambda: self.state() != S.HALTED.value)
         self.assertEqual(self.pins.opened, 1)
 
@@ -520,6 +527,23 @@ class FinalTest(Rollout):
         for name in fleet:
             self.assertEqual(self.submits(name), [("submit", False)])
         self.quiet()
+
+    def test_standby_can_verify_a_finished_holder_after_lost_publication(self):
+        fleet = self.fleets(waves=(("fleet-b",), ("fleet-a",)), shared=())
+        write = self.exchange.write_rollout
+
+        def lose_done(scope, document, version):
+            if document["state"] == S.DONE.value:
+                self.exchange.write_rollout = write
+                self.time += LEASE
+                fleet["fleet-b"].rollouts.coordinate()
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = lose_done
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+        self.assertEqual(self.submits("fleet-a"), [("submit", False)])
 
     def test_only_recent_observations_can_skip_work(self):
         coordinator = self.fleets()["fleet-a"].rollouts
