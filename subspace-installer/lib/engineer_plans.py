@@ -240,6 +240,10 @@ class PlanStore:
         """The scope's queued plans, oldest first."""
         return self._plans("WHERE scope=? AND state=? ORDER BY id", scope, PlanState.QUEUED.value)
 
+    def ready_for_scope(self, scope):
+        """Ready plans newest first, including earlier selections still rolling out."""
+        return self._plans("WHERE scope=? AND state=? ORDER BY id DESC", scope, PlanState.READY.value)
+
     def latest_ready(self):
         """The newest ready plan of each scope."""
         return self._plans("WHERE id IN (SELECT max(id) FROM update_plans WHERE state=? GROUP BY scope) ORDER BY id",

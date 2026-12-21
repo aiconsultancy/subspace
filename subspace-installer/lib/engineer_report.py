@@ -7,6 +7,7 @@ from irc_client import LINE_LIMIT
 # A report is one IRC line. These bound its variable fields, longest first, so the cause and next step survive.
 TARGET_LIMIT, DETAIL_LIMIT, IMPACT_LIMIT, PASSED_LIMIT = 75, 140, 65, 75
 REVISION_LIMIT = 12  # A commit as a report shows it.
+OBSERVED_LIMIT = 90  # A rollout report's observed revisions.
 
 
 def label(fault):
@@ -70,6 +71,18 @@ def ascii_text(text):
     return "".join(char if char.isascii() and char.isprintable() else "?" for char in text)
 
 
+def observed(revisions):
+    """As many whole component=commit pairs as fit OBSERVED_LIMIT, counting the rest, so a long list never pushes
+    the impact and next step out of the line."""
+    pairs, shown = [f"{name}={short(commit)}" for name, commit in sorted(revisions.items())], []
+    for pair in pairs:
+        if len(" ".join([*shown, pair])) > OBSERVED_LIMIT:
+            break
+        shown.append(pair)
+    more = f" +{len(pairs) - len(shown)} more" if len(shown) < len(pairs) else ""
+    return " ".join(shown) + more
+
+
 def rollout_line(run, scope, event, channel, next_step, *, change=None, target=None, verification=None, impact=None):
     """Engineer #run: a rollout of scope changed (event, on target if given), with change, (old, new) revisions, the
     observed revisions and checks of verification (a deploy run's {"revisions": {component: commit}, "checks":
@@ -80,7 +93,7 @@ def rollout_line(run, scope, event, channel, next_step, *, change=None, target=N
     checks = (verification or {}).get("checks", ())
     revisions = (verification or {}).get("revisions", {})
     if revisions:
-        head += "; observed " + " ".join(f"{name}={short(commit)}" for name, commit in sorted(revisions.items()))
+        head += "; observed " + observed(revisions)
     passed = ", ".join(check["name"] for check in checks if check.get("ok") is True)[:PASSED_LIMIT]
     failing = ", ".join(check["name"] for check in checks if check.get("ok") is not True)
     found = impact or failing or ("none observed" if checks else "not checked")
