@@ -36,7 +36,7 @@ COMPONENT = re.compile(r"[a-z][a-z0-9-]{0,31}")
 OFFLINE_GIT = (("protocol.allow", "never"), ("commit.gpgSign", "false"), ("rerere.enabled", "false"),
                ("user.name", "Subspace Engineer"), ("user.email", "engineer@example.com"))
 CHECK_MANIFEST = ".subspace/engineer-checks.json"
-CHECK_NAMES = frozenset({"Makefile", "package.json", "pyproject.toml", "pytest.ini", "tox.ini"})
+CHECK_NAMES = frozenset({"GNUmakefile", "Makefile", "makefile", "package.json", "pyproject.toml", "pytest.ini", "tox.ini"})
 
 
 class IntegrationError(RuntimeError):
@@ -146,7 +146,9 @@ class ForgePublication:
         self.pull = forge.publication(fork.integration_branch, fork.branch)
 
     def publish(self, branch, commit, title, body):
-        self.forge.push(self.mirror.path, self.runner, branch, commit)
+        if branch != self.pull.branch:
+            raise IntegrationError("The publication branch does not match the recorded integration")
+        self.forge.push(self.mirror.path, self.runner, branch, commit, base=self.pull.base)
         return self.pull.find_or_create(commit, title, body)
 
     def status(self, number):
@@ -177,6 +179,11 @@ class CheckBatch(NamedTuple):
     summary: dict
     environment: bool
     tails: tuple[str, ...]
+
+
+class Preparation(NamedTuple):
+    state: StepState
+    result: dict
 
 
 def _check_batch(receipts) -> CheckBatch:
@@ -330,7 +337,8 @@ class Integrator:
                     raise RepairNotConfirmed(StepState.BLOCKED, "The repair would change required check definitions")
                 if prompt.kind == "conflict" and not set(prompt.paths) <= touched:
                     raise RepairNotConfirmed(StepState.BLOCKED, "The repair did not explicitly resolve every conflict")
-                _checked(self._git(prompt.worktree, "apply", "--", patch.name), "application of the repair patch")
+                _checked(self._git(prompt.worktree, "apply", "--whitespace=nowarn", "--", patch.name),
+                         "application of the repair patch")
         _checked(self._git(prompt.worktree, "add", "--all", "--", *sorted(touched)), "staging the repair")
         if prompt.kind == "conflict":
             if _checked(self._git(prompt.worktree, "ls-files", "--unmerged"), "the repaired index"):
@@ -347,6 +355,9 @@ class Integrator:
         if _ancestor(objects, fork.upstream, fork.head):
             raise IntegrationError("The fork already contains the selected upstream commit")
         if _ancestor(objects, fork.upstream_base, fork.head):
+            bases = _checked(objects("merge-base", "--all", fork.head, fork.upstream), "the pinned Git merge base")
+            if bases != fork.upstream_base:
+                raise IntegrationError("The recorded upstream base does not match the pinned Git merge base")
             return False
         for record in self.store.incorporation_records(fork.component, fork.repository):
             merged = record.get("mergedCommit")
@@ -388,14 +399,14 @@ class Integrator:
                  "removal of the integration checkout")
         return state, result
 
-    def _prepare_checkout(self, plan, fork, step, key, claim, required, explicit, worktree):
+    def _prepare_checkout(self, plan, fork, step, key, claim, required, explicit, worktree) -> Preparation:
         message = (f"Integrate upstream {fork.component}\n\nUpstream-Base: {fork.upstream_base}\n"
                    f"Upstream-Commit: {fork.upstream}\nEngineer-Plan: {plan.id}")
         rounds, checks, repaired = 0, [], set()
 
         def outcome(state, reason=None, **extra):
-            return state, {"repairs": rounds, "checks": checks, "repairPaths": sorted(repaired),
-                           **({"reason": reason} if reason else {}), **extra}
+            return Preparation(state, {"repairs": rounds, "checks": checks, "repairPaths": sorted(repaired),
+                                       **({"reason": reason} if reason else {}), **extra})
 
         def test_head():
             head = commit_sha(_checked(self._git(worktree, "rev-parse", "HEAD"), "the candidate head"))
@@ -466,7 +477,7 @@ class Integrator:
             state = StepState.BLOCKED
             # Only supervisor-authored error messages may enter the durable plan.
             result = {"reason": str(error) if isinstance(error, IntegrationError) else type(error).__name__}
-        if state != StepState.DONE and step is not None and step.result:
+        if step is not None and step.result:
             earlier = step.result.get("firstFailure")
             if earlier is None and step.state in {StepState.FAILED, StepState.BLOCKED}:
                 earlier = step.result

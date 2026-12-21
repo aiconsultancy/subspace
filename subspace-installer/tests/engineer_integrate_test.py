@@ -1,6 +1,7 @@
 """AC2 against fixture repositories, LocalForge and a scripted repair adapter."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 import difflib
 from pathlib import Path
 import shutil
@@ -11,13 +12,14 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import CheckReceipt  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
-from engineer_forge import Pull  # noqa: E402
+from engineer_forge import Forge, ForgeError, HTTPFailure  # noqa: E402
 from engineer_git import run  # noqa: E402
-from engineer_integrate import Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
+from engineer_integrate import ForgePublication, Fork, IntegrationError, Integrator, StepRepair  # noqa: E402
 from engineer_integration import IntegrationResult  # noqa: E402
 from engineer_inventory import Host, incorporated  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
@@ -25,26 +27,49 @@ from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
-from engineer_update_fixture import LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture  # noqa: E402
+from engineer_update_fixture import CHECKS, LocalForge, PORT, RESOLUTION, ScriptedModel, UpdateFixture  # noqa: E402
 
 
-class LocalPublication:
-    def __init__(self, forge, fork, mirror):
-        self.forge, self.fork, self.mirror = forge, fork, mirror
+class LocalTransport(Forge):
+    """Use the real Forge signature, publication and Git args against a bare fixture remote."""
 
-    def publish(self, branch, commit, title, body):
-        repo = self.fork.repository
-        if self.forge.push_commit(self.mirror, repo, branch, commit) != commit:
-            raise AssertionError("publication differed from the tested head")
-        row = self.forge.find(repo, branch) or self.forge.create(repo, branch, self.fork.branch, title, body)
-        return self.status(row["number"])
+    def __init__(self, local, repo):
+        super().__init__("example-org/subspace", "fixture")
+        self.local, self.repo = local, repo
+        self.fail_status = False
 
-    def status(self, number):
-        row = self.forge.find_number(self.fork.repository, number)
-        return Pull(number, self.forge.ref(self.fork.repository, row["head"]), row["state"], row["merge_commit_sha"])
+    def _pull(self, row):
+        return {**row, "state": "open" if row["state"] == "open" else "closed", "merged": row["state"] == "merged",
+                **{end: {"ref": row[end], "sha": self.local.ref(self.repo, row[end]),
+                         "repo": {"full_name": self.repository}} for end in ("head", "base")}}
 
-    def default_head(self):
-        return self.forge.ref(self.fork.repository, self.fork.branch)
+    def _request(self, method, path, *, query=None, data=None):
+        if path == "":
+            return {"default_branch": "main"}
+        if path.startswith("/git/ref/heads/"):
+            branch = unquote(path.rsplit("/", 1)[-1])
+            sha = self.local.ref(self.repo, branch)
+            if sha is None:
+                raise HTTPFailure(404)
+            return {"ref": f"refs/heads/{branch}", "object": {"sha": sha, "type": "commit"}}
+        if path == "/pulls" and method == "GET":
+            branch = query["head"].split(":", 1)[1]
+            return [self._pull(row) for row in self.local.pulls(self.repo) if row["head"] == branch]
+        if path == "/pulls" and method == "POST":
+            return self._pull(self.local.create(self.repo, **data))
+        if path.startswith("/pulls/"):
+            if self.fail_status:
+                raise ForgeError("Fixture forge status unavailable")
+            return self._pull(self.local.find_number(self.repo, int(path.rsplit("/", 1)[-1])))
+        raise AssertionError(path)
+
+    def runner(self, argv, env, **kwargs):
+        if "--porcelain" in argv:
+            index = argv.index("push")
+            argv = [*argv[:index], "-c", "protocol.file.allow=always", *argv[index:-2],
+                    str(self.local.repositories[self.repo]), argv[-1]]
+            env = {key: value for key, value in env.items() if not key.startswith("GIT_CONFIG_")}
+        return run(argv, env, **kwargs)
 
 
 @contextmanager
@@ -137,7 +162,8 @@ class IntegrationTests(unittest.TestCase):
                              check_runner=check_runner, repair=repair, verify_scratch=verify)
 
     def test_conflicting_merge_repairs_once_then_passes_and_cleans_the_projection(self):
-        fork = self.fork(self.fixture.conflicting_release())
+        self.fixture.conflicting_release()
+        fork = self.fork(self.fixture.commit(self.fixture.subspace_oss, "example.md", "An upstream line. \n"))
         plan = fork.plan(self.plans, "example-fork")
         repair = self.repair(RESOLUTION)
         with self.integration(fork, repair) as integration:
@@ -161,7 +187,9 @@ class IntegrationTests(unittest.TestCase):
         plan = fork.plan(self.plans, "example-fork")
         repair = self.repair(PORT)
         with self.integration(fork, repair) as integration:
-            publication = LocalPublication(self.forge, fork, integration.mirror.path)
+            transport = LocalTransport(self.forge, fork.repository)
+            fixture_fork = replace(fork, repository=f"https://github.com/{transport.repository}.git")
+            publication = ForgePublication(transport, integration.mirror, fixture_fork, runner=transport.runner)
             prepared = integration.prepare(plan, fork)
             self.assertEqual(prepared.get("repairs"), 1, prepared)
             self.assertEqual([batch["failed"] for batch in prepared["checks"]], [1, 0])
@@ -169,6 +197,9 @@ class IntegrationTests(unittest.TestCase):
             self.assertFalse((self.scratch / f"plan-{plan.id}-subspace").exists())
             published = integration.publish(plan, fork, publication)
             self.assertEqual(integration.publish(plan, fork, publication), published)
+            [row] = self.forge.pulls()
+            self.assertEqual(row["base"], fork.branch)
+            self.assertIn('    "api/route.py"\n', row["body"])
             self.assertEqual(integration.follow(plan, fork, publication)["state"], "open")
         self.assertEqual(len(self.forge.pulls()), 1)
         self.assertEqual(self.forge.run_ci(fork.repository, published["number"])["conclusion"], "success")
@@ -207,6 +238,10 @@ class IntegrationTests(unittest.TestCase):
         before_merge = declaration("fixture", "deployment", fork.repository, fork.head)
         self.assertEqual(incorporated("subspace", before_merge, self.fixture.subspace_oss.as_uri(), host, [],
                                       plans=self.plans), fork.upstream_base)
+        git("update-ref", "refs/heads/main", fork.upstream_base, cwd=self.fixture.subspace_oss)
+        self.fixture.commit(self.fixture.subspace_oss, "README.md", "A replacement history.\n")
+        self.assertEqual(incorporated("subspace", pin, self.fixture.subspace_oss.as_uri(), host, [], plans=self.plans),
+                         fork.upstream_base)
         self.assertFalse(self.repaired[0].worktree.parent.exists())
         self.assertEqual(self.worker.claims, [(plan.id, "integrate:subspace:repair-1")])
         self.assertFalse(self.worker.workspaces[0].parent.exists())
@@ -233,6 +268,48 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.worker.claims), 1)
         self.assertFalse(self.worker.workspaces[0].parent.exists())
         self.assertEqual(self.forge.pulls(), [])
+
+    def test_a_repair_cannot_change_pinned_check_definitions(self):
+        fork = self.fork(self.fixture.breaking_release())
+        plan = fork.plan(self.plans, "example-fork")
+        with self.integration(fork, self.repair({CHECKS: '{"checks": []}\n', **PORT})) as integration:
+            result = integration.prepare(plan, fork)
+        self.assertEqual(result["reason"], "The repair would change required check definitions")
+        self.assertEqual(result["checks"][0]["failures"], ["fork:local-rule"])
+        self.assertFalse(self.forge.pulls())
+
+    def test_a_text_repair_cannot_silently_stage_an_unresolved_binary(self):
+        self.fixture.private = self.fixture.commit(self.fixture.fork, "fixture.bin", "fork\0")
+        self.fixture.conflicting_release()
+        fork = self.fork(self.fixture.commit(self.fixture.subspace_oss, "fixture.bin", "upstream\0"))
+        plan = fork.plan(self.plans, "example-fork")
+        with self.integration(fork, self.repair(RESOLUTION)) as integration:
+            result = integration.prepare(plan, fork)
+        self.assertIn("fixture.bin", self.repaired[0].paths)
+        self.assertEqual(result["reason"], "The repair did not explicitly resolve every conflict")
+        self.assertFalse(result["checks"])
+
+    def test_recorded_failure_retries_without_checking_untracked_files(self):
+        self.fixture.private = self.fixture.commit(self.fixture.fork, ".gitignore", "generated.txt\n")
+        fork = self.fork(self.fixture.newer_release())
+        plan = fork.plan(self.plans, "example-fork")
+        worktree = self.scratch / f"plan-{plan.id}-subspace"
+
+        def absent_runner(check, checkout):
+            (worktree / "generated.txt").write_text("Fixture output.\n")
+            self.assertFalse((checkout / "generated.txt").exists())
+            return CheckReceipt.of(check.name, Outcome("launchFailed", None, 0))
+
+        with self.integration(fork, self.fail, check_runner=absent_runner) as integration:
+            blocked = integration.prepare(plan, fork)
+            self.assertEqual(blocked["reason"], "check environment")
+            self.assertFalse(worktree.exists())
+            self.plans.clock = lambda: 10**12
+        with self.integration(fork, self.fail) as integration:
+            prepared = integration.prepare(plan, fork)
+            self.assertIn("testedHead", prepared)
+            self.assertEqual(prepared["firstFailure"], blocked)
+            self.assertFalse(worktree.exists())
 
     def test_repair_cannot_import_after_the_parent_claim_is_retired(self):
         fork = self.fork(self.fixture.breaking_release())

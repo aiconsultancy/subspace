@@ -117,10 +117,11 @@ class SourceCache:
 
     @contextmanager
     def history(self, repo, commit, oss, *, inspect_pin=None):
-        """The unique merge base with oss's default branch, or None if they share no history, once
-        repo itself has proved it serves commit. Under the cache's lock for oss, taken first so that a busy cache
-        fetches nothing, it proves the pin and requests the history of the commit and the OSS default branch with a
-        blob filter, then asks Git for their merge base. Raises FetchError."""
+        """Yield the verified pin, OSS default head and their unique Git base (or None), plus offline objects.
+
+        Hold the OSS cache lock for fetching both histories and all uses of the returned object reader.
+        A busy cache fetches nothing. Raises FetchError.
+        """
         if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
             raise FetchError("the commit is not a full 40-character commit SHA")
         if not isinstance(repo, str) or not repo.strip():

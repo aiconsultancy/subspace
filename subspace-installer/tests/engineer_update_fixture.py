@@ -297,12 +297,8 @@ class LocalForge:
 
     def push(self, work, repo, branch):
         """Push work's HEAD to repo's branch without force; a non-fast-forward push is refused and not recorded."""
-        return self.push_commit(work, repo, branch, git("rev-parse", "HEAD", cwd=work))
-
-    def push_commit(self, work, repo, branch, new):
-        """Publish the pinned commit, including from a bare work store."""
-        old = self.ref(repo, branch)
-        git("push", "--quiet", str(self.repositories[repo]), f"{new}^{{commit}}:refs/heads/{branch}", cwd=work)
+        old, new = self.ref(repo, branch), git("rev-parse", "HEAD", cwd=work)
+        git("push", "--quiet", str(self.repositories[repo]), f"HEAD:refs/heads/{branch}", cwd=work)
         state = self.load()
         state["pushes"].append({"repo": repo, "branch": branch, "old": old, "new": new})
         self.save(state)
