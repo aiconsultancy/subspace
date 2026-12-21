@@ -187,13 +187,16 @@ class PushHistory(unittest.TestCase):
         self.git("commit", "-qm", "Revert the fixture change")
         self.assertCountEqual(self.paths(before), ["subspace-web/fixture.ts", file])
 
-    def test_main_merge_keeps_a_conflict_resolved_to_the_main_version(self):
+    def test_multi_commit_push_keeps_a_conflict_resolved_to_the_main_version(self):
         file = "subspace-framework/fixture.rs"
         web = "subspace-web/fixture.ts"
+        ios = "subspace-ios/fixture.swift"
+        installer = "subspace-installer/fixture.sh"
         self.commit(file, "original version\n")
         self.git("switch", "-qc", "feature")
+        before = self.commit(installer)
         self.commit(file, "feature version\n")
-        before = self.commit(web)
+        before_merge = self.commit(web)
         self.git("switch", "-q", "main")
         self.commit(file, "main version\n")
         self.commit("subspace-desktop/fixture.rs")
@@ -204,10 +207,33 @@ class PushHistory(unittest.TestCase):
         self.git("checkout", "--theirs", "--", file)
         self.git("add", "--", file)
         self.git("commit", "-qm", "Resolve the main merge")
-        paths = self.paths(before)
-        self.assertCountEqual(paths, [web, file])
-        self.assertIn(("subspace-framework", ("mise", "run", "check")),
-                      list(HOOK["project_checks"](paths)))
+        self.commit(web, "updated\n")
+        self.commit(ios)
+
+        for start in (before_merge, before):
+            with self.subTest(start=start):
+                paths = self.paths(start)
+                self.assertCountEqual(paths, [installer, web, ios, file])
+                self.assertEqual(list(HOOK["project_checks"](paths)), [
+                    ("subspace-ios", ("make", "lint-checks")),
+                    ("subspace-framework", ("mise", "run", "check")),
+                    ("subspace-framework", ("mise", "run", "quality")),
+                    ("subspace-web", ("mise", "run", "deps")),
+                    ("subspace-web", ("mise", "run", "check")),
+                ])
+
+    def test_empty_git_path_fields_do_not_reach_project_checks(self):
+        before = self.git("rev-parse", "HEAD")
+        with patch.dict(HOOK["changed_paths"].__globals__, {
+            "merged_main_paths": lambda *_: b"subspace-framework/guide.md\0\0subspace-web/main.ts\0",
+        }):
+            paths = self.paths(before)
+        self.assertEqual(paths, ["subspace-framework/guide.md", "subspace-web/main.ts"])
+        self.assertEqual(list(HOOK["project_checks"](paths)), [
+            ("subspace-framework", DOCS),
+            ("subspace-web", ("mise", "run", "deps")),
+            ("subspace-web", ("mise", "run", "check")),
+        ])
 
     def test_missing_origin_main_keeps_the_pushed_diff(self):
         before, main_path = self.merge_main("subspace-web/fixture.ts", origin="missing")

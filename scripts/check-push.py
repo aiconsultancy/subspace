@@ -58,7 +58,8 @@ def changed_paths():
     paths = merged_main_paths(before, after)
     if paths is None:
         paths = git("diff", *PATH_DIFF, before, after, "--")
-    return list(dict.fromkeys(os.fsdecode(paths).split("\0")[:-1]))
+    # An empty field is a separator, never a path.
+    return list(dict.fromkeys(path for path in os.fsdecode(paths).split("\0") if path))
 
 
 def project_checks(paths):
