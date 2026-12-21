@@ -6,15 +6,20 @@ from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import re
+import shutil
 from tempfile import TemporaryDirectory
 
-from engineer_checks import CheckReceipt
-from engineer_model import APP, STATE
+from engineer_checks import Check, CheckReceipt
+from engineer_model import APP, ENGINEER_PATH, STATE
 
 
 LIVE_ROOTS = (APP, Path("/opt/subspace"), Path("/etc"), Path("/run"), STATE)
 MAX_SCRATCH_BYTES = 8 * 1024**3
 MOUNT_ESCAPE = re.compile(rb"\\([0-7]{3})")
+INSTALLER_TESTS = (
+    "policy", "agentsview", "headscale", "private_network", "sessions", "crew_mapping",
+    "fleet_checkout", "setup", "memory", "medical", "web", "toolchains",
+)
 
 
 def offline_path(path):
@@ -131,7 +136,17 @@ def named_checks(prefix, checks):
     return tuple((f"{prefix}:{check.name}", check) for check in checks)
 
 
-def run_group(checks, source, scratch, check_workspace, check_runner):
+def installer_checks():
+    """The trusted built-in installer checks shared by pair and integration."""
+    scripts = ("install.sh", "subspace-installer/install.sh")
+    checks = [Check(f"bash-syntax-{i}", ("bash", "-n", script), 30) for i, script in enumerate(scripts, 1)]
+    if shutil.which("shellcheck", path=ENGINEER_PATH) is not None:
+        checks.append(Check("shellcheck", ("shellcheck", *scripts), 60))
+    return (*checks, *(Check(name, ("python3", "-B", f"subspace-installer/tests/{name}_test.py"), 300)
+                       for name in INSTALLER_TESTS))
+
+
+def run_check_group(checks, source, scratch, check_workspace, check_runner):
     """Run offline checks in a disposable, credential-free DynamicUser projection."""
     if not checks:
         return

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_pair as pair  # noqa: E402
 import engineer_pair_stage as stage  # noqa: E402
 import engineer_scratch as scratch_module  # noqa: E402
-from engineer_checks import CheckReceipt  # noqa: E402
+from engineer_checks import Check, CheckReceipt  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_source_test import copy_payload  # noqa: E402
 from fixture import example_config, officer_secrets  # noqa: E402
@@ -252,9 +252,10 @@ class PairTests(unittest.TestCase):
                                                        if value in {"--bind", "--ro-bind"}])
             self.assertEqual(options["stdout"], subprocess.DEVNULL)
             self.assertEqual(options["stderr"], subprocess.DEVNULL)
-        expected = (*pair.default_checks(shellcheck=True),
-                    pair.Check("fixture", ("test", "-f", "fixture"), 12),
-                    pair.Check("fixture", ("test", "-f", "fixture"), 12))
+        with patch.object(scratch_module.shutil, "which", return_value="/usr/bin/shellcheck"):
+            expected = (*scratch_module.installer_checks(),
+                        Check("fixture", ("test", "-f", "fixture"), 12),
+                        Check("fixture", ("test", "-f", "fixture"), 12))
         self.assertEqual(tuple(check for check, _ in self.vm.checked), expected)
         self.assertEqual([r.name for r in results[-2:]], ["repository:fixture", "stargate:fixture"])
         self.assertFalse(any(path.exists() for path in self.vm.wrote))
@@ -298,7 +299,7 @@ class PairTests(unittest.TestCase):
         self.assertEqual(self.vm.checked, [])
 
     def test_network_checks_are_recorded_as_blocked_without_launching(self):
-        check = pair.Check("external", ("fixture",), 10, True)
+        check = Check("external", ("fixture",), 10, True)
         with patch.object(pair, "read_checks", return_value=(check,)):
             results = self.run_pair()
         failures = [r for r in results if r.name.endswith(":external")]

@@ -8,12 +8,12 @@ import re
 import shutil
 import subprocess
 
-from engineer_checks import Check, CheckReceipt, read_checks, run_check
+from engineer_checks import CheckReceipt, read_checks, run_check
 from engineer_model import ENGINEER_PATH
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
-from engineer_scratch import Probe, bounded_scratch, named_checks, offline_path, run_group
+from engineer_scratch import Probe, bounded_scratch, installer_checks, named_checks, offline_path, run_check_group
 from engineer_systemd import command as systemd_command, run_transient
 from fleet_validate import HTTPS_GIT_URL
 import stargate_source
@@ -21,10 +21,6 @@ import stargate_source
 
 LIB = Path(__file__).resolve().parent
 SHA256 = re.compile(r"[0-9a-f]{64}")
-DEFAULT_TESTS = (
-    "policy", "agentsview", "headscale", "private_network", "sessions", "crew_mapping",
-    "fleet_checkout", "setup", "memory", "medical", "web", "toolchains",
-)
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 
@@ -50,16 +46,6 @@ class PlanInputs:
 
     config: dict
     fixture_secrets: dict
-
-
-def default_checks(*, shellcheck):
-    scripts = ("install.sh", "subspace-installer/install.sh")
-    checks = [Check(f"bash-syntax-{i}", ("bash", "-n", script), 30)
-              for i, script in enumerate(scripts, 1)]
-    if shellcheck:
-        checks.append(Check("shellcheck", ("shellcheck", *scripts), 60))
-    return (*checks, *(Check(name, ("python3", "-B", f"subspace-installer/tests/{name}_test.py"), 300)
-                       for name in DEFAULT_TESTS))
 
 
 def _write_inputs(app, inputs, selection):
@@ -180,10 +166,9 @@ def run_pair(sources: PairSources, inputs: PlanInputs, scratch_parent: Path, *, 
         deps = _phase("stargate-dependencies", app, (helper, (sources.bun, BUN_INPUT)),
                       _isolated_helper("install-deps"), STAGING_TIMEOUT, spawn, run)
         receipts = [staged, plan, deps]
-        defaults = default_checks(shellcheck=shutil.which("shellcheck", path=ENGINEER_PATH) is not None)
-        receipts.extend(run_group((*named_checks("installer", defaults), *named_checks("repository", repository)),
-                                   subspace, scratch, check_workspace, check_runner))
+        checks = (*named_checks("installer", installer_checks()), *named_checks("repository", repository))
+        receipts.extend(run_check_group(checks, subspace, scratch, check_workspace, check_runner))
         if deps.exit_code == 0:
-            receipts.extend(run_group(named_checks("stargate", gateway), stargate, scratch, check_workspace,
-                                       check_runner))
+            receipts.extend(run_check_group(named_checks("stargate", gateway), stargate, scratch, check_workspace,
+                                            check_runner))
         return receipts

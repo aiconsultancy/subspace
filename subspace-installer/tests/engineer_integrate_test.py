@@ -157,7 +157,7 @@ class IntegrationTests(unittest.TestCase):
         # A fake verifies the fixture scratch; no mounts or supervisor permissions are changed.
         verify = lambda path, _: Scratch(path, path.stat().st_dev, Path.stat)
         with (self.cache.work_store(fork.repository, pins=[(self.fixture.subspace_oss.as_uri(), fork.upstream)]) as store,
-              patch("engineer_integrate.default_checks", return_value=())):
+              patch("engineer_integrate.installer_checks", return_value=())):
             yield Integrator(self.plans, store, self.scratch, state_dir=self.state, check_workspace=check_workspace,
                              check_runner=check_runner, repair=repair, verify_scratch=verify)
 

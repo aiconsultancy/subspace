@@ -20,11 +20,9 @@ from engineer_checks import LIMIT, parse_checks, run_check
 from engineer_forge import ForgeError, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
-from engineer_model import ENGINEER_PATH
-from engineer_pair import default_checks
 from engineer_plan_model import IN_FLIGHT, StepState
 from engineer_plans import digest
-from engineer_scratch import bounded_scratch, named_checks, run_group
+from engineer_scratch import bounded_scratch, installer_checks, named_checks, run_check_group
 from git_source import remote_key
 
 
@@ -237,8 +235,7 @@ class Integrator:
         self.check_workspace, self.check_runner = check_workspace, check_runner
 
     def _required_checks(self, fork):
-        defaults = (default_checks(shellcheck=shutil.which("shellcheck", path=ENGINEER_PATH) is not None)
-                    if fork.component == "subspace" else ())
+        defaults = installer_checks() if fork.component == "subspace" else ()
         found = {}
         for commit in (fork.head, fork.upstream):
             text, why = commit_file(self.mirror.objects, commit, CHECK_MANIFEST, LIMIT)
@@ -270,7 +267,7 @@ class Integrator:
 
     def _check_commit(self, commit, required):
         with self._projection(commit) as checkout:
-            return _check_batch(run_group(required, checkout, self.scratch, self.check_workspace, self.check_runner))
+            return _check_batch(run_check_group(required, checkout, self.scratch, self.check_workspace, self.check_runner))
 
     def _git(self, worktree, *args, binary=False, config=()):
         # Commands such as git apply resolve paths from the process directory,
