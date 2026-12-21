@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from engineer_checks import (Check, LIMIT, included_makefiles, makefile_arguments, protected_paths, read_checks,
-                             run_check)  # noqa: E402
+from engineer_checks import Check, LIMIT, read_checks, run_check  # noqa: E402
+from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
 
 
 class FleetVM:
@@ -65,12 +65,12 @@ class ManifestTests(unittest.TestCase):
             self.assertFalse(protected(path), path)
 
     def test_missing_optional_includes_and_sourced_helpers_are_protected(self):
-        files = {"Makefile": "-include local.rules extra/*.conf\n", "tools/run": ". ./helpers/a\n",
+        files = {"Makefile": "-include local.rules extra/*.conf\n", "tools/run": ". ./helpers/a\nexec ./ci/assertions\n", "ci/assertions": "exit 1\n",
                  "helpers/a": 'source "helpers/b"\n', "helpers/b": "true\n"}
         checks = (Check("verify", ("bash", "tools/run"), 30),)
         guard = protected_paths(checks, included=included_makefiles(files, files.__getitem__),
                                 sources=[(files, files.__getitem__)])
-        for path in ("local.rules", "extra/new.conf", "helpers/a", "helpers/b"):
+        for path in ("local.rules", "extra/new.conf", "helpers/a", "helpers/b", "ci/assertions", "tools/sibling.js"):
             self.assertTrue(guard(path), path)
         self.assertFalse(guard("src/main.py"))
         wrap = protected_paths((Check("verify", ("tools/python3", "tools/verify.py"), 30),))
@@ -82,6 +82,16 @@ class ManifestTests(unittest.TestCase):
         for flag in ("-C=build", "-f=Rules"):
             with self.assertRaises(ValueError):
                 makefile_arguments(Check("verify", ("make", flag), 30))
+
+    def test_python_verifier_helpers_cannot_be_repaired_away(self):
+        files = {"tools/check.py": "from helpers import assertions\n",
+                 "tools/helpers/assertions.py": "from .more import verify\n",
+                 "tools/helpers/more.py": "def verify(): assert False\n"}
+        guard = protected_paths((Check("verify", ("python3", "tools/check.py"), 30),),
+                                sources=[(files, files.__getitem__)])
+        for path in (*files, "tools/helpers/__init__.py"):
+            self.assertTrue(guard(path), path)
+        self.assertFalse(guard("src/product.py"))
 
     def test_absence_bounded_json_and_duplicate_fields(self):
         with tempfile.TemporaryDirectory() as worktree:

@@ -18,7 +18,8 @@ import shutil
 from tempfile import NamedTemporaryFile
 from typing import Literal, NamedTuple
 
-from engineer_checks import LIMIT, included_makefiles, make_invocation, parse_checks, protected_paths, run_check
+from engineer_checks import LIMIT, parse_checks, run_check
+from engineer_repair_paths import included_makefiles, make_invocation, protected_paths
 from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
