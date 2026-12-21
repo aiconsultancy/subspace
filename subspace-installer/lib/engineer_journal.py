@@ -171,16 +171,20 @@ def text(column, limit, nullable=False):
             f"CAST({column} AS BLOB)")
 
 
-def integer(column):
-    """(the check, the projection) of an integer column."""
-    return f"typeof({column}) = 'integer'", column
+def integer(column, nullable=False, nonnegative=False):
+    """(the check, the projection) of an integer column; optionally also NULL, and optionally not negative."""
+    check = f"typeof({column}) IN ('integer', 'null')" if nullable else f"typeof({column}) = 'integer'"
+    return (f"{check} AND coalesce({column}, 0) >= 0" if nonnegative else check), column
 
 
-def _bounded(columns):
+def bounded(columns):
     """Guard SQL projections from trusted {column: (check, projection)}: valid, the conjunction of the checks, and
     each projection only for a valid row."""
     projections = ", ".join(f"CASE WHEN valid THEN {value} END AS {column}" for column, (_, value) in columns.items())
     return projections, " AND ".join(check for check, _ in columns.values())
+
+
+_bounded = bounded  # The name this module's own readers use.
 
 
 REQUEST_COLUMNS = {"target": text("target", UNIT_NAME_LIMIT, nullable=True),

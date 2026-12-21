@@ -1,0 +1,867 @@
+#!/usr/bin/env python3
+"""fleet-job: run a heavy check, build or push under the fleet lock, recorded in a shared job ledger.
+
+    fleet-job run --label KIND:NAME [--ship-lock NAME] [--wait | --no-wait] [--timeout SECONDS] [--detach]
+                  [--crew ID] [--repo KEY] [--branch NAME] [--head SHA] -- COMMAND...
+    fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME] [same lock options]
+    fleet-job status [--json] [--since HOURS]
+
+A detached supervisor (setsid) takes the ship lock, if any, then the fleet lock (flock on /opt/subspace-fleet, the
+same lock as `flock -n -E 75 --close /opt/subspace-fleet`), runs the job in its own process group and records how
+it ended, so the job outlives the shell that started it. It holds <job>.lock for as long as it lives: a reader
+that finds that lock free and no recorded end derives `interrupted` (it had started) or `left-queue` (it had not),
+and the owning officer's next call writes that down.
+
+The ledger is /var/lib/subspace-fleet/jobs/<officer>/<job>.json: owned by the officer, in the group every officer
+shares (GROUP), directories 0750 and files 0640. It records what job ran where and how it ended, never a command
+line, environment or output; each job's output goes to a private log in the officer's home. A job may report its
+current step by appending a step name as a line to the file FLEET_JOB_EVENTS names.
+
+A push resolves its remote's one push URL (rewriting applied, and refused if a second pass of rewriting would
+change it) and checks the head there, takes its checkout's lock, then reads the checkout once: that snapshot must
+show the branch checked out at the head with nothing uncommitted or untracked, and it is the baseline of the push.
+git pushes the commit by the remote's name, so the hooks see that name and the checked URL (prek's
+PRE_COMMIT_REMOTE_NAME and _URL), through a pre-push hook that refuses any other URL and then runs the checkout's
+own. The checkout lock covers one thing: another `fleet-job push` from that checkout, which waits for it (or exits
+75 with --no-wait). It does not stop anything else in the checkout, such as an edit, a commit or a checkout; the
+hooks run there, so do not change it while a push from it runs. A push whose checkout (HEAD, its branch, the
+index, tracked or untracked files) differs from the snapshot when the push ends is recorded `failed`
+(`checkout-changed-during-push`) with the remote SHA it read back: its hooks did not check that commit, so run
+them again.
+
+The URL check reads the URL, not the network: it cannot see where SSH really connects, as the officer's SSH
+configuration (Host mappings, core.sshCommand, GIT_SSH_COMMAND) is trusted and used as it is.
+
+When a job ends or is stopped, its supervisor stops the job's whole process group, waits until none of it is
+left, and only then exits and so releases its locks. A process that left the group (setsid) is not tracked, and a
+supervisor killed with SIGKILL stops only the job itself (PR_SET_PDEATHSIG).
+
+`push --signed` is refused for now: Stargate's signed adapter publishes the checkout's HEAD, not an expected head,
+so it could publish a commit other than the one checked. Use `subspace-github-officer push` directly until it
+accepts one.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+COMMAND = "fleet-job"
+GROUP = "ss-fleet-jobs"
+ROOT = Path("/var/lib/subspace-fleet/jobs")
+FLEET_LOCK = Path("/opt/subspace-fleet")
+EXIT_BUSY = 75
+POLICIES = ("coordinated", "flock")
+
+LABEL = re.compile(r"(push|check|build|suite):[a-z0-9][a-z0-9._-]{0,63}")
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+BRANCH = re.compile(r"(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._/-]{0,180}(?<!/)")
+SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+STEP = re.compile(r"[a-z0-9][a-z0-9._:/-]{0,79}")
+JOB = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
+
+ACTIVE = ("queued", "started")
+ENDED = ("finished", "failed", "skipped", "refused", "left-queue", "interrupted")
+SHOWN_ENDED = ("left-queue", "refused", "interrupted")
+# The exit status of a job that ended without its own (an interrupted job's derived ending among them).
+EXIT = {"finished": 0, "skipped": 0, "refused": EXIT_BUSY, "left-queue": EXIT_BUSY, "interrupted": 1, "failed": 1}
+POLL = 0.2
+GIT_TIMEOUT = 300  # Seconds for any one git read, ls-remote and fetch included.
+# The transports any git command of a push may use, in the one setting that overrides every protocol.* one:
+# no plain HTTP, git:// or remote helper (`name::url`, `name://`, remote.<name>.vcs).
+ALLOW_PROTOCOL = {"GIT_ALLOW_PROTOCOL": "file:https:ssh"}
+NO_REDIRECTS = ("-c", "http.followRedirects=false")  # For every URL; git_options() adds the checked one's.
+HELPER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*::")  # git's `<helper>::<address>`, at the start only
+SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://")
+# The pre-push hook of a push: refuse a URL other than the one checked, then run the checkout's own hook, by its
+# own path so that it finds what sits beside it (prek's pre-push.legacy), with the caller's own
+# GIT_ALLOW_PROTOCOL (or none), as the push's allowlist is the push's alone.
+GUARD_HOOK = """#!/bin/sh
+if [ "$2" != "$FLEET_JOB_PUSH_URL" ]; then
+    echo "fleet-job: refused a push to a URL other than the checked one" >&2
+    : > "$FLEET_JOB_REFUSED"
+    exit 1
+fi
+if [ -n "${FLEET_JOB_CALLER_ALLOW_PROTOCOL+set}" ]; then
+    GIT_ALLOW_PROTOCOL=$FLEET_JOB_CALLER_ALLOW_PROTOCOL
+    export GIT_ALLOW_PROTOCOL
+else
+    unset GIT_ALLOW_PROTOCOL
+fi
+unset FLEET_JOB_CALLER_ALLOW_PROTOCOL
+if [ -x "$FLEET_JOB_PRE_PUSH" ]; then
+    exec "$FLEET_JOB_PRE_PUSH" "$@"
+fi
+"""
+
+
+class JobError(Exception):
+    pass
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def seconds_since(stamp, at=None):
+    then = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return max(0, int(((at or datetime.now(timezone.utc)) - then).total_seconds()))
+
+
+def checked(value, pattern, what):
+    if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
+        raise JobError(f"{COMMAND}: invalid {what}")
+    return value
+
+
+def settings(env):
+    """The ledger root, fleet lock, policy and officer. FLEET_JOB_STATE moves the ledger for tests, which may then
+    also name the officer; a real officer is always the Linux user that runs the command (ss-<id>)."""
+    root = Path(env.get("FLEET_JOB_STATE") or ROOT)
+    officer = env.get("FLEET_JOB_OFFICER") if env.get("FLEET_JOB_STATE") else None
+    if officer is None:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        officer = user[3:] if user.startswith("ss-") else None
+    policy = env.get("FLEET_JOB_POLICY") or "coordinated"
+    return {
+        "root": root, "officer": checked(officer, NAME, "officer (run it as a fleet officer)") if officer else None,
+        "fleetLock": Path(env.get("FLEET_JOB_FLEET_LOCK") or FLEET_LOCK),
+        "policy": policy if policy in POLICIES else "coordinated",
+        "logs": Path(env.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/subspace/fleet-jobs",
+    }
+
+
+# --- The ledger ----------------------------------------------------------------------------------------------------
+
+
+def share(fd, directory):
+    """0640 in the directory's group, the one every officer shares, whatever the caller's umask and group."""
+    os.fchmod(fd, 0o640)
+    group = os.stat(directory).st_gid
+    if os.fstat(fd).st_gid != group:
+        os.fchown(fd, -1, group)
+
+
+def write_record(directory, record):
+    """Rewrite <job>.json atomically, shared with the fleet's officers."""
+    target = directory / f"{record['job']}.json"
+    temporary = directory / f".{record['job']}.{os.getpid()}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    try:
+        share(fd, directory)
+        os.write(fd, (json.dumps(record, sort_keys=True) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, target)
+
+
+def lock_free(path):
+    """Whether nobody holds path's lock. A shared, non-blocking probe never waits and never blocks a holder."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def abandoned(record):
+    """How an active job whose supervisor is gone ended: interrupted once it had started, else out of the queue."""
+    return {**record, "state": "interrupted" if record.get("startedAt") else "left-queue", "reason": "supervisor-gone"}
+
+
+def derive(record, directory):
+    """The record as a reader should see it: an active job whose supervisor is gone ended there."""
+    if record.get("state") in ACTIVE and lock_free(directory / f"{record['job']}.lock"):
+        return {**abandoned(record), "derived": True}
+    return record
+
+
+def read_records(root, officer=None):
+    """Every readable job record (or one officer's), derived, with the directory it came from."""
+    records = []
+    try:
+        officers = [root / officer] if officer else sorted(root.iterdir())
+    except OSError:
+        return records
+    for directory in officers:
+        if not NAME.fullmatch(directory.name):
+            continue
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            continue
+        for path in paths:
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and JOB.fullmatch(str(record.get("job", ""))) and record["job"] == path.stem:
+                records.append((derive(record, directory), directory))
+    return records
+
+
+def persist_derived(config):
+    """Write down the derived endings of the calling officer's own jobs, which only it may write."""
+    if config["officer"] is None:
+        return
+    for record, directory in read_records(config["root"], config["officer"]):
+        if record.get("derived"):
+            settle(directory, record["job"])
+
+
+def settle(directory, job):
+    """Write down one derived ending under the job's lock, from the record as it is now: a job that recorded its
+    own end after the first look keeps it, and one whose supervisor is back holding the lock is left alone."""
+    fd = os.open(directory / f"{job}.lock", os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        try:
+            current = json.loads((directory / f"{job}.json").read_text())
+        except (OSError, ValueError):
+            return
+        if current.get("state") in ACTIVE:
+            write_record(directory, {**abandoned(current), "endedAt": now()})
+    finally:
+        os.close(fd)
+
+
+def fleet_lock_held(path):
+    """Whether /proc/locks lists an flock on path's inode: read without taking the lock or seeing any process."""
+    try:
+        inode, locks = os.stat(path).st_ino, Path("/proc/locks").read_text()
+    except OSError:
+        return None
+    return any(re.search(rf"\bFLOCK\b.*:{inode} ", line) and "->" not in line for line in locks.splitlines())
+
+
+def holder(root, lock):
+    """The recorded running job that holds lock, if any."""
+    for record, _ in read_records(root):
+        if record.get("state") in ACTIVE and lock in record.get("holding", []):
+            return {key: record.get(key) for key in ("job", "officer", "crew", "label")}
+    return None
+
+
+# --- The supervisor ------------------------------------------------------------------------------------------------
+
+
+class Supervisor:
+    """Holds the job's lock, the ship and fleet locks and the job itself; records every change."""
+
+    def __init__(self, spec):
+        self.spec, self.root = spec, Path(spec["root"])
+        self.directory = self.root / spec["record"]["officer"]
+        self.record = dict(spec["record"])
+        self.child = None
+        self.destination = None  # The checked push URL, as git push takes it and the reads name it.
+        self.redirect_rules = None  # A private config file with the checked URL's own redirect rule.
+        self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
+
+    def save(self, **changes):
+        self.record.update(changes)
+        write_record(self.directory, self.record)
+
+    def say(self, message):
+        print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
+
+    def end(self, state, reason=None, code=None):
+        """Record how the job ended; returns its exit status."""
+        code = EXIT[state] if code is None else code
+        self.save(state=state, reason=reason, exitStatus=code, endedAt=now(), waitingOn=None)
+        self.say(f"{self.record['job']} {state}" + (f" ({reason})" if reason else ""))
+        return code
+
+    def acquire(self, name, path):
+        """Take one lock, waiting as the job asked. Returns an exit status when the job ends here."""
+        if name == "fleet":
+            fd = os.open(path, os.O_RDONLY)
+        else:
+            if not path.parent.is_dir():
+                path.parent.mkdir(mode=0o750)
+                os.chmod(path.parent, 0o750)
+                os.chown(path.parent, -1, self.directory.stat().st_gid)
+            fd = os.open(path, os.O_RDONLY | os.O_CREAT, 0o640)
+            share(fd, path.parent)
+        announced = False  # The descriptor stays open, and so the lock held, until the supervisor exits.
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.record["holding"] = [*self.record.get("holding", []), name]
+                return None
+            except BlockingIOError:
+                pass
+            if not self.spec["wait"]:
+                held_by = holder(self.root, name)
+                self.save(holder=held_by or {"job": None})
+                self.say(f"the {name} lock is held by " + (f"job {held_by['job']} ({held_by['officer']}, "
+                         f"{held_by['label']})" if held_by else "a job outside the ledger"))
+                return self.end("refused", "lock-busy")
+            if not announced:
+                self.save(waitingOn=name)
+                self.say(f"queued for the {name} lock")
+                announced = True
+            if self.deadline is not None and time.monotonic() >= self.deadline:
+                return self.end("left-queue", "timed-out")
+            time.sleep(POLL)
+
+    def git(self, *args, check=True):
+        """One git command in the checkout, its output as raw bytes: no input or prompt, every untracked file
+        shown whatever the configuration, no optional index write, and never longer than GIT_TIMEOUT."""
+        try:
+            result = subprocess.run(["git", "-c", "status.showUntrackedFiles=all", *self.git_options(),
+                                     "--no-optional-locks", *args],
+                                    cwd=self.spec["cwd"], stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=GIT_TIMEOUT,
+                                    env=self.git_environment({**os.environ, "GIT_TERMINAL_PROMPT": "0"}, probe=True))
+        except subprocess.TimeoutExpired as error:
+            raise JobError(f"git {args[0]} timed out") from error
+        if check and result.returncode:
+            raise JobError(f"git {args[0]} failed")
+        return result
+
+    # The push's git policy, for every git command it runs, the push included: git_options() last on the command
+    # line, git_environment() for the environment; the caller's own git configuration is otherwise left alone.
+
+    def git_options(self):
+        """The -c options that come last on every git command, after the caller's own (GIT_CONFIG_PARAMETERS)
+        and any configuration file, so they outrank them: no HTTP redirect for any URL, and the checked URL's own
+        rule, from a private file included here, which a URL-specific setting cannot outrank and which keeps the
+        URL out of argv. So smart-HTTP discovery cannot move a read or the push to another repository."""
+        return [*NO_REDIRECTS, *(["-c", f"include.path={self.redirect_rules}"] if self.redirect_rules else [])]
+
+    def git_environment(self, base, probe=False):
+        """base with GIT_ALLOW_PROTOCOL, which overrides every protocol.* setting. A probe also loses GIT_CONFIG,
+        which moves `git config` alone to another file, so that it reads the settings the push will."""
+        env = {**base, **ALLOW_PROTOCOL}
+        if probe:
+            env.pop("GIT_CONFIG", None)
+        return env
+
+    def adopt(self, destination):
+        """Take the checked destination for the reads, the push and the rule file. The reads name it exactly as
+        checked, from the push's own directory, so a relative path or `~` resolves as the push resolves it, and
+        push_destination() refused a URL that is also a remote's name. The rule file is written as bytes: a URL
+        holds its path's bytes as os.fsdecode() gave them."""
+        self.destination = destination
+        if transport(destination) == "https":
+            quoted = os.fsencode(destination).replace(b"\\", b"\\\\").replace(b'"', b'\\"')
+            rules = Path(self.record["log"]).with_suffix(".gitconfig")
+            fd = os.open(rules, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as rule:
+                rule.write(b'[http "' + quoted + b'"]\n\tfollowRedirects = false\n')
+            self.redirect_rules = rules
+
+    def lines(self, *args):
+        return [os.fsdecode(line) for line in self.git(*args, check=False).stdout.splitlines()]
+
+    def push_destination(self):
+        """The one URL a push to the remote goes to (pushurl, pushInsteadOf and insteadOf applied once, as git
+        push applies them), and why it cannot serve: none or several, a remote helper (`<helper>::` or any
+        remote.<name>.vcs, whatever it names), a configuration that cannot be read, a transport other than
+        https, ssh or file, or one that rewriting would change again when the checks read it directly."""
+        urls = self.lines("remote", "get-url", "--push", "--all", "--end-of-options", self.spec["remote"])
+        if len(urls) != 1:
+            return None, "push-destination-ambiguous"
+        vcs = self.git("config", "--get-all", "--end-of-options", f"remote.{self.spec['remote']}.vcs", check=False)
+        if vcs.returncode not in (0, 1):  # 1 is a setting that is not there; anything else, a probe that failed.
+            return None, "push-config-unreadable"
+        if HELPER.match(urls[0]) or vcs.returncode == 0:
+            return None, "push-destination-helper"
+        if transport(urls[0]) is None:
+            return None, "push-destination-transport"
+        # A URL that is also a remote's name would read as that remote, with its URL, helper and settings.
+        if urls[0] in self.lines("remote") or self.legacy_remote(urls[0]):
+            return None, "push-destination-names-a-remote"
+        if self.lines("ls-remote", "--get-url", "--end-of-options", urls[0]) != urls:
+            return None, "push-destination-rewritten"
+        return urls[0], None
+
+    def legacy_remote(self, name):
+        """Whether name, when git would take it for a remote's nickname (no `/`), has a legacy remote file:
+        $GIT_DIR/remotes/<name> or branches/<name>, in a linked worktree's common directory, which git reads as
+        that remote, refspecs and all, though `git remote` does not list it."""
+        if name in ("", ".", "..") or "/" in name:
+            return False
+        return any(os.path.lexists(os.fsdecode(self.git("rev-parse", "--path-format=absolute", "--git-path",
+                                                        f"{kind}/{name}").stdout.rstrip(b"\n")))
+                   for kind in ("remotes", "branches"))
+
+    def remote_sha(self):
+        ref = f"refs/heads/{self.record['branch']}"
+        out = self.lines("ls-remote", "--heads", "--end-of-options", self.destination, ref)
+        return next((line.split("\t")[0] for line in out if line.endswith(f"\t{ref}")), None)
+
+    def remote_check(self):
+        """None to push, or an exit status: the head already landed, or the remote moved elsewhere."""
+        self.save(step="remote-check")
+        remote, head = self.remote_sha(), self.record["head"]
+        self.save(remoteSha=remote)
+        if remote == head:
+            return self.end("skipped", "already-landed")
+        if remote is None:
+            return None
+        if self.git("cat-file", "-e", "--end-of-options", commit(remote), check=False).returncode:
+            # Objects only, into this repository: no local ref updated by a configured or legacy refspec (an empty
+            # --refmap), no submodule fetched (fetch.recurseSubmodules, submodule.recurse), no FETCH_HEAD written.
+            self.git("fetch", "--quiet", "--no-tags", "--refmap=", "--recurse-submodules=no", "--no-write-fetch-head",
+                     "--end-of-options", self.destination,
+                     f"refs/heads/{self.record['branch']}", check=False)
+        if self.git("merge-base", "--is-ancestor", "--end-of-options", commit(remote), commit(head),
+                    check=False).returncode:
+            return self.end("refused", "remote-diverged", 1)
+        return None
+
+    def snapshot(self):
+        """One read of the checkout as the push hooks will read it, raw: the branch checked out, HEAD, the
+        branch's ref, the index and every tracked change and untracked file (ignored files aside). Returns the
+        reads and their digest, the push's baseline."""
+        reads = {
+            "symbolic": self.git("symbolic-ref", "--quiet", "HEAD", check=False),
+            "head": self.git("rev-parse", "--verify", "HEAD^{commit}", check=False),
+            "branch": self.git("rev-parse", "--verify", "--end-of-options",
+                               f"refs/heads/{self.record['branch']}^{{commit}}", check=False),
+            "index": self.git("ls-files", "--stage", "-z", check=False),
+            "status": self.git("status", "--porcelain=v2", "--untracked-files=all", "-z", check=False),
+        }
+        digest = hashlib.sha256()
+        for result in reads.values():
+            digest.update(f"{result.returncode}\0".encode() + result.stdout + b"\0")
+        return reads, digest.hexdigest()
+
+    def checkout_problem(self, reads):
+        """Why a snapshot cannot publish the job's head: the branch checked out at that head, and nothing
+        uncommitted or untracked, so the hooks check that commit."""
+        head = f"{self.record['head']}\n".encode()
+        if (reads["symbolic"].stdout != f"refs/heads/{self.record['branch']}\n".encode()
+                or reads["head"].stdout != head or reads["branch"].stdout != head):
+            return "checkout-mismatch"
+        if reads["status"].returncode or reads["status"].stdout:
+            return "worktree-dirty"
+        return None
+
+    def checkout_lock(self):
+        """The lock that one `fleet-job push` from a checkout holds and any other `fleet-job push` from it waits
+        for, and nothing else: a file in the checkout's own Git directory (a linked worktree's, not the
+        repository's), named in the ledger by a digest of that directory, never its path."""
+        directory = os.fsdecode(self.git("rev-parse", "--absolute-git-dir").stdout.rstrip(b"\n"))
+        name = f"checkout:{hashlib.sha256(os.fsencode(directory)).hexdigest()[:12]}"
+        return name, Path(directory) / "fleet-job-push.lock"
+
+    def guard_hooks(self):
+        """A private hooks directory for the push: GUARD_HOOK as pre-push, and every other hook of the checkout
+        as it is. Returns it, and the environment GUARD_HOOK reads."""
+        original = Path(self.lines("rev-parse", "--path-format=absolute", "--git-path", "hooks")[0])
+        hooks = Path(self.record["log"]).with_suffix(".hooks")
+        shutil.rmtree(hooks, ignore_errors=True)
+        hooks.mkdir(mode=0o700)
+        if original.is_dir():
+            for entry in original.iterdir():
+                if entry.name != "pre-push":
+                    (hooks / entry.name).symlink_to(entry)
+        guard = os.open(hooks / "pre-push", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+        with os.fdopen(guard, "w") as script:
+            script.write(GUARD_HOOK)
+        refused = Path(self.record["log"]).with_suffix(".refused")
+        refused.unlink(missing_ok=True)
+        caller = self.spec["env"].get("GIT_ALLOW_PROTOCOL")
+        return hooks, {"FLEET_JOB_PUSH_URL": self.destination, "FLEET_JOB_PRE_PUSH": str(original / "pre-push"),
+                       "FLEET_JOB_REFUSED": str(refused),
+                       **({} if caller is None else {"FLEET_JOB_CALLER_ALLOW_PROTOCOL": caller})}
+
+    def push_command(self, hooks):
+        """The push of exactly the checked head and nothing else: git pushes the commit itself, by the remote's
+        name so the hooks read it as an ordinary push to that remote, through the guard that refuses any URL but
+        the checked one. The explicit refspec wins over remote.<name>.push and push.default; the rest of the
+        configuration that would send more, or send it otherwise, is overridden here: tags that follow
+        (push.followTags), submodules (push.recurseSubmodules, submodule.recurse), a signed push (push.gpgSign),
+        push options for the server (push.pushOption), a mirror (remote.<name>.mirror) and a command run for
+        the push (remote.<name>.receivepack). Its environment (git_environment()) rules out a remote helper
+        (remote.<name>.vcs) and git_options() any HTTP redirect."""
+        branch, head, remote = self.record["branch"], self.record["head"], self.spec["remote"]
+        return ["git", "-c", f"core.hooksPath={hooks}", "-c", "push.pushOption=",
+                "-c", f"remote.{remote}.mirror=false", *self.git_options(),
+                "push", "--no-follow-tags", "--recurse-submodules=no", "--no-signed",
+                "--receive-pack=git-receive-pack", "--end-of-options", remote, f"{commit(head)}:refs/heads/{branch}"]
+
+    def stop(self, signum, _frame):
+        if self.child is not None:
+            terminate(self.child)
+        self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
+        sys.exit(128 + signum)
+
+    def run(self):
+        """The job, then whatever is left of its process group stopped before the supervisor exits, which is
+        when its locks are released."""
+        try:
+            return self.supervise()
+        except (JobError, OSError, ValueError):
+            return self.end("failed", "supervisor-error")
+        finally:
+            if self.child is not None:
+                terminate(self.child)
+            if self.redirect_rules:
+                self.redirect_rules.unlink(missing_ok=True)
+
+    def supervise(self):
+        job_lock = os.open(self.directory / f"{self.record['job']}.lock", os.O_RDONLY | os.O_CREAT, 0o640)
+        share(job_lock, self.directory)
+        fcntl.flock(job_lock, fcntl.LOCK_EX)
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, self.stop)
+        self.save(state="queued", queuedAt=now(), holding=[], waitingOn=None)
+        is_push = self.record["kind"] == "push"
+        if is_push:
+            destination, problem = self.push_destination()
+            if problem:
+                return self.end("refused", problem, 1)
+            self.adopt(destination)
+            if (status := self.remote_check()) is not None:
+                return status
+        # Always the checkout lock, then the ship lock, then the fleet lock: a job never holds the fleet lock while
+        # it waits for its ship, and a push waiting for its checkout holds nothing.
+        locks = [("fleet", Path(self.spec["fleetLock"]))]
+        if ship := self.spec.get("shipLock"):
+            locks.insert(0, (f"ship:{ship}", self.directory / "locks" / f"{ship}.lock"))
+        if is_push:
+            locks.insert(0, self.checkout_lock())
+        for name, path in locks:
+            if (status := self.acquire(name, path)) is not None:
+                return status
+        self.save(state="started", startedAt=now(), waitingOn=None, step=None)
+        self.say(f"{self.record['job']} started")
+        if not is_push:
+            return self.execute(self.spec["command"], {})
+        if (status := self.remote_check()) is not None:
+            return status
+        # The baseline first, and every check of the checkout from it: a change after it shows when the push ends.
+        reads, baseline = self.snapshot()
+        if problem := self.checkout_problem(reads) or (
+                "push-destination-changed" if self.push_destination() != (self.destination, None) else None):
+            return self.end("refused", problem, 1)
+        hooks, guard = self.guard_hooks()
+        self.save(step="push")
+        try:
+            status = self.execute(self.push_command(hooks), guard, baseline)
+        finally:
+            shutil.rmtree(hooks, ignore_errors=True)
+        return status
+
+    def execute(self, command, extra_env, baseline=None):
+        events = Path(self.record["log"]).with_suffix(".events")
+        events.touch(mode=0o600)
+        # The guard hook's saved allowlist is the supervisor's to give (guard_hooks()), never the caller's.
+        inherited = {key: value for key, value in self.spec["env"].items() if key != "FLEET_JOB_CALLER_ALLOW_PROTOCOL"}
+        env = {**inherited, **extra_env, "FLEET_JOB_EVENTS": str(events), "FLEET_JOB_ID": self.record["job"]}
+        if baseline is not None:
+            env = self.git_environment(env)
+        with open(self.record["log"], "ab") as log:
+            self.child = subprocess.Popen(command, cwd=self.spec["cwd"], env=env, stdin=subprocess.DEVNULL,
+                                          stdout=log, stderr=subprocess.STDOUT, preexec_fn=job_session)
+        while (status := self.child.poll()) is None:
+            self.follow_step(events)
+            time.sleep(POLL)
+        self.follow_step(events)
+        terminate(self.child)  # What the job left behind in its group, before the locks are released.
+        if baseline is not None:
+            self.save(remoteSha=self.remote_sha())
+            if Path(extra_env["FLEET_JOB_REFUSED"]).exists():
+                Path(extra_env["FLEET_JOB_REFUSED"]).unlink()
+                return self.end("failed", "push-destination-changed")
+            # The hooks ran in this checkout: changed meanwhile, they did not check the commit that was pushed.
+            if self.snapshot()[1] != baseline:
+                return self.end("failed", "checkout-changed-during-push")
+            if status == 0 and self.record["remoteSha"] != self.record["head"]:
+                return self.end("failed", "remote-not-at-head")
+        if status == 0:
+            return self.end("finished")
+        return self.end("failed", "signal" if status < 0 else "exit-status", status if status > 0 else 128 - status)
+
+    def follow_step(self, events):
+        try:
+            lines = events.read_text(errors="replace").split()
+        except OSError:
+            return
+        step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
+        if step and step != self.record.get("step"):
+            self.save(step=step)
+
+
+def transport(url):
+    """The transport git takes for url, as it decides (transport.c, connect.c): https, ssh (`ssh://`, the older
+    `git+ssh://` and `ssh+git://`, or scp-like `[user@]host:path`), file (`file://` or a local path), or None for
+    any other, a remote helper among them."""
+    if url is None or HELPER.match(url):
+        return None
+    if scheme := SCHEME.match(url):
+        return {"https": "https", "ssh": "ssh", "git+ssh": "ssh", "ssh+git": "ssh", "file": "file"}.get(
+            scheme[1].lower())
+    colon, slash = url.find(":"), url.find("/")
+    return "file" if colon < 0 or 0 <= slash < colon else "ssh"
+
+
+def commit(sha):
+    """A full SHA as the commit it names, never as a ref named after it: a push's source matches a branch or tag
+    of that name before the object, so a bare SHA could publish whatever that ref points at."""
+    return f"{sha}^{{commit}}"
+
+
+def job_session():
+    """In the job, before it starts: a process group of its own, and SIGTERM if the supervisor dies first, so a
+    killed supervisor does not leave its job running unrecorded (descendants it starts may outlive it)."""
+    os.setsid()
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
+def terminate(process, grace=10):
+    """Stop the job's whole process group, the job and anything it left in it: SIGTERM, then SIGKILL whatever is
+    left after grace seconds, then wait until none of it is left (the job reaped, the rest reaped by init)."""
+
+    def gone():
+        process.poll()
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        if gone():
+            return
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + grace
+        while not gone() and time.monotonic() < deadline:
+            time.sleep(POLL / 4)
+
+
+def supervise():
+    spec = json.loads(sys.stdin.read())
+    sys.stdin.close()
+    return Supervisor(spec).run()
+
+
+# --- The launcher --------------------------------------------------------------------------------------------------
+
+
+def job_spec(args, config, env):
+    officer = config["officer"]
+    if officer is None:
+        raise JobError(f"{COMMAND}: run it as a fleet officer (ss-<id>)")
+    if not (config["root"] / officer).is_dir():
+        raise JobError(f"{COMMAND}: there is no job ledger for {officer} at {config['root'] / officer}")
+    push = args.verb == "push"
+    label = checked(args.label or (f"push:{args.repo}" if push else None), LABEL, "label (push|check|build|suite:NAME)")
+    if label is None:
+        raise JobError(f"{COMMAND}: run needs --label KIND:NAME")
+    if push and not (args.repo and args.branch and args.head):
+        raise JobError(f"{COMMAND}: push needs --repo, --branch and --head")
+    command = list(args.command[1:] if args.command[:1] == ["--"] else args.command) if not push else []
+    if not push and not command:
+        raise JobError(f"{COMMAND}: run needs a command after --")
+    job = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
+    log = config["logs"] / f"{job}.log"
+    record = {
+        "version": 1, "job": job, "kind": args.verb, "officer": officer,
+        "crew": checked(args.crew, NAME, "crew ID"), "label": label,
+        "repository": checked(args.repo, NAME, "repository key"), "branch": checked(args.branch, BRANCH, "branch"),
+        "head": checked(args.head, SHA, "head (a full commit SHA)"), "log": str(log),
+        "state": "queued", "step": None, "exitStatus": None, "remoteSha": None,
+    }
+    wait = config["policy"] == "flock" if args.wait is None else args.wait
+    return {"record": record, "command": command, "cwd": os.getcwd(), "env": dict(env), "wait": wait,
+            "timeout": args.timeout, "shipLock": checked(args.ship_lock, NAME, "ship lock name"),
+            "remote": checked(args.remote, REMOTE, "remote name"),
+            "root": str(config["root"]), "fleetLock": str(config["fleetLock"])}
+
+
+def launch(args, config, env):
+    if env.get("FLEET_JOB_ID"):
+        # The outer job holds the locks an inner one would wait for, forever: refuse, never run it inline.
+        raise JobError(f"{COMMAND}: refused inside fleet job {env['FLEET_JOB_ID']}, which already holds the locks; "
+                       "run the command directly")
+    spec = job_spec(args, config, env)
+    config["logs"].mkdir(mode=0o700, parents=True, exist_ok=True)
+    log = Path(spec["record"]["log"])
+    log.touch(mode=0o600)
+    record_path = config["root"] / config["officer"] / f"{spec['record']['job']}.json"
+    with open(log, "ab") as output:
+        supervisor = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_supervise"],
+                                      stdin=subprocess.PIPE, stdout=output, stderr=output, start_new_session=True,
+                                      env=env)
+    supervisor.stdin.write(json.dumps(spec).encode())
+    supervisor.stdin.close()
+    deadline = time.monotonic() + 30
+    while not record_path.exists():
+        if supervisor.poll() is not None or time.monotonic() > deadline:
+            raise JobError(f"{COMMAND}: the supervisor did not start; see {log}")
+        time.sleep(POLL)
+    if args.detach:
+        print(spec["record"]["job"])
+        return 0
+    return follow(supervisor, record_path, log)
+
+
+def follow(supervisor, record_path, log):
+    """Copy the job's log to standard output until it ends, then return its exit status. It stops only at an end
+    of the log read after the supervisor had exited, so the job's last output, written just before, is copied."""
+    with open(log, "rb") as source:
+        while True:
+            exited = supervisor.poll() is not None
+            chunk = source.read(65536)
+            if chunk:
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                continue
+            if exited:
+                break
+            time.sleep(POLL)
+    record = derive(json.loads(record_path.read_text()), record_path.parent)
+    if record.get("derived") or record.get("exitStatus") is None:
+        return EXIT.get(record["state"], 1)
+    return record["exitStatus"]
+
+
+# --- Status --------------------------------------------------------------------------------------------------------
+
+
+def status(config, since_hours):
+    at = datetime.now(timezone.utc)
+    running, waiting, ended = [], [], []
+    for record, _ in read_records(config["root"]):
+        entry = {key: record.get(key) for key in ("job", "officer", "crew", "label", "repository", "branch", "head",
+                                                    "state", "step", "waitingOn", "reason", "exitStatus",
+                                                    "remoteSha", "holder", "queuedAt", "startedAt", "endedAt")}
+        if record["state"] == "started":
+            entry["elapsedSeconds"] = seconds_since(record["startedAt"], at)
+            running.append(entry)
+        elif record["state"] == "queued":
+            entry["waitedSeconds"] = seconds_since(record["queuedAt"], at) if record.get("queuedAt") else 0
+            waiting.append(entry)
+        elif record["state"] in SHOWN_ENDED:
+            last = record.get("endedAt") or record.get("startedAt") or record.get("queuedAt")
+            if last is None or seconds_since(last, at) <= since_hours * 3600:
+                ended.append(entry)
+    waiting.sort(key=lambda entry: entry.get("queuedAt") or "")
+    ended.sort(key=lambda entry: entry.get("endedAt") or entry.get("queuedAt") or "")
+    held = fleet_lock_held(config["fleetLock"])
+    return {"running": running, "waiting": waiting, "ended": ended, "fleetLockHeld": held,
+            "unrecordedHolder": bool(held) and not running}
+
+
+def duration(seconds):
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m{seconds:02d}s"
+
+
+def who(entry):
+    return entry["officer"] + (f"/{entry['crew']}" if entry.get("crew") else "")
+
+
+def status_text(report):
+    lines = ["Running:"]
+    lines += [f"  {e['job']}  {who(e)}  {e['label']}  for {duration(e['elapsedSeconds'])}"
+              + (f"  step {e['step']}" if e.get("step") else "") for e in report["running"]] or ["  none"]
+    if report["unrecordedHolder"]:
+        lines.append("  the fleet lock is held by a job outside the ledger")
+    lines.append("Waiting, in the order they joined the queue:")
+    lines += [f"  {e['job']}  {who(e)}  {e['label']}  waited {duration(e['waitedSeconds'])}"
+              + (f"  for the {e['waitingOn']} lock" if e.get("waitingOn") else "") for e in report["waiting"]] \
+        or ["  none"]
+    lines.append("Left the queue, refused or interrupted:")
+    lines += [f"  {e['job']}  {who(e)}  {e['label']}  {e['state']}" + (f" ({e['reason']})" if e.get("reason") else "")
+              + (f"  at step {e['step']}" if e["state"] == "interrupted" and e.get("step") else "")
+              + (f"  held by {e['holder']['job']}" if e["state"] == "refused" and (e.get("holder") or {}).get("job")
+                 else "") for e in report["ended"]] or ["  none"]
+    return "\n".join(lines) + "\n"
+
+
+# --- Command line --------------------------------------------------------------------------------------------------
+
+
+def parser():
+    top = argparse.ArgumentParser(prog=COMMAND, description="Run heavy checks and pushes under the fleet lock.")
+    verbs = top.add_subparsers(dest="verb", required=True)
+    for verb in ("run", "push"):
+        sub = verbs.add_parser(verb)
+        sub.add_argument("--label")
+        sub.add_argument("--crew")
+        sub.add_argument("--ship-lock")
+        sub.add_argument("--repo")
+        sub.add_argument("--branch")
+        sub.add_argument("--head")
+        waiting = sub.add_mutually_exclusive_group()
+        waiting.add_argument("--wait", dest="wait", action="store_true", default=None)
+        waiting.add_argument("--no-wait", dest="wait", action="store_false")
+        sub.add_argument("--timeout", type=float)
+        sub.add_argument("--detach", action="store_true")
+        if verb == "run":
+            sub.add_argument("command", nargs=argparse.REMAINDER)
+        else:
+            sub.add_argument("--remote", default="origin")
+            sub.add_argument("--signed", action="store_true", help="refused for now; see the module docstring")
+    show = verbs.add_parser("status")
+    show.add_argument("--json", action="store_true")
+    show.add_argument("--since", type=float, default=24, help="hours of ended jobs to show (default 24)")
+    return top
+
+
+def main(argv=None, env=None):
+    env = dict(os.environ if env is None else env)
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["_supervise"]:
+        return supervise()
+    args = parser().parse_args(argv)
+    if args.verb == "push" and args.signed:
+        # Before any lock or record: the adapter would publish HEAD, not the checked head.
+        print(f"{COMMAND}: signed pushes need a Stargate adapter that accepts an expected head; until then, use "
+              "subspace-github-officer push directly", file=sys.stderr)
+        return 2
+    config = settings(env)
+    try:
+        persist_derived(config)
+        if args.verb == "status":
+            report = status(config, args.since)
+            sys.stdout.write(json.dumps(report, indent=2) + "\n" if args.json else status_text(report))
+            return 0
+        if args.timeout is not None and args.timeout <= 0:
+            raise JobError(f"{COMMAND}: --timeout must be positive")
+        if args.verb == "run":
+            args.remote = "origin"
+        return launch(args, config, env)
+    except JobError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

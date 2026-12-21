@@ -39,10 +39,8 @@ scratch() { GIT_INDEX_FILE="$work/index" GIT_OBJECT_DIRECTORY="$work/git/objects
 
 # Check each command before the filtered list can be used.
 listed() {
-    iconv -f UTF-8 -t UTF-8 < "subspace-installer/host-payload/$1" > "$work/raw" ||
-        die "Could not read the payload $1 list as UTF-8."
-    awk -f subspace-installer/host-payload/lines.awk \
-        "$work/raw" > "$work/$1" || die "Invalid encoding or control character in the payload $1 list."
+    sh subspace-installer/host-payload/lines.sh "subspace-installer/host-payload/$1" > "$work/$1" ||
+        die "Could not read the payload $1 list."
 }
 
 # The first declared origin, judged on its bytes: no control character or DEL anywhere (a line break becomes \001
