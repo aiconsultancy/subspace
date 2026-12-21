@@ -2278,6 +2278,26 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             for name, text in golden[mode].items():
                 self.assertEqual(rendered[mode][name], text, f"{mode}: {name}")
 
+    def test_the_plain_names_delegate_captain_cannot_publish_through_fleet_job_and_its_crew_can(self):
+        """The installed policy of the example fleet as set up now: its captain with crew delegates, so its server's
+        rules refuse fleet-job push as they refuse git push; its crew's sessions add Stargate's coding rules."""
+        config, secrets = self.fleets()["plain-names"]
+        rendered = self.render_mode(config, secrets)
+        captain = json.loads(rendered["etc/opencode-ouzel.json"])
+        rear = json.loads(rendered["etc/opencode-atlas.json"])["permissions"]
+        push = f"/opt/subspace-fleet/bin/fleet-job push --repo project --branch crew/example --head {'a' * 40}"
+        run = "fleet-job run --label check:project -- make test"
+        self.assertEqual(fixture.opencode_decision(captain["permissions"], "shell", [push]), "deny")
+        self.assertEqual(fixture.opencode_decision(captain["permissions"], "shell", ["git push origin HEAD"]), "deny")
+        self.assertEqual(fixture.opencode_decision(captain["permissions"], "shell", [run, "fleet-job status"]), "allow")
+        crew = captain["plugins"][0]["options"]["team"]
+        self.assertEqual((crew["toolAccess"], {worker["permissionProfile"] for worker in crew["crew"]}),
+                         ("curated", {"coding"}))
+        # Stargate's curated coding profile (src/coordination/crew/execution/policy.ts) opens the shell last.
+        session = [*captain["permissions"], {"action": "shell", "resource": "*", "effect": "allow"}]
+        self.assertEqual(fixture.opencode_decision(session, "shell", [push, "git push origin HEAD"]), "allow")
+        self.assertNotEqual(fixture.opencode_decision(rear, "shell", [push]), "allow")
+
     def combined(self, config):
         """The four installer features together: IRC certificates (the remote default), Slack bots for the rear
         admiral and the captain, repository notes, and the API block subspace-setup writes, which is the same

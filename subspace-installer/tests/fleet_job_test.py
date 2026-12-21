@@ -452,7 +452,20 @@ class FleetJobPushTests(unittest.TestCase):
             "root": str(self.fleet.root), "timeout": None, "remote": "origin", "cwd": str(self.work),
             "record": {"officer": "alpha", "branch": "feature", "head": head, "repository": "demo"}})
         self.assertEqual(supervisor.push_command(),
-                         ["git", "push", "--end-of-options", "origin", f"{head}:refs/heads/feature"])
+                         ["git", "push", "--end-of-options", "origin", f"{head}^{{commit}}:refs/heads/feature"])
+
+    def test_a_branch_or_tag_named_after_the_head_does_not_change_what_is_pushed(self):
+        for kind in ("branch", "tag"):
+            with self.subTest(kind=kind):
+                other = self.commit(f"other for {kind}")
+                head = self.commit(f"head for {kind}")
+                # A ref of the head's full name at another commit, which a bare SHA source would publish.
+                self.git(self.work, kind, head, other)
+                completed = self.push(head)
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                [record] = [record for record in self.fleet.records("alpha") if record["head"] == head]
+                self.assertEqual((record["state"], record["remoteSha"]), ("finished", head))
+                self.assertEqual(self.remote_head(), head)
 
     def test_an_option_like_remote_is_refused(self):
         head = self.commit("one")

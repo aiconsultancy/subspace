@@ -762,6 +762,10 @@ any command runs, chained, piped or in a subshell, except
   listing option that deletes, renames, copies or sets an upstream
   (`git branch -r -d`, `-rd`, `-a -m`, `-u`) is refused again, and so is a
   name after `git branch -v`, which creates that branch;
+- `fleet-job push`, which runs `git push` for its caller, as the command,
+  its script `fleet_job.py` or its module `fleet_job`, after anything before
+  it; `fleet-job run` and `status` still run, but a `fleet-job run` whose
+  command line contains a refused Git command is refused like that command;
 - the in-place editors `sed -i` and `perl -i`.
 
 Each Git rule covers `git` itself, Git's global options before the

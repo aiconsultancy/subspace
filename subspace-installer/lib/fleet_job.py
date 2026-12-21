@@ -305,10 +305,11 @@ class Supervisor:
             return self.end("skipped", "already-landed")
         if remote is None:
             return None
-        if self.git("cat-file", "-e", "--end-of-options", f"{remote}^{{commit}}", check=False).returncode:
+        if self.git("cat-file", "-e", "--end-of-options", commit(remote), check=False).returncode:
             self.git("fetch", "--quiet", "--no-tags", "--end-of-options", self.destination,
                      f"refs/heads/{self.record['branch']}", check=False)
-        if self.git("merge-base", "--is-ancestor", "--end-of-options", remote, head, check=False).returncode:
+        if self.git("merge-base", "--is-ancestor", "--end-of-options", commit(remote), commit(head),
+                    check=False).returncode:
             return self.end("refused", "remote-diverged", 1)
         return None
 
@@ -317,7 +318,7 @@ class Supervisor:
         uncommitted, and the remote's push destination still the one checked, so its hooks check that commit."""
         branch, head = self.record["branch"], self.record["head"]
         current = self.git("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
-        if current != branch or self.git("rev-parse", "HEAD").stdout.strip() != head \
+        if current != branch or self.git("rev-parse", "--verify", "HEAD^{commit}").stdout.strip() != head \
                 or self.git("rev-parse", "--verify", "--end-of-options", f"refs/heads/{branch}").stdout.strip() != head:
             return "checkout-mismatch"
         if self.git("status", "--porcelain").stdout.strip():
@@ -327,10 +328,10 @@ class Supervisor:
         return None
 
     def push_command(self):
-        """The push of exactly the checked head: git pushes the SHA itself, through the remote's name so the push
-        hooks read it as an ordinary push to that remote."""
+        """The push of exactly the checked head: git pushes the commit itself, through the remote's name so the
+        push hooks read it as an ordinary push to that remote."""
         branch, head = self.record["branch"], self.record["head"]
-        return ["git", "push", "--end-of-options", self.spec["remote"], f"{head}:refs/heads/{branch}"]
+        return ["git", "push", "--end-of-options", self.spec["remote"], f"{commit(head)}:refs/heads/{branch}"]
 
     def stop(self, signum, _frame):
         if self.child is not None and self.child.poll() is None:
@@ -406,6 +407,12 @@ class Supervisor:
         step = next((line for line in reversed(lines) if STEP.fullmatch(line)), None)
         if step and step != self.record.get("step"):
             self.save(step=step)
+
+
+def commit(sha):
+    """A full SHA as the commit it names, never as a ref named after it: a push's source matches a branch or tag
+    of that name before the object, so a bare SHA could publish whatever that ref points at."""
+    return f"{sha}^{{commit}}"
 
 
 def job_session():

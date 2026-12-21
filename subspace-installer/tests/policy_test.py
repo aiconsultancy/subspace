@@ -272,6 +272,10 @@ class CrewMappingPolicyTests(unittest.TestCase):
         self.assertIn("serve 8484 /var/lib/subspace-fleet/gateway/data/api-token", service.args[1])
 
 
+def fleet_job_rule(rule):
+    return any(name in rule["resource"] for name in ("fleet-job", "fleet_job"))
+
+
 class FleetJobPolicyTests(unittest.TestCase):
     def test_only_the_rear_admiral_may_run_the_read_only_status_verb(self):
         cfg = validate(example_config(), officer_secrets(), check_files=False)
@@ -285,6 +289,46 @@ class FleetJobPolicyTests(unittest.TestCase):
             self.assertNotEqual(fixture.opencode_decision(rear_grants, "shell", [command]), "allow")
         self.assertFalse(any(str(rule["resource"]).startswith("fleet-job")
                              for rule in runtime.harness_permissions(cfg, stargate_features(cfg), captain)))
+
+    def test_where_git_push_is_refused_fleet_job_push_is_too_and_run_and_status_stay(self):
+        """A delegate captain's shell refuses fleet-job push, which runs git push for it, in every spelling of the
+        command, and a fleet-job run whose command line holds a git push; captains and crew that may push keep it."""
+        cfg = captain_fleet("delegate")
+        delegate = cfg["members"][1]["harness"]["permissions"]
+        head = "a" * 40
+        for line in (f"fleet-job push --repo project --branch crew/example --head {head}", "fleet-job push",
+                     f"/opt/subspace-fleet/bin/fleet-job push --repo project --branch b --head {head}",
+                     f"env TZ=UTC fleet-job push --repo project --branch b --head {head} --remote origin",
+                     f"/usr/bin/python3 /opt/subspace-fleet/lib/fleet_job.py push --repo project --head {head}",
+                     f"PYTHONPATH=/opt/subspace-fleet/lib python3 -m fleet_job push --head {head}",
+                     f"fleet-job  push --repo project --branch b --head {head}",
+                     "fleet-job run --label push:project -- git push origin HEAD:refs/heads/crew/example",
+                     "fleet-job run --label push:project --ship-lock bun-job -- git -C project push",
+                     "/opt/subspace-fleet/bin/fleet-job run --label push:project -- env git push"):
+            with self.subTest(line):
+                self.assertEqual(fixture.opencode_decision(delegate, "shell", [line]), "deny")
+        allowed = ("fleet-job run --label check:project -- make test", "fleet-job status", "fleet-job status --json",
+                   "/opt/subspace-fleet/bin/fleet-job run --label build:web --ship-lock bun-job -- bun run build",
+                   "fleet-job run --label check:project --wait --timeout 600 -- git status")
+        for line in allowed:
+            with self.subTest(line):
+                self.assertEqual(fixture.opencode_decision(delegate, "shell", [line]), "allow")
+        # Its crew's sessions take Stargate's curated coding rules after the server's: an open shell
+        # (src/coordination/crew/execution/policy.ts, crewPermissions), so they push either way.
+        crew = [*delegate, {"action": "shell", "resource": "*", "effect": "allow"}]
+        for line in (f"fleet-job push --repo project --branch crew/example --head {head}", "git push origin HEAD"):
+            self.assertEqual(fixture.opencode_decision(crew, "shell", [line]), "allow")
+        # A captain that codes gets no fleet-job rule of its own; an operator's open shell lets it push both ways.
+        standard = captain_fleet()
+        self.assertFalse(any(fleet_job_rule(rule) for person in standard["members"]
+                             for rule in person["harness"]["permissions"]))
+        full = captain_fleet(harness={"extraPermissions": [{"action": "shell", "resource": "*", "effect": "allow"}]})
+        for line in (f"fleet-job push --repo project --branch b --head {head}", "git push origin HEAD"):
+            self.assertEqual(fixture.opencode_decision(full["members"][1]["harness"]["permissions"], "shell", [line]),
+                             "allow")
+        # The rule follows Git's: one fleet-job rule per refused Git subcommand that fleet-job runs.
+        self.assertEqual([rule["resource"] for rule in delegate if fleet_job_rule(rule)],
+                         [*roles.fleet_job_forms("push *"), *roles.fleet_job_forms(" *")])
 
     def test_the_ledger_is_shared_by_group_and_each_directory_owned_by_its_officer(self):
         cfg = validate(example_config(), officer_secrets(), check_files=False)
