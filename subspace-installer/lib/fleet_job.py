@@ -278,18 +278,17 @@ class Supervisor:
         self.deadline = None if spec["timeout"] is None else time.monotonic() + spec["timeout"]
 
     def save(self, **changes):
-        """Write the record with changes, and take them into the record once it is written: a save that fails
-        leaves the record as the ledger has it, which is the new one when the failure came after the rename
-        (the directory's sync)."""
-        record = {**self.record, **changes}
+        """Take changes into the record, then write it, so a stop that lands during the write records them too. A
+        save that fails before the record is replaced restores the record as it was; one that fails after
+        (durable_file.NotSynced, the directory's sync) keeps the new one, which the ledger has."""
+        previous, self.record = self.record, {**self.record, **changes}
         try:
-            write_record(self.directory, record)
-        except OSError:
-            with contextlib.suppress(OSError, ValueError):
-                if json.loads((self.directory / f"{record['job']}.json").read_text()) == record:
-                    self.record = record
+            write_record(self.directory, self.record)
+        except durable_file.NotSynced:
             raise
-        self.record = record
+        except OSError:
+            self.record = previous
+            raise
 
     def say(self, message):
         print(f"{COMMAND}: {message}", file=sys.stderr, flush=True)
@@ -516,13 +515,15 @@ class Supervisor:
     def stop(self, signum, _frame):
         """The stop signal's handler: whatever recording the ending does, even failing, the supervisor exits
         (SystemExit), so a stop that lands in a step's save is never taken for that save failing."""
-        self.stopping = signum
+        if not self.stopping:  # The first stop is the one recorded and exited with.
+            self.stopping = signum
         try:
             if self.child is not None:
-                terminate(self.child)
+                with contextlib.suppress(OSError):
+                    terminate(self.child)
             self.end("interrupted" if self.record.get("startedAt") else "left-queue", "stopped")
         finally:
-            sys.exit(128 + signum)
+            sys.exit(128 + self.stopping)
 
     def run(self):
         """The job, then whatever is left of its process group stopped before the supervisor exits, which is
@@ -532,7 +533,12 @@ class Supervisor:
         except (JobError, OSError, ValueError):
             if self.stopping:  # An error that replaced the stop while it unwound: stop() recorded the ending.
                 sys.exit(128 + self.stopping)
-            return self.end("failed", "supervisor-error")
+            try:
+                return self.end("failed", "supervisor-error")
+            except OSError:
+                if self.stopping:  # A stop that landed in this ending, then an error that replaced it.
+                    sys.exit(128 + self.stopping)
+                raise
         finally:
             if self.child is not None:
                 terminate(self.child)
@@ -636,8 +642,9 @@ class Supervisor:
         except OSError as error:  # The step's own save only: a stop that lands in it exits (stop()).
             if self.stopping:  # An error that replaced the stop while it unwound.
                 raise SystemExit(128 + self.stopping) from error
-            with contextlib.suppress(OSError):
-                self.say(f"the step {step} was not recorded: {error}")
+            if not isinstance(error, durable_file.NotSynced):  # Published all the same: the step is recorded.
+                with contextlib.suppress(OSError):
+                    self.say(f"the step {step} was not recorded: {error}")
 
 
 def transport(url):

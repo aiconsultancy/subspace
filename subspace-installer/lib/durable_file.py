@@ -6,6 +6,11 @@ import stat
 import tempfile
 
 
+class NotSynced(OSError):
+    """write_durable replaced the file, but syncing its directory failed: the new contents are in place, though
+    perhaps not yet on disk. An OSError, so every caller that handles one still does."""
+
+
 def open_regular(path, mode):
     """Open an existing or new regular file, never through a symbolic link or into a FIFO or device."""
     def opener(name, flags):
@@ -28,8 +33,9 @@ def sync_directory(path):
 
 def write_durable(path, text, mode, prepare=None):
     """Replace path with text: a temporary file beside it with mode, written whole, synced and renamed over it,
-    then the directory synced; the temporary file is removed if anything fails. prepare, if given, is called with
-    the temporary file's descriptor once its mode is set and before anything is written."""
+    then the directory synced; the temporary file is removed if anything fails, and a failure of the directory's
+    sync, once the file is replaced, raises NotSynced. prepare, if given, is called with the temporary file's
+    descriptor once its mode is set and before anything is written."""
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as stream:
         temporary = Path(stream.name)
         try:
@@ -43,4 +49,7 @@ def write_durable(path, text, mode, prepare=None):
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
-    sync_directory(path.parent)
+    try:
+        sync_directory(path.parent)
+    except OSError as error:
+        raise NotSynced(error.errno, f"{path} was replaced, but its directory was not synced: {error}") from error
