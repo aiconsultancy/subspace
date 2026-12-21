@@ -27,10 +27,16 @@ MOUNT_GUARD = Path(__file__).with_name("engineer_workspace_guard.py").resolve()
 
 
 class IntegrationResult(str, Enum):
+    UNRECORDED = "unrecorded"  # Receipt exists, but no launch result is durable yet.
+    PREPARATION_FAILED = "preparation_failed"
     COMPLETED = "completed"  # Process exit only; a trusted importer still has to collect and test its changes.
     FAILED = "failed"
     WORKSPACE_REFUSED = "workspace_refused"
-    STOPPED = "stopped"  # The worker lost the outcome; never replay this claim.
+    STOPPED = "stopped"  # Explicit stop, or a completed result whose workspace was lost.
+
+
+class LaunchPreflightError(ValueError):
+    """The launcher refused its inputs before asking systemd to start anything."""
 
 
 @dataclass(frozen=True)
@@ -112,9 +118,9 @@ def run_attempt(attempt, state_dir, argv, root, *, run=command):
     workspace = attempt.workspace
     if (not re.fullmatch(r"/[A-Za-z0-9._/-]+", str(state_dir))
             or workspace.is_relative_to(state_dir) or state_dir.is_relative_to(workspace)):
-        raise ValueError("Integration state must be separate from the disposable workspace")
+        raise LaunchPreflightError("Integration state must be separate from the disposable workspace")
     if not argv or not Path(argv[0]).is_absolute():
-        raise ValueError("Integration needs a trusted absolute executable")
+        raise LaunchPreflightError("Integration needs a trusted absolute executable")
     launched = transient(root, attempt.unit,
                          ("/usr/bin/env", "-i", f"HOME={workspace}", f"TMPDIR={workspace}", f"PATH={ENGINEER_PATH}",
                           "/usr/bin/python3", "-I", "-B", str(MOUNT_GUARD), str(workspace), str(WORKSPACE_BYTES),
@@ -152,8 +158,11 @@ def reclaim(attempt, root):
 class AttemptRecord:
     claim: str
     digest: str
-    status: IntegrationResult | None  # None until the launch's result is recorded: requeued, not settled
+    status: IntegrationResult = IntegrationResult.UNRECORDED
     handoff: dict | None = None
+
+    def result(self):
+        return {"status": self.status.value, "handoff": self.handoff}
 
     def lost(self):
         """The record once its outcome cannot be confirmed: final with a hand-off, otherwise STOPPED."""
@@ -171,12 +180,13 @@ class AttemptRecord:
         if len(raw) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
         row = json.loads(raw)
-        status = row["status"]
-        return cls(row["claim"], row["digest"], None if status is None else IntegrationResult(status), row["handoff"])
+        status = row.get("status")
+        return cls(row["claim"], row["digest"], IntegrationResult.UNRECORDED if status is None else IntegrationResult(status),
+                   row.get("handoff"))
 
     def save(self, path):
         text = json.dumps({"claim": self.claim, "digest": self.digest,
-                           "status": None if self.status is None else self.status.value,
+                           "status": self.status.value,
                            "handoff": self.handoff}, ensure_ascii=False, separators=(",", ":"))
         if len(text.encode()) > ATTEMPT_RECORD_LIMIT:
             raise ValueError("Oversized integration receipt")
@@ -218,48 +228,66 @@ class IntegrationWorker:
             claim = self.plans.start_step(plan_id, name, step.input_digest)
             if claim is None:
                 return None
-            private.mkdir(mode=0o700, parents=True, exist_ok=True)
-            private.parent.chmod(0o700)
-            sync_directory(self.state_dir)
-            sync_directory(private.parent)
-            record = AttemptRecord(claim.token, step.input_digest, None)
-            record.save(record_path)  # Durable before staging or asking systemd to start.
-            allocate(attempt, self.root)
-            record = replace(record, status=self.launch(attempt, self.state_dir, prepare(attempt), self.root,
-                                                        run=self.run))
+            record = AttemptRecord(claim.token, step.input_digest)
+            try:
+                private.mkdir(mode=0o700, parents=True, exist_ok=True)
+                private.parent.chmod(0o700)
+                sync_directory(self.state_dir)
+                sync_directory(private.parent)
+                record.save(record_path)  # Durable before staging or asking systemd to start.
+            except OSError:
+                # No workspace or unit has been started, and receipt storage may still be unwritable.
+                return self.finish(attempt, replace(record, status=IntegrationResult.PREPARATION_FAILED))
+            record = replace(record, status=self._launch_prepared(attempt, prepare))
             record.save(record_path)
-        # The one wait for the unit, fresh or recovered: still running past its window means the outcome is lost.
-        if stop_if_overdue(attempt, self.root, self.run, self.sleep):
+        overdue = stop_if_overdue(attempt, self.root, self.run, self.sleep)
+        if record.status is IntegrationResult.UNRECORDED:
+            return self.requeue(attempt, record)
+        if overdue and record.handoff is None and record.status is IntegrationResult.COMPLETED:
             record = record.lost()
         if record.status is IntegrationResult.COMPLETED and record.handoff is None and self.owns(attempt, record):
             # A reboot loses tmpfs even though the receipt remains.
             record = record.with_handoff(handoff(attempt)) if mounted(attempt, self.root) else record.lost()
         return self.settle(attempt, record)
 
+    def _launch_prepared(self, attempt, prepare):
+        try:
+            allocate(attempt, self.root)
+            argv = prepare(attempt)
+        except Exception:
+            # A staging exception is a known failure, not an ambiguous launch or process interruption.
+            return IntegrationResult.PREPARATION_FAILED
+        try:
+            return self.launch(attempt, self.state_dir, argv, self.root, run=self.run)
+        except LaunchPreflightError:
+            return IntegrationResult.PREPARATION_FAILED
+
     def requeue(self, attempt, record):
         """An attempt interrupted before its launch result was recorded: reclaim it and make its step pending again
         under the same claim and inputs, without a failure. Nothing is settled."""
         reclaim(attempt, self.root)
         self.plans.requeue_step(attempt.plan, attempt.step, record.digest, record.claim)
-        private = attempt.private(self.state_dir)
-        shutil.rmtree(private)
-        sync_directory(private.parent)
+        self.discard_receipt(attempt)
         return None
 
     def owns(self, attempt, record):
         return self.plans.owns_step_claim(attempt.plan, attempt.step, record.digest, record.claim)
 
     def settle(self, attempt, record):
-        if record.status is None:
-            return self.requeue(attempt, record)
-        status = record.status
-        result = {"status": status.value, "handoff": record.handoff}
-        encoded(result)  # Validate the journal's smaller limit before reclaiming the workspace.
+        encoded(record.result())  # Validate the journal's smaller limit before reclaiming the workspace.
         record.save(attempt.record_path(self.state_dir))
         reclaim(attempt, self.root)
+        status = self.finish(attempt, record)
+        self.discard_receipt(attempt)
+        return status
+
+    def finish(self, attempt, record):
+        status = record.status
         state = StepState.DONE if status is IntegrationResult.COMPLETED else StepState.FAILED
-        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state, result, claim=record.claim)
+        accepted = self.plans.finish_step(attempt.plan, attempt.step, record.digest, state, record.result(), claim=record.claim)
+        return status if accepted else None
+
+    def discard_receipt(self, attempt):
         private = attempt.private(self.state_dir)
         shutil.rmtree(private)
         sync_directory(private.parent)
-        return status if accepted else None
