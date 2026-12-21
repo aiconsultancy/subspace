@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { Effect } from "effect";
 import { Database } from "./db";
 import { organisations } from "./schema";
 
@@ -19,6 +20,13 @@ export const lockOrganisation = (
     .from(organisations)
     .where(eq(organisations.id, organisationId))
     .for(strength);
+
+/** Runs work in one transaction that first takes the organisation's ordinary lock. */
+export const organisationTransaction = <A, E>(
+  db: Db,
+  organisationId: string,
+  work: (tx: Db) => Effect.Effect<A, E>,
+) => db.transaction((tx) => Effect.andThen(lockOrganisation(tx, organisationId), work(tx)));
 
 export const lockInitiativeWrites = (db: Db, organisationId: string) =>
   lockOrganisation(db, organisationId, "update");

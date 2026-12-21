@@ -34,7 +34,8 @@ import { Uuid } from "./validation";
 
 const ServiceReassignmentPayload = Schema.Struct({
   assigneeId: Uuid,
-  version: Schema.optional(Version),
+  // Omitted for an unversioned change; never null, which the route would refuse.
+  version: Schema.optionalKey(Version),
 }).annotate({ identifier: "ServiceIdentityAssignee" });
 
 const ServiceAssigned = Schema.Struct({

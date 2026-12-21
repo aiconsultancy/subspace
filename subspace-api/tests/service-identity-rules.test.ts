@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { OpenApi } from "effect/http-api";
 import { signsApiRequests } from "../src/agent-keys";
 import { documentedApi } from "../src/api";
-import type { Member } from "../src/identity";
+import type { Member, ServiceGrant } from "../src/identity";
 import { serviceMayCall } from "../src/service-access";
 import { serviceProposalRules } from "../src/stores/decision-writes/creation-rules";
 
@@ -42,14 +42,18 @@ describe("service identity rules", () => {
   });
 
   const organisationId = crypto.randomUUID();
-  const recheck = (standing: {
-    active: boolean;
-    role: "admin" | "member";
-    credential: boolean;
-  }) => ({
+  const recheck = (
+    standing: {
+      active: boolean;
+      role: "admin" | "member";
+      credential: boolean;
+    },
+    grant?: ServiceGrant,
+  ) => ({
     membership: () =>
       Effect.succeed({ active: standing.active, role: standing.role, tokenRole: null }),
     credentialActive: () => Effect.succeed(standing.credential),
+    serviceGrant: () => Effect.succeed(grant),
   });
 
   test("a service write is refused once its credential is revoked or it is deactivated", async () => {
@@ -68,9 +72,14 @@ describe("service identity rules", () => {
       enrolledById: crypto.randomUUID(),
     };
     member.service = service;
-    const rulesFor = (standing: Parameters<typeof recheck>[0]) =>
+    const rulesFor = (
+      standing: Parameters<typeof recheck>[0],
+      grant: ServiceGrant | null = service,
+    ) =>
       serviceProposalRules(
-        { recheck: recheck(standing) } as unknown as Parameters<typeof serviceProposalRules>[0],
+        { recheck: recheck(standing, grant ?? undefined) } as unknown as Parameters<
+          typeof serviceProposalRules
+        >[0],
         member,
         service,
       );
@@ -92,5 +101,10 @@ describe("service identity rules", () => {
     await Effect.runPromise(
       rulesFor({ active: true, role: "member", credential: true }).admit(input),
     );
+    // A grant that no longer stands under the lock refuses the write too.
+    const unenrolled = await Effect.runPromise(
+      Effect.flip(rulesFor({ active: true, role: "member", credential: true }, null).admit(input)),
+    );
+    expect(unenrolled).toMatchObject({ status: 403, detail: expect.stringContaining("enrolled") });
   });
 });

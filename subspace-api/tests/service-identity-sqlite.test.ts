@@ -46,8 +46,8 @@ test("a service identity is confined on SQLite", async () => {
     expect(me.status).toBe(403);
     expect((await me.json()).detail).toBe(serviceRouteRefusal);
 
-    // Reads: another project's decision is missing as one that does not exist is, a search
-    // there finds nothing, and an approval target is never shown.
+    // Reads: another project's decision is missing as one that does not exist is, and a search
+    // there finds nothing. Approval decisions are never shown (below).
     const proposal = (projectId: string) => ({
       projectId,
       title: "Another question",
@@ -178,23 +178,67 @@ test("a service identity is confined on SQLite", async () => {
       expect((await asReader(`/decisions/${id}/comments`)).status).toBe(404);
       expect((await asReader(`/decisions/${id}/comments`, { body: "Seen." })).status).toBe(404);
     }
+  } finally {
+    await close();
+  }
+});
 
-    // Only an administrator replaces its assignee, with someone who can answer in its project.
-    const engineerId = (await (await asOwner("/agents")).json()).items.find(
-      (agent: { name: string }) => agent.name === "Engineer-approvals",
-    ).userId;
-    const path = `/service-identities/${engineerId}/assignee`;
-    const refusedService = await request(
-      path,
-      await agentToken(reader, audience),
-      { assigneeId: owner.id },
-      "PUT",
-    );
-    expect(refusedService.status).toBe(403);
-    expect((await asOwner(path, { assigneeId: crypto.randomUUID() }, "PUT")).status).toBe(400);
-    const reassigned = await asOwner(path, { assigneeId: owner.id }, "PUT");
-    expect(reassigned.status).toBe(200);
-    expect(await reassigned.json()).toMatchObject({ assigneeId: owner.id, projectId: approvalsId });
+test("only an administrator replaces a service identity's assignee, on SQLite", async () => {
+  const { fixture, audience, request, put, asOwner, putAsOwner, owner, own, key, member, close } =
+    await sqliteServiceStack();
+  try {
+    const switchFile = new SqliteFile(fixture.path);
+    switchFile.query("UPDATE service_identity_switch SET enabled = 1").run();
+    switchFile.close();
+    const enrolled = await asOwner("/service-identities", {
+      name: "Engineer",
+      model: "example-model",
+      fleet: "example",
+      projectId: own,
+      certificate: key.certificate,
+    });
+    const { agentId } = (await enrolled.json()) as { agentId: string };
+    const next = member("demelza");
+    const path = `/service-identities/${agentId.toUpperCase()}/assignee`;
+    const { version } = await (await asOwner(`/agents/${agentId}`)).json();
+
+    const asService = async () => agentToken(key, audience);
+    const refused = await put(path, await asService(), { assigneeId: next });
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).detail).toBe(serviceRouteRefusal);
+    expect((await putAsOwner(path, { assigneeId: crypto.randomUUID() })).status).toBe(400);
+    expect(
+      (await putAsOwner(`/service-identities/${owner.id}/assignee`, { assigneeId: next })).status,
+    ).toBe(404);
+    expect((await putAsOwner(path, { assigneeId: next, version: version + 1 })).status).toBe(409);
+    expect((await putAsOwner(path, { assigneeId: next, version: null })).status).toBe(400);
+
+    const changed = await putAsOwner(path, { assigneeId: next, version });
+    expect(changed.status).toBe(200);
+    // The stored agent ID, whatever case the path used.
+    expect(await changed.json()).toEqual({
+      agentId,
+      projectId: own,
+      assigneeId: next,
+      version: version + 1,
+    });
+    const proposed = await request("/decisions", await asService(), {
+      projectId: own,
+      title: "Update the fleet?",
+      decidedOn: "2026-12-21",
+      decision: "Choose how to update.",
+    });
+    expect(await proposed.json()).toMatchObject({ assigneeId: next });
+    const file = new SqliteFile(fixture.path);
+    try {
+      expect(
+        file
+          .query("SELECT entity_id FROM audit_logs WHERE action = 'serviceAgentAssigneeChanged'")
+          .all(),
+      ).toEqual([{ entity_id: agentId }]);
+    } finally {
+      file.close();
+    }
   } finally {
     await close();
   }

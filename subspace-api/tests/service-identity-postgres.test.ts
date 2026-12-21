@@ -712,8 +712,12 @@ describe.skipIf(!testDatabase)("service identities over HTTP on PostgreSQL", () 
       return ((await (await api.call("/api/v1/me", token)).json()) as { userId: string }).userId;
     };
     const next = await person("Demelza");
-    const path = `/api/v1/service-identities/${agentId}/assignee`;
+    // An upper-case ID in the path: the response and audit row still use the stored one.
+    const path = `/api/v1/service-identities/${agentId.toUpperCase()}/assignee`;
     const before = (await (await api.call(`/api/v1/agents/${agentId}`, admin)).json()).version;
+    expect((await api.call(path, admin, "PUT", { assigneeId: next, version: null })).status).toBe(
+      400,
+    );
 
     expect((await api.call(path, member, "PUT", { assigneeId: next })).status).toBe(403);
     const refused = await api.call(path, await as(key), "PUT", { assigneeId: next });

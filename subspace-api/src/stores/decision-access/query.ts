@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
@@ -9,6 +9,14 @@ export type ApprovalTargetRef = {
   readonly documentId: string;
   readonly issueId: string;
 };
+
+/**
+ * Whether a decision asks for a document or design approval, as `approvalTarget` reads `choices`:
+ * either field present and not null. `->>` reads a JSON field as text on both pinned engines, so a
+ * stored JSON null counts as absent on each, as it does in `approvalTarget`.
+ */
+export const approvalDecision = (choices: SQLWrapper) =>
+  sql`(${choices} ->> 'documentApproval' is not null or ${choices} ->> 'designApproval' is not null)`;
 
 /**
  * The approval target's document and issue, bound to the caller's native columns. Ids must already

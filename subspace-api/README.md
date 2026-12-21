@@ -1815,9 +1815,12 @@ are deferred to PR B.
 
 - Its reads see its project's decisions only: another project's decision is
   missing (404, as one that does not exist), and a search finds nothing
-  there. Document and design approval decisions are left out of everything
-  it reads, even in its own project, as if they did not exist: their titles,
-  text and targets name issues and documents. So are linked issues.
+  there. Document and design approval decisions are never shown to it, even
+  in its own project (404 for one): their titles, text and targets name
+  issues and documents. Decision identifiers are numbered per project, so
+  the gaps in its own proposals' numbers can still show that other
+  decisions, approvals among them, exist. Linked issues are never shown
+  either.
 - It cannot mention people in its comments (403), and the people mentioned in
   others' comments are not looked up for it.
 - It only proposes decisions of its own, in its project (404 for another):
@@ -1832,14 +1835,17 @@ are deferred to PR B.
     neither can, the proposal is refused (409) until an administrator
     replaces the assignee.
 - `PUT /api/v1/service-identities/{agentId}/assignee` with
-  `{ "assigneeId", "version"? }` replaces the assignee: only a person who
+  `{ "assigneeId", "version"? }` (`version` an integer, or left out)
+  replaces the assignee: only a person who
   administers the organisation (403), with someone who can answer in its
   project, which never changes (400), against the agent's current version
   when given (409). It advances that version and is audited
   (`serviceAgentAssigneeChanged`). A service identity can't call it.
 - Its credential and standing are read again under the write lock when it
   proposes or comments, so a revocation or deactivation that
-  committed first refuses the write.
+  committed first refuses the write. Its assignee is read again there too,
+  so a proposal goes to the assignee who stands when it is written, not the
+  one when it signed in.
 - The agent routes cannot edit its rank, fleet, ship or IRC nick (409).
   Its key's sign-in also refuses it if any of
   them changed another way, so it never gains officer powers, and fleet

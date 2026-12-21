@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { ShipName } from "../../fleets";
 import { isKeyOnlySubject, type Member } from "../../identity";
-import { problem, validationProblem } from "../../problems";
+import { problem, staleVersion, validationProblem } from "../../problems";
 import { Uuid } from "../../validation";
 import type { AgentRow } from "../agent-catalogue/contract";
 import * as catalogue from "../agent-catalogue/policy";
@@ -137,13 +137,7 @@ function changeAgentIn(
         problem(404, "Agent was not found. Use the userId returned by the agents list."),
       );
     if (old && change.version !== undefined && change.version !== old.version)
-      return yield* Effect.fail(
-        problem(
-          409,
-          `The agent changed. Reload it and retry. Current version is ${old.version}.`,
-          old.version,
-        ),
-      );
+      return yield* Effect.fail(staleVersion("agent", old.version));
     const active =
       change.kind === "activate" ? true : change.kind === "deactivate" ? false : undefined;
     const service = old ? yield* edits.isServiceAgent(member.organisationId, old.id) : false;

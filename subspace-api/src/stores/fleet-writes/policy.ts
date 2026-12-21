@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { CreateFleet, RenameShip, UpdateFleet } from "../../fleets";
 import type { Member } from "../../identity";
-import { problem, validationProblem } from "../../problems";
+import { problem, staleVersion as stale, validationProblem } from "../../problems";
 import { fleetReadDto, shipDto, type FleetRow } from "../fleet-reads/reads";
 import { normaliseFleetApiUrl } from "./api-url";
 import type { FleetChanges, FleetWriteStore, FleetWriteTransaction } from "./contract";
@@ -9,12 +9,6 @@ import type { FleetChanges, FleetWriteStore, FleetWriteTransaction } from "./con
 const duplicateFleet = "A fleet already has that slug.";
 const duplicateShip = "A ship in this fleet already has that name.";
 const shipChannelAdminOnly = "Setting a ship's channel requires organisation admin access.";
-const stale = (resource: string, version: number) =>
-  problem(
-    409,
-    `The ${resource} changed. Reload it and retry. Current version is ${version}.`,
-    version,
-  );
 
 function normaliseFields<T extends { fleetApiUrl?: string | null; agentsViewUrl?: string | null }>(
   fields: T,

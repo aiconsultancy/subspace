@@ -44,14 +44,7 @@ type Db = (typeof Database)["Service"];
 type Reader = Db;
 
 const queries = (member: DecisionScope) =>
-  decisionQueries(
-    schema,
-    member.organisationId,
-    member.service && {
-      projectId: member.service.projectId,
-      noApproval: sql`(${decisions.choices} -> 'documentApproval') is null and (${decisions.choices} -> 'designApproval') is null`,
-    },
-  );
+  decisionQueries(schema, member.organisationId, member.service?.projectId);
 const projectJoin = (member: DecisionScope) => queries(member).projectJoin;
 const actorJoin = (member: DecisionScope) => queries(member).actorJoin;
 
