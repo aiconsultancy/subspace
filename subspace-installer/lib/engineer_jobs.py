@@ -7,6 +7,7 @@ import sys
 import time
 
 from engineer_journal import Journal
+import engineer_verify
 from engineer_launcher import RUNTIME_SECONDS, active_attempt, discard_attempt, model_run, recover_attempt
 from engineer_model import BAD_INPUT, Action, Fault, JobKind, LockState, ModelStatus
 from engineer_report import report_line
@@ -131,6 +132,8 @@ class ModelWorker:
         with (self.config.state_dir / "model-launch.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.process_one()
+            # A requested deploy check (check-now) runs here, apart from the repair loop, so it never delays a repair.
+            engineer_verify.run_pending(self)
 
     def process_one(self):
         if running := self.journal.running_jobs():
