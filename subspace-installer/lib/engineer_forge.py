@@ -1,7 +1,7 @@
 """Repository-bound GitHub publication for update plans. No service loads it yet."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 import http.client
 import json
@@ -9,9 +9,10 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from typing import BinaryIO, Protocol
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, git, locate
 from engineer_source_cache import private
@@ -44,10 +45,13 @@ class StaleHead(ForgeError):
 
 
 class HTTPFailure(ForgeError):
-    def __init__(self, code, *, rate_limited=False):
+    def __init__(self, code):
         super().__init__(f"GitHub returned HTTP {code}")
         self.code = code
-        self.rate_limited = rate_limited
+
+
+class RateLimited(HTTPFailure):
+    """GitHub refused a request because of primary or secondary throttling."""
 
 
 class NoAnswer(ForgeError):
@@ -59,7 +63,15 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def github_json(repository, method, path, *, token=None, opener=None, query=None, data=None):
+class GitHubOpener(Protocol):
+    def __call__(self, request: Request, *, timeout: int) -> AbstractContextManager[BinaryIO]: ...
+
+
+def direct_opener():
+    return build_opener(ProxyHandler({}), NoRedirect()).open
+
+
+def github_json(repository, method, path, *, token=None, opener: GitHubOpener | None = None, query=None, data=None):
     """The bounded GitHub REST transport for a proved owner/repository, public or authenticated."""
     if not is_pins_repository(repository):
         raise ForgeError("expected a GitHub owner/repository name")
@@ -72,16 +84,17 @@ def github_json(repository, method, path, *, token=None, opener=None, query=None
         headers["Authorization"] = f"Bearer {token}"
     request = Request(url, method=method, data=json.dumps(data).encode() if data is not None else None, headers=headers)
     try:
-        with (opener or build_opener(NoRedirect()).open)(request, timeout=30) as reply:
+        with (opener or direct_opener())(request, timeout=30) as reply:
             raw = reply.read(MAX_REPLY + 1)
             if len(raw) > MAX_REPLY:
                 raise ValueError
             return json.loads(raw)
     except HTTPError as error:
-        limited = error.code == 429 or (error.code == 403 and error.headers is not None
-                                        and error.headers.get("X-RateLimit-Remaining") == "0")
+        headers = error.headers or {}
+        limited = error.code == 429 or (error.code == 403 and (headers.get("X-RateLimit-Remaining") == "0"
+                                                              or headers.get("Retry-After") is not None))
         error.close()
-        raise HTTPFailure(error.code, rate_limited=limited) from None
+        raise (RateLimited if limited else HTTPFailure)(error.code) from None
     except (OSError, ValueError, RecursionError, http.client.HTTPException):
         raise NoAnswer("GitHub did not return a readable response") from None
 
@@ -161,7 +174,7 @@ class Forge:
             raise ForgeError("the forge credential is missing or invalid")
         self.repository = repository
         self._token = token
-        self._open = opener or build_opener(NoRedirect()).open
+        self._open = opener or direct_opener()
 
     @classmethod
     def from_systemd(cls, repository, directory=None):

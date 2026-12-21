@@ -52,9 +52,10 @@ class SourceCacheTests(unittest.TestCase):
         cache = SourceCache(self.store, delayed, schemes=("file",))
         copy = self.root / "copy.git"
         cache.copy_work_store(repo.as_uri(), copy, pins=[(repo.as_uri(), head)])
+        cache.remote_tags(repo.as_uri())
         self.assertEqual(git("rev-parse", "refs/engineer/mirror/heads/main", cwd=copy), head)
         self.assertEqual(observed, [("fetch", MIRROR_TIMEOUT), ("proof", 120), ("fetch", MIRROR_TIMEOUT),
-                                    ("fetch", MIRROR_TIMEOUT)])
+                                    ("fetch", MIRROR_TIMEOUT), ("query", 120)])
         self.assertEqual(MIRROR_TIMEOUT, 600)
 
     def test_a_pending_signal_prevents_inner_store_git(self):

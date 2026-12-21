@@ -1,15 +1,17 @@
 """Release selection against small, local Git remotes (no deployment or network)."""
 
-from datetime import date
+from email.message import Message
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.request import HTTPSHandler
+from urllib.response import addinfourl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
@@ -17,7 +19,7 @@ from engineer_git import commit_file, run  # noqa: E402
 from engineer_declare import declaration  # noqa: E402
 from engineer_inventory import COMPONENTS, LocalReport, Provenance  # noqa: E402
 from engineer_forge import MAX_REPLY  # noqa: E402
-from engineer_releases import (HOLD, RUNTIME, Follows, GitHubReleases, Release, Stream, recommended_pair,  # noqa: E402
+from engineer_releases import (RUNTIME, Follows, GitHubReleases, Release, Stream, recommended_stargate,  # noqa: E402
                                release_candidates, release_stream)
 from engineer_source_cache import FetchError, SourceCache, Store  # noqa: E402
 from stargate_pin import PinError, ordered_tags, parse_pin, release_pattern, version, write_pin  # noqa: E402
@@ -162,27 +164,6 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(FetchError, "no verified remote tag"):
             next(release_candidates(cache, stream, catalogue=GitHubReleases(open_page)))
 
-    def test_hold_uses_github_latest_not_an_unpublished_or_higher_git_tag(self):
-        subspace, stargate = self.repo("hold-subspace"), self.repo("hold-stargate")
-        pin = self.commit(stargate, {"README": "Pinned"})
-        for tag in ("v1.0.0", "v1.1.0", "v9.0.0"):
-            git("tag", tag, cwd=stargate)
-        hold = {"pinned": "v1.0.0", "holding": "v1.1.0", "until": "2026-12-20", "reason": "Fixture hold pending tests."}
-        head = self.commit(subspace, {RUNTIME: f'STARGATE_RELEASE = "v1.0.0"\nSTARGATE_REF = "{pin}"\n',
-                                      HOLD: json.dumps(hold)})
-        git("tag", "v1.0.0", cwd=subspace)
-        release = Release(subspace.as_uri(), "v1.0.0", head)
-        remote = "https://github.com/example/stargate.git"
-        cache = github_fixture_cache(self.root / "github", {remote: stargate})
-
-        def open_latest(request, *, timeout):
-            self.assertEqual(request.full_url, "https://api.github.com/repos/example/stargate/releases/latest")
-            return BytesIO(b'{"tag_name":"v1.1.0","draft":false,"prerelease":false}')
-
-        pair = recommended_pair(cache, release, remote, today=date(2026, 12, 20), catalogue=GitHubReleases(open_latest))
-        self.assertEqual(pair.hold.as_json(), hold)
-        self.assertEqual(pair.stargate.commit, pin)
-
     def test_public_catalogue_refuses_http_errors_oversized_data_and_unbounded_pages(self):
         remote = "https://github.com/example/project.git"
         calls = []
@@ -196,15 +177,39 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(len(calls), 10)
         with self.assertRaisesRegex(FetchError, "Could not read"), \
                 patch("engineer_forge.MAX_REPLY", 32):
-            GitHubReleases(lambda *_args, **_kw: BytesIO(b" " * 33)).latest(remote)
-        for code, error in ((302, "HTTP 302"), (404, "HTTP 404"), (429, "rate limited")):
-            def refuse(request, *, timeout):
-                raise HTTPError(request.full_url, code, "fixture", None, None)
-
-            with self.subTest(code=code), self.assertRaisesRegex(FetchError, error):
-                GitHubReleases(refuse).latest(remote)
+            GitHubReleases(lambda *_args, **_kw: BytesIO(b" " * 33)).published(remote)
         with self.assertRaisesRegex(FetchError, "requires a public GitHub repository"):
             GitHubReleases(full_page).published("https://git.example.com/team/project.git")
+        with self.assertRaisesRegex(FetchError, "Could not read"):
+            GitHubReleases(full_page).published("https://github.com/example/.git.git")
+
+    def test_default_catalogue_opener_is_direct_refuses_redirects_and_reports_bad_responses(self):
+        remote = "https://github.com/example/project.git"
+        url = "https://api.github.com/repos/example/project/releases?per_page=100&page=1"
+        env = {key: "http://proxy.example.invalid:3128" for key in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY")}
+        env.update(no_proxy="", NO_PROXY="")
+        for code, values, body, error in (
+                (302, {"Location": "https://redirect.example.invalid/releases"}, b"", "HTTP 302"),
+                (200, {}, b"[malformed", "Could not read"),
+                (403, {"X-RateLimit-Remaining": "4"}, b"", "repository and its releases are public"),
+                (403, {"X-RateLimit-Remaining": "0"}, b"", "rate limited"),
+                (403, {"Retry-After": "60"}, b"", "rate limited"),
+                (404, {}, b"", "HTTP 404"), (429, {}, b"", "rate limited")):
+            requests = []
+
+            def https_open(handler, request):
+                requests.append((request.full_url, request.host))
+                headers = Message()
+                for key, value in values.items():
+                    headers[key] = value
+                response = addinfourl(BytesIO(body), headers, request.full_url, code)
+                response.msg = "fixture response"
+                return response
+
+            with self.subTest(code=code, headers=values), patch.dict(os.environ, env), \
+                    patch.object(HTTPSHandler, "https_open", https_open), self.assertRaisesRegex(FetchError, error):
+                GitHubReleases().published(remote)
+            self.assertEqual(requests, [(url, "api.github.com")])
 
     def test_a_repointed_tag_cannot_use_an_old_target_already_in_the_cache(self):
         repo = self.repo("upstream")
@@ -217,31 +222,22 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(FetchError, "expected commit"):
             self.cache.fetch_release(repo.as_uri(), "v1.0.0", first)
 
-    def test_pin_is_read_without_executing_runtime_and_hold_only_covers_its_named_release(self):
+    def test_pin_is_read_without_executing_runtime_and_requires_the_named_git_tag(self):
         subspace, stargate = self.repo("subspace"), self.repo("stargate")
         pin = self.commit(stargate, {"README": "Pinned"})
         git("tag", "v1.0.0", cwd=stargate)
         self.commit(stargate, {"README": "Latest"})
         git("tag", "v1.1.0", cwd=stargate)
-        hold = {"pinned": "v1.0.0", "holding": "v1.1.0", "until": "2026-12-20",
-                "reason": "A fixture compatibility decision."}
         sha = self.commit(subspace, {RUNTIME: 'raise RuntimeError("Not executable input")\n'
-                                    f'STARGATE_RELEASE = "v1.0.0"\nSTARGATE_REF = "{pin}"\n',
-                                    HOLD: json.dumps(hold)})
+                                    f'STARGATE_RELEASE = "v1.0.0"\nSTARGATE_REF = "{pin}"\n'})
         tag = "subspace-desktop-v1.0.0"
         git("tag", tag, cwd=subspace)
         release = Release(subspace.as_uri(), tag, sha)
-        pair = recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20), catalogue=self.catalogue)
-        self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
-        self.assertEqual(pair.hold.as_json(), hold)
-        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 21),
-                                          catalogue=self.catalogue).hold)
-        git("tag", "v1.2.0", cwd=stargate)
-        self.assertIsNone(recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20),
-                                          catalogue=self.catalogue).hold)
+        self.assertEqual(recommended_stargate(self.cache, release, stargate.as_uri()),
+                         Release(stargate.as_uri(), "v1.0.0", pin))
         git("tag", "-f", "v1.0.0", cwd=stargate)
         with self.assertRaisesRegex(FetchError, "does not name"):
-            recommended_pair(self.cache, release, stargate.as_uri(), today=date(2026, 12, 20))
+            recommended_stargate(self.cache, release, stargate.as_uri())
 
     def test_an_inventory_fetch_without_blobs_does_not_hide_the_recommendation(self):
         subspace, stargate = self.repo("subspace"), self.repo("stargate")
@@ -254,9 +250,8 @@ class ReleaseTests(unittest.TestCase):
         git("tag", tag, cwd=subspace)
         # The inventory's ancestry fetch asks for no blobs, in the cache for the same remote.
         self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha)
-        pair = recommended_pair(self.cache, Release(subspace.as_uri(), tag, sha), stargate.as_uri(),
-                                today=date(2026, 12, 20))
-        self.assertEqual(pair.stargate, Release(stargate.as_uri(), "v1.0.0", pin))
+        recommended = recommended_stargate(self.cache, Release(subspace.as_uri(), tag, sha), stargate.as_uri())
+        self.assertEqual(recommended, Release(stargate.as_uri(), "v1.0.0", pin))
         self.assertEqual(self.cache.merge_base(subspace.as_uri(), sha, subspace.as_uri()), sha, "history still full")
         stores = {store: self.cache.store_path(subspace.as_uri(), store) for store in Store}
         self.assertEqual(len(set(stores.values())), len(Store), "each store has its own repository and lock")

@@ -95,13 +95,7 @@ class GitTagCatalogue:
         self.cache = cache
 
     def published(self, repo):
-        return self.cache.remote_tags(repo).keys()
-
-    def latest(self, repo):
-        from stargate_pin import ordered_tags
-
-        tags = ordered_tags(self.published(repo))
-        return tags[0] if tags else None
+        return set(self.cache.remote_tags(repo))
 
 
 def github_fixture_cache(root, remotes):

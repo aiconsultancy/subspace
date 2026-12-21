@@ -50,12 +50,14 @@ def remote_tags(repository):
     """{tag: commit} from the repository's remote, with annotated tags peeled to their commit."""
     url = os.environ.get("UPDATE_PINS_URL_" + repository.split("/")[-1].upper().replace("-", "_")) \
         or f"https://github.com/{repository}.git"
-    listed = subprocess.run(["git", "ls-remote", "--tags", url], capture_output=True, text=True)
+    listed = subprocess.run(["git", "ls-remote", "--tags", url], capture_output=True)
     if listed.returncode:
-        die(f"cannot list the tags of {url}: {listed.stderr.strip()}")
+        die(f"cannot list the tags of {url}: {os.fsdecode(listed.stderr).strip()}")
     tags = {}
-    for line in listed.stdout.splitlines():
-        commit, _, ref = line.partition("\t")
+    for row in listed.stdout.split(b"\n"):
+        commit, separator, ref = os.fsdecode(row).partition("\t")
+        if not separator or not ref.startswith("refs/tags/"):
+            continue
         name = ref.removeprefix("refs/tags/")
         if name.endswith("^{}"):
             tags[name[:-3]] = commit  # the commit an annotated tag points at

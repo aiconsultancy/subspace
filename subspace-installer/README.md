@@ -3176,6 +3176,9 @@ release catalogue and verifies the selected tags with Git. Private and
 non-GitHub catalogues are not supported by this discovery path; a Git
 credential alone does not grant catalogue access. If the catalogue is
 unavailable or rate limited, the planner does not fall back to Git tags.
+It proves the selected installer pin without evaluating Stargate release
+holds. The release tool (`scripts/stargate-pin.py`) evaluates holds against
+GitHub’s published latest release.
 Each full Git transfer has a ten-minute cap, within the update unit’s
 twenty-minute limit for the whole run; cold transfers must fit together.
 

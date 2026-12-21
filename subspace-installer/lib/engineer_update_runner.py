@@ -28,7 +28,7 @@ from engineer_model import (APP, ENGINEER_CHECK_GROUP, ENGINEER_CONFIG, ENGINEER
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
 from engineer_plan_model import StepState
 from engineer_plans import PlanStore, digest
-from engineer_releases import CatalogueError, Stream, release_stream
+from engineer_releases import CatalogueError, GitHubReleases, RecommendedStargate, ReleaseCatalogue, Stream, release_stream
 from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
@@ -177,8 +177,8 @@ class Production:
     deployment_repair is the repair seam for failed checks (the model's repair job); without one, a failed check
     fails the step."""
 
-    def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, integrate=None, decisions=None,
-                 publication=None, pair_runner=run_pair, effective_runner=effective_settings, catalogue=None,
+    def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, catalogue: ReleaseCatalogue,
+                 integrate=None, decisions=None, publication=None, pair_runner=run_pair, effective_runner=effective_settings,
                  deploy_step=DeployRepoStep, deployment_forge=None, check_runner=None, check_group=None,
                  deployment_repair=None):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
@@ -200,11 +200,14 @@ class Production:
             raise ValueError("This component does not have an independent release stream")
         return stream
 
-    def resolve(self, base):
+    def stargate_source(self) -> RecommendedStargate | Stream:
         gateway = self.snapshot.components["stargate"]
-        independent = self.stream("stargate") if gateway.provenance.model == "private-deployment" else None
-        return release_target(self.cache, self.stream("subspace"), gateway.upstream[1], catalogue=self.catalogue,
-                              stargate_stream=independent)
+        if gateway.provenance.model == "private-deployment":
+            return self.stream("stargate")
+        return RecommendedStargate(gateway.upstream[1])
+
+    def resolve(self, base):
+        return release_target(self.cache, self.stream("subspace"), self.stargate_source, catalogue=self.catalogue)
 
     def effective(self, base, target, answers):
         def evaluate(entry, config):
@@ -423,7 +426,7 @@ def check_installation(config_path, *, integrate=None):
             raise ValueError("A verified source cache is required")
         settings = config.get("publication")
         publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
-        production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], integrate=integrate,
+        production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], catalogue=GitHubReleases(), integrate=integrate,
                                 decisions=configured_decisions(config), publication=publication,
                                 check_group=check_group_id())
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:

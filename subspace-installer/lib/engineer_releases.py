@@ -1,30 +1,29 @@
 """Resolve immutable release candidates without importing or checking out their code."""
 
 from dataclasses import dataclass
-from functools import partial
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
-from engineer_forge import HTTPFailure, MAX_CHECK_PAGES, NoAnswer, PAGE_SIZE, github_json
+from engineer_forge import ForgeError, GitHubOpener, HTTPFailure, MAX_CHECK_PAGES, PAGE_SIZE, RateLimited, github_json
 from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
 from github_policy import github_repository_key
-from stargate_pin import (HOLD, RUNTIME, Hold, Pin, PinError, hold_applies, ordered_tags, parse_hold, parse_pin,
-                          published_tag, release_pattern, version)
+from stargate_pin import RUNTIME, PinError, ordered_tags, parse_pin, published_tag, release_pattern
 
 if TYPE_CHECKING:
     from engineer_inventory import Component, LocalReport
-
-HOLD_BYTES = 8192
-
 
 class CatalogueError(FetchError):
     """The configured release source could not prove publication."""
 
 
+class ReleaseCatalogue(Protocol):
+    def published(self, repo: str) -> set[str]: ...
+
+
 @dataclass(frozen=True)
 class GitHubReleases:
-    opener: object = None
+    opener: GitHubOpener | None = None
 
     def read(self, repo, path, *, query=None):
         name = github_repository_key(repo)
@@ -32,12 +31,12 @@ class GitHubReleases:
             raise CatalogueError("Published release discovery requires a public GitHub repository.")
         try:
             return github_json(name, "GET", path, query=query, opener=self.opener)
+        except RateLimited:
+            raise CatalogueError("GitHub rate limited the public release catalogue; try again later.") from None
         except HTTPFailure as error:
-            if error.rate_limited:
-                raise CatalogueError("GitHub rate limited the public release catalogue; try again later.") from None
-            raise CatalogueError(f"The public GitHub release catalogue returned HTTP {error.code}; "
-                                 "verify that the repository and its releases are public.") from None
-        except NoAnswer:
+            hint = " Verify that the repository and its releases are public." if error.code in {401, 403, 404} else ""
+            raise CatalogueError(f"The public GitHub release catalogue returned HTTP {error.code}.{hint}") from None
+        except ForgeError:
             raise CatalogueError("Could not read the public GitHub release catalogue.") from None
 
     def published(self, repo):
@@ -50,10 +49,6 @@ class GitHubReleases:
             if len(rows) < PAGE_SIZE:
                 return tags
         raise CatalogueError("The published release catalogue exceeds its page bound.")
-
-    def latest(self, repo):
-        return release_tag(self.read(repo, "/releases/latest"))
-
 
 def release_tag(row):
     try:
@@ -70,10 +65,8 @@ class Release:
 
 
 @dataclass(frozen=True)
-class RecommendedPair:
-    subspace: Release
-    stargate: Release
-    hold: Hold | None  # only while it applies
+class RecommendedStargate:
+    repo: str
 
 
 @dataclass(frozen=True)
@@ -112,10 +105,10 @@ def release_stream(component: "Component", local: "LocalReport", tag_pattern: st
     return Stream(oss if source.model == "private-fork" else desired.repo, pattern)
 
 
-def release_candidates(cache, stream, *, catalogue=None):
+def release_candidates(cache, stream, *, catalogue: ReleaseCatalogue):
     """Yield the stream's releases newest first, each proved at its remote. The caller chooses compatibility and
     the base."""
-    eligible = (catalogue or GitHubReleases()).published(stream.repo)
+    eligible = catalogue.published(stream.repo)
     tags = cache.remote_tags(stream.repo) if eligible else {}
     for tag in ordered_tags(eligible, stream.pattern):
         if tag not in tags:
@@ -133,43 +126,23 @@ def read_file(objects, commit, path, limit):
     return text
 
 
-@dataclass(frozen=True)
-class Recommendation:
-    pin: Pin
-    hold: Hold | None
-
-
-def read_recommendation(objects, commit, *, include_hold=True):
-    """The Stargate pin and hold a candidate installer recommends, read with the installer's own rules
-    (stargate_pin), never by running the candidate's code."""
+def read_recommendation(objects, commit):
+    """The candidate's literal Stargate pin, never by running its code."""
     runtime = read_file(objects, commit, RUNTIME, MAX_BLOB)
     if runtime is None:
         raise FetchError("the candidate has no installer runtime.py")
     try:
-        hold = parse_hold(read_file(objects, commit, HOLD, HOLD_BYTES)) if include_hold else None
-        return Recommendation(parse_pin(runtime), hold)
+        return parse_pin(runtime)
     except PinError as error:
         raise FetchError(f"the candidate's {error}") from None
 
 
-def recommended_pair(cache, subspace, stargate_repo, *, today=None, catalogue=None):
-    """Keep the installer's exact recommendation; when asked for hold evidence, check it against the latest release.
-
-    For a private Stargate fork, stargate_repo is its upstream. This does not claim that a pair is compatible.
-    An expired or superseded hold does not authorise substituting a newer commit for the candidate's pin.
-    """
-    recommended = cache.fetch_release(subspace.repo, subspace.tag, subspace.commit,
-                                      inspect=partial(read_recommendation, include_hold=today is not None))
-    tag, commit = recommended.pin.release, recommended.pin.ref
+def recommended_stargate(cache, subspace, stargate_repo) -> Release:
+    """Prove the installer's exact recommendation. Only the release tool evaluates holds."""
+    pin = cache.fetch_release(subspace.repo, subspace.tag, subspace.commit, inspect=read_recommendation)
+    tag, commit = pin.release, pin.ref
     tags = cache.remote_tags(stargate_repo)
     if tags.get(tag) != commit:
         raise FetchError("the recommended Stargate tag does not name the installer's pinned commit")
     cache.fetch_release(stargate_repo, tag, commit)
-    stargate = Release(stargate_repo, tag, commit)
-    hold = recommended.hold
-    if hold is None or hold.pinned != tag or today > hold.until:
-        return RecommendedPair(subspace, stargate, None)
-    latest = (catalogue or GitHubReleases()).latest(stargate_repo)
-    if latest is None or version(latest) is None or latest not in tags:
-        raise CatalogueError("The latest published Stargate release has no matching Git version tag.")
-    return RecommendedPair(subspace, stargate, hold if hold_applies(hold, tag, latest, today) else None)
+    return Release(stargate_repo, tag, commit)

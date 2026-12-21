@@ -1,7 +1,7 @@
 """Production update adapters with local release remotes and fixture check boundaries."""
 
 from base64 import urlsafe_b64decode
-from contextlib import closing, nullcontext, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, replace
 import json
 from io import BytesIO, StringIO
@@ -23,7 +23,7 @@ from engineer_declare import Declaration, State  # noqa: E402
 from engineer_git import run  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import GitTagCatalogue, git, github_fixture_cache  # noqa: E402
-from engineer_releases import GitHubReleases  # noqa: E402
+from engineer_releases import CatalogueError, GitHubReleases  # noqa: E402
 from engineer_model import DECISIONS_CERTIFICATE, DECISIONS_CREDENTIAL  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
 from engineer_plan_model import StepState  # noqa: E402
@@ -90,7 +90,7 @@ class ProductionTests(unittest.TestCase):
                                  **kwargs)
 
     def test_resolve_does_not_read_an_unused_hold_or_latest_release(self):
-        candidate = self.fixture.clean_release()
+        self.fixture.clean_release()
         upstream = "https://github.com/example/subspace.git"
         gateway = "https://github.com/example/stargate.git"
         self.cache = github_fixture_cache(self.root / "github-sources", {upstream: self.fixture.subspace_oss,
@@ -100,16 +100,58 @@ class ProductionTests(unittest.TestCase):
             "stargate": self.report(gateway, self.fixture.st1, "v0.1.0")})
         requests = []
 
+        active = json.dumps({"pinned": "v0.2.0", "holding": "v0.3.0", "until": "2099-12-31",
+                             "reason": "Fixture hold pending compatibility checks."})
+        for release, hold in (("1.2.0", active), ("1.3.0", "not JSON")):
+            with self.subTest(release=release):
+                candidate = self.fixture.release(release, {"subspace-installer/stargate-hold.json": hold})
+                requests.clear()
+
+                def open_catalogue(request, *, timeout):
+                    requests.append(request.full_url)
+                    if request.full_url.endswith("/releases/latest"):
+                        raise OSError("fixture latest endpoint is down")
+                    return BytesIO(json.dumps([{"tag_name": tag(release), "draft": False, "prerelease": False}]).encode())
+
+                targets = self.production(snapshot=snapshot, catalogue=GitHubReleases(open_catalogue)).resolve({})
+                self.assertEqual((targets["subspace"]["commit"], targets["stargate"]["commit"]), (candidate, self.fixture.st2))
+                self.assertEqual(requests, ["https://api.github.com/repos/example/subspace/releases?per_page=100&page=1"])
+
+    def test_independent_stargate_is_resolved_only_after_subspace_and_never_reads_runtime(self):
+        upstream = "https://github.com/example/subspace.git"
+        gateway = "https://github.com/example/stargate.git"
+        candidate = self.fixture.release("1.2.0", {"subspace-installer/lib/runtime.py": "not Python here!"})
+        self.cache = github_fixture_cache(self.root / "github-sources", {upstream: self.fixture.subspace_oss,
+                                                                        gateway: self.fixture.stargate_oss})
+        snapshot = InventorySnapshot({}, {
+            "subspace": self.report(upstream, self.fixture.base, tag("1.0.0")),
+            "stargate": self.report(gateway, self.fixture.st1, "v0.1.0", oss=gateway)})
+        requests = []
+        subspace_rows = []
+
         def open_catalogue(request, *, timeout):
             requests.append(request.full_url)
-            if request.full_url.endswith("/releases/latest"):
-                raise OSError("fixture latest endpoint is down")
-            body = [{"tag_name": tag("1.1.0"), "draft": False, "prerelease": False}]
-            return BytesIO(json.dumps(body).encode())
+            if request.full_url == "https://api.github.com/repos/example/subspace/releases?per_page=100&page=1":
+                return BytesIO(json.dumps(subspace_rows).encode())
+            self.assertEqual(request.full_url, "https://api.github.com/repos/example/stargate/releases?per_page=100&page=1")
+            return BytesIO(b'[{"tag_name":"v0.2.0","draft":false,"prerelease":false}]')
 
-        targets = self.production(snapshot=snapshot, catalogue=GitHubReleases(open_catalogue)).resolve({})
+        production = self.production(snapshot=snapshot, catalogue=GitHubReleases(open_catalogue))
+        self.assertIsNone(production.resolve({}), "an empty Subspace catalogue does not validate Stargate's missing pattern")
+        self.assertEqual(len(requests), 1)
+        subspace_rows.append({"tag_name": tag("1.2.0"), "draft": False, "prerelease": False})
+        production.inputs = replace(self.inputs, tag_patterns={"stargate": "v*"})
+        targets = production.resolve({})
         self.assertEqual((targets["subspace"]["commit"], targets["stargate"]["commit"]), (candidate, self.fixture.st2))
-        self.assertEqual(requests, ["https://api.github.com/repos/example/subspace/releases?per_page=100&page=1"])
+        self.assertEqual(requests[-2:], ["https://api.github.com/repos/example/subspace/releases?per_page=100&page=1",
+                                        "https://api.github.com/repos/example/stargate/releases?per_page=100&page=1"])
+
+    def test_cli_prints_the_catalogue_reason(self):
+        with patch.object(runner, "check_installation", side_effect=CatalogueError("Public catalogue unavailable.")), \
+                redirect_stderr(StringIO()) as output, self.assertRaises(SystemExit) as stopped:
+            runner.main(["check", "--config", str(self.root / "fixture.json")])
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("Public catalogue unavailable.", output.getvalue())
 
     def integrated_fork(self, upstream):
         """A fixture landing with a changed default the merged runtime won't accept explicitly."""
@@ -254,8 +296,9 @@ def validate(config, *args, **kwargs):
         production = runner.Production
 
         def fixture_production(*args, **kwargs):
-            return production(*args, **kwargs, effective_runner=self.effective, pair_runner=self.pair,
-                              catalogue=GitTagCatalogue(self.cache))
+            self.assertIsInstance(kwargs["catalogue"], GitHubReleases)
+            kwargs["catalogue"] = GitTagCatalogue(self.cache)
+            return production(*args, **kwargs, effective_runner=self.effective, pair_runner=self.pair)
 
         with (patch.object(runner, "ENGINEER_CONFIG", config_path), patch.object(runner, "ROOT", {0, os.geteuid()}),
               patch.object(runner, "installed_gate", return_value=True),
@@ -391,7 +434,7 @@ class InputTests(unittest.TestCase):
         repo = "example-org/fork"
         base = {"forks": {"stargate": f"https://github.com/{repo}.git"}}
         publication = SimpleNamespace(repositories=[repo], forge=lambda name: self.fail("unexpected token request"))
-        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet",
+        production = runner.Production(None, None, None, None, Path("/fixture-state"), "fixture-fleet", catalogue=GitHubReleases(),
                                        publication=publication)
         with patch.object(runner, "base_from_inventory", return_value=base), patch.object(runner, "check") as check:
             production.run(None)
@@ -421,7 +464,8 @@ class InputTests(unittest.TestCase):
         production = runner.Production(SimpleNamespace(runner=None), None, None, SimpleNamespace(path=None),
                                        Path("/fixture-state"), "fixture-fleet", integrate=integrate,
                                        deploy_step=lambda forge, *_: Deploy(forge), check_group=os.getgid(),
-                                       publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__))
+                                       publication=SimpleNamespace(repositories=set(resources), forge=resources.__getitem__),
+                                       catalogue=GitHubReleases())
         fork_url, deploy_url = (f"https://github.com/{name}.git" for name in (fork, deployment))
         base = {"forks": {"stargate": fork_url}, "components": {"stargate": {"branch": "main"}},
                 "deployment": {"repository": deploy_url, "commit": "d" * 40}}
