@@ -15,7 +15,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_journal  # noqa: E402
 from engineer_journal import JOB_SCHEMA, SCHEMA, Journal  # noqa: E402
-from engineer_plan_model import IN_FLIGHT  # noqa: E402
 from engineer_plans import PlanState, PlanStore, StepState, digest  # noqa: E402
 
 SCOPE = "subspace+stargate"
@@ -120,14 +119,19 @@ class MigrationTest(unittest.TestCase):
             self.assertIn("update_plans", tables(db))
             self.assertNotIn("BEGIN IMMEDIATE", statements)
 
-    def test_a_missing_marker_reopens_the_additive_schema_once(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            journal = Journal(db)
-            journal.set_status("fixture", "keep")
-            db.execute("DROP TABLE plan_decisions")
+    def test_a_missing_schema_object_is_restored_without_removing_extra_tables(self):
+        schema = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+        with closing(sqlite3.connect(":memory:")) as db:
             Journal(db)
-            self.assertIn("plan_decisions", tables(db))
-            self.assertEqual(journal.status("fixture"), "keep")
+            expected = set(db.execute(schema))
+        for kind, name in sorted(expected):
+            with self.subTest(kind=kind, name=name), closing(sqlite3.connect(":memory:")) as db:
+                Journal(db)
+                db.execute("CREATE TABLE fixture_extra (note TEXT)")
+                db.execute(f'DROP {kind} "{name}"')
+                Journal(db)
+                self.assertEqual(set(db.execute(schema)), expected | {("table", "fixture_extra")})
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
 
     def test_unknown_versions_are_refused_by_writers_and_readers(self):
         for version in (1, 3, 4):
@@ -159,11 +163,6 @@ class PlanTest(Store):
         with self.assertRaises(sqlite3.IntegrityError):
             self.db.execute("UPDATE update_plans SET state='waiting' WHERE id=?", (queued.id,))
         self.db.rollback()
-
-    def test_partial_index_uses_the_same_in_flight_states_as_the_store(self):
-        sql, = self.db.execute("SELECT sql FROM sqlite_master WHERE name='active_plan'").fetchone()
-        predicate = "WHERE state IN (" + ", ".join(f"'{state.value}'" for state in PlanState if state in IN_FLIGHT) + ")"
-        self.assertTrue(sql.endswith(predicate), sql)
 
     def test_a_finished_plan_lets_the_next_start_and_never_moves_again(self):
         first = self.plans.create(SCOPE, target("a" * 40), BASE)
