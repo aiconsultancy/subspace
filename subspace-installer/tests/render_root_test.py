@@ -135,6 +135,18 @@ class RenderRootTest(unittest.TestCase):
         self.assertIn("/etc/subspace-fleet/engineer.json", manifest["paths"])
         self.assertFalse((root / "etc/sudoers.d").exists())
 
+    def test_certificate_irc_needs_no_live_bundle_or_openssl(self):
+        config, secrets = self.fleets["no-api"]
+        config["irc"].update(auth="certificate", tls=True)
+        secrets["ircPasswords"] = {}
+        root, manifest = self.rendered("no-api")
+        self.assertIn("irc.clientCertificates", manifest["actions"])
+        paths = [name for name in manifest["paths"] if name.startswith("/etc/subspace-fleet/irc-certs/")
+                 and name.endswith(".pem")]
+        self.assertEqual(len(paths), 1 + len(config["captains"]))
+        for name in paths:
+            self.assertTrue((root / name.lstrip("/")).read_text().startswith("hmac-sha256:"))
+
     def test_validate_captain_merge_targets_in_preview(self):
         config, _ = self.fleets["no-api"]
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]

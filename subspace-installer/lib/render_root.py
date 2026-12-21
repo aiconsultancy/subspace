@@ -496,7 +496,12 @@ def render_stage(root, options, runtime):
         runtime.engineer_credentials.EngineerCredentials.password = lambda *_: "preview-only"
         actions.append("engineer.ircCredential")
     preview_web(runtime, cfg, actions)
-    runtime.render(cfg, extra, features, bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=False))
+    bundles = {}
+    if cfg["irc"]["auth"] == "certificate":
+        actions.append("irc.clientCertificates")
+        bundles = {person["id"]: "preview-only-" + person["account"] for person in cfg["members"]}
+        runtime.irc_fingerprint = lambda bundle, _: hashlib.sha256(bundle.encode("ascii")).hexdigest()
+    runtime.render(cfg, extra, features, bundles=bundles)
     shutil.rmtree(root / ".tmp")
     finish(root, owners, modes, identities, actions, seed)
 
