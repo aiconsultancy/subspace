@@ -6,14 +6,17 @@ from enum import Enum
 from pathlib import Path
 import grp
 import pwd
+import re
 import stat
 import sys
 from uuid import uuid4
 
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE, INSTALLED_UNITS, MODEL_WORKER,
+                            PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
 from engineer_trust import walk
+from engineer_update_entry import UPDATE_ENABLED, planner
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -263,17 +266,57 @@ def probe_sudo():
                RUNUSER, "-u", USER, "--", *SUDO, PROBE, timeout=PROBE_TIMEOUT + 1).returncode == 0
 
 
-def unit_files(home, etc, app):
-    """{unit: text} for the Engineer's service, model worker and daily check. Neither service depends on another fleet
-    unit or has a sandbox that would stop sudo, so they run whatever else has failed."""
+SUPERVISOR_MEMORY_CEILING_MIB = 4096
+UPDATE_START_TIMEOUT = 1200
+
+
+def scratch_size_mib(memory):
+    return min(PAIR_MEMORY_CEILING_MIB, max(64, memory // 4))
+
+
+def supervisor_memory_mib(memory):
+    return min(SUPERVISOR_MEMORY_CEILING_MIB, max(256, memory // 8))
+
+
+def supports_noswap(kernel):
+    match = re.match(r"(\d+)\.(\d+)", kernel)
+    return bool(match and tuple(map(int, match.groups())) >= (6, 4))
+
+
+def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
+    scratch_mib = scratch_size_mib(memory_mib)
+    options = f"mode=0700,uid={owner[0]},gid={owner[1]},size={scratch_mib}M,nosuid,nodev"
+    if supports_noswap(kernel):
+        options += ",noswap"
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer shared pair scratch", "", "[Mount]",
+                     "What=tmpfs", f"Where={scratch}", "Type=tmpfs", f"Options={options}", ""])
+
+
+def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials):
+    """The shipped update unit; the disposable fixture supplies its own paths to this same renderer."""
+    # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
+    mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
+    gate = " --enabled" if enabled else ""
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
+                      "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",
+                      f"MemoryMax={supervisor_memory_mib(memory_mib)}M",
+                      "MemorySwapMax=0", f"User={user}", f"WorkingDirectory={home}", "UMask=0077",
+                      f"Environment=PATH={ENGINEER_PATH}",
+                      f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py --app {app}{gate}",
+                      *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""])
+
+
+def unit_files(home, etc, app, *, owner, memory_mib, kernel):
+    """Render independent repair units and the separate, release-gated update service."""
     config = etc / f"{SETTINGS}.json"
+    memory_mib = memory_mib or 1024
     def exec_start(verb):
         return f"ExecStart=/usr/bin/python3 {app}/lib/engineer.py {verb} --config {config}"
 
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
-    # Only the survey loads the optional Git credential, with an empty fallback (SetCredential) for one removed after
-    # render. One it may not use is left out with a warning: the survey then runs without it, and the render goes on.
+    # Source readers may load this optional Git credential. With an empty fallback, revocation after render does
+    # not prevent a later survey or update from running without the credential.
     survey = []
     credential = etc / "engineer/git-credentials"
     if os.path.lexists(credential):
@@ -296,11 +339,14 @@ def unit_files(home, etc, app):
                           "[Service]", "Type=simple", *common, "Restart=always", "RestartSec=10s", *extra,
                           exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
+    daily_update = [f"Wants={UPDATE}"] if UPDATE_ENABLED else []
+
     return {
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
                                   "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
-        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}", "",
+        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}",
+                                *daily_update, "",
                                 "[Service]", "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
@@ -311,6 +357,11 @@ def unit_files(home, etc, app):
                            "Wants=network-online.target", "After=network-online.target docker.service",
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
+        UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
+                            scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=survey),
+        # Older installers cannot retire mounts from their saved unit roster. Do not write or list this
+        # mount in the dormant release; activation must first provide a tested rollback path for it.
+        **({ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel)} if UPDATE_ENABLED else {}),
     }
 
 
@@ -321,7 +372,7 @@ NO_SYSTEMD_REFUSED = ("The Chief Engineer is installed or this config enables it
 
 def installed():
     """Whether any part of the Chief Engineer is installed: a unit file, its settings or its sudo rule."""
-    paths = [*(installer_io.SYSTEMD / unit for unit in UNITS), installer_io.ETC / "engineer.json"]
+    paths = [*(installer_io.SYSTEMD / unit for unit in INSTALLED_UNITS), installer_io.ETC / "engineer.json"]
     if any(os.path.lexists(path) for path in paths):
         return True
     if os.geteuid() and SUDOERS_D.is_dir() and not os.access(SUDOERS_D, os.X_OK):
@@ -399,7 +450,7 @@ def main(argv, *, state=STATE):
         elif argv == ["guard"]:
             guard_existing(state)
         elif argv == ["units"]:
-            print(*UNITS, sep="\n")
+            print(*INSTALLED_UNITS, sep="\n")
         elif argv[:1] == ["allow-no-systemd"] and len(argv) <= 2:
             try:
                 candidate = mapping(json.loads(Path(argv[1]).read_text()), argv[1]) if len(argv) == 2 else None

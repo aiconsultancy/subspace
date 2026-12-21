@@ -324,6 +324,22 @@ Stargate needs nothing more than the settings above for the private one.
 Never put credentials in the repository URL. An anonymous fetch cannot
 verify a private remote. Treat an inaccessible revision as unknown.
 
+## Preparing updates
+
+This build installs update preparation groundwork, but does not schedule or
+start the update unit. A leftover runner file does not enable it. The update
+unit can read the same optional read-only Git credential as the source survey.
+Forge write access and a Decisions identity are not active.
+
+Root and existing `engineer.requestUsers` can run
+`/opt/subspace-fleet/lib/engineer_requests.py update-check`. The production
+runner is not packaged and the request reports unavailable in this build.
+A queued reply, when enabled, means systemd
+accepted a start, not that any update or plan completed.
+`engineer.py status` reports the activation gate, installed planner and plan-state counts
+under `update`, without printing configuration or plan inputs. Local decision
+answers are not available through this command.
+
 ## When things are down
 
 The Engineer's own checks and repairs need only the VM itself.

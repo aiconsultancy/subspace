@@ -7,7 +7,7 @@
 Each returns a new document holding only the fields listed below, each type-checked and bounded, and drops every
 other field, so no observed text, decision detail, health string or raw component record reaches the exchange. A
 listed field out of its type or bounds (an integer is at most LARGEST) raises Refused, naming the field's path and
-never its value. The coordinator (engineer_rollout_coordinator.py) reads only fields kept here.
+never its value; a path names a map entry by its position ([key n]), never by its key. The coordinator (engineer_rollout_coordinator.py) reads only fields kept here.
 
     status         fleet, at, rollout, health {at, ok}, components {name: {running}},
                    targets {target: {state, key, run}}, checkRun, checkNow (a verification)
@@ -116,7 +116,7 @@ def keyed(check):
             refuse(path)
         if not all(isinstance(key, str) and KEY.fullmatch(key) for key in value):
             refuse(f"{path} (a key)")
-        return {key: check(item, f"{path}.{key}") for key, item in value.items()}
+        return {key: check(item, f"{path}[key {index}]") for index, (key, item) in enumerate(value.items())}
     project.item = check
     return project
 
@@ -153,6 +153,21 @@ ROLLOUT = record({"key": text, "scope": text, "targetDigest": text, "waves": lis
 CONTROLS = record({"defer": flag})
 
 
+def field_names(check, names=None):
+    """Every field name the projections list, which a diagnostic may name; any other key is untrusted text."""
+    names = set() if names is None else names
+    for name, inner in getattr(check, "fields", {}).items():
+        names.add(name)
+        field_names(inner, names)
+    for attribute in ("item", "inner"):
+        if hasattr(check, attribute):
+            field_names(getattr(check, attribute), names)
+    return names
+
+
+FIELDS = frozenset(field_names(STATUS) | field_names(ROLLOUT) | field_names(CONTROLS))
+
+
 def published_status(status):
     return STATUS(status, "document")
 
@@ -165,13 +180,13 @@ def published_rollout(document):
     projected = ROLLOUT(document, "document")
     kinds = {item["component"]: item["kind"] for item in projected.get("shared", [])}
     for field in ("targets", "failedAttempts"):
-        for name in projected.get(field, {}):
+        for index, name in enumerate(projected.get(field, {})):
             if name.startswith(SHARED_PREFIX) and name[len(SHARED_PREFIX):] not in kinds:
-                refuse(f"document.{field}.{name}")
-    for name, entry in projected.get("failedAttempts", {}).items():
+                refuse(f"document.{field}[key {index}]")
+    for index, (name, entry) in enumerate(projected.get("failedAttempts", {}).items()):
         if name.startswith(SHARED_PREFIX) and kinds[name[len(SHARED_PREFIX):]] == SharedKind.PIPELINE.value \
                 and not pull_record(entry["key"]):
-            refuse(f"document.failedAttempts.{name}.key")
+            refuse(f"document.failedAttempts[key {index}].key")
     return projected
 
 
