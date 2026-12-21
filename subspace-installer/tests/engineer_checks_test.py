@@ -125,6 +125,27 @@ class ManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 protected_paths(checks, included={"Makefile"}, sources=sources)
 
+    def test_shared_wrapper_traces_both_versions_at_every_edge(self):
+        fork = {"Makefile": "verify: ; bash wrapper", "wrapper": "true"}
+        upstream = {"Makefile": "verify: ; true", "wrapper": "bash validate", "validate": "exit 1"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),), included={"Makefile"},
+                                sources=[(tree, tree.__getitem__) for tree in (fork, upstream)])
+        self.assertTrue(guard("validate"))
+
+    def test_custom_makefile_and_shell_comments_do_not_hide_commands(self):
+        for name, run, prefix in (("Rules", ("make", "-f", "Rules"), "verify:\n\t"),
+                                  ("check", ("bash", "check"), "")):
+            files = {name: prefix + "# note " + chr(92) + "\n\tbash validate", "validate": "exit 1"}
+            checks = (Check("verify", run, 30),)
+            included = {"Rules"} if name == "Rules" else set()
+            sources = [(files, files.__getitem__)]
+            self.assertTrue(protected_paths(checks, included=included, sources=sources)("validate"))
+            if name == "Rules":
+                for command in ("@cd sub && bash validate", "env -C sub bash validate"):
+                    files[name] = prefix + command
+                    with self.assertRaises(ValueError):
+                        protected_paths(checks, included=included, sources=sources)
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

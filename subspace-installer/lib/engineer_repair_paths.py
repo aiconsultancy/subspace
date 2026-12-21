@@ -127,19 +127,19 @@ def protected_paths(checks, *, included=(), sources=()):
     # every shared entry, with files unique to either parent visible in both traversals.
     sources = [(set(paths), reader) for paths, reader in sources]
     available = set().union(*(paths for paths, _ in sources))
-    for primary, reader in sources:
-        def read(path, primary=primary, reader=reader):
-            if path in primary:
-                return reader(path)
-            return next(other(path) for paths, other in sources if path in paths)
 
-        recipes = set(included) & available if directories else set()
-        helpers = shell_helpers((scripts - python) | recipes, available, read, directories)
-        executables.update(helpers)
-        modules = javascript | {path for path in helpers if Path(path).suffix in JS_EXTENSIONS}
-        executables.update(module_helpers(modules, available, read))
-        executables.update(python_helpers(python | {path for path in helpers if path.endswith(".py")},
-                                          available, read))
+    def read(path):
+        # Trace the union at each edge, including a fork's script calling a helper
+        # changed by upstream. Keep independent final lines across parent boundaries.
+        return "\n\n".join(reader(path) for paths, reader in sources if path in paths)
+
+    recipes = set(included) & available if directories else set()
+    helpers = shell_helpers((scripts - python) | recipes, available, read, directories, recipes)
+    executables.update(helpers)
+    modules = javascript | {path for path in helpers if Path(path).suffix in JS_EXTENSIONS}
+    executables.update(module_helpers(modules, available, read))
+    executables.update(python_helpers(python | {path for path in helpers if path.endswith(".py")},
+                                      available, read))
     patterns = [name for name in included if any(char in name for char in "*?[")]
 
     def protected(path):
@@ -230,7 +230,7 @@ def python_helpers(roots, paths, read):
     return found
 
 
-def shell_helpers(roots, paths, read, directories):
+def shell_helpers(roots, paths, read, directories, recipes):
     """Follow literal shell sources from pinned check scripts, including optional absent files."""
     available = set(paths)
     pending = set(roots) & available
@@ -242,12 +242,12 @@ def shell_helpers(roots, paths, read, directories):
         found.add(path)
         if len(found) > 128:
             raise ValueError("Too many check helpers to verify for repair")
-        for line in read(path).replace("\\\n", " ").splitlines():
-            if line.lstrip().startswith("#"):
-                continue
+        # In a shell a trailing backslash does not continue a comment.
+        lines = [line if not line.lstrip().startswith("#") else "" for line in read(path).splitlines()]
+        for line in "\n".join(lines).replace("\\\n", " ").splitlines():
             if ".RECIPEPREFIX" in line:
                 raise ValueError("Custom recipe prefixes need independent repair review")
-            if makefile_path(path) and not line.startswith("\t"):
+            if path in recipes and not line.startswith("\t"):
                 rule, separator, command = line.partition(";")
                 if not separator or ":" not in rule:
                     continue
@@ -255,13 +255,14 @@ def shell_helpers(roots, paths, read, directories):
             if (not line.lstrip().startswith("#") and
                     re.search(r"""(?:^|[;&|()\s])["']?[^\s;&|()]*[$`]""", line)):
                 raise ValueError("Dynamic verifier commands need independent repair review")
-            recipe = makefile_path(path) and line.startswith("\t")
+            recipe = path in recipes and line.startswith("\t")
             if recipe:
                 line = line.lstrip().lstrip("@+-")
-            if re.search(r"""(?:^|[;&|()\s])['"]?(?:cd|pushd|popd)\b""", line):
+            if re.search(r"""(?:^|[;&|()\s])['"]?(?:cd|pushd|popd)\b""", line) or \
+                    re.search(r"\benv\s+.*(?:-C|--chdir)", line):
                 raise ValueError("A verifier changing directory needs independent repair review")
             # Interpreter arguments can be bare filenames, including extensionless scripts at the root.
-            if recipe or not makefile_path(path):
+            if recipe or path not in recipes:
                 for word in re.findall(r"[a-zA-Z0-9._+@/-]+", line):
                     for base in (Path("."), Path(path).parent, *directories):
                         helper = normpath(str(base / word))
