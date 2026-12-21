@@ -207,6 +207,35 @@ class PushHistory(unittest.TestCase):
         self.assertCountEqual(paths, [desktop, ios])
         self.assertIn(("subspace-ios", ("make", "core-tear")), list(HOOK["project_checks"](paths)))
 
+    def assert_ios_link_target_deletion_routes_docs(self, target):
+        self.commit(target, "# Link target\n")
+        self.git("switch", "-qc", "feature")
+        self.git("rm", "--", target)
+        self.git("commit", "-qm", "Remove the link target")
+        before = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        ios = "subspace-ios/docs/x.md"
+        self.commit(ios, f"[Link target](../../{target})\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+
+        paths = self.paths(before)
+        self.assertCountEqual(paths, [target, ios])
+        self.assertEqual(list(HOOK["project_checks"](paths)), [("subspace-ios", ("make", "lint-checks"))])
+
+    def test_removed_skill_keeps_ios_link_checks(self):
+        self.assert_ios_link_target_deletion_routes_docs("agent-skills/skills/example/SKILL.md")
+
+    def test_removed_root_agent_guidance_keeps_ios_link_checks(self):
+        self.assert_ios_link_target_deletion_routes_docs("AGENTS.md")
+
+    def test_removed_repository_docs_keep_ios_link_checks(self):
+        self.assert_ios_link_target_deletion_routes_docs("docs/changes/subspace-ios/acceptance-matrix.md")
+
+    def test_removed_capture_tool_guide_keeps_ios_link_checks(self):
+        self.assert_ios_link_target_deletion_routes_docs("tools/capn/README.md")
+
     def test_skill_markdown_keeps_api_checks_when_main_changes_the_tool_catalogue(self):
         skill = "agent-skills/skills/subspace-evidence/SKILL.md"
         api = "subspace-api/src/mcp-tools.ts"

@@ -9,11 +9,12 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
-# Projects whose routed checks read files from another project, including documentation.
+# Top-level inputs that each project's routed checks read outside that project.
 PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
     "subspace-desktop": {"subspace-framework"},
-    "subspace-ios": {"subspace-desktop", "subspace-framework"},
+    # iOS checks sibling Rust crates and the targets of links in its documentation.
+    "subspace-ios": {"agent-skills", "subspace-desktop", "subspace-framework", "AGENTS.md", "docs", "tools"},
     "subspace-web": {"subspace-api"},
 }
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
