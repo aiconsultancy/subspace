@@ -188,12 +188,17 @@ class Rollouts:
         if not isinstance(status, dict) or status.get("fleet") != fleet or status.get("rollout") != rollout.key:
             return None
         at = status.get("at")
-        return status if isinstance(at, int) and self.now() - at <= self.settings.stale_seconds else None
+        return status if self.recent(at) else None
+
+    def recent(self, at):
+        return type(at) is int and 0 <= self.now() - at <= self.settings.stale_seconds
 
     # Member.
 
     def take_part(self):
         snapshot = self.deploy.snapshot(self.db) or {}
+        if not self.recent((snapshot.get("health") or {}).get("at")):
+            snapshot = {**snapshot, "health": None}
         own = self.exchange.read_status(self.settings.fleet)
         status = {"fleet": self.settings.fleet, "at": self.now(), "components": snapshot.get("components", {}),
                   "health": snapshot.get("health")}
@@ -216,6 +221,8 @@ class Rollouts:
 
     def member_step(self, document, waves, shared, plan, snapshot, previous):
         rollout = self.store.create(plan.id, self.settings.scope, document["targetDigest"], waves, shared)
+        if rollout.state in FINAL:
+            return {}
         turns = {} if self.deferred() else self.turns(document)
         names = [self.settings.fleet, *(SHARED_PREFIX + item["component"] for item in shared
                                         if item.get("host") == self.settings.fleet)]
@@ -243,15 +250,21 @@ class Rollouts:
     def compat_check(self, document, own, previous):
         """{"checkRun", "checkNow"} to publish for document: in the compatibility step, a fleet not yet healthy asks
         stream A for one check (after the shared components were confirmed, so its result is too), keeps the check
-        run's id, and publishes the run's verification once the run has ended. Never two checks for one rollout."""
-        same = previous.get("rollout") == document["key"]
+        run's id, and publishes the run's verification once the run has ended. Retry a failed check after the freshness interval while halted."""
+        same = previous.get("fleet") == self.settings.fleet and previous.get("rollout") == document["key"]
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
-        if run_id is None and document["state"] == RolloutState.COMPAT.value and \
-                own != TargetState.HEALTHY.value and self.now() > (document["sharedAt"] or 0):
+        checking = document["state"] == RolloutState.COMPAT.value
+        halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
+        if halted and check and check.get("healthy") is not True and not self.recent(check.get("at")):
+            run_id, check = None, None
+        if run_id is None and (checking or halted) and own != TargetState.HEALTHY.value and not self.deferred() and \
+                self.now() > (document["sharedAt"] or 0):
             run_id, _ = self.deploy.check_now(self.db)
         run = self.deploy.get(self.db, id=run_id) if run_id is not None and check is None else None
-        if isinstance(run, dict) and run.get("state") in ENDING and isinstance(run.get("verification"), dict):
-            check = run["verification"]
+        if isinstance(run, dict) and run.get("state") in ENDING:
+            check = run.get("verification")
+            if not checked_since(check, document["sharedAt"]):
+                check = {"healthy": False, "at": self.now()}
         return {"checkRun": run_id, "checkNow": check}
 
     # Coordinator.
@@ -260,6 +273,8 @@ class Rollouts:
         """Whether this fleet may write document: it holds the lease, or takes it when it is free or has expired,
         the standby only once a holder's lease has expired."""
         lease = (document or {}).get("lease") or {}
+        if not isinstance(lease, dict) or lease and type(lease.get("expires")) is not int:
+            return False
         if lease.get("holder") == self.settings.fleet:
             return True
         lapsed = not isinstance(lease.get("expires"), int) or lease["expires"] <= self.now()
@@ -270,13 +285,22 @@ class Rollouts:
     def coordinate(self):
         read = self.exchange.read_rollout(self.settings.scope)
         document = read.document
+        if document is not None and (not isinstance(document, dict) or not document.get("key")):
+            return
         if not self.may_hold(document):
             return
         rollout = self.rollout_for(document)
-        if rollout is None or rollout.state in FINAL:
-            return  # nothing to coordinate, or a finished rollout, which only an explicit recovery reopens
+        if rollout is None:
+            return
         mine = document is not None and document["key"] == rollout.key
-        self.advance(rollout)
+        if rollout.state in FINAL:
+            # A crash or refused exchange write can leave DONE only in our journal. Repair that one
+            # publication without reopening a rollout, overriding another holder or recreating a deleted key.
+            if (rollout.state is not RolloutState.DONE or not mine or document["state"] in FINAL
+                    or (document.get("lease") or {}).get("holder") != self.settings.fleet):
+                return
+        else:
+            self.advance(rollout)
         rollout = self.store.get(rollout.id)
         updated = document_of(rollout, self.store.targets(rollout.id))
         lease = (document or {}).get("lease") or {}
@@ -354,7 +378,8 @@ class Rollouts:
                                                                                                Verdict.PASSED)
         if state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING):
             wave = rollout.waves[0 if state is RolloutState.CANARY_VERIFY else rollout.wave]
-            return worst(passed(self.settle(rollout, fleet, fleet)) for fleet in wave)
+            return worst(passed(self.settle(rollout, fleet, fleet)) if self.fresh(fleet, rollout) else Verdict.WAITING
+                         for fleet in wave)
         if state is RolloutState.SHARED:
             return worst(self.shared_verdict(rollout, item) for item in rollout.shared)
         if state is RolloutState.COMPAT:
@@ -381,7 +406,7 @@ class Rollouts:
             self.store.set_target(rollout.id, name, verdict, target.state,
                                   verification={**(run.get("verification") or {}), "attempt": run["attempts"]})
         elif target.state is TargetState.PENDING and name == fleet and \
-                running_target(self.plans.get(rollout.plan).selected, status):
+                self.recent((status.get("health") or {}).get("at")) and running_target(self.plans.get(rollout.plan).selected, status):
             self.store.set_target(rollout.id, name, TargetState.HEALTHY, TargetState.PENDING,
                                   verification={"at": status["health"]["at"], "healthy": True})
         return self.store.target(rollout.id, name).state
@@ -391,8 +416,11 @@ class Rollouts:
         target = self.store.target(rollout.id, name)
         if item["kind"] == SharedKind.VM.value:
             return passed(self.settle(rollout, name, item["host"]))
+        if self.pins is None:
+            return Verdict.FAILED
         if target.state is TargetState.PENDING:
-            pull = self.pins.open_or_find(rollout.key, [item["component"]], self.plans.get(rollout.plan).selected)
+            components = [entry["component"] for entry in rollout.shared if entry["kind"] == SharedKind.PIPELINE.value]
+            pull = self.pins.open_or_find(rollout.key, components, self.plans.get(rollout.plan).selected)
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING,
                                   deploy_key=json.dumps(pull, sort_keys=True))
             target = self.store.target(rollout.id, name)

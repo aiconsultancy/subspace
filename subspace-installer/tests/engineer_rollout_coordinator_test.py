@@ -152,6 +152,41 @@ class AcceptanceTest(Rollout):
         self.assertEqual(self.submits("fleet-c"), [])
         self.assertEqual(self.document()["targets"]["fleet-c"], TargetState.HEALTHY.value)
 
+    def test_a_misfiled_compatibility_result_cannot_be_republished_as_our_own(self):
+        member = self.fleets(check_delay=2)["fleet-b"]
+        document = {"state": S.COMPAT.value, "key": "same", "sharedAt": self.time - 1}
+        foreign = {"fleet": "fleet-c", "rollout": "same", "checkRun": 999,
+                   "checkNow": {"at": self.time, "healthy": True}}
+        status = member.rollouts.compat_check(document, TargetState.PENDING.value, foreign)
+        self.assertIsNone(status["checkNow"])
+        self.assertNotEqual(status["checkRun"], 999)
+        self.assertEqual(member.deploy.calls.count(("check-now", False)), 1)
+
+    def test_repaired_compatibility_is_checked_again_after_a_failed_result_expires(self):
+        fleet = self.fleets()
+        b = fleet["fleet-b"].deploy
+        b.compatible = False
+        self.run_until(lambda: self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.submits("fleet-b"), [])
+        b.compatible = True
+        self.time += STALE + 1
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(b.calls.count(("check-now", False)), 2)
+
+    def test_pipeline_pr_contains_all_shared_pins_from_the_first_call(self):
+        self.fleets(shared=(*API, {"component": "irc", "kind": "pipeline"}))
+        original = self.pins.open_or_find
+
+        def publish(key, components, selected):
+            self.assertEqual(components, ["api", "irc"])
+            return original(key, components, selected)
+
+        self.pins.open_or_find = publish
+        self.run_until(lambda: self.pins.opened)
+        self.assertEqual(self.pins.opened, 1)
+
     def test_a_pending_check_holds_compat_until_it_ends_and_is_never_asked_twice(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), check_delay=2)
         self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
@@ -309,6 +344,37 @@ class TrustTest(Rollout):
 
 
 class FinalTest(Rollout):
+    def test_local_abandonment_stops_a_pending_shared_vm_deployment(self):
+        irc = ({"component": "irc", "kind": "vm", "host": "fleet-a"},)
+        a = self.fleets(shared=irc, owned={"fleet-a": ("irc",)})["fleet-a"]
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.assertTrue(a.store.transition(a.local(), S.ABANDONED))
+        self.round()
+        self.assertEqual(a.deploy.components, [None])
+
+    def test_a_lost_done_write_is_repaired_without_another_deploy(self):
+        fleet = self.fleets(shared=[], standby=None)
+        write = self.exchange.write_rollout
+
+        def lose_done(scope, document, version):
+            if document["state"] == S.DONE.value:
+                self.exchange.write_rollout = write
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = lose_done
+        self.run_until(lambda: self.state() == S.DONE.value)
+        for name in fleet:
+            self.assertEqual(self.submits(name), [("submit", False)])
+        self.quiet()
+
+    def test_only_recent_observations_can_skip_work(self):
+        coordinator = self.fleets()["fleet-a"].rollouts
+        self.assertTrue(coordinator.recent(self.time))
+        for at in (None, self.time + 1, self.time - STALE - 1):
+            self.assertFalse(coordinator.recent(at))
+
+
     def test_a_final_rollout_is_never_reopened_or_rewritten(self):
         fleet = self.fleets()
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
