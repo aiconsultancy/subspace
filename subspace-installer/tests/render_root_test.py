@@ -67,9 +67,12 @@ render_root.{step} = replace(render_root.{step})
 """
 
 
-def keyed(text):
-    """A private file's HMAC, keyed as render_root.finish derives it from SEED."""
-    key = hmac.new(bytes.fromhex(SEED), b"subspace render --root private file", "sha256").digest()
+def keyed(text, secrets):
+    """A private file's HMAC, keyed as render_root.private_key derives it from SEED and the secret inputs (preview's
+    secrets and its default extra)."""
+    extra = {"tokens": sessions_test.MANAGEMENT_KEY, "cloud": {}}
+    inputs = hashlib.sha256(json.dumps([secrets, extra], sort_keys=True).encode()).digest()
+    key = hmac.new(bytes.fromhex(SEED), render_root.HMAC_LABEL + inputs, "sha256").digest()
     return hmac.new(key, text.encode(), "sha256")
 
 
@@ -184,13 +187,53 @@ class RenderRootTest(unittest.TestCase):
                         text = text.replace(old, new)
                     entry = manifest["paths"]["/" + target]
                     world = int(entry["mode"], 8) & 0o004
-                    kind, value = ("sha256", hashlib.sha256(text.encode())) if world else ("hmac-sha256", keyed(text))
+                    kind, value = (("sha256", hashlib.sha256(text.encode())) if world
+                                   else ("hmac-sha256", keyed(text, self.fleets[mode][1])))
                     self.assertEqual(entry[kind], value.hexdigest(), f"{mode}: {name}")
                     self.assertEqual((root / target).read_text(), text if world else f"hmac-sha256:{entry[kind]}\n")
                 self.assertEqual(manifest["paths"]["/var/lib/subspace-fleet/engine.seed"]["owner"], "root:root")
                 self.assertTrue(any(path.startswith("/etc/systemd/system/" + unit) for unit in MAINTENANCE
                                     for path in manifest["paths"]))
                 self.assertIn("render_firewall", manifest["actions"])
+
+    def test_a_known_seed_alone_does_not_key_the_private_files(self):
+        config, secrets = self.fleets["no-api"]
+        config["irc"] = {**{key: value for key, value in config["irc"].items() if key not in ("host", "port")},
+                         "mode": "local", "compose": {"operator": "ircop", "ref": "0" * 40}}
+        secrets["ircOperatorPassword"] = "hunter2"
+        password, seed = "/etc/subspace-fleet/irc/operator-password", "/var/lib/subspace-fleet/engine.seed"
+
+        def private(name, **options):
+            self.assertEqual(self.preview("no-api", self.work / name, **options).returncode, 0)
+            paths = json.loads((self.work / name / MANIFEST).read_text())["paths"]
+            return paths[password]["hmac-sha256"], paths[seed]["hmac-sha256"]
+
+        first = private("first")
+        # Another value of an unrelated long secret (a management token): every private HMAC changes.
+        other = private("other-secret", tokens={**sessions_test.MANAGEMENT_KEY,
+                                                "proxy-management-key": "f" * 64})
+        self.assertNotEqual(other[0], first[0])
+        # A change to the configuration only: the HMACs of unchanged private files stay the same.
+        config["irc"]["compose"]["ref"] = "1" * 40
+        self.assertEqual(private("other-config"), first)
+
+    def test_a_signal_during_publishing_leaves_the_tree_complete_or_the_root_as_it_was(self):
+        code = ("moved = []\nreal = render_root.move\ndef move(*args):\n    moved.append(args[0])\n"
+                "    if len(moved) == 2:\n        os.kill(os.getpid(), __import__('signal').SIGTERM)\n"
+                "    if len(moved) == {fail}:\n        raise OSError('fixture failure')\n    real(*args)\n"
+                "render_root.move = move\n")
+        for fail, complete in ((0, True), (3, False)):
+            with self.subTest(complete=complete):
+                root = self.work / f"out-{fail}"
+                result = self.preview("local-api", root, entry=self.seam(code.replace("{fail}", str(fail))))
+                self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+                if complete:
+                    paths = json.loads((root / MANIFEST).read_text())["paths"]
+                    self.assertTrue(all((root / path[1:]).exists() or (root / path[1:]).is_symlink() for path in paths))
+                else:
+                    self.assertFalse(root.exists())
+                self.assertEqual(list(self.work.glob(".render-*")), [], "no stage")
+        self.assertNoSecret(self.work)
 
     def test_owners_and_modes_are_recorded_through_renames_and_short_secrets_are_not_hashed_plainly(self):
         config, secrets = self.fleets["no-api"]
