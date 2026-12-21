@@ -61,6 +61,8 @@ class ReceiverTests(PayloadFixture):
             with self.subTest(data=data):
                 # The host packs this file without reading it as a list; it is the receiver that must refuse it.
                 manifest.write_bytes(data + b"\nlib/runtime.py - -\n")
+                with self.assertRaises(ValueError):
+                    parse_manifest(payload_text(manifest.parents[1]))
                 result = self.receive("grammar", self.archive())
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b"Malformed installer payload list", result.stderr)

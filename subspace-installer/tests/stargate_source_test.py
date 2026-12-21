@@ -35,12 +35,13 @@ def setUpModule():
 
 class BunDiscoveryTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.shims = self.root / "shims"
         self.shims.mkdir()
         self.fleet_bun = self.root / "fleet/bin/bun"
         self.enterContext(patch.object(stargate_fixture, "FLEET_BUN", self.fleet_bun))
-        self.enterContext(patch.dict(os.environ, PATH=str(self.shims), STARGATE_TEST_BUN=""))
+        self.enterContext(patch.dict(os.environ, PATH=str(self.shims)))
+        os.environ.pop("STARGATE_TEST_BUN", None)
 
     def executable(self, path, data=b"\x7fELF"):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,40 +51,87 @@ class BunDiscoveryTest(unittest.TestCase):
 
     def test_shim_only_path_is_not_probed(self):
         shim = self.shims / "bun"
-        mise = self.executable(self.root / "mise")
-        shim.symlink_to(mise)
         with patch.object(subprocess, "run") as probe:
-            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, [self.fleet_bun, shim]))
-            shim.unlink()
+            for name in ("mise", "mise-v2026.11.5-linux-x64"):
+                with self.subTest(target=name):
+                    shim.symlink_to(self.executable(self.root / name))
+                    rejected = {self.fleet_bun: "file not found", shim: "resolves to mise, not standalone Bun"}
+                    self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, rejected))
+                    shim.unlink()
             self.executable(shim, b"#!/bin/sh\nexit 99\n")
-            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, [self.fleet_bun, shim]))
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root),
+                             (None, {self.fleet_bun: "file not found", shim: "not a native Linux executable"}))
         probe.assert_not_called()
 
     def test_wrong_version_is_rejected(self):
         wrong = self.executable(self.shims / "bun")
+        rejected = {self.fleet_bun: "file not found", wrong: f"reports '0.0.0', expected {stargate_fixture.BUN_VERSION}"}
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"0.0.0\n")) as probe:
-            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, [self.fleet_bun, wrong]))
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (None, rejected))
         probe.assert_called_once_with([wrong, "--version"], cwd=self.root, capture_output=True, timeout=10)
 
-    def test_fleet_install_is_found_before_path_after_a_bad_override(self):
-        override = self.executable(self.root / "wrong/bin/bun")
-        fleet_bun = self.executable(self.fleet_bun)
-        on_path = self.executable(self.shims / "bun")
-        with patch.dict(os.environ, STARGATE_TEST_BUN=str(override)), patch.object(subprocess, "run") as probe:
-            probe.side_effect = [subprocess.CompletedProcess([], 0, stdout) for stdout in
-                                 (b"0.0.0\n", stargate_fixture.BUN_VERSION.encode() + b"\n")]
-            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (fleet_bun, [override, fleet_bun, on_path]))
-        self.assertEqual([call.args[0] for call in probe.call_args_list], [[override, "--version"], [fleet_bun, "--version"]])
+    def test_explicit_bad_override_never_falls_back(self):
+        self.executable(self.fleet_bun)
+        self.executable(self.shims / "bun")
+        wrong = self.executable(self.root / "wrong/bin/bun")
+        shim = self.root / "override"
+        shim.symlink_to(self.executable(self.root / "mise-v2026.11.5-linux-x64"))
+        rejected = (("", "absolute path"), ("bin/bun", "absolute path"),
+                    (self.root / "missing", "file not found"), (shim, "resolves to mise"), (wrong, "reports '0.0.0'"))
+        for path, error in rejected:
+            version = subprocess.CompletedProcess([], 0, b"0.0.0\n")
+            with self.subTest(path=path), patch.dict(os.environ, STARGATE_TEST_BUN=str(path)), \
+                    patch.object(subprocess, "run", return_value=version) as probe:
+                with self.assertRaisesRegex(ValueError, f"Invalid STARGATE_TEST_BUN=.*{error}"):
+                    stargate_fixture.find_pinned_bun(self.root)
+                if path == wrong:
+                    probe.assert_called_once_with([wrong, "--version"], cwd=self.root, capture_output=True, timeout=10)
+                else:
+                    probe.assert_not_called()
 
-    def test_pinned_path_binary_is_found_without_a_fleet_install(self):
-        on_path = self.executable(self.shims / "bun")
+    def test_fleet_install_is_found_before_path_when_override_is_unset(self):
+        fleet_bun = self.executable(self.fleet_bun)
+        self.executable(self.shims / "bun")
         version = subprocess.CompletedProcess([], 0, stargate_fixture.BUN_VERSION.encode() + b"\n")
         with patch.object(subprocess, "run", return_value=version) as probe:
-            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (on_path, [self.fleet_bun, on_path]))
-        probe.assert_called_once_with([on_path, "--version"], cwd=self.root, capture_output=True, timeout=10)
+            self.assertEqual(stargate_fixture.find_pinned_bun(self.root), (fleet_bun, {}))
+        probe.assert_called_once_with([fleet_bun, "--version"], cwd=self.root, capture_output=True, timeout=10)
+
+    def test_pinned_path_binary_is_found_through_relative_empty_and_absolute_entries(self):
+        probe_dir = self.root / "probe"
+        probe_dir.mkdir()
+        bun = self.executable(self.root / "tools/bin/standalone-bun")
+        version = subprocess.CompletedProcess([], 0, stargate_fixture.BUN_VERSION.encode() + b"\n")
+        for entry in ("shims", "", str(self.shims)):
+            on_path = self.root / entry / "bun"
+            on_path.symlink_to(bun)
+            with self.subTest(entry=entry), patch.dict(os.environ, PATH=entry), \
+                    patch.object(Path, "cwd", return_value=self.root), \
+                    patch.object(subprocess, "run", return_value=version) as probe:
+                self.assertEqual(stargate_fixture.find_pinned_bun(probe_dir), (bun, {self.fleet_bun: "file not found"}))
+            probe.assert_called_once_with([bun, "--version"], cwd=probe_dir, capture_output=True, timeout=10)
+            on_path.unlink()
 
 
 class SourceTest(SourcePreflightCase):
+    def test_explicit_pinned_bun_is_probed_with_isolated_config(self):
+        path = (self.root / "bun").resolve()
+        path.write_bytes(b"\x7fELF")  # The subprocess boundary is mocked for this configuration check.
+        path.chmod(0o755)
+
+        def version(argv, **kwargs):
+            self.assertEqual(argv, [path, "--version"])
+            self.assertNotIn("BUN_CONFIG_NO_CACHE", os.environ)
+            self.assertNotIn("npm_config_registry", os.environ)
+            self.assertEqual(Path(os.environ["HOME"]), self.root / "bun-home")
+            return subprocess.CompletedProcess(argv, 0, stargate_fixture.BUN_VERSION.encode() + b"\n")
+
+        self.enterContext(patch.dict(os.environ, STARGATE_TEST_BUN=str(path), BUN_CONFIG_NO_CACHE="1",
+                                     npm_config_registry="https://registry.example.com"))
+        with patch.object(subprocess, "run", side_effect=version):
+            bun, cache = self.pinned_bun()
+            self.assertEqual((bun, cache), (path, self.root / "bun-cache"))
+
     def test_latest_release_passes_the_peeled_tag_into_staging_without_looking_it_up_again(self):
         self.git(self.repo, "tag", "v1.9.9", self.commit)
         self.git(self.repo, "tag", "-a", "v1.10.0", self.commit, "-m", "Fixture release")
