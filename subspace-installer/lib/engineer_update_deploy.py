@@ -31,7 +31,6 @@ from engineer_checks import CheckReceipt
 from engineer_deploy_repo import (FLEET_INPUTS, PINS, DeploymentStore, DeployRepoError, Move, Pin, Prepared,
                                   Unchanged)
 from engineer_forge import Forge, ForgeError, NoAnswer, Unconfirmed, require_commit
-from engineer_git import commit_file
 from engineer_plan_model import StepState
 from engineer_plans import digest
 from engineer_updates import Outcome, done
@@ -300,8 +299,8 @@ class Run:
                 same_tree = expected.ok and actual.ok and expected.stdout.split("\n", 1)[0] == actual.stdout.strip()
             else:
                 same_tree = False
-            same_files = all(commit_file(objects, head, path)[0] == commit_file(objects, merged, path)[0]
-                             for path in (PINS, FLEET_INPUTS))
+            same_files = objects("diff", "--quiet", "--no-ext-diff", "--no-textconv", head, merged,
+                                 "--", PINS, FLEET_INPUTS).ok
         if not (same_tree and same_files):
             return Outcome(StepState.BLOCKED, {**reference, "action": "the merged deployment commit is not the tested "
                                                                     "update landed on its base; review it"})

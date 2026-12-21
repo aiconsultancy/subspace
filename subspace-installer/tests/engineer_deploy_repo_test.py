@@ -39,7 +39,7 @@ class HandoffTests(unittest.TestCase):
             subprocess.run(["/bin/sh", "-c", GIVE_BACK, str(os.getgid()), "/bin/sh", "-c", script],
                            cwd=root, check=True)
             tree = Path(root) / "deployment"
-            self.assertEqual(tree.stat().st_mode & 0o077, 0o050)
+            self.assertEqual(tree.stat().st_mode & 0o077, 0o070)
             self.assertEqual((tree / "pins.json").stat().st_mode & 0o077, 0o040)
 
 

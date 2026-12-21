@@ -56,6 +56,7 @@ OFFLINE = "A deployment update check runs offline."
 GIVE_BACK = (
     '"$@"; status=$?; '
     'find deployment -user "$(id -u)" ! -type l -exec chmod g+rX -- {} + || status=125; '
+    'find deployment -user "$(id -u)" -type d -exec chmod g+w -- {} + || status=125; '
     'find deployment -user "$(id -u)" -exec chgrp -h -- "$0" {} + || status=125; exit $status'
 )
 

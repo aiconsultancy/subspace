@@ -1,0 +1,364 @@
+"""The deploy executor's apply step (SUB-DOC-10 revision 6 §2): one deploy already at applying moves to migrating once
+its components are applied, or to recovering once something may have changed that it cannot prove complete. Migrating,
+verifying, resuming and recovery itself are later changes. It decides; engineer_deploys records, and nothing here
+writes the journal another way. Nothing calls it outside tests: it is unwired.
+
+    tick(db, deploy_id, ports, *, clock) -> Outcome
+
+The ports (Ports) are injected; their production adapters are not defined yet:
+- guard.lease() gives the opaque token of the VM's one-driver lease while this driver holds it, else None. Without
+  it, nothing happens.
+- guard.guarded(lease, generation, work) runs work() and returns its result only while that exact lease is held,
+  and, when generation is given, while that generation owns the pause; it holds both for the whole of work, refusing
+  any other owner meanwhile; otherwise it runs nothing and returns False. Every journal write and the effect go
+  through it: recording the intent, the effect, its observation and the durable receipt with the move to migrating
+  are one section, so no new owner can take over before the receipt. An earlier lease check is not a fence.
+  Recovery needs the lease only, never the pause, so a lost pause cannot block it.
+- guard.handoff(deploy) gives the Handoff the pre-apply step left: the quiesce entry, the pause generation it holds,
+  the scope, the target digest, the recovery-store ID of the recovery point, the components it captured and their
+  previous revisions (a commit, or ABSENT for confirmed not installed); None when there is none. It must match the
+  deploy record exactly (entry, scope, target, previous, and the recovery handle the record holds); anything else is
+  invalid. It is copied into the driver's own immutable values once checked.
+- guard.fenced(handoff) says True (the entry still owns the pause under that generation) or False (confirmed lost).
+- apply.observe(components) gives Installed: the current revision of each component (a commit, or ABSENT) and the
+  intent ID of the last apply it completed, if any.
+- apply.apply(intent) must, atomically with its first effect, check together that intent.lease is still the current
+  lease, that intent.generation still owns the pause and that every component is still at intent.baseline; if any
+  has changed it does nothing. It applies the intent's pins and records intent.id as its receipt when it completes.
+A port that raises, or answers anything else, is unknown.
+
+The rules:
+- The durable intent is read first, from the journal, by the deploy's quiesce entry. Without one (no apply:<entry>
+  step, or a pending one with no evidence: nothing began), a denied lease, a missing or invalid handoff or a pause not
+  held moves nothing and writes nothing (DENIED, STALE). With one, an invalid or missing handoff, one that no longer
+  matches the intent, or a confirmed lost pause has the current lease holder record recovery (failure "apply"),
+  without applying again and without touching the pause; an unknown handoff or pause moves nothing (BLOCKED).
+- The intent (its ID, scope, generation, recovery ID, components and target digest; the ID is derived from all of
+  them) is committed as a running apply:<entry> step, inside the section, before the one effect, and read back: no
+  effect unless that commit is proved. A pending step with a saved receipt, a running one with a receipt, or a done
+  one without its own well-formed receipt is contradictory and goes to recovery without any effect. An intent is
+  applied at most once. A running intent completes only from live evidence (every component at its target and the
+  intent's own receipt); a done one must also hold that exact receipt in the journal. Settling to migrating rechecks
+  the deploy's state, entry, attempt and intent, records done with the receipt and moves the deploy, inside the
+  section that holds the lease and the pause generation; an
+  interruption between those leaves a done step whose saved receipt the next tick checks. The baseline, a partial
+  state, a foreign or missing receipt, contradictory records, an effect the port refused or a lost fence go to
+  recovering (failure "apply"; "outside" when the state left its baseline before any effect of ours). An unknown
+  observation moves nothing (BLOCKED). A write the guard refuses writes nothing: DENIED if the lease changed, else
+  BLOCKED, leaving any durable intent for the current owner.
+- This step never fails a deploy terminally and never releases the pause: that is recovery's.
+- A target that selects the deployment repository or settings is not applied here (UNSUPPORTED).
+- Records hold component names, commits, digests and IDs only: never paths, commands, port text or secrets.
+- Integration dependencies, not settled here: the authoritative footprint and the durable capture generation must
+  come from the pre-apply step (held PR 562); until then the handoff is the guard's claim, checked against the record.
+  Runtime gates: a real lease and guarded journal transaction, a pause generation the adapter checks atomically, and
+  the adapter itself.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+import json
+import re
+import time
+from types import MappingProxyType
+from typing import Protocol
+
+import engineer_deploys as deploys
+from engineer_deploy_model import DeployState, Failure, StepState
+from engineer_plans import digest
+from fleet_validate import COMMIT_SHA
+
+S = DeployState
+ENTRY = re.compile(r"[0-9a-f]{16}")
+GENERATION = re.compile(r"[A-Za-z0-9_-]{8,64}")
+RECEIPT = re.compile(r"[0-9a-f]{32}")  # an intent ID: the only receipt that is recognised
+STORE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:-]{7,199}")  # a recovery-store ID: no path, host or URL
+LEASE = re.compile(r"[A-Za-z0-9_-]{8,64}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+COMPONENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
+
+class Outcome(str, Enum):
+    NOT_APPLYING = "not-applying"  # the deploy is not at applying: nothing to do
+    DENIED = "denied"  # this driver does not hold the lease: nothing happened
+    STALE = "stale"  # the handoff does not match the record, or the fence is not held: nothing happened
+    UNSUPPORTED = "unsupported"  # the target selects what this step cannot apply: nothing happened
+    BLOCKED = "blocked"  # the current state is unknown: nothing more happened
+    MIGRATING = "migrating"  # applied and proved complete
+    RECOVERING = "recovering"  # something may have changed that is not proved complete
+
+
+class Prior(Enum):
+    ABSENT = "absent"  # confirmed not installed
+
+
+@dataclass(frozen=True)
+class Handoff:
+    entry: str
+    generation: str
+    scope: str
+    target: str  # digest of the deploy's target
+    recovery: str  # the recovery point's recovery-store ID, as the record's recovery handle
+    components: tuple
+    previous: Mapping  # {component: commit | Prior.ABSENT}
+
+
+@dataclass(frozen=True)
+class Intent:
+    id: str
+    lease: str  # the lease token the effect must still find current
+    generation: str  # the pause generation the effect must still find owning the pause
+    baseline: Mapping  # {component: commit | Prior.ABSENT}: what the effect must still find installed
+    pins: Mapping  # {component: commit}: what to apply
+
+
+@dataclass(frozen=True)
+class Installed:
+    revisions: Mapping  # {component: commit | Prior.ABSENT}
+    receipt: str | None  # the intent ID of the last apply completed
+
+
+class Guard(Protocol):
+    def lease(self) -> str | None: ...
+    def guarded(self, lease: str, generation: str | None, write) -> Outcome | bool: ...
+    def handoff(self, deploy: Mapping) -> Handoff | None: ...
+    def fenced(self, handoff: Handoff) -> bool: ...
+
+
+class Apply(Protocol):
+    def observe(self, components: tuple) -> Installed: ...
+    def apply(self, intent: Intent) -> None: ...
+
+
+@dataclass(frozen=True)
+class Ports:
+    guard: Guard
+    apply: Apply
+
+
+def plain(value, pattern):
+    return type(value) is str and pattern.fullmatch(value) is not None
+
+
+def revision(value):
+    """A revision as typed values compare: a commit, Prior.ABSENT, or None when it is neither."""
+    return value if value is Prior.ABSENT or plain(value, COMMIT_SHA) else None
+
+
+def checked(handoff, deploy):
+    """A frozen copy of handoff if it is a typed Handoff matching the deploy record exactly, else None."""
+    if type(handoff) is not Handoff:
+        return None
+    inputs, target = deploy["phase_inputs"], deploy["target"]
+    components = handoff.components
+    try:
+        previous = {name: revision(handoff.previous[name]) for name in components} if (
+            type(components) is tuple and isinstance(handoff.previous, Mapping)) else None
+        pins = target.get("components") if isinstance(target, dict) else None
+        recorded = deploy["previous"]
+        valid = (previous is not None and components and list(components) == sorted(set(components))
+                 and all(plain(name, COMPONENT) for name in components) and None not in previous.values()
+                 and set(handoff.previous) == set(components)
+                 and plain(handoff.entry, ENTRY) and isinstance(inputs, dict) and inputs.get("entry") == handoff.entry
+                 and plain(handoff.generation, GENERATION) and type(handoff.scope) is str
+                 and handoff.scope == deploy["scope"] and plain(handoff.target, DIGEST)
+                 and handoff.target == digest(target) and isinstance(pins, dict)
+                 and all(isinstance(pins.get(name), dict) and plain(pins[name].get("commit"), COMMIT_SHA)
+                         for name in components)
+                 and isinstance(recorded, dict) and set(recorded) == set(components)
+                 and all(recorded[name] == (None if previous[name] is Prior.ABSENT else previous[name])
+                         for name in components)
+                 and plain(handoff.recovery, STORE_ID) and isinstance(deploy["recovery"], dict)
+                 and deploy["recovery"].get("handle") == handoff.recovery)
+        if not valid:
+            return None
+        return Handoff(str(handoff.entry), str(handoff.generation), str(handoff.scope), str(handoff.target),
+                       str(handoff.recovery), tuple(str(name) for name in components), MappingProxyType(previous))
+    except Exception:  # noqa: BLE001 - port objects: a handoff that cannot be read is stale
+        return None
+
+
+def installed(seen, components):
+    """seen as {component: revision} and its receipt, if it is a typed Installed for exactly components; else None."""
+    if type(seen) is not Installed or not isinstance(seen.revisions, Mapping):
+        return None
+    try:
+        if set(seen.revisions) != set(components):
+            return None
+        revisions = {name: revision(seen.revisions[name]) for name in components}
+    except Exception:  # noqa: BLE001 - port objects: an observation that cannot be read is unknown
+        return None
+    receipt = seen.receipt
+    if None in revisions.values() or not (receipt is None or plain(receipt, RECEIPT)):
+        return None
+    return revisions, receipt
+
+
+def recorded(value):
+    """A revision as the journal holds it: a commit, or null for confirmed absent."""
+    return None if value is Prior.ABSENT else value
+
+
+UNKNOWN = object()  # a port that raised
+
+
+def entry_of(deploy):
+    inputs = deploy["phase_inputs"]
+    entry = inputs.get("entry") if isinstance(inputs, dict) else None
+    return entry if plain(entry, ENTRY) else None
+
+
+class Driver:
+    def __init__(self, db, deploy_id, ports, clock):
+        self.db, self.id, self.ports, self.clock = db, deploy_id, ports, clock
+        self.lease = None
+
+    def ask(self, method, *args):
+        """An injected port's answer, or UNKNOWN if it raised."""
+        try:
+            return method(*args)
+        except Exception:  # noqa: BLE001 - an injected port: anything it raises leaves the answer unknown
+            return UNKNOWN
+
+    def intent(self, entry):
+        """("none" | "running" | "done" | "foreign", evidence, saved receipt) of the apply:<entry> step, read without
+        writing. Only a pending step with neither evidence nor receipt (SQL NULL) is "none": it is no evidence that an
+        effect began. A running step has no saved receipt and a done one has a well-formed one; any other combination
+        is contradictory, so "foreign"."""
+        found = self.db.execute("SELECT state, evidence, receipt FROM deploy_steps WHERE deploy=? AND step=?",
+                                (self.id, f"apply:{entry}")).fetchone()
+        if found is None or found[0] == StepState.PENDING.value and found[1] is None and found[2] is None:
+            return "none", None, None
+        try:
+            evidence = json.loads(found[1]) if found[1] is not None else None
+        except (TypeError, ValueError):
+            return "foreign", None, None
+        kind = {StepState.RUNNING.value: "running", StepState.DONE.value: "done"}.get(found[0], "foreign")
+        receipt = found[2]
+        if (not isinstance(evidence, dict) or kind == "running" and receipt is not None
+                or kind == "done" and not plain(receipt, RECEIPT)):
+            return "foreign", None, None
+        return kind, evidence, receipt
+
+    def section(self, work, generation=None):
+        """work() inside one guarded section: the exact lease (and the pause generation, when given) is held from its
+        first write to its last, so no new owner takes over between an effect and its durable receipt. work's
+        Outcome, or, when the section was refused or committed nothing, DENIED if the lease changed, else BLOCKED."""
+        result = self.ask(self.ports.guard.guarded, self.lease, generation, work)
+        if isinstance(result, Outcome):
+            return result
+        return Outcome.DENIED if self.ask(self.ports.guard.lease) != self.lease else Outcome.BLOCKED
+
+    def consistent(self, entry, attempts):
+        """Whether the deploy is still at applying with this entry and attempt, read inside a guarded section."""
+        deploy = deploys.get(self.db, id=self.id, clock=self.clock)
+        return (deploy is not None and deploy["state"] == S.APPLYING.value and entry_of(deploy) == entry
+                and deploy["attempts"] == attempts)
+
+    def tick(self):
+        deploy = deploys.get(self.db, id=self.id, clock=self.clock)
+        if deploy is None or deploy["state"] != S.APPLYING.value:
+            return Outcome.NOT_APPLYING
+        lease = self.ask(self.ports.guard.lease)
+        if not plain(lease, LEASE):
+            return Outcome.DENIED
+        self.lease, entry, attempts = lease, entry_of(deploy), deploy["attempts"]
+        kind, evidence, saved = self.intent(entry) if entry else ("none", None, None)
+        raw = self.ask(self.ports.guard.handoff, deploy)
+        handoff = None if raw is UNKNOWN else checked(raw, deploy)
+        fence = self.ask(self.ports.guard.fenced, handoff) if handoff else UNKNOWN
+        if kind == "none":
+            if handoff is None or fence is not True:
+                return Outcome.STALE
+        elif kind == "foreign":
+            return self.recover(entry, attempts, Failure.APPLY)  # Another intent's record, or an unreadable one.
+        elif raw is UNKNOWN or handoff is not None and fence is not True and fence is not False:
+            return Outcome.BLOCKED
+        elif handoff is None or fence is False:
+            return self.recover(entry, attempts, Failure.APPLY)  # Began, and its pause or handoff is gone.
+        target = deploy["target"]
+        if "deployment" in target or target.get("settings"):
+            return Outcome.UNSUPPORTED
+        pins = MappingProxyType({name: target["components"][name]["commit"] for name in handoff.components})
+        bound = {"scope": handoff.scope, "generation": handoff.generation, "recovery": handoff.recovery,
+                 "components": list(handoff.components), "target": handoff.target}
+        intent = Intent(digest({**bound, "key": deploy["key"], "attempt": attempts, "entry": handoff.entry,
+                                "pins": dict(pins)})[:32], lease, handoff.generation, handoff.previous, pins)
+        record = {"intent": intent.id, **bound}
+        if kind != "none" and evidence != record:
+            return self.recover(entry, attempts, Failure.APPLY)  # Recorded for another handoff.
+        return self.section(lambda: self.reconcile(handoff, attempts, record, intent, kind, saved),
+                            handoff.generation)
+
+    def reconcile(self, handoff, attempts, record, intent, kind, saved):
+        """Observe and use the evidence under the same lease and pause generation."""
+        entry = handoff.entry
+        if not self.consistent(entry, attempts):
+            return False
+        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
+        if seen is None:
+            return Outcome.BLOCKED
+        revisions, receipt = seen
+        if kind != "none":
+            if seen == (dict(intent.pins), intent.id) and (kind == "running" or saved == intent.id):
+                return self.settle(handoff, attempts, record, intent, revisions)
+            return self.recovering(entry, attempts, Failure.APPLY)  # Never applied again; a missing proof recovers.
+        if receipt == intent.id or revisions != dict(handoff.previous):
+            # This intent's receipt with no record of it is ambiguous, even at the baseline; any other change is
+            # not ours. Neither is applied.
+            return self.recovering(entry, attempts, Failure.OUTSIDE)
+        return self.apply_once(handoff, attempts, record, intent)
+
+    def apply_once(self, handoff, attempts, record, intent):
+        """Inside one section: commit the running intent and read it back, make the one effect, observe it and
+        settle, so the fence covers every mutation through the durable receipt."""
+        entry = handoff.entry
+        if not self.consistent(entry, attempts) or self.intent(entry)[0] != "none":
+            return False
+        deploys.step(self.db, self.id, f"apply:{entry}", clock=self.clock)
+        if deploys.mark_step(self.db, self.id, f"apply:{entry}", StepState.RUNNING, evidence=record,
+                             clock=self.clock) is not True or self.intent(entry) != ("running", record, None):
+            return False  # Not proved committed: no effect.
+        self.ask(self.ports.apply.apply, intent)
+        seen = installed(self.ask(self.ports.apply.observe, handoff.components), handoff.components)
+        if seen is None:
+            return Outcome.BLOCKED
+        if seen != (dict(intent.pins), intent.id):
+            return self.recovering(entry, attempts, Failure.APPLY)  # Refused, partial or not ours.
+        return self.settle(handoff, attempts, record, intent, seen[0])
+
+    def settle(self, handoff, attempts, record, intent, revisions):
+        """Inside a section: record done with the receipt and move to migrating while the pause is still held."""
+        fence = self.ask(self.ports.guard.fenced, handoff)
+        if fence is False:
+            return self.recovering(handoff.entry, attempts, Failure.APPLY)
+        if fence is not True:
+            return Outcome.BLOCKED
+        kind, evidence, saved = self.intent(handoff.entry)
+        if (not self.consistent(handoff.entry, attempts) or evidence != record
+                or kind not in ("running", "done") or kind == "done" and saved != intent.id):
+            return False
+        if kind == "running" and deploys.mark_step(self.db, self.id, f"apply:{handoff.entry}", StepState.DONE,
+                                                   evidence=record, receipt=intent.id, clock=self.clock) is not True:
+            return False
+        deploys.transition(self.db, self.id, S.MIGRATING, expected=S.APPLYING.value, clock=self.clock,
+                           observed={name: recorded(value) for name, value in revisions.items()})
+        return Outcome.MIGRATING
+
+    def recovering(self, entry, attempts, failure):
+        """Inside a section: record that recovery is needed."""
+        if not self.consistent(entry, attempts):
+            return False
+        deploys.transition(self.db, self.id, S.RECOVERING, expected=S.APPLYING.value, clock=self.clock,
+                           failure=failure.value)
+        return Outcome.RECOVERING
+
+    def recover(self, entry, attempts, failure):
+        """Record that recovery is needed in a section under the lease alone: a lost pause cannot block it."""
+        return self.section(lambda: self.recovering(entry, attempts, failure))
+
+
+def tick(db, deploy_id, ports, *, clock=time.time):
+    """One apply tick for deploy_id (the module docstring): where it stopped."""
+    return Driver(db, deploy_id, ports, clock).tick()

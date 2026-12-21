@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_integration import (Attempt, AttemptRecord, IntegrationResult, IntegrationWorker, MOUNT_GUARD,
                                   WORKSPACE_BYTES, WORKSPACE_INODES)  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
-from engineer_model import Action, Fault, GATEWAY, Request  # noqa: E402
+from engineer_model import Action, COMMAND_TIMEOUT, Fault, GATEWAY, Request  # noqa: E402
 from engineer_plans import PlanStore, StepState, digest  # noqa: E402
 from engineer_workspace_guard import MOUNT_REFUSED, bounded_tmpfs  # noqa: E402
 
@@ -203,11 +203,22 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(self.attempt.private(self.state).exists())
 
     def test_preflight_refuses_invalid_state_before_allocation(self):
-        worker = IntegrationWorker(self.plans, self.state / "has spaces", self.root, run=self.systemd)
         with patch("engineer_integration.allocate") as allocation:
-            self.assertIs(worker.step(self.plan.id, STEP, self.fail, self.handoff), IntegrationResult.PREPARATION_FAILED)
+            for path in (self.state / "has spaces", Path("/var/lib"), self.attempt.workspace / "state",
+                         self.attempt.storage / "state"):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "separate from the disposable workspace"):
+                    IntegrationWorker(self.plans, path, self.root, run=self.systemd)
         allocation.assert_not_called()
         self.assertFalse(self.calls)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.attempts, step.failures), (StepState.PENDING, 0, 0))
+
+    def test_worker_validates_the_state_directory_once(self):
+        with patch("engineer_integration.checked_state_dir", return_value=self.state) as checked:
+            worker = IntegrationWorker(self.plans, self.state, self.root, run=self.systemd)
+            self.assertIs(worker.step(self.plan.id, STEP, lambda _: ("/bin/true",), self.handoff),
+                          IntegrationResult.COMPLETED)
+            checked.assert_called_once_with(self.state)
 
     def test_known_failure_survives_unwritable_receipt_and_failed_cleanup(self):
         original_save = AttemptRecord.save
@@ -295,6 +306,20 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "workspace_refused")
         self.assertEqual(self.handoffs, [])
 
+    def test_launcher_timeout_still_cancels_when_recording_the_outcome_fails(self):
+        self.queued = True
+        self.exit_code = COMMAND_TIMEOUT
+        save = AttemptRecord.save
+
+        def fail_outcome(record, path):
+            if record.status is IntegrationResult.STOPPED:
+                raise OSError("no space")
+            save(record, path)
+
+        with patch.object(AttemptRecord, "save", fail_outcome), self.assertRaisesRegex(OSError, "no space"):
+            self.step()
+        self.assertFalse(self.queued)
+
     def test_launcher_timeout_cancels_the_queued_unit_before_cleanup(self):
         self.queued = True
         self.exit_code = 125  # command()'s timeout: the launch's outcome is lost, not a workspace refusal.
@@ -302,6 +327,39 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(self.queued)
         self.assertFalse(self.mounted)
         self.assertEqual(self.plans.step(self.plan.id, STEP).result["status"], "stopped")
+
+    def test_launcher_timeout_is_recorded_before_an_unconfirmed_stop_and_charged_on_recovery(self):
+        path = self.attempt.record_path(self.state)
+        self.queued = True
+        self.exit_code = COMMAND_TIMEOUT
+
+        def root(*args, **kwargs):
+            if args[0] == "/usr/bin/systemctl":
+                self.assertIs(AttemptRecord.load(path).status, IntegrationResult.STOPPED)
+            return self.root(*args, **kwargs)
+
+        def systemd(*args, **kwargs):
+            shown = self.systemd(*args, **kwargs)
+            if self.shown == 2:  # The stop ran, but its first confirmation timed out.
+                return subprocess.CompletedProcess(args, COMMAND_TIMEOUT, "")
+            return shown
+
+        worker = IntegrationWorker(self.plans, self.state, root, run=systemd)
+        with self.assertRaisesRegex(OSError, "Could not confirm unit stopped"):
+            worker.step(self.plan.id, STEP, lambda _: ("/bin/true",), self.handoff)
+        self.assertTrue(self.mounted)
+        self.assertFalse(self.queued)
+        self.assertIs(AttemptRecord.load(path).status, IntegrationResult.STOPPED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures), (StepState.RUNNING, 0))
+
+        # A fresh worker sees the unit inactive and charges the existing claim once, without launching or importing.
+        self.assertIs(self.step(), IntegrationResult.STOPPED)
+        step = self.plans.step(self.plan.id, STEP)
+        self.assertEqual((step.state, step.failures, step.attempts), (StepState.FAILED, 1, 1))
+        self.assertEqual([args[0] for args in self.calls], ["/usr/bin/systemd-run", "/usr/bin/systemctl", "/usr/bin/rm"])
+        self.assertEqual(self.handoffs, [])
+        self.assertFalse(path.exists())
 
     def test_a_launch_failure_is_not_a_workspace_refusal(self):
         self.exit_code = 125  # sudo or systemd-run could not start.
