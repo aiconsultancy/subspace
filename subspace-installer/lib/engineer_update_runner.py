@@ -3,7 +3,7 @@
 import argparse
 from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from datetime import date
 from functools import partial
 import json
@@ -19,7 +19,7 @@ import time
 from durable_file import sync_directory, write_durable
 from engineer_config import check_inventory
 from engineer_decisions import DecisionsClient, DecisionsUnavailable, Option, Question
-from engineer_forge import branch_ref
+from engineer_forge import ForgeError, branch_ref
 from engineer_inventory import COMPONENTS, host_for
 from engineer_model import APP, ENGINEER_CONFIG, STATE, SUDO
 from engineer_pair import PairSources, PlanInputs, bounded_scratch, effective_settings, projection_check, run_pair
@@ -30,8 +30,9 @@ from engineer_source_cache import credential_config, source_cache
 from engineer_survey import collect_snapshot
 from engineer_systemd import command
 from engineer_trust import FILE, read_trusted, trusted_uids, untrusted_path
+from engineer_update_credentials import DecisionsSigner, PublicationCredentials
 from engineer_update_policy import Reason
-from engineer_updates import Decisions, Outcome, Steps, check, compared, kept_defaults, release_target, show
+from engineer_updates import Decisions, Outcome, Steps, check, compared, fork_inputs, kept_defaults, release_target, show
 from fleet_validate import COMMIT_SHA, plain_absolute
 from git_source import remote_key
 from stargate_pin import release_pattern
@@ -165,10 +166,12 @@ def check_workspace(source, scope):
 
 class Production:
     def __init__(self, cache, snapshot, inputs, scratch, state, scope, *, integrate=None, deploy_repo=None,
-                 decisions=None, pair_runner=run_pair, effective_runner=effective_settings, today=date.today):
+                 decisions=None, publication=None, pair_runner=run_pair, effective_runner=effective_settings,
+                 today=date.today):
         self.cache, self.snapshot, self.inputs = cache, snapshot, inputs
         self.scratch, self.state, self.scope = scratch, state, scope
         self.integrate, self.deploy_repo, self.decisions = integrate, deploy_repo, decisions
+        self.publication, self.forges = publication, {}
         self.pair_runner, self.effective_runner, self.today = pair_runner, effective_runner, today
 
     def stream(self, name):
@@ -246,12 +249,51 @@ class Production:
         passed = receipts and all(item.outcome == "exited" and item.exit_code == 0 for item in receipts)
         return Outcome(StepState.DONE if passed else StepState.FAILED, {"receipts": summary})
 
+    def forge_for(self, repository):
+        url = remote_key(repository) or ""
+        prefix = "https://github.com/"
+        if not url.startswith(prefix) or url[len(prefix):] not in self.forges:
+            raise ForgeError("No scoped publication credential for the recorded repository")
+        repo = url[len(prefix):]
+        if self.forges[repo] is None:
+            self.forges[repo] = self.publication.forge(repo)
+        return self.forges[repo]
+
+    def integrate_with_forge(self, plan, component, context):
+        forge = self.forge_for(fork_inputs(plan.base)[component].repository)
+        return self.integrate(plan, component, context, forge=forge)
+
+    def deploy_with_forge(self, plan, selected, context):
+        deployment = plan.base["deployment"]
+        repository = deployment["repository"]
+        forge = self.forge_for(repository)
+        if not (is_dataclass(self.deploy_repo) and hasattr(self.deploy_repo, "forge")):
+            return self.deploy_repo(plan, selected, context, forge=forge)
+        # DeployRepoStep takes owner/name, while the planner journals the proved remote URL.
+        bound = replace(plan, base={**plan.base, "deployment": {**deployment, "repository": forge.repository}})
+        outcome = replace(self.deploy_repo, forge=forge)(bound, selected, context)
+        result = outcome.result or {}
+        part = outcome.selected or result.get("selected") or {}
+        chosen = part.get("deployment", {})
+        if outcome.state is StepState.DONE and chosen.get("repository") == forge.repository:
+            part = {**part, "deployment": {**chosen, "repository": repository}}
+            return replace(outcome, selected=part, result={**result, "selected": part})
+        return outcome
+
     def steps(self):
         return Steps(self.resolve, compared(self.cache, partial(save_detail, self.state)), self.effective, self.pair,
-                     integrate=self.integrate, deploy_repo=self.deploy_repo)
+                     integrate=self.integrate_with_forge if self.publication and self.integrate else self.integrate,
+                     deploy_repo=self.deploy_with_forge if self.publication and self.deploy_repo else self.deploy_repo)
 
     def run(self, db, deployment=None, *, clock=time.time):
         base = base_from_inventory(self.snapshot, self.inputs, deployment)
+        if self.publication:
+            remotes = (*base["forks"].values(), *([deployment] if deployment else []))
+            urls = {remote_key(remote) for remote in remotes}
+            allowed = {f"https://github.com/{repo}" for repo in self.publication.repositories}
+            if urls != allowed:
+                raise ValueError("Publication scope does not match the proved fork and deployment remotes")
+            self.forges = dict.fromkeys(self.publication.repositories)
         return check(db, self.steps(), scope=self.scope, base=base, state_dir=self.state,
                      decisions=self.decisions, clock=clock)
 
@@ -297,17 +339,9 @@ def configured_decisions(config):
     if not isinstance(settings, dict) or any(not isinstance(settings.get(key), str) or not settings[key] for key in keys):
         raise ValueError("Incomplete update Decisions identity")
 
-    def credential():
-        directory = os.environ.get("CREDENTIALS_DIRECTORY")
-        if not directory:
-            raise DecisionsUnavailable("No trusted update Decisions credential")
-        token, why = read_trusted(Path(directory) / "engineer-decisions-token", trusted_uids(), max_bytes=2049)
-        if why or token is None or not re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}\n?", token):
-            raise DecisionsUnavailable("No trusted update Decisions credential")
-        return token.removesuffix("\n")
-
     base, project, admin, name, model = (settings[key] for key in keys)
-    return Decisions(DecisionsClient(base, credential), project, admin, (name, model), lambda: date.today().isoformat())
+    return Decisions(DecisionsClient(base, DecisionsSigner(base.rstrip("/"))), project, admin,
+                     (name, model), lambda: date.today().isoformat())
 
 
 def installed_gate():
@@ -339,8 +373,10 @@ def check_installation(config_path, *, integrate=None, deploy_repo=None):
         cache, _ = source_cache(work / "sources", host.runner, credentials=credentials)
         if cache is None:
             raise ValueError("A verified source cache is required")
+        settings = config.get("publication")
+        publication = PublicationCredentials(settings["mode"], settings["repositories"]) if settings else None
         production = Production(cache, snapshot, inputs, scratch, state, config["fleet"], integrate=integrate,
-                                deploy_repo=deploy_repo, decisions=configured_decisions(config))
+                                deploy_repo=deploy_repo, decisions=configured_decisions(config), publication=publication)
         with closing(sqlite3.connect(state / "engineer.sqlite3")) as db:
             return production.run(db, config.get("deploymentRepositoryUrl"))
 

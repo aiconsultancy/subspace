@@ -1,5 +1,6 @@
 """Exercise the shared pipe-mode launcher without contacting host systemd."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -79,6 +80,33 @@ class TransientTests(unittest.TestCase):
         result = run_transient("fixture", (), ("true",), 2, spawn=spawn, run=stop)
         self.assertEqual((result.status, result.exit_code), ("launchFailed", None))
         stop.assert_not_called()
+
+    def test_update_writers_are_tagged_and_verification_is_invocation_scoped(self):
+        invocation = "1" * 32
+        prefix = engineer_systemd.writer_prefix(invocation)
+        slice_unit = engineer_systemd.writer_slice(invocation)
+        child = MagicMock(spec=subprocess.Popen)
+        child.wait.return_value = 0
+        spawn = Mock(return_value=child)
+        with patch.dict(os.environ, {"INVOCATION_ID": invocation}):
+            run_transient("fixture", (f"PartOf={engineer_systemd.UPDATE}",), ("true",), 2, spawn=spawn)
+        self.assertTrue(any(arg.startswith(f"--unit={prefix}-") for arg in spawn.call_args.args[0]))
+        self.assertIn(f"--property=Slice={slice_unit}", spawn.call_args.args[0])
+        root = Mock()
+        with patch.dict(os.environ, {"INVOCATION_ID": invocation, "SUBSPACE_ENGINEER_UPDATE": "1"}):
+            engineer_systemd.transient(root, "stable-fixture-repair.service", ("true",), stderr="null")
+        self.assertIn(f"--property=Slice={slice_unit}", root.call_args.args)
+        active = f"{prefix}-{'a' * 32}.service"
+        queued = f"{prefix}-{'b' * 32}.service"
+        unrelated = f"{engineer_systemd.writer_prefix('2' * 32)}-{'c' * 32}.service"
+        reads = iter((f"{active} loaded active running\n{unrelated} loaded active running\n{slice_unit} loaded active active\n",
+                      f"17 {queued} start waiting\n"))
+
+        def fake(*argv, **_):
+            self.assertIn(argv[1], ("list-units", "list-jobs"))
+            return subprocess.CompletedProcess(argv, 0, next(reads))
+
+        self.assertEqual(engineer_systemd.update_writers(invocation, fake), [active, queued, slice_unit])
 
     def test_caller_cannot_override_the_baseline_or_set_unlisted_properties(self):
         spawn = Mock()

@@ -633,9 +633,10 @@ sys.exit(admission.main(["drain"]))' "$here/lib" "$request_grant"
         self.handle(submission())
         with closing(sqlite3.connect(self.database)) as db:
             plans = PlanStore(db)
-            plans.create("example", {"commit": "1" * 40}, {})
+            malformed = plans.create("example", {"commit": "1" * 40}, {})
+            plans.create("another", {"commit": "2" * 40}, {})
             with db:
-                db.execute("UPDATE update_plans SET state='fixture malformed'")
+                db.execute("UPDATE update_plans SET state='fixture malformed' WHERE id=?", (malformed.id,))
         with patch.object(engineer, "load_config", return_value=self.status_config), \
                 redirect_stdout(StringIO()) as output:
             engineer.status(SimpleNamespace(config=self.path / "engineer.json"))

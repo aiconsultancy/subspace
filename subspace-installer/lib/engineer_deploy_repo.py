@@ -25,13 +25,15 @@ import tempfile
 from types import MappingProxyType
 from typing import NamedTuple
 
-from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, parse_checks
+from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, check_root, parse_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
                           object_id, read_entry, require_commit)
-from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing,
-                            remove, remove_directory)
+from engineer_model import UPDATE_SCRATCH
+from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
+                            remove_directory)
 from engineer_plans import digest
+from engineer_scratch import share_check_export
 from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
 
@@ -290,7 +292,7 @@ def trust_file(workdir, name, repository):
     it as of dubious ownership. Git takes safe.directory only from global or system configuration (environment
     configuration does not help on Debian 12's or Ubuntu 24.04's Git), and the user's own global configuration is
     never read or changed."""
-    path = str(repository.resolve())
+    path = str(check_root(workdir.resolve()) / repository.resolve().relative_to(workdir.resolve()))
     if any(char in path for char in "\n\0"):
         raise DeployRepoError(f"the scratch area path cannot be written as Git configuration: {path!r}")
     config = workdir / "git-config" / f"{name}.gitconfig"
@@ -298,7 +300,7 @@ def trust_file(workdir, name, repository):
     quoted = path.replace("\\", "\\\\").replace('"', '\\"')
     config.write_text(f'[safe]\n\tdirectory = "{quoted}"\n', encoding="utf-8")
     config.chmod(0o440)
-    return f"GIT_CONFIG_GLOBAL={config.resolve()}"
+    return f"GIT_CONFIG_GLOBAL={check_root(workdir.resolve()) / config.relative_to(workdir)}"
 
 
 def prune(tree, relative):
@@ -679,6 +681,8 @@ class DeploymentStore:
         try:
             with safely(copy.tree.name):
                 check_regular_tree(copy.tree)
+                if copy.tree.is_relative_to(UPDATE_SCRATCH):
+                    share_check_export(copy.tree)
             return tuple(CheckReceipt.not_run(check.name, OFFLINE) if check.network
                          else self.run_check(check, copy.tree, private_copy=True) for check in checks)
         finally:
@@ -716,7 +720,7 @@ class DeploymentStore:
     def update(self, base, branch, move, settings, pins, expected, copy, workdir):
         """prepare()'s update of copy, the Engineer's copy of base, with the scripts run in workdir."""
         # The Engineer's Git writes in workdir only before any of the repository's code runs there.
-        mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={workdir.resolve()}/tags/{name}.git",
+        mirrors = {name: (f"{pins_url_variable(pins[name].repository)}={check_root(workdir.resolve())}/tags/{name}.git",
                           trust_file(workdir, f"tags-{name}", self.tag_mirror(workdir, name, pin)))
                    for name, pin in move._asdict().items() if pin.release}
         trust = trust_file(workdir, "subspace", self.subspace_checkout(workdir, move))

@@ -331,6 +331,53 @@ start the update unit. A leftover runner file does not enable it. The update
 unit can read the same optional read-only Git credential as the source survey.
 Forge write access and a Decisions identity are not active.
 
+`engineer.update` can opt in to `loadForgeApp` and `loadDecisionsKey`.
+They default off. `forgeRepositories` names the exact GitHub fork and
+deployment repositories, as `owner/repository`. The runner checks these
+against the proved remotes. For each owner, stage a dedicated Engineer App’s
+`github-app.json` (with `clientId` and `installationId`) and `github-app.pem`
+in the root-only `engineer/forge-app/<lowercase-owner>/` (mode `0700`) beneath the fleet configuration
+directory. The supervisor verifies the installation owner and mints a
+repository-scoped token per owner per run. It requests Contents and Pull
+requests write, and Checks, Statuses and Metadata read. Install the App only
+on the named repositories and never grant it branch-rule bypass.
+`loadForgeToken` is an explicit single-owner alternative, using a fine-grained
+`engineer/engineer-forge-token` file; it is not an automatic fallback.
+
+`engineer.decisions` supplies `baseUrl`, `projectId`, `assigneeId`,
+`agentName` and `agentModel`. Stage the enrolled Ed25519 key at
+`engineer/api-key` and its certificate at `engineer/api-cert.pem`.
+The update supervisor uses the enrolment fingerprint and the API origin to
+sign a fresh, short-lived agent bearer for each request and retry. Enrolment
+rank and scoped project access require operator approval; the installer does
+not enrol or grant access. Keep all credential files root-owned, mode `0400`
+or `0600`; only the enabled update unit loads them. Never put credential values
+in fleet settings. Repair, survey and the disposable fixture do not load them.
+
+The update supervisor has a private loopback network by default. An enabled
+build can join an operator-provisioned `networkNamespace` under `/run/netns`
+and use the explicitly listed `dnsResolvers` IPs. The namespace allows only
+these DNS addresses unless `httpsEndpoints` also lists IPs for `api.github.com`,
+`github.com` and the configured Decisions HTTPS host, if present. The operator
+must enforce UDP/TCP 53 only for DNS and TCP 443 only for those endpoints in
+the namespace; systemd's `IPAddressAllow` filters addresses, not ports. The
+namespace needs its own `/etc/netns/<name>/resolv.conf`. The clients still
+verify the TLS hostnames. Publication uses the existing
+repository rules. An installation can name both product forks and its
+deployment repository.
+
+Pair scratch uses the mounted tmpfs itself, with both a byte limit and an
+inode limit. Scratch and shared export directories are Engineer-owned,
+mode `0750`, in the dedicated static `ss-fleet-engineer-check` group. It
+has no permanent members; systemd joins the check processes to it for their
+lifetime. Checks get only their export, never access to the Engineer home.
+The pair build uses an Engineer-writable private copy of the Bun cache and
+puts bundle output within the same bounded scratch; it never writes the seed
+cache. On exit or timeout, the supervisor's only privileged stop command is
+the OS-supplied `systemctl`, targeting that invocation's writer slice. A
+separate check runs as the unit user and fails if a writer remains. The plan journal is not on that mount, so
+an interrupted claim can be recovered without keeping scratch data.
+
 Root and existing `engineer.requestUsers` can run
 `/opt/subspace-fleet/lib/engineer_requests.py update-check`. This build packages
 the runner but leaves the release gate off, so the request reports unavailable.

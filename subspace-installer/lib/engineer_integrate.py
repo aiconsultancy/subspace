@@ -615,7 +615,7 @@ class Integrator:
         if saved.phase is not Phase.PREPARE:
             _checked(objects("update-ref", "-d", saved.owner, saved.fork_head), "retiring the old preparation owner")
 
-    def __call__(self, plan, component, context) -> Outcome:
+    def __call__(self, plan, component, context, *, forge=None) -> Outcome:
         """Planner's integrate hook: advance one phase and let the planner settle its claim."""
         checkpoint = None
         previous = context.previous.result or {}
@@ -633,9 +633,10 @@ class Integrator:
                                          repair_paths=tuple(prepared["repairPaths"]))
                     outcome = replace(outcome, state=StepState.WAITING)
             else:
-                if self.publication is None:
+                if forge is None and self.publication is None:
                     raise IntegrationError("Configure the fork's integration forge")
-                publication = self.publication(fork)
+                publication = (ForgePublication(forge, self.mirror, fork, runner=self.runner)
+                               if forge is not None else self.publication(fork))
                 if checkpoint.phase is Phase.PUBLISH:
                     pull = self._publish(plan, fork, publication, checkpoint)
                     checkpoint = replace(checkpoint, phase=Phase.FOLLOW, number=pull.number)

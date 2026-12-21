@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,6 +22,7 @@ from engineer_deploy_repo import (Absent, Blocked, Delete, DeploymentStore, Depl
                                   pins_url_variable, template_action, trust_file)
 from engineer_deploy_repo import GIVE_BACK, IGNORED  # noqa: E402
 from engineer_git import object_id, run  # noqa: E402
+from engineer_scratch import share_check_export  # noqa: E402
 from engineer_update_fixture import (CHECKS, KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
                                      git, load_runtime, tag)
 from engineer_update_policy import preserve_defaults  # noqa: E402
@@ -98,6 +100,14 @@ class DeploymentUpdateTest(Fixture):
         self.candidate = self.fx.clean_release()
         self.remote = self.fx.fleet_deployment()
         self.move = move(self.candidate, self.fx.st2, tag("1.1.0"), "v0.2.0")
+
+    def test_registered_deployment_check_export_has_group_read_only_access(self):
+        deployment, base = self.store(self.remote)
+        work = self.workdir()
+        with patch("engineer_deploy_repo.UPDATE_SCRATCH", work), \
+                patch("engineer_deploy_repo.share_check_export", side_effect=lambda tree: share_check_export(tree, gid=os.getegid())):
+            deployment.checks(base, work)
+        self.assertFalse((work / f"checks-{base[:12]}").exists())
 
     def test_pins_templates_and_settings_move_together_and_the_kit_check_is_recorded(self):
         deployment, base = self.store(self.remote)
