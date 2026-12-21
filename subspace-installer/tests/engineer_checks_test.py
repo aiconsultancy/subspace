@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import Check, LIMIT, read_checks, run_check  # noqa: E402
+from engineer_repair_paths import included_makefiles, makefile_arguments, protected_paths  # noqa: E402
 
 
 class FleetVM:
@@ -29,6 +30,186 @@ class FleetVM:
 
 
 class ManifestTests(unittest.TestCase):
+    def test_check_code_is_protected_without_an_extension_and_unknown_code_needs_review(self):
+        shield = protected_paths((Check("verify", ("bash", "tools/verify", "-n"), 30),))
+        self.assertTrue(shield("tools/verify"))
+        self.assertFalse(protected_paths((Check("syntax", ("bash", "-n", "install.sh"), 30),))("install.sh"))
+        for argv in (("bash", "-c", "./tools/verify"), ("python3", "-m", "verify"), ("env", "tools/verify"),
+                     ("/usr/bin/env", "bash", "tools/verify"), ("/usr/bin/timeout", "60", "sh", "tools/verify"),
+                     ("/usr/bin/python3.12", "tools/check.py")):
+            with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "independent repair review"):
+                protected_paths((Check("indirect", argv, 30),))
+
+    def test_make_files_are_relative_to_the_final_effective_directory(self):
+        options = ("make", "-f", "Rules", "-C", "build", "-Cdeeper", "--directory=..", "--directory", "nested/.",
+                   "--file=../shared/Options")
+        check = Check("make", options, 30)
+        self.assertEqual(makefile_arguments(check), ("build/nested/Rules", "build/shared/Options"))
+        shield = protected_paths((check,))
+        self.assertTrue(shield("build/nested/Rules"))
+        self.assertTrue(shield("build/shared/Options"))
+        self.assertFalse(shield("Rules"))
+        with self.assertRaisesRegex(ValueError, "independent repair review"):
+            protected_paths((Check("ambiguous-make", ("make", "-sC", "build", "-f", "Rules"), 30),))
+
+    def test_repair_guard_distinguishes_check_programs_from_product_inputs(self):
+        checks = (Check("syntax", ("bash", "-n", "install.sh"), 30),
+                  Check("syntax-nested", ("bash", "-n", "subspace-installer/install.sh"), 30),
+                  Check("verify", ("python3", "-B", "tools/check.py", "src/product.py"), 30),
+                  Check("make", ("make", "-f", "build/Rules"), 30))
+        files = {"build/Rules": "include support\n", "build/support": "-include nested/*.conf\n",
+                 "build/nested/rules.conf": "RULE := test\n"}
+        included = included_makefiles(files, files.__getitem__, roots=("build/Rules",))
+        protected = protected_paths(checks, included=included)
+        for path in (".subspace/engineer-checks.json", "tools/check.py", *files):
+            self.assertTrue(protected(path), path)
+        for path in ("bash", "python3", "install.sh", "subspace-installer/install.sh", "src/product.py"):
+            self.assertFalse(protected(path), path)
+
+    def test_missing_optional_includes_and_sourced_helpers_are_protected(self):
+        files = {"Makefile": "-include local.rules extra/*.conf\n", "tools/run": ". ./helpers/a\nexec ./ci/assertions\n", "ci/assertions": "exit 1\n",
+                 "helpers/a": 'source "helpers/b"\n', "helpers/b": "true\n"}
+        checks = (Check("verify", ("bash", "tools/run"), 30),)
+        guard = protected_paths(checks, included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        for path in ("local.rules", "extra/new.conf", "helpers/a", "helpers/b", "ci/assertions", "tools/sibling.js"):
+            self.assertTrue(guard(path), path)
+        self.assertFalse(guard("src/main.py"))
+        wrap = protected_paths((Check("verify", ("tools/python3", "tools/verify.py"), 30),))
+        self.assertTrue(wrap("tools/python3"))
+        self.assertTrue(wrap("tools/verify.py"))
+        files["helpers/a"] = 'source "$RUNNER"'
+        with self.assertRaises(ValueError):
+            protected_paths(checks, sources=[(files, files.__getitem__)])
+        files["tools/run"] = 'runner=ci/assertions\nexec "$runner"'
+        with self.assertRaisesRegex(ValueError, "Dynamic verifier"):
+            protected_paths(checks, sources=[(files, files.__getitem__)])
+        for flag in ("-C=build", "-f=Rules"):
+            with self.assertRaises(ValueError):
+                makefile_arguments(Check("verify", ("make", flag), 30))
+
+    def test_node_verifier_follows_extensionless_local_modules(self):
+        files = {"verify.js": "require('./assertions')", "assertions.js": "require('./lib/check')",
+                 "lib/check/index.js": "throw Error()"}
+        guard = protected_paths((Check("verify", ("node", "verify.js"), 30),),
+                                sources=[(files, files.__getitem__)])
+        for path in (*files, "assertions", "lib/check.js"):
+            self.assertTrue(guard(path), path)
+        self.assertFalse(guard("product.js"))
+
+    def test_recipe_resolves_from_make_directory_and_normalises_direct_commands(self):
+        files = {"build/Makefile": "include ../rules.mk\n", "rules.mk": "verify:\n\tbash verify\n",
+                 "build/verify": "exit 1\n"}
+        guard = protected_paths((Check("verify", ("make", "-C", "build"), 30),),
+                                included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        self.assertTrue(guard("build/verify"))
+        self.assertTrue(protected_paths((Check("direct", ("./tools/verify",), 30),))("tools/verify"))
+
+    def test_inline_make_recipe_protects_the_verifier(self):
+        files = {"Makefile": "verify: ; @bash verify\n", "verify": "exit 1\n"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),),
+                                included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        self.assertTrue(guard("verify"))
+
+    def test_make_recipe_and_its_helper_can_come_from_different_pins(self):
+        rules = {"Makefile": "verify: ; @bash " + chr(92) + "\n verify\n"}
+        helper = {"verify": "exit 1\n"}
+        checks = (Check("verify", ("make", "verify"), 30),)
+        sources = [(tree, tree.__getitem__) for tree in (rules, helper)]
+        guard = protected_paths(checks, included={"Makefile"}, sources=sources)
+        self.assertTrue(guard("verify"))
+        for recipe in ("verify: ; cd nested && bash verify", "override .RECIPEPREFIX := >"):
+            rules["Makefile"] = recipe
+            with self.assertRaises(ValueError):
+                protected_paths(checks, included={"Makefile"}, sources=sources)
+
+    def test_shared_wrapper_traces_both_versions_at_every_edge(self):
+        fork = {"Makefile": "verify: ; bash wrapper", "wrapper": "true"}
+        upstream = {"Makefile": "verify: ; true", "wrapper": "bash validate", "validate": "exit 1"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),), included={"Makefile"},
+                                sources=[(tree, tree.__getitem__) for tree in (fork, upstream)])
+        self.assertTrue(guard("validate"))
+
+    def test_custom_makefile_and_shell_comments_do_not_hide_commands(self):
+        for name, run, prefix in (("Rules", ("make", "-f", "Rules"), "verify:\n\t"),
+                                  ("check", ("bash", "check"), "")):
+            files = {name: prefix + "# note " + chr(92) + "\n\tbash validate", "validate": "exit 1"}
+            checks = (Check("verify", run, 30),)
+            included = {"Rules"} if name == "Rules" else set()
+            sources = [(files, files.__getitem__)]
+            self.assertTrue(protected_paths(checks, included=included, sources=sources)("validate"))
+            if name == "Rules":
+                for command in ("@cd sub && bash validate", "env -C sub bash validate"):
+                    files[name] = prefix + command
+                    with self.assertRaises(ValueError):
+                        protected_paths(checks, included=included, sources=sources)
+
+    def test_nested_make_and_split_verifier_names(self):
+        files = {"wrapper": "bash vali" + chr(92) + "\ndate", "validate": "exit 1"}
+        checks = (Check("verify", ("bash", "wrapper"), 30),)
+        sources = [(files, files.__getitem__)]
+        self.assertTrue(protected_paths(checks, sources=sources)("validate"))
+        for command in ("make verify", "make -C sub -f Rules", "git -C sub run"):
+            files["wrapper"] = command
+            with self.assertRaises(ValueError):
+                protected_paths(checks, sources=sources)
+
+    def test_make_include_chain_can_cross_pins(self):
+        first = {"Makefile": "include Rules"}
+        second = {"Rules": "include nested", "nested": "verify: ; bash validate", "validate": "false"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),),
+                                sources=[(tree, tree.__getitem__) for tree in (first, second)])
+        self.assertTrue(guard("nested"))
+        self.assertTrue(guard("validate"))
+
+    def test_make_strips_one_continuation_tab_and_shell_joins_quoted_words(self):
+        for prefix in ("verify:\n\t", "verify: ; "):
+            files = {"Makefile": prefix + "bash vali" + chr(92) + "\n\tdate", "validate": "false"}
+            sources = [(files, files.__getitem__)]
+            self.assertTrue(protected_paths((Check("verify", ("make", "verify"), 30),),
+                                            sources=sources)("validate"))
+        for command in ("m'a'ke verify", 'ma"ke" verify', "ma" + chr(92) + "ke verify"):
+            files = {"wrapper": command}
+            with self.assertRaisesRegex(ValueError, "Nested make"):
+                protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
+
+    def test_escaped_newlines_and_literal_quotes_cannot_hide_a_helper(self):
+        for command in ("\f#b; make verify", "\v#b; make verify", "\r#b; make verify", "\u00a0#b; make verify",
+                        "echo a" + chr(92) + "\n#b; make verify",
+                        "echo ok # note" + chr(92) + "\nmake verify", "echo x" + chr(92) + "\r\nmake verify #",
+                        "echo done" + chr(92) * 2 + "\nmake verify", """. "./verify's.sh" """):
+            files = {"wrapper": command}
+            with self.assertRaises(ValueError):
+                protected_paths((Check("verify", ("bash", "wrapper"), 30),), sources=[(files, files.__getitem__)])
+
+    def test_recipe_prefix_flags_can_alternate_with_blanks(self):
+        for prefix in ("@ -", "- @", "+\t@ -"):
+            files = {"Makefile": "verify:\n\t" + prefix + "make verify"}
+            with self.assertRaisesRegex(ValueError, "Nested make"):
+                protected_paths((Check("verify", ("make", "verify"), 30),), sources=[(files, files.__getitem__)])
+
+    def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
+        files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
+                 "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",
+                 "ci/run": "exit 1\n"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),),
+                                included=included_makefiles(files, files.__getitem__),
+                                sources=[(files, files.__getitem__)])
+        for path in files:
+            self.assertTrue(guard(path), path)
+
+    def test_python_verifier_helpers_cannot_be_repaired_away(self):
+        files = {"tools/check.py": "from helpers import assertions\n",
+                 "tools/helpers/assertions.py": "from .more import verify\n",
+                 "tools/helpers/more.py": "def verify(): assert False\n"}
+        guard = protected_paths((Check("verify", ("python3", "tools/check.py"), 30),),
+                                sources=[(files, files.__getitem__)])
+        for path in (*files, "tools/helpers/__init__.py"):
+            self.assertTrue(guard(path), path)
+        self.assertFalse(guard("src/product.py"))
+
     def test_absence_bounded_json_and_duplicate_fields(self):
         with tempfile.TemporaryDirectory() as worktree:
             root = Path(worktree)

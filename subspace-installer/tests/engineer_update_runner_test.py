@@ -21,7 +21,7 @@ from engineer_git import run  # noqa: E402
 from engineer_inventory import InventorySnapshot, LocalReport, provenance, proved_revision  # noqa: E402
 from engineer_inventory_fixture import git  # noqa: E402
 from engineer_observe import Observation, Observed  # noqa: E402
-from engineer_pair import Scratch  # noqa: E402
+from engineer_scratch import Scratch  # noqa: E402
 from engineer_source_cache import SourceCache  # noqa: E402
 from engineer_systemd import Outcome  # noqa: E402
 from engineer_update_fixture import FakeDecisionsAPI, UpdateFixture, load_runtime, tag  # noqa: E402
