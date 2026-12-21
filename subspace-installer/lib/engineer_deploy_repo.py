@@ -302,7 +302,10 @@ def template_action(old, new, current):
     here. old and new are the template sources at the two Subspace pins (template_source) and current what the
     deployment holds (deployed). A file still as scaffolded follows the template; anything else is kept for review.
     The scaffolded file is the template's own file at the old pin: the Engineer writes only files without
-    placeholders, which scaffolding copies as they are."""
+    placeholders, which scaffolding copies as they are, and judges the scratch copy after the deployment's scripts.
+    The comparison's report (engineer_compare.template_rows) judges every template file on the deployment's own
+    commits instead, placeholders filled, so its "locally modified" can differ from this one for a file with
+    placeholders or one a script changed."""
     for source in (old, new):
         if isinstance(source, Unusable):
             return Keep(source.reason)
