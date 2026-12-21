@@ -8,6 +8,7 @@ query on it. It records; the coordinator decides what to record.
                                                   once; it supersedes the scope's older rollout in flight
     rollouts.get(rollout_id) / rollouts.find(key) / rollouts.active(scope)
     rollouts.transition(rollout, state, report=None)
+    rollouts.report(rollout, observed, cause, report)   a change made earlier, reported once it is published
                                                   a guarded change of state; False if the rollout changed or may
                                                   not move
     rollouts.follow(rollout, state, wave, halted_in, deferred_from, shared_at, settled)
@@ -232,6 +233,14 @@ class RolloutStore:
         """In the caller's transaction, point a changed row at the run that reported its change, if one did."""
         if run is not None:
             db.execute(f"UPDATE {table} SET report_run=? WHERE {where}", (run, *key))
+
+    def report(self, rollout, observed, cause, report):
+        """Write report(run_id) for a change of rollout made earlier without one, such as a coordinator's step once
+        its publication succeeded, and point the rollout at it."""
+        with self.write() as db:
+            run = self.write_report(rollout.scope, observed, cause, report)
+            self.record(db, "rollouts", "id=?", (rollout.id,), run)
+        return run
 
     def create(self, plan_id, scope, target_digest, waves, shared=(), role=Role.MEMBER, report=None):
         """The rollout for (scope, target_digest, waves, shared), created once from a ready plan whose selected inputs
