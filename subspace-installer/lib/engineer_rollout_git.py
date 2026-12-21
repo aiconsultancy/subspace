@@ -26,10 +26,11 @@ Every Git command goes through the SourceCache: its lock and private store, its 
 file:// in tests), the systemd Git credential the caller passes it, bounded deadlines and no replace objects or lazy
 fetches. A transport or store failure raises Unavailable, naming the step and never remote output or document
 contents. A document is absent only when its path is confirmed missing. A malformed status reads as no document,
-since it only fails to verify its fleet; a present rollout or controls document that is unreadable or malformed reads
-as INVALID, never as absent. A document refused for writing (larger than VALUE_LIMIT with its newline, or carrying a
-URL, credential or host name, or a malformed lease or failedAttempts) raises Unavailable naming the field, never its
-value. Standard library only.
+since it only fails to verify its fleet; a present rollout or controls document that is unreadable, malformed or not
+one the projection would publish reads as INVALID, never as absent. Every write commits only the projection of its
+document (engineer_rollout_publish.py), the allow-listed fields alone. A document refused for writing (a listed field
+out of its bounds, larger than VALUE_LIMIT with its newline, or carrying a URL, credential or host name) raises
+Unavailable naming the field, never its value. Standard library only.
 """
 
 from contextlib import contextmanager
@@ -40,9 +41,10 @@ import tempfile
 import time
 
 from engineer_git import REGULAR, commit_file, tree_entries
-from engineer_plans import NAME_LIMIT, VALUE_LIMIT, canonical
+from engineer_plans import VALUE_LIMIT, canonical
 from engineer_rollout_coordinator import Settings
 from engineer_rollout_exchange import ABSENT, INVALID, Read, Unavailable
+from engineer_rollout_publish import ITEMS, Refused, published_controls, published_rollout, published_status
 from engineer_rollouts import checked_shared, checked_waves
 from engineer_source_cache import DEPLOYMENT_SOURCE, FetchError, Store, deployment_source
 from fleet_validate import COMMIT_SHA
@@ -50,7 +52,6 @@ from fleet_validate import COMMIT_SHA
 BRANCH = "refs/heads/engineer/rollouts"
 TRACKING = "refs/engineer/exchange"
 DESIGNATION = "fleet/rollout.json"
-TARGET_LIMIT = 256  # failedAttempts entries: at most one per fleet or shared component of a rollout
 TIP_SECONDS = 5  # how long a listed tip serves reads
 HISTORY = 64  # first-parent commits searched for the version a write names
 LOOSE_LIMIT = 1024  # loose objects in the exchange store before it is compacted
@@ -95,33 +96,6 @@ def shareable(path, document):
     if len(text.encode()) > VALUE_LIMIT:
         raise Unavailable(f"rollout exchange: refused {path}: it exceeds the file limit")
     return text
-
-
-def rollout_ok(document):
-    """Whether a rollout document's lease and failedAttempts, the parts takeover imports, have their bounded shapes."""
-    return lease_ok(document.get("lease")) and failures_ok(document)
-
-
-def lease_ok(lease):
-    """None, or {"holder", "expires", "adopting"?}: a printable holder, a non-negative integer expiry, and adopting,
-    set while a new holder imports the rollout, a boolean."""
-    return lease is None or (isinstance(lease, dict) and {"holder", "expires"} <= set(lease)
-                             <= {"holder", "expires", "adopting"} and printable(lease["holder"])
-                             and type(lease["expires"]) is int and lease["expires"] >= 0
-                             and type(lease.get("adopting", False)) is bool)
-
-
-def failures_ok(document):
-    """Whether a rollout document's failedAttempts, if any, is {target: {"key", "attempt"}}: plain target names, keys
-    of at most NAME_LIMIT printable characters and non-negative integer attempts, for at most one entry per target."""
-    failures = document.get("failedAttempts", {})
-    return isinstance(failures, dict) and len(failures) <= TARGET_LIMIT and all(
-        printable(name) and isinstance(entry, dict) and set(entry) == {"key", "attempt"} and printable(entry["key"])
-        and type(entry["attempt"]) is int and entry["attempt"] >= 0 for name, entry in failures.items())
-
-
-def printable(value):
-    return isinstance(value, str) and 0 < len(value.encode()) <= NAME_LIMIT and value.isprintable()
 
 
 def readable(text):
@@ -318,18 +292,29 @@ class GitExchange:
                 if os.path.lexists(name):
                     os.unlink(name)
 
-    def read_rollout(self, scope):
-        """The scope's rollout document; INVALID when it, its lease or failedAttempts included, is malformed."""
-        read = self.read(f"rollouts/{plain_name(scope)}.json", strict=True)
-        if isinstance(read.document, dict) and not rollout_ok(read.document):
-            return Read(INVALID, read.version)
+    def checked(self, path, projection):
+        """The coordination document at path, INVALID when it is not one projection would publish."""
+        read = self.read(path, strict=True)
+        if isinstance(read.document, dict):
+            try:
+                projection(read.document)
+            except Refused:
+                return Read(INVALID, read.version)
         return read
 
-    def write_rollout(self, scope, document, version):
-        path = f"rollouts/{plain_name(scope)}.json"
-        if isinstance(document, dict) and not rollout_ok(document):
-            raise Unavailable(f"rollout exchange: refused {path}: its lease or failedAttempts is malformed")
+    def projected(self, path, projection, document, version):
+        """Write projection(document), the published fields alone, at path."""
+        try:
+            document = projection(document)
+        except Refused as error:
+            raise Unavailable(f"rollout exchange: refused {path}: {error}") from None
         return self.write(path, document, version)
+
+    def read_rollout(self, scope):
+        return self.checked(f"rollouts/{plain_name(scope)}.json", published_rollout)
+
+    def write_rollout(self, scope, document, version):
+        return self.projected(f"rollouts/{plain_name(scope)}.json", published_rollout, document, version)
 
     def read_status(self, fleet):
         return self.read(f"fleets/{plain_name(fleet)}.json", strict=False)
@@ -337,10 +322,14 @@ class GitExchange:
     def write_status(self, fleet, status, version):
         if fleet != self.fleet:
             raise ValueError("A fleet writes only its own status")
-        return self.write(f"fleets/{self.fleet}.json", status, version)
+        return self.projected(f"fleets/{self.fleet}.json", published_status, status, version)
 
     def read_controls(self, scope):
-        return self.read(f"controls/{plain_name(scope)}.json", strict=True)
+        return self.checked(f"controls/{plain_name(scope)}.json", published_controls)
+
+    def write_controls(self, scope, controls, version):
+        """An operator's controls for the scope, written from their request."""
+        return self.projected(f"controls/{plain_name(scope)}.json", published_controls, controls, version)
 
 
 def designation(cache, url, fleet, scope, **options):
@@ -393,6 +382,6 @@ def designated(data, fleet, scope, options):
              "deferredFrom": "canary-verify", "sharedAt": 2**40, "targets": dict.fromkeys(targets, "skipped"),
              "failedAttempts": {name: {"key": "f" * 64, "attempt": 2**31} for name in targets},
              "lease": {"holder": max(fleets, key=len), "expires": 2**40, "adopting": True}}
-    if len(targets) > TARGET_LIMIT or len((canonical(worst) + "\n").encode()) > VALUE_LIMIT:
+    if len(targets) > ITEMS or len((canonical(worst) + "\n").encode()) > VALUE_LIMIT:
         raise ValueError("The rollout designation is too large for the exchange to carry")
     return Settings(fleet, scope, waves, shared, coordinator["*"], standby, **options)

@@ -3,6 +3,7 @@
 orphan branch, document limits, an unreachable remote, the designation file, and acceptance check 3 with each fake
 fleet on its own clone."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -16,10 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_git import Result, run  # noqa: E402
 from engineer_rollout_coordinator import Settings  # noqa: E402
 from engineer_rollout_coordinator_test import API, DIGEST, LEASE, Fleet, Rollout  # noqa: E402
-from engineer_rollout_exchange import INVALID, Unavailable  # noqa: E402
-from engineer_rollout_fakes import SCOPE, FakePins  # noqa: E402
+from engineer_rollout_exchange import INVALID, Read, Unavailable  # noqa: E402
+from engineer_rollout_fakes import PREVIOUS, SCOPE, TARGET, FakePins  # noqa: E402
+from engineer_plans import canonical  # noqa: E402
 from engineer_rollout_git import BRANCH, TIP_SECONDS, GitExchange, designation  # noqa: E402
 from engineer_rollout_model import RolloutState  # noqa: E402
+from engineer_rollout_publish import CONTROLS, ROLLOUT, STATUS  # noqa: E402
 from engineer_source_cache import DEPLOYMENT_SOURCE, SourceCache, Store  # noqa: E402
 
 S = RolloutState
@@ -241,44 +244,112 @@ class PublicationTest(Exchange):
 
 
 class DocumentTest(Exchange):
-    def test_oversized_non_object_and_disclosing_documents_are_refused(self):
+    def test_non_object_and_disclosing_documents_are_refused(self):
         a = self.exchange("fleet-a")
-        for document in ({"pad": "x" * (16 * 1024)}, ["not", "an", "object"], "text",
-                         {"url": "see https://example.com/x"}, {"x": {"y": ["git@example.com:org/repo"]}},
-                         {"token": "ghp_" + "a" * 36}, {"auth": "Bearer abc"}, {"host": "api.example.com"},
-                         {"at": "reached 192.0.2.4"}, {"user:pass@": 1}, {"svc": ["ok", "db.internal"]}):
+
+        def checked(name):
+            return {"targets": {"fleet-a": {"state": "failed", "run": {"verification": {"checks": [
+                {"name": "ok", "ok": True}, {"name": name, "ok": False}]}}}}}
+
+        for document in (["not", "an", "object"], "text", {"fleet": "see https://example.com/x"},
+                         {"rollout": "git@example.com:org/repo"}, {"fleet": "ghp_" + "a" * 36},
+                         {"rollout": "Bearer abc"}, {"fleet": "api.example.com"}, {"rollout": "reached 192.0.2.4"},
+                         {"components": {"user:pass@": {"running": None}}}, checked("db.internal")):
             with self.subTest(document=document), self.assertRaises(Unavailable) as raised:
                 a.write_status("fleet-a", document, None)
             for value in ("example.com", "ghp_", "192.0.2.4", "Bearer", "db.internal", "pass"):
                 self.assertNotIn(value, str(raised.exception), "the diagnostic names the field, never the value")
         self.assertEqual(self.remote.branch(), "")
-        ordinary = {"check": "engineer_report.py failed", "target": "fleet-b", "digest": DIGEST, "scope": SCOPE,
-                    "version": "v1.2", "unit": "subspace-api.service", "config": "engineer.json",
-                    "fleet": "saturn.calypso", "checks": [{"name": "irc-signin"}, {"name": "site:status.page"}]}
+        ordinary = {"fleet": "saturn.calypso", "rollout": DIGEST, "at": 1,
+                    "components": {"subspace-api.service": {"running": "a" * 40}},
+                    "targets": {"fleet-a": {"state": "failed", "key": "engineer.json", "run": {"state": "done"}}},
+                    **checked("site:status.page")}
         self.assertTrue(a.write_status("fleet-a", ordinary, None))
 
     def test_a_refusal_names_the_field_path(self):
-        with self.assertRaises(Unavailable) as raised:
-            self.exchange("fleet-a").write_status("fleet-a", {"targets": {"fleet-a": {"run": {"checks": [
-                {"observed": "ok"}, {"observed": "timed out at api.example.com"}]}}}}, None)
-        self.assertEqual(str(raised.exception), "rollout exchange: refused fleets/fleet-a.json: "
-                                                "document.targets.fleet-a.run.checks[1].observed is not shareable")
+        a = self.exchange("fleet-a")
+        for status, field in (
+                ({"targets": {"fleet-a": {"state": "failed", "run": {"verification": {"checks": [
+                    {"name": "ok"}, {"name": "timed out at api.example.com"}]}}}}},
+                 "document.targets.fleet-a.run.verification.checks[1].name is not shareable"),
+                ({"health": {"at": "soon", "ok": True}}, "document.health.at is not publishable"),
+                ({"components": {"api": {"running": "main"}}}, "document.components.api.running is not publishable")):
+            with self.subTest(field=field), self.assertRaises(Unavailable) as raised:
+                a.write_status("fleet-a", status, None)
+            self.assertEqual(str(raised.exception), f"rollout exchange: refused fleets/fleet-a.json: {field}")
 
-    def test_failed_attempts_survive_a_round_trip_and_are_bounded(self):
+    def test_a_status_is_committed_as_its_projection_alone(self):
+        a = self.exchange("fleet-a")
+        verification = {"at": 5, "healthy": False, "revisions": {"api": "d" * 40}, "driftAt": 5,
+                        "checks": [{"name": "api", "ok": False, "observed": "502 from the upstream"}],
+                        "detail": "the health survey's own words"}
+        raw = {"fleet": "fleet-a", "at": 6, "rollout": "r" * 64, "paused": True, "notes": "operator text",
+               "health": {"at": 6, "ok": False, "failing": ["api: connection refused"], "summary": "degraded"},
+               "components": {"api": {"running": "d" * 40, "path": "/opt/subspace/api", "unit": "api.service",
+                                      "health": "failing"}},
+               "targets": {"fleet-a": {"state": "failed", "key": "k" * 64, "reason": "drift", "run": {
+                   "key": "k" * 64, "state": "held", "attempts": 2, "verification": verification,
+                   "decision": {"key": "fixture", "identifier": "D-1", "text": "hold for the operator"},
+                   "log": "/var/log/engineer.log"}}},
+               "checkRun": 3, "checkNow": {"at": 6, "healthy": True, "observed": "fine"}}
+        self.assertTrue(a.write_status("fleet-a", raw, None))
+        committed = json.loads(git("show", f"{self.remote.branch().split()[0]}:fleets/fleet-a.json",
+                                   cwd=self.remote.path))
+        self.assertEqual(committed, {
+            "fleet": "fleet-a", "at": 6, "rollout": "r" * 64, "health": {"at": 6, "ok": False},
+            "components": {"api": {"running": "d" * 40}},
+            "targets": {"fleet-a": {"state": "failed", "key": "k" * 64, "run": {
+                "key": "k" * 64, "state": "held", "attempts": 2, "decision": True,
+                "verification": {"at": 5, "healthy": False, "revisions": {"api": "d" * 40}, "driftAt": 5,
+                                 "checks": [{"name": "api", "ok": False}]}}}},
+            "checkRun": 3, "checkNow": {"at": 6, "healthy": True}})
+
+    def test_failed_attempts_keep_drift_through_a_round_trip_and_are_bounded(self):
         a = self.exchange("fleet-a")
         document = {"key": "k", "state": "halted", "targets": {"fleet-a": "failed"},
-                    "failedAttempts": {"fleet-a": {"key": "e" * 64, "attempt": 1}}}
+                    "failedAttempts": {"fleet-a": {"key": "e" * 64, "attempt": 1, "driftAt": 40}}}
         self.assertTrue(a.write_rollout(SCOPE, document, None))
         self.assertEqual(a.read_rollout(SCOPE).document, document)
-        for failures in ([], {"fleet-a": {"key": "e" * 64, "attempt": -1}},
-                         {"fleet-a": {"key": "e" * 64, "attempt": True}}, {"fleet-a": {"key": 7, "attempt": 1}},
-                         {"fleet-a": {"key": "e" * 64}}, {"x" * 201: {"key": "k", "attempt": 1}},
-                         {"fleet-a": {"key": "e" * 64, "attempt": 1, "extra": 1}}):
+        entry = {"key": "e" * 64, "attempt": 1}
+        for failures in ([], {"fleet-a": {**entry, "attempt": -1}}, {"fleet-a": {**entry, "attempt": True}},
+                         {"fleet-a": {**entry, "key": 7}}, {"fleet-a": {"key": "e" * 64}},
+                         {"x" * 201: entry}, {"fleet-a": {**entry, "extra": 1}}, {"fleet-a": {**entry, "driftAt": -1}},
+                         {"fleet-a": {**entry, "driftAt": "40"}}, {"fleet-a": {**entry, "driftAt": False}}):
             with self.subTest(failures=failures):
-                with self.assertRaisesRegex(Unavailable, "lease or failedAttempts is malformed"):
+                with self.assertRaisesRegex(Unavailable, r": document\.failedAttempts.* is not publishable$"):
                     a.write_rollout(SCOPE, {**document, "failedAttempts": failures}, None)
                 self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
                     {**document, "failedAttempts": failures})}, orphan=True)
+                self.assertIs(a.read_rollout(SCOPE).document, INVALID)
+
+    def test_shared_targets_name_a_shared_component_and_pipeline_keys_are_pull_request_records(self):
+        a = self.exchange("fleet-a")
+        pull = json.dumps({"repository": "example-org/fleet-deployment", "number": 1,
+                           "branch": "engineer/rollout-0123456789ab"}, sort_keys=True)
+        document = {"key": "k", "state": "halted", "shared": [{"component": "api", "kind": "pipeline"},
+                                                              {"component": "db", "kind": "vm", "host": "fleet-a"}],
+                    "targets": {"fleet-a": "healthy", "shared:api": "failed", "shared:db": "failed"},
+                    "failedAttempts": {"shared:api": {"key": pull, "attempt": 1},
+                                       "shared:db": {"key": "e" * 64, "attempt": 1}}}
+        self.assertTrue(a.write_rollout(SCOPE, document, None))
+        self.assertEqual(a.read_rollout(SCOPE).document, document)
+        record = json.loads(pull)
+        for forged, field in (
+                ("e" * 64, "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "number": "1"}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "number": 0}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "head": "f" * 40}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps({**record, "repository": "example-org"}, sort_keys=True), "failedAttempts.shared:api.key"),
+                (json.dumps(record, sort_keys=True, separators=(",", ":")), "failedAttempts.shared:api.key"),
+                (None, "targets.shared:web")):
+            forgery = {**document, "failedAttempts": {**document["failedAttempts"],
+                                                      "shared:api": {"key": forged, "attempt": 1}}}
+            if forged is None:
+                forgery = {**document, "targets": {**document["targets"], "shared:web": "pending"}}
+            with self.subTest(field=field, forged=forged):
+                with self.assertRaisesRegex(Unavailable, f": document\\.{field} is not publishable$"):
+                    a.write_rollout(SCOPE, forgery, None)
+                self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(forgery)}, orphan=True)
                 self.assertIs(a.read_rollout(SCOPE).document, INVALID)
 
     def test_a_lease_keeps_adopting_through_a_round_trip_and_is_bounded(self):
@@ -290,11 +361,20 @@ class DocumentTest(Exchange):
                       {"holder": "fleet-b", "expires": True}, {"holder": "", "expires": 10}, {"expires": 10},
                       {"holder": "fleet-b", "expires": 10, "extra": 1}, ["fleet-b"]):
             with self.subTest(lease=lease):
-                with self.assertRaisesRegex(Unavailable, "lease or failedAttempts is malformed"):
+                with self.assertRaisesRegex(Unavailable, r": document\.lease[^ ]* is not publishable$"):
                     a.write_rollout(SCOPE, {**document, "lease": lease}, None)
                 self.remote.commit("engineer/rollouts", {f"rollouts/{SCOPE}.json": json.dumps(
                     {**document, "lease": lease})}, orphan=True)
                 self.assertIs(a.read_rollout(SCOPE).document, INVALID)
+
+    def test_controls_are_published_as_defer_alone(self):
+        a = self.exchange("fleet-a")
+        self.assertTrue(a.write_controls(SCOPE, {"defer": True, "by": "operator@example.com"}, None))
+        self.assertEqual(a.read_controls(SCOPE).document, {"defer": True})
+        with self.assertRaisesRegex(Unavailable, r"document\.defer is not publishable$"):
+            a.write_controls(SCOPE, {"defer": "yes"}, a.read_controls(SCOPE).version)
+        self.remote.commit("engineer/rollouts", {f"controls/{SCOPE}.json": '{"defer": "yes"}'}, orphan=True)
+        self.assertIs(a.read_controls(SCOPE).document, INVALID)
 
     def test_a_malformed_status_is_no_document_but_malformed_coordination_state_stops_the_tick(self):
         files = {"fleets/fleet-a.json": "x" * (16 * 1024 + 1), "fleets/fleet-b.json": "[1, 2]",
@@ -313,11 +393,19 @@ class DocumentTest(Exchange):
 
     def test_the_file_limit_includes_the_final_newline(self):
         a = self.exchange("fleet-a")
-        overhead = len('{"pad":""}\n')
+
+        def status(size):
+            """A status whose file, its newline included, is size bytes."""
+            document = {"fleet": "fleet-a", "rollout": "r", "components": {}}
+            while len(canonical(document).encode()) < size - 150:
+                document["components"][f"c{len(document['components']):03d}" + "x" * 96] = {"running": "a" * 40}
+            return {**document, "rollout": "r" * (1 + size - len((canonical(document) + "\n").encode()))}
+
         with self.assertRaisesRegex(Unavailable, "exceeds the file limit"):
-            a.write_status("fleet-a", {"pad": "x" * (16 * 1024 - overhead + 1)}, None)
-        self.assertTrue(a.write_status("fleet-a", {"pad": "x" * (16 * 1024 - overhead)}, None))
-        self.assertEqual(len(a.read_status("fleet-a").document["pad"]), 16 * 1024 - overhead)
+            a.write_status("fleet-a", status(16 * 1024 + 1), None)
+        self.assertTrue(a.write_status("fleet-a", status(16 * 1024), None))
+        text = git("show", f"{self.remote.branch().split()[0]}:fleets/fleet-a.json", cwd=self.remote.path)
+        self.assertEqual(len(text.encode()) + 1, 16 * 1024)
 
     def test_a_failed_object_read_is_unavailable_not_absent(self):
         a = self.exchange("fleet-a")
@@ -399,6 +487,52 @@ class DesignationTest(Exchange):
                 self.remote.commit("main", {"fleet/rollout.json": json.dumps(bad)})
                 with self.assertRaises(ValueError):
                     designation(self.cache(), self.remote.url, "fleet-a", SCOPE)
+
+
+class Watched(dict):
+    """A document read from the exchange that records the path of every field read from it."""
+
+    def __init__(self, value, path, seen):
+        super().__init__(value)
+        self.path, self.seen = path, seen
+
+    def __getitem__(self, key):
+        self.seen.add((*self.path, key))
+        return watched(super().__getitem__(key), (*self.path, key), self.seen)
+
+    def get(self, key, default=None):
+        if key in self:
+            return self[key]
+        self.seen.add((*self.path, key))
+        return default
+
+
+def watched(value, path, seen):
+    if isinstance(value, dict):
+        return Watched(value, path, seen)
+    if isinstance(value, list):
+        return [watched(item, (*path, index), seen) for index, item in enumerate(value)]
+    return value
+
+
+def watching(read, kind, seen):
+    def reading(name):
+        document, version = read(name)
+        return Read(watched(document, (kind,), seen), version)
+    return reading
+
+
+def published(check, path):
+    """Whether the projection check keeps the field at path: a record's listed field, or any entry of a map or list."""
+    for segment in path:
+        check = getattr(check, "inner", check)
+        if hasattr(check, "fields") and segment in check.fields:
+            check = check.fields[segment]
+        elif hasattr(check, "item"):
+            check = check.item
+        else:
+            return False
+    return True
 
 
 class GitRollout(Rollout):
@@ -512,7 +646,7 @@ class GitAcceptanceTest(GitRollout):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
         self.round()
         tip = self.exchange.read_status("fleet-a").version
-        self.assertTrue(self.exchange.write(f"controls/{SCOPE}.json", {"defer": True}, tip))
+        self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": True}, tip))
         self.run_until(lambda: self.state() == S.DEFERRED.value)
         branch = self.remote.branch().split()[0]
         blob = git("rev-parse", f"{branch}:controls/{SCOPE}.json", cwd=self.remote.path)
@@ -554,8 +688,78 @@ class GitAcceptanceTest(GitRollout):
         self.assertEqual([f.rollouts.tick() for f in fleet.values()], [False, False])
         self.assertEqual((self.state(), [f.deploy.calls for f in fleet.values()]), (state, [[], []]))
         tip = self.exchange.read_controls(SCOPE).version
-        self.assertTrue(self.exchange.write(f"controls/{SCOPE}.json", {"defer": False}, tip))
+        self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": False}, tip))
         self.run_until(lambda: self.state() == S.DONE.value)
+
+    def test_a_forged_pipeline_key_stops_every_tick_and_a_pull_request_record_does_not(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
+        self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+        read = self.exchange.read_rollout(SCOPE)
+        pull = json.dumps(self.pins.open_or_find(read.document["key"], ["api"], {}, lambda: False), sort_keys=True)
+        recorded = {**read.document, "failedAttempts": {"shared:api": {"key": pull, "attempt": 1}}}
+        self.assertTrue(self.exchange.write_rollout(SCOPE, recorded, read.version))
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [True, True])
+        read = self.exchange.read_rollout(SCOPE)
+        forged = {**read.document, "failedAttempts": {"shared:api": {"key": '{"number": 1}', "attempt": 1}}}
+        self.assertTrue(self.exchange.publish(f"rollouts/{SCOPE}.json", canonical(forged) + "\n", read.version))
+        calls = [list(f.deploy.calls) for f in fleet.values()]
+        self.assertEqual([f.rollouts.tick() for f in fleet.values()], [False, False])
+        self.assertEqual([f.deploy.calls for f in fleet.values()], calls)
+        read = self.exchange.read_rollout(SCOPE)
+        self.assertIs(read.document, INVALID)
+        self.assertTrue(self.exchange.write_rollout(SCOPE, {**forged, "failedAttempts": {}}, read.version))
+        self.pins.merge(1)
+        self.pins.health[1] = True
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.pins.opened, 1)
+
+    def test_a_drift_failure_keeps_its_time_through_a_standby_takeover(self):
+        fleet = self.fleets(shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        failed = self.document()["failedAttempts"]["fleet-a"]
+        self.assertEqual(sorted(failed), ["attempt", "driftAt", "key"])
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+        target = b.store.target(b.local().id, "fleet-a")
+        self.assertEqual((target.state.value, target.deploy_key, target.verification),
+                         ("failed", failed["key"], {"attempt": failed["attempt"], "driftAt": failed["driftAt"]}))
+        self.assertEqual((self.state(), self.document()["failedAttempts"]), (S.HALTED.value, {"fleet-a": failed}))
+        self.offline.discard("fleet-a")
+        a.deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.document()["lease"]["holder"], "fleet-b")
+
+    def test_the_coordinator_reads_only_published_fields(self):
+        fleet = self.fleets(outcomes={"fleet-a": ["restored", "done"]})
+        self.assertTrue(self.exchange.write_controls(SCOPE, {"defer": False}, None))
+        seen = set()
+        with ExitStack() as stack:
+            for member in fleet.values():
+                exchange = member.rollouts.exchange
+                for method, kind in (("read_status", "status"), ("read_rollout", "rollout"),
+                                     ("read_controls", "controls")):
+                    stack.enter_context(patch.object(exchange, method, watching(getattr(exchange, method),
+                                                                                kind, seen)))
+            self.run_until(lambda: self.state() == S.HALTED.value)
+            self.offline.add("fleet-a")
+            self.time += LEASE
+            self.run_until(lambda: self.document()["lease"]["holder"] == "fleet-b")
+            self.offline.discard("fleet-a")
+            a = fleet["fleet-a"]
+            a.deploy.submit(a.db, a.plan.id, DIGEST, retry=True)
+            self.run_until(lambda: self.state() == S.SHARED.value and self.pins.opened)
+            self.pins.merge(1)
+            self.pins.health[1] = True
+            self.run_until(lambda: self.state() == S.DONE.value)
+        schemas = {"status": STATUS, "rollout": ROLLOUT, "controls": CONTROLS}
+        self.assertEqual(sorted(path for path in seen if not published(schemas[path[0]], path[1:])), [])
+        for path in (("status", "components"), ("status", "health", "ok"), ("status", "checkNow"),
+                     ("rollout", "failedAttempts"), ("rollout", "lease", "holder"), ("controls", "defer")):
+            self.assertIn(path, seen)
 
     def test_a_standby_rediscovers_a_halted_pipeline_pull_request_without_opening_another(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)))
