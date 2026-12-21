@@ -10,19 +10,21 @@ with fixtures only.
 projected rebuilds every field from an allow-list: only short names, commits, digests, states from a fixed set,
 counts and times are kept, so fields the snapshot or a caller adds, and free text in known fields (failure detail,
 output), are dropped. Names that look like URLs, hostnames, IP addresses or ports, whole or in any colon-separated
-part (host:port), are dropped too; that is a filter on the shapes it knows, not a guarantee about every secret a producer might put in a name. Any JSON-shaped value is
-accepted: one out of its type or bounds takes its unknown form (null, {} or []) instead of failing the document, and
-the count of values dropped that way is in `redacted`. Maps and lists are read only up to ITEMS entries. The JSON is
-at most DOCUMENT_LIMIT bytes: entries are cut one at a time from whichever list or map is then largest, so a long
-history goes before the components, and `truncated` says so.
+part (host:port), are dropped too; that is a filter on the shapes it knows, not a guarantee about every secret a
+producer might put in a name. Any JSON-shaped value is accepted: one out of its type or bounds takes its unknown
+form (null, {} or []) instead of failing the document, and the count of values dropped that way is in `redacted`.
+Maps and lists are read only up to ITEMS entries. The JSON is at most DOCUMENT_LIMIT bytes: entries are cut one at a
+time from whichever list or map is then largest, so a long history goes before the components, and `truncated` says
+so.
 
 Health is honest about what it does not know (`health.state`): `ok` only for a passing result with an explicit list
-of failing checks that is empty and had nothing dropped, whose time is neither in the future nor older than health_max_age seconds; `failing` when a
-check failed; `stale` when the last pass is older; `unknown` otherwise, including a time in the future and a
-snapshot that could not be read (`error`). `health.ok` repeats that state, never the input's flag: true only for
-`ok`, false only for `failing`, else null. Labels in `failing` never establish success. This is presentation for the
-Fleet Console only, not a verification or canary interface: a rollout gate reads A's own verification. HEALTH_MAX_AGE
-is provisional, not derived from the repair pass cadence; a caller that knows the cadence passes health_max_age.
+of failing checks that is empty and had nothing dropped, whose time is neither in the future nor older than
+health_max_age seconds; `failing` when a check failed; `stale` when the last pass is older; `unknown` otherwise,
+including a time in the future and a snapshot that could not be read (`error`). `health.ok` repeats that state,
+never the input's flag: true only for `ok`, false only for `failing`, else null. Labels in `failing` never establish
+success. This is presentation for the Fleet Console only, not a verification or canary interface: a rollout gate
+reads A's own verification. HEALTH_MAX_AGE is provisional, not derived from the repair pass cadence; a caller that
+knows the cadence passes health_max_age.
 
 The document, version 1 (every field always present; a renderer ignores fields it does not know):
 
