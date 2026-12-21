@@ -19,6 +19,7 @@ with `#` in column zero. There are no inline comments.
   directory. Use `- -` for a file the installer reads in place, or an
   installed path and mode `0644` or `0755`.
 
-The host shell packager and VM receiver use `iconv` to validate UTF-8. VM
+The host shell packager and VM receiver both use `lines.sh`, which checks
+UTF-8 and makes NUL visible to `lines.awk` as a rejected control byte. VM
 publication happens before setup can install Python, so the receiver checks
 the same row grammar as the installer's Python reader without invoking it.
