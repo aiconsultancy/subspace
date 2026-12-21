@@ -1262,7 +1262,7 @@ def integrations_config(cfg):
 
 def engineer_config(value, irc, agents, medical):
     """The Chief Engineer's settings, or None while it is off (the default)."""
-    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers"
+    allowed = "enabled account channel checkIntervalSeconds model deploymentRepository requestAccounts requestUsers update"
     value = fields(value, "engineer", allowed)
     if (users := engineer_admission.policy(value)) is None:
         return None
@@ -1291,6 +1291,7 @@ def engineer_config(value, irc, agents, medical):
             else dict(ENGINEER_DEFAULT_MODEL),
             "requestAccounts": accounts,
             "requestUsers": users,
+            **({"update": engineer_install.update_options(value["update"])} if "update" in value else {}),
             "deploymentRepository": None if repository is None else pattern(
                 repository, HTTPS_GIT_URL, "engineer deploymentRepository Git URL")}
 
@@ -5082,7 +5083,7 @@ def engineer_units(cfg, service_passwords, others, checkout=None):
     require(gid is not None, "The Chief Engineer's account is missing; its settings were not written.")
     uid = pwd.getpwnam(user).pw_uid
     files = engineer_install.unit_files(home, ETC, APP, owner=(uid, gid), memory_mib=memory.total_memory(),
-                                        kernel=os.uname().release)
+                                        kernel=os.uname().release, update=engineer.get("update"))
     write(ETC / "engineer-opencode.json", json_text(engineer_install.model_profile(profile, APP)), 0o640, gid, no_acl=True)
     write(path, json_text(settings), 0o640, gid, no_acl=True)  # Its group alone reads it: no ACL may add a reader.
     for name, text in files.items():

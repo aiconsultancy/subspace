@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_checks import Check, LIMIT, read_checks, run_check  # noqa: E402
+from engineer_model import UPDATE, UPDATE_SCRATCH  # noqa: E402
 
 
 class FleetVM:
@@ -166,6 +167,18 @@ class RunnerTests(unittest.TestCase):
 
         result = run_check(Check("fixture", ("true",), 12), Path("/srv"), spawn=missing)
         self.assertEqual((result.outcome, result.exit_code), ("launchFailed", None))
+
+    def test_pair_projection_binds_only_the_worktree_and_follows_supervisor_lifetime(self):
+        vm = FleetVM()
+        target = UPDATE_SCRATCH / "projection"
+        with patch.object(Path, "resolve", return_value=target), patch.object(Path, "is_dir", return_value=True):
+            run_check(Check("fixture", ("true",), 12), target, spawn=vm.spawn)
+        [(argv, _)] = vm.launches
+        self.assertIn(f"--property=BindPaths={target}:/mnt/engineer-worktree", argv)
+        self.assertIn("--property=WorkingDirectory=/mnt/engineer-worktree", argv)
+        self.assertIn(f"--property=RequiresMountsFor={UPDATE_SCRATCH}", argv)
+        self.assertIn(f"--property=PartOf={UPDATE}", argv)
+        self.assertTrue(any("-/var/lib/subspace-fleet" in arg for arg in argv if "InaccessiblePaths=" in arg))
 
     def test_client_timeout_requests_cleanup_of_the_same_named_unit(self):
         stops = []

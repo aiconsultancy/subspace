@@ -474,13 +474,48 @@ class SettingsTests(unittest.TestCase):
             mount = render(4096, "6.1.0-debian")[engineer_model.ENGINEER_PAIR_MOUNT]
             files = render(65536, "6.8.0-ubuntu")
         self.assertIn(f"Where={engineer_model.UPDATE_SCRATCH}\n", mount)
-        self.assertIn("Options=mode=0700,uid=990,gid=991,size=1024M,nosuid,nodev\n", mount)
+        self.assertIn("Options=mode=0700,uid=990,gid=991,size=1024M,nr_inodes=262144,nosuid,nodev\n", mount)
+        self.assertIn("StopWhenUnneeded=yes\n", mount)
         self.assertNotIn("[Install]", mount)
         mount, unit = (files[name] for name in (engineer_model.ENGINEER_PAIR_MOUNT, engineer_model.UPDATE))
-        self.assertIn("Options=mode=0700,uid=990,gid=991,size=8192M,nosuid,nodev,noswap\n", mount)
+        self.assertIn("Options=mode=0700,uid=990,gid=991,size=8192M,nr_inodes=2097152,nosuid,nodev,noswap\n", mount)
         self.assertIn(f"RequiresMountsFor={engineer_model.UPDATE_SCRATCH}\n", unit)
         self.assertIn("MemoryMax=4096M\nMemorySwapMax=0\n", unit)
         self.assertNotIn("TemporaryFileSystem", unit)
+
+    def test_update_network_and_credentials_require_the_gate_and_explicit_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            etc = Path(directory)
+            (etc / "engineer").mkdir(mode=0o700)
+            options = enabled(LOCAL_IRC, update={"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.53", "2001:db8::53"],
+                                                  "loadForgeToken": True, "loadDecisionsKey": True})["engineer"]["update"]
+            render = lambda: engineer_install.unit_files(etc, etc, Path("/opt/example"), update=options, **UNIT_FIXTURE)
+            dormant = render()[engineer_model.UPDATE]
+            self.assertIn("PrivateNetwork=yes", dormant)
+            self.assertNotRegex(dormant, "NetworkNamespacePath|LoadCredential")
+            with patch.object(engineer_install, "UPDATE_ENABLED", True), \
+                    patch.object(engineer_install.installer_io, "ROOT_UID", os.getuid()):
+                with self.assertRaisesRegex(Invalid, "missing"):
+                    render()
+                for name in (engineer_model.FORGE_CREDENTIAL, engineer_model.DECISIONS_CREDENTIAL):
+                    path = etc / "engineer" / name
+                    path.write_text("fixture credential\n")
+                    path.chmod(0o400)
+                units = render()
+                for name in (engineer_model.FORGE_CREDENTIAL, engineer_model.DECISIONS_CREDENTIAL):
+                    self.assertIn(f"LoadCredential={name}:{etc}/engineer/{name}\n", units[engineer_model.UPDATE])
+                    self.assertTrue(all(name not in text for unit, text in units.items() if unit != engineer_model.UPDATE))
+                self.assertIn("NetworkNamespacePath=/run/netns/fixture\n", units[engineer_model.UPDATE])
+                self.assertIn("IPAddressDeny=any\n", units[engineer_model.UPDATE])
+                self.assertIn("IPAddressAllow=192.0.2.53\nIPAddressAllow=2001:db8::53\n", units[engineer_model.UPDATE])
+                path.chmod(0o644)
+                with self.assertRaisesRegex(Invalid, "mode 0400 or 0600"):
+                    render()
+        for value in ({"dnsResolvers": ["192.0.2.53"]}, {"networkNamespace": "fixture"},
+                      {"networkNamespace": "../host", "dnsResolvers": ["192.0.2.53"]},
+                      {"networkNamespace": "fixture", "dnsResolvers": ["192.0.2.0/24"]}):
+            with self.subTest(value=value), self.assertRaises(Invalid):
+                enabled(LOCAL_IRC, update=value)
 
     def test_scratch_unit_name_is_escaped_from_its_path(self):
         scratch = Path("/var/lib/subspace-fleet/engineer/example-pairs")

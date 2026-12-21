@@ -13,6 +13,7 @@ import stat
 import subprocess
 from tempfile import mkdtemp
 from threading import Thread
+import time
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -160,7 +161,10 @@ def exercise(marker, run):
         units.append(mount)
         update = UNITS / f"subspace-engineer-fixture-{suffix}.service"
         config = root / "fixture.json"
-        settings = {"scratch": str(scratch), "requestUsers": accounts}
+        state = root / "fixture-state"
+        state.mkdir(mode=0o700)
+        os.chown(state, who.pw_uid, who.pw_gid)
+        settings = {"scratch": str(scratch), "state": str(state), "requestUsers": accounts}
         config.write_text(json.dumps(settings))
         config.chmod(0o644)
 
@@ -190,13 +194,6 @@ def exercise(marker, run):
         if start() or (scratch / "result.json").exists():
             raise Failure("an unverified planner reached the fixture runner")
         fixture_planner.write_bytes(code)
-        checked(run, "shared fixture scratch", SYSTEMCTL, "start", "--", mount.name)
-        filesystem = checked(run, "shared fixture scratch type", "/usr/bin/findmnt", "-n", "-o", "FSTYPE", "--mountpoint",
-                             scratch, capture=True).stdout.strip()
-        stats = os.statvfs(scratch)
-        if (filesystem != "tmpfs" or scratch.stat().st_dev == root.stat().st_dev
-                or not 0 < stats.f_blocks * stats.f_frsize <= 256 << 20):
-            raise Failure("the fixture scratch is not on its own size-capped tmpfs")
         # Leave a real planner claim running until the shipped unit's own startup deadline stops the process.
         config.write_text(json.dumps({**settings, "hangOnce": True}))
         if start(UPDATE_START_TIMEOUT + 45) == 0:
@@ -205,17 +202,36 @@ def exercise(marker, run):
                             update.name, capture=True).stdout.strip()
         if timed_out != "timeout":
             raise Failure("systemd did not stop the fixture planner for its startup timeout")
+        deadline = time.monotonic() + 30
+        while scratch.is_mount() and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if scratch.is_mount() or any(scratch.iterdir()):
+            raise Failure("systemd did not release and empty the timed-out fixture's scratch mount")
         config.write_text(json.dumps(settings))
-        device = scratch / "host-device"
-        device.write_text(str(scratch.stat().st_dev))
-        device.chmod(0o644)
-        checked(run, "scratch probe in a second transient unit", "/usr/bin/systemd-run", "--wait", "--collect",
-                f"--property=User={admin}", "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
-                f"--property=RequiresMountsFor={scratch}", "--property=RuntimeMaxSec=20", "--property=StandardOutput=null",
-                "--property=StandardError=null", "--", "/usr/bin/python3", "-I", "-B", helper, "phase", scratch)
-        if start():
-            raise Failure("the enabled fixture update unit failed")
-        result = json.loads((scratch / "result.json").read_text())
+        # Keep the new mount alive between the two independent writers. No holder exists during the timeout proof.
+        holder = f"subspace-engineer-fixture-holder-{suffix}.service"
+        try:
+            checked(run, "shared fixture scratch lease", "/usr/bin/systemd-run", "--collect", f"--unit={holder}",
+                    "--property=Type=oneshot", "--property=RemainAfterExit=yes", f"--property=RequiresMountsFor={scratch}",
+                    "--", "/usr/bin/true")
+            filesystem = checked(run, "shared fixture scratch type", "/usr/bin/findmnt", "-n", "-o", "FSTYPE",
+                                 "--mountpoint", scratch, capture=True).stdout.strip()
+            stats = os.statvfs(scratch)
+            if (filesystem != "tmpfs" or scratch.stat().st_dev == root.stat().st_dev
+                    or not 0 < stats.f_blocks * stats.f_frsize <= 256 << 20 or not 0 < stats.f_files <= 65536):
+                raise Failure("the fixture scratch is not on its own quota-bounded tmpfs")
+            device = scratch / "host-device"
+            device.write_text(str(scratch.stat().st_dev))
+            device.chmod(0o644)
+            checked(run, "scratch probe in a second transient unit", "/usr/bin/systemd-run", "--wait", "--collect",
+                    f"--property=User={admin}", "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
+                    f"--property=RequiresMountsFor={scratch}", "--property=RuntimeMaxSec=20", "--property=StandardOutput=null",
+                    "--property=StandardError=null", "--", "/usr/bin/python3", "-I", "-B", helper, "phase", scratch)
+            if start():
+                raise Failure("the enabled fixture update unit failed")
+            result = json.loads((scratch / "result.json").read_text())
+        finally:
+            checked(run, "shared fixture scratch lease retirement", SYSTEMCTL, "stop", "--", holder)
         if result != {"plannerTestsPassed": True, "sharedDevice": True, "freshSurvey": True, "timeoutRecovered": True}:
             raise Failure("the fixture update summary was incomplete")
         return {**result, "gateOff": True, "peerGrant": True, "stalePlannerRejected": True,

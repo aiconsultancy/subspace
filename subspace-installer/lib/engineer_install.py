@@ -13,11 +13,12 @@ from uuid import uuid4
 
 from engineer_grant import LOCK_GROUP
 from engineer_model import ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS
-from engineer_model import (DAILY_CHECK, DAILY_TIMER, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE, INSTALLED_UNITS, MODEL_WORKER,
+from engineer_model import (DAILY_CHECK, DAILY_TIMER, DECISIONS_CREDENTIAL, ENGINEER_PAIR_MOUNT, ENGINEER_SERVICE,
+                            FORGE_CREDENTIAL, INSTALLED_UNITS, MODEL_WORKER,
                             PAIR_MEMORY_CEILING_MIB, RUNUSER, SUDO, SURVEY, UNITS, UPDATE, UPDATE_SCRATCH)
 from engineer_trust import walk
 from engineer_update_entry import UPDATE_ENABLED, planner
-from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
+from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, checked_name, fields, ip, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
 
@@ -285,28 +286,71 @@ def supports_noswap(kernel):
 
 def pair_mount(owner, memory_mib, kernel, *, scratch=UPDATE_SCRATCH):
     scratch_mib = scratch_size_mib(memory_mib)
-    options = f"mode=0700,uid={owner[0]},gid={owner[1]},size={scratch_mib}M,nosuid,nodev"
+    options = f"mode=0700,uid={owner[0]},gid={owner[1]},size={scratch_mib}M,nr_inodes={scratch_mib * 256},nosuid,nodev"
     if supports_noswap(kernel):
         options += ",noswap"
-    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer shared pair scratch", "", "[Mount]",
+    return "\n".join(["[Unit]", "Description=Subspace Chief Engineer shared pair scratch", "StopWhenUnneeded=yes", "", "[Mount]",
                      "What=tmpfs", f"Where={scratch}", "Type=tmpfs", f"Options={options}", ""])
 
 
-def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials):
+def update_options(raw):
+    label = "engineer.update"
+    raw = fields(raw, label, "networkNamespace dnsResolvers loadForgeToken loadDecisionsKey")
+    namespace = raw.get("networkNamespace")
+    if namespace is not None:
+        namespace = checked_name(namespace, r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}", f"{label}.networkNamespace")
+    addresses = raw.get("dnsResolvers", [])
+    require(isinstance(addresses, list) and len(addresses) <= 8, f"{label}.dnsResolvers must list up to eight IPs.")
+    addresses = list(dict.fromkeys(ip(address, f"{label}.dnsResolvers") for address in addresses))
+    require(bool(namespace) == bool(addresses), f"{label} needs both a network namespace and explicit resolver IPs.")
+    return {"networkNamespace": namespace, "dnsResolvers": addresses,
+            "loadForgeToken": boolean(raw.get("loadForgeToken", False)),
+            "loadDecisionsKey": boolean(raw.get("loadDecisionsKey", False))}
+
+
+def update_network(options):
+    if namespace := options.get("networkNamespace"):
+        # IPAddressAllow limits addresses, not ports. The supplied namespace must enforce DNS ports itself.
+        return (f"NetworkNamespacePath=/run/netns/{namespace}",
+                f"BindReadOnlyPaths=/etc/netns/{namespace}/resolv.conf:/etc/resolv.conf", "IPAddressDeny=any",
+                *(f"IPAddressAllow={address}" for address in options["dnsResolvers"]))
+    return ("PrivateNetwork=yes", "IPAddressDeny=any", "IPAddressAllow=localhost")
+
+
+def update_credentials(etc, options):
+    for setting, name in (("loadForgeToken", FORGE_CREDENTIAL), ("loadDecisionsKey", DECISIONS_CREDENTIAL)):
+        if not options.get(setting):
+            continue
+        path = etc / "engineer" / name
+        uid = installer_io.ROOT_UID
+        fd, why = walk(path, {0, uid})
+        require(fd is not None, f"Cannot inspect protected {name} file: {why or 'missing'}.")
+        try:
+            info = os.fstat(fd)
+            require(info.st_uid == uid and stat.S_IMODE(info.st_mode) in {0o400, 0o600},
+                    f"Expected a root-owned {name} file with mode 0400 or 0600.")
+        finally:
+            os.close(fd)
+        yield f"LoadCredential={name}:{path}"
+
+
+def update_unit(app, config, *, enabled, user, home, scratch, memory_mib, credentials, options=None):
     """The shipped update unit; the disposable fixture supplies its own paths to this same renderer."""
     # systemd starts mount dependencies before ExecCondition, so a disabled unit must not request the mount.
     mounts = [f"RequiresMountsFor={scratch}"] if enabled else []
     gate = " --enabled" if enabled else ""
+    network = update_network((options or {}) if enabled else {})
     return "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", *mounts, "",
                       "[Service]", "Type=oneshot", f"TimeoutStartSec={UPDATE_START_TIMEOUT}",
+                      "TimeoutStopSec=5s", "KillMode=control-group",
                       f"MemoryMax={supervisor_memory_mib(memory_mib)}M",
                       "MemorySwapMax=0", f"User={user}", f"WorkingDirectory={home}", "UMask=0077",
-                      f"Environment=PATH={ENGINEER_PATH}",
+                      f"Environment=PATH={ENGINEER_PATH}", *network,
                       f"ExecCondition=/usr/bin/python3 -B {app}/lib/engineer_update_entry.py --app {app}{gate}",
                       *credentials, f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""])
 
 
-def unit_files(home, etc, app, *, owner, memory_mib, kernel):
+def unit_files(home, etc, app, *, owner, memory_mib, kernel, update=None):
     """Render independent repair units and the separate, release-gated update service."""
     config = etc / f"{SETTINGS}.json"
     memory_mib = memory_mib or 1024
@@ -340,6 +384,7 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                           exec_start(verb), "", "[Install]", "WantedBy=multi-user.target", ""])
 
     daily_update = [f"Wants={UPDATE}"] if UPDATE_ENABLED else []
+    write_credentials = tuple(update_credentials(etc, update or {})) if UPDATE_ENABLED else ()
 
     return {
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
@@ -358,7 +403,8 @@ def unit_files(home, etc, app, *, owner, memory_mib, kernel):
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
         UPDATE: update_unit(app, config, enabled=UPDATE_ENABLED, user=ENGINEER_USER, home=home,
-                            scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=survey),
+                            scratch=UPDATE_SCRATCH, memory_mib=memory_mib, credentials=(*survey, *write_credentials),
+                            options=update),
         # Older installers cannot retire mounts from their saved unit roster. Do not write or list this
         # mount in the dormant release; activation must first provide a tested rollback path for it.
         **({ENGINEER_PAIR_MOUNT: pair_mount(owner, memory_mib, kernel)} if UPDATE_ENABLED else {}),

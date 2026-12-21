@@ -331,6 +331,27 @@ start the update unit. A leftover runner file does not enable it. The update
 unit can read the same optional read-only Git credential as the source survey.
 Forge write access and a Decisions identity are not active.
 
+`engineer.update` can opt in to `loadForgeToken` and `loadDecisionsKey`.
+They default off. Only an enabled update supervisor would load the fixed
+root-owned files `engineer/engineer-forge-token` and
+`engineer/engineer-decisions-key` beneath the fleet configuration directory;
+use mode `0400` or `0600`. Do not put credential values in fleet settings.
+Neither file is needed by repair, survey or the disposable fixture.
+
+The update supervisor has a private loopback network by default. A future
+enabled build can join an operator-provisioned `networkNamespace` under
+`/run/netns` and use the explicitly listed `dnsResolvers` IPs. The namespace
+must enforce UDP/TCP port 53 itself; systemd's `IPAddressAllow` filters
+addresses, not ports. It also needs its own `/etc/netns/<name>/resolv.conf`.
+This does not grant GitHub or Decisions access. Publication requires an active
+rule restricting deletion of `engineer/*`, no rule bypass for the publishing
+identity, and automatic branch deletion off.
+
+Pair scratch uses the mounted tmpfs itself, with both a byte limit and an
+inode limit. Pair writers keep the mount needed until they stop; systemd
+releases it when no unit needs it. The plan journal is not on that mount, so
+an interrupted claim can be recovered without keeping scratch data.
+
 Root and existing `engineer.requestUsers` can run
 `/opt/subspace-fleet/lib/engineer_requests.py update-check`. The production
 runner is not packaged and the request reports unavailable in this build.

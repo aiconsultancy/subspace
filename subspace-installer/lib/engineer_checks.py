@@ -10,8 +10,8 @@ import stat
 import subprocess
 from typing import Literal
 
-from engineer_model import ENGINEER_PATH
-from engineer_systemd import LaunchStatus, Outcome, command, run_transient
+from engineer_model import ENGINEER_PATH, UPDATE_SCRATCH
+from engineer_systemd import LaunchStatus, Outcome, command, pair_lifetime, run_transient
 
 
 LIMIT = 64 * 1024
@@ -129,6 +129,8 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
 
 
 def _unit_properties(check, worktree):
+    paired = worktree.is_relative_to(UPDATE_SCRATCH)
+    accessible = "/mnt/engineer-worktree" if paired else worktree
     properties = (
         "DynamicUser=yes", "CapabilityBoundingSet=",
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
@@ -139,12 +141,15 @@ def _unit_properties(check, worktree):
         # same-path tmpfs mounts. Keep those read-only and bound TMPDIR separately.
         "ReadOnlyPaths=/tmp /var/tmp",
         # Exclude host service sockets even when a check is allowed Internet access.
-        "TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M",
+        "TemporaryFileSystem=/run:ro /dev/shm:mode=1777,size=256M" + (" /mnt:ro" if paired else ""),
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
         "InaccessiblePaths=" + " ".join(f"-{path}" for path in HIDDEN),
-        f"ReadWritePaths={worktree}", f"WorkingDirectory={worktree}",
+        f"ReadWritePaths={accessible}", f"WorkingDirectory={accessible}",
         f"PrivateNetwork={'no' if check.network else 'yes'}",
+        *pair_lifetime(worktree),
     )
+    if paired:
+        properties += (f"BindPaths={worktree}:{accessible}",)
     if check.network:
         # DynamicUser is outside the fleet's officer-UID egress policy.
         properties += (f"IPAddressDeny={PRIVATE_NETWORKS}",)
@@ -174,8 +179,9 @@ def run_check(check: Check, worktree: Path, *, allow_network=False, spawn=subpro
     not allocations on the existing filesystem backing ReadWritePaths.
     """
     worktree = worktree.resolve(strict=True)
-    if (worktree == Path("/") or not worktree.is_dir() or not WORKTREE.fullmatch(str(worktree))
-            or any(worktree.is_relative_to(path) for path in (*HIDDEN, "/dev", "/tmp", "/run", "/var/tmp"))):
+    paired = worktree != UPDATE_SCRATCH and worktree.is_relative_to(UPDATE_SCRATCH)
+    if (worktree == UPDATE_SCRATCH or worktree == Path("/") or not worktree.is_dir() or not WORKTREE.fullmatch(str(worktree))
+            or not paired and any(worktree.is_relative_to(path) for path in (*HIDDEN, "/dev", "/tmp", "/run", "/var/tmp"))):
         raise ValueError("Engineer checks need an accessible, dedicated worktree.")
     if check.network and allow_network is not True:
         raise ValueError("Network access for this Engineer check was not authorised.")

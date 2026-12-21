@@ -16,7 +16,7 @@ from engineer_model import ENGINEER_PATH, PAIR_MEMORY_CEILING_MIB, STATE, UPDATE
 from engineer_pair_stage import (APP, BOOTSTRAP, BUN_CACHE, BUN_INPUT, HELPER_LIB, HELPER_PROGRAM, PAIR_MARKER,
                                  PAYLOAD_MANIFEST, STARGATE_INPUT, STARGATE_MIRROR, STARGATE_TREE,
                                  SUBSPACE_MIRROR, SUBSPACE_TREE)
-from engineer_systemd import command as systemd_command, run_transient
+from engineer_systemd import command as systemd_command, pair_lifetime, run_transient
 from fleet_validate import HTTPS_GIT_URL, linux_users
 import stargate_source
 
@@ -33,6 +33,7 @@ DEFAULT_TESTS = (
 STAGING_TIMEOUT = 300
 PLAN_TIMEOUT = 180
 MAX_SCRATCH_BYTES = PAIR_MEMORY_CEILING_MIB << 20
+MAX_SCRATCH_INODES = PAIR_MEMORY_CEILING_MIB * 256
 # A size-capped tmpfs only: it uses no disk blocks, and its pages are charged to the memory cgroup of the unit that
 # writes them. A disk filesystem, even a small dedicated one, can be a loop image stored on / and pass every check.
 SCRATCH_FILESYSTEM = "tmpfs"
@@ -129,7 +130,7 @@ def _sandbox(app, mounts, command):
 def _phase(name, app, mounts, command, timeout, spawn, run) -> CheckReceipt:
     # Keep the supervisor identity so bubblewrap can access its private inputs.
     # Give each process tree explicit cgroup limits before it enters the namespace.
-    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes")
+    properties = (f"User={os.geteuid()}", f"Group={os.getegid()}", "MemoryMax=2G", "PrivateNetwork=yes", *pair_lifetime(app))
     # Discard validation diagnostics and transport logs: these can quote inputs.
     outcome = run_transient("subspace-engineer-pair", properties, _sandbox(app, mounts, command), timeout,
                             spawn=spawn, run=run)
@@ -186,6 +187,7 @@ class Mount:
     device: str  # major:minor
     filesystem: str
     target: Path
+    root: Path
 
 
 def _unescape(field):
@@ -208,7 +210,7 @@ def _mount(contents, mount_id):
         if identity == mount_id:
             if found is not None:
                 raise ValueError("The scratch mount ID appears more than once.")
-            found = Mount(device.decode("ascii"), _unescape(filesystem), Path(_unescape(target)))
+            found = Mount(device.decode("ascii"), _unescape(filesystem), Path(_unescape(target)), Path(_unescape(fields[3])))
     if found is None:
         raise ValueError("The scratch directory's mount is not in the mount information.")
     return found
@@ -256,11 +258,13 @@ def bounded_scratch(path, state_dir, probe=Probe()):
         raise ValueError("Cannot verify the Engineer pair scratch filesystem limit.") from None
     if mount.device != f"{os.major(device)}:{os.minor(device)}":
         raise ValueError("The scratch directory's mount record names another device.")
-    if mount.filesystem != SCRATCH_FILESYSTEM:
-        raise ValueError("Engineer pair scratch must be a size-capped tmpfs.")
+    if mount.filesystem != SCRATCH_FILESYSTEM or mount.target != path or mount.root != Path("/"):
+        raise ValueError("Engineer pair scratch must be a dedicated size-capped tmpfs mounted at the scratch root.")
     if device in shared or not 0 < filesystem.f_blocks * filesystem.f_frsize <= MAX_SCRATCH_BYTES:
         raise ValueError(f"Engineer pair scratch must be on a dedicated tmpfs of at most "
                          f"{MAX_SCRATCH_BYTES // 1024**3} GiB, separate from / and the Engineer state filesystem.")
+    if not 0 < filesystem.f_files <= MAX_SCRATCH_INODES:
+        raise ValueError("Engineer pair scratch must have a bounded inode quota.")
     return Scratch(path, device, probe.stat)
 
 

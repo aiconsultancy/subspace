@@ -7,7 +7,7 @@ import time
 from typing import Callable, Literal, NamedTuple
 from uuid import uuid4
 
-from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH
+from engineer_model import COMMAND_TIMEOUT, ENGINEER_PATH, UPDATE, UPDATE_SCRATCH
 
 SYSTEMCTL = "/usr/bin/systemctl"
 ACTIVE_UNIT_STATES = {"active", "activating", "deactivating", "reloading", "refreshing", "maintenance"}
@@ -19,13 +19,20 @@ UNIT_PROPERTIES = frozenset({
     "PrivateTmp", "PrivateDevices", "ProtectProc", "ProtectKernelTunables", "ProtectKernelModules",
     "ProtectControlGroups", "RestrictNamespaces", "RestrictSUIDSGID", "UMask", "ReadOnlyPaths",
     "TemporaryFileSystem", "RestrictAddressFamilies", "InaccessiblePaths", "ReadWritePaths", "WorkingDirectory",
-    "PrivateNetwork", "IPAddressDeny",
+    "PrivateNetwork", "IPAddressDeny", "RequiresMountsFor", "PartOf", "BindPaths",
 })
 # The baseline every transient unit gets (BOUNDED_UNIT and its RuntimeMaxSec), which no caller may set.
 MANAGED_LIMITS = frozenset(prop.partition("=")[0] for prop in BOUNDED_UNIT) | {"RuntimeMaxSec"}
 if UNIT_PROPERTIES & MANAGED_LIMITS:
     raise RuntimeError("An allowlisted unit property would override the transient unit baseline.")
 ATTEMPT_PREFIX = "subspace-fleet-engineer"
+
+
+def pair_lifetime(path):
+    """Keep the registered scratch mount while its writer lives; stop writers with the supervisor."""
+    if path.is_relative_to(UPDATE_SCRATCH):
+        return (f"RequiresMountsFor={UPDATE_SCRATCH}", f"PartOf={UPDATE}")
+    return ()
 
 
 def command(*args, timeout=8, capture=False, input=None):
