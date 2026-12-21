@@ -8,7 +8,7 @@ The repository's scripts and checks are its own code: they run through the calle
 the same inputs makes the same commit on the same branch, so its pull request is found again, never made twice.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -181,6 +181,64 @@ def refresh_templates(source, move, tree):
     return kept
 
 
+def leaves(value, path=()):
+    """{dotted path: value} of every non-mapping value in a settings mapping."""
+    if not isinstance(value, dict):
+        return {path: value}
+    return {key: leaf for name, child in value.items() for key, leaf in leaves(child, (*path, name)).items()}
+
+
+def nested(flat):
+    result = {}
+    for path, value in flat.items():
+        into = result
+        for name in path[:-1]:
+            into = into.setdefault(name, {})
+        into[path[-1]] = value
+    return result
+
+
+@dataclass(frozen=True)
+class Defaults:
+    """The candidate's changed defaults: those kept by setting the old value explicitly (keep, settings for
+    make_explicit) and the paths whose old behaviour the candidate cannot keep, which need a decision; refused when the
+    candidate refuses the installation's inputs as they are, which needs a decision whatever changed."""
+    keep: dict
+    cannot: tuple
+    refused: bool = False
+
+
+def preserved_defaults(inputs, installed, evaluate):
+    """Which of the candidate's changed settings the installation can keep as they behave now.
+
+    inputs are the installation's fleet inputs; installed is the effective settings the installed release computes
+    from them; evaluate(inputs) is the candidate's own effective settings for inputs (its effective-config, run in
+    the check sandbox), raising ValueError when the candidate refuses them. A changed setting the inputs leave to its
+    default is kept when the candidate accepts the old value explicitly and nothing else then differs from its own
+    result. A changed setting the inputs do set, or one whose old value the candidate refuses, cannot be kept."""
+    old, given = leaves(installed), leaves(inputs)
+    try:
+        new = leaves(evaluate(inputs))
+    except ValueError:
+        return Defaults({}, (), refused=True)
+    changed = sorted(path for path in old.keys() | new.keys() if old.get(path) != new.get(path))
+    keep, cannot = {}, []
+    for path in changed:
+        if path in given or path not in old:
+            cannot.append(".".join(path))
+            continue
+        try:
+            trial = leaves(evaluate(nested({**given, **keep, path: old[path]})))
+        except ValueError:
+            trial = None
+        expected = {**new, **keep, path: old[path]}
+        if trial == expected:
+            keep[path] = old[path]
+        else:
+            cannot.append(".".join(path))
+    return Defaults(nested(keep), tuple(cannot))
+
+
 def make_explicit(tree, settings):
     """Add each setting fleet/fleet.json does not already set, keeping every value it sets; the dotted keys added."""
     inputs = inside(tree, FLEET_INPUTS)
@@ -215,6 +273,27 @@ def message(move, kept, settings):
     return "\n".join(lines) + "\n"
 
 
+def commit_to_branch(repo, store, parent, branch, text, identity):
+    """Commit the work tree's staged changes on parent and advance branch in store to it, fast-forward only; the
+    commit, or None when nothing is staged. parent's own date and the caller's identity make it reproducible."""
+    if not repo.ok("diff", "--cached", "--name-only", "-z", what="list the staged changes"):
+        return None
+    when = repo.ok("log", "-1", "--format=%cI", parent, what="read the parent date").strip()
+    name, email = identity
+    stamp = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": when,
+             "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, "GIT_COMMITTER_DATE": when}
+    repo.ok("commit", "--quiet", "-m", text, env=stamp, what="commit the update")
+    commit = repo.ok("rev-parse", "HEAD", what="read the update commit").strip()
+    Repository(repo.runner, store).ok("fetch", "--quiet", "--no-tags", "--", str(repo.work_tree),
+                                      f"{commit}:refs/heads/{branch}", what=f"advance {branch} in the work store")
+    return commit
+
+
+def staged(repo):
+    repo.ok("add", "--all", "--", ".", what="stage the update")
+    return tuple(filter(None, repo.ok("diff", "--cached", "--name-only", "-z", what="list the update").split("\0")))
+
+
 def prepare(runner, run_check, store, base, sources, move, workdir, *, identity, settings=None):
     """Prepare the update of the deployment repository in store from base, under the caller's lock on store.
 
@@ -238,23 +317,27 @@ def prepare(runner, run_check, store, base, sources, move, workdir, *, identity,
             "deployment/scripts/agent-kit.py", "sync", "--source", "subspace")))
     kept = refresh_templates(Repository(runner, sources["subspace"]), move, tree)
     added = make_explicit(tree, settings)
-    repo.ok("add", "--all", "--", ".", what="stage the update")
-    changed = tuple(filter(None, repo.ok("diff", "--cached", "--name-only", "-z", what="list the update")
-                           .split("\0")))
-    if not changed:
+    changed, text = staged(repo), message(move, kept, added)
+    commit = commit_to_branch(repo, store, base, branch, text, identity)
+    if commit is None:
         return Prepared(branch, base, None, kept=kept, receipts=tuple(receipts))
-    # The base's own date and the caller's identity make the commit reproducible.
-    when = repo.ok("log", "-1", "--format=%cI", base, what="read the base date").strip()
-    name, email = identity
-    stamp = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": when,
-             "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, "GIT_COMMITTER_DATE": when}
-    text = message(move, kept, added)
-    repo.ok("commit", "--quiet", "-m", text, env=stamp, what="commit the update")
-    commit = repo.ok("rev-parse", "HEAD", what="read the update commit").strip()
-    Repository(runner, store).ok("fetch", "--quiet", "--no-tags", "--", str(tree), f"{commit}:refs/heads/{branch}",
-                                 what=f"publish {branch} in the work store")
     receipts += [run_check(check, tree) for check in read_checks(tree)]
     return Prepared(branch, base, commit, changed, kept, added, tuple(receipts), text)
+
+
+def add_fix(runner, run_check, store, prepared, workdir, change, summary, *, identity):
+    """Add a commit on top of the prepared branch, made by change(tree) in a fresh work tree at its head, and run the
+    repository's checks again on it: a failed check is repaired forward, never by rewriting the branch. Returns the
+    Prepared for the new head, or the same one when change altered nothing."""
+    tree = workdir / "fix"
+    repo = checkout(runner, store, prepared.commit, tree)
+    change(tree)
+    changed = staged(repo)
+    commit = commit_to_branch(repo, store, prepared.commit, prepared.branch, summary, identity)
+    if commit is None:
+        return prepared
+    receipts = tuple(run_check(check, tree) for check in read_checks(tree))
+    return replace(prepared, commit=commit, changed=tuple(sorted({*prepared.changed, *changed})), receipts=receipts)
 
 
 def publish(forge, store, runner, prepared, base_branch):

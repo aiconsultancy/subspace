@@ -11,10 +11,12 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from engineer_deploy_repo import DeployRepoError, Move, inside, prepare, publish  # noqa: E402
+from engineer_deploy_repo import (DeployRepoError, Move, add_fix, inside, prepare, preserved_defaults,  # noqa: E402
+                                  publish)
 from engineer_forge import Pull  # noqa: E402
 from engineer_git import run  # noqa: E402
-from engineer_update_fixture import TEMPLATE_HELPER, LocalForge, UpdateFixture, git, tag  # noqa: E402
+from engineer_update_fixture import (KIT_FIX, TEMPLATE_HELPER, LocalForge, UpdateFixture,  # noqa: E402
+                                     git, load_runtime, tag)
 
 IDENTITY = ("Example Engineer", "engineer@example.com")
 HELPER = TEMPLATE_HELPER.removeprefix("deployment-repo/template/")
@@ -150,6 +152,64 @@ class DeploymentUpdateTest(unittest.TestCase):
         store, base = self.store()
         with self.assertRaisesRegex(DeployRepoError, "fleet/fleet.json is not a JSON object"):
             self.prepare(store, base, settings={"stargate": {"exampleTimeout": 30}})
+
+    def test_a_failed_check_is_repaired_forward_and_rechecked_on_the_same_pull_request(self):
+        store, base = self.store()
+        forge = LocalForge(self.root / "forge", {"example-org/fleet-deployment": self.remote})
+        publication = LocalPublication(forge, "example-org/fleet-deployment")
+        prepared = self.prepare(store, base)
+        first = publish(publication, store, run, prepared, "main")
+        self.assertEqual(forge.run_ci("example-org/fleet-deployment", first.number)["conclusion"], "failure")
+
+        def fix(tree):
+            for path, text in KIT_FIX.items():
+                (tree / path).write_text(text)
+
+        fixed = add_fix(run, run_locally, store, prepared, Path(tempfile.mkdtemp(dir=self.root)), fix,
+                        "fix(kit): list the synced helper\n", identity=IDENTITY)
+        self.assertEqual(git("rev-parse", f"{fixed.commit}^", cwd=store), prepared.commit, "a commit on top")
+        self.assertEqual([receipt["exitCode"] for receipt in fixed.receipts], [0])
+        again = publish(publication, store, run, fixed, "main")
+        self.assertEqual(again.number, first.number)
+        self.assertEqual(forge.run_ci("example-org/fleet-deployment", again.number)["conclusion"], "success")
+        self.assertEqual(len(forge.commits("example-org/fleet-deployment", again.number)), 2)
+        self.assertIs(add_fix(run, run_locally, store, fixed, Path(tempfile.mkdtemp(dir=self.root)), fix, "again\n",
+                              identity=IDENTITY), fixed, "an empty fix adds nothing")
+
+
+class PreservedDefaultsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.fx = UpdateFixture(Path(folder.name) / "fixture")
+
+    def evaluate(self, commit):
+        runtime = load_runtime(self.fx.subspace_oss, commit)
+
+        def evaluate(inputs):
+            try:
+                return runtime["validate"](inputs, {})
+            except runtime["Invalid"] as error:
+                raise ValueError(str(error)) from None
+
+        return evaluate
+
+    def test_a_changed_default_is_kept_explicitly_and_the_deployment_records_it(self):
+        inputs = {"irc": {"auth": "password"}}
+        installed = self.evaluate(self.fx.base)(inputs)
+        found = preserved_defaults(inputs, installed, self.evaluate(self.fx.default_change_release()))
+        self.assertEqual((found.keep, found.cannot), ({"stargate": {"exampleTimeout": 30}}, ()))
+
+    def test_an_incompatible_change_cannot_be_kept_and_needs_a_decision(self):
+        inputs = {"irc": {"auth": "password"}}
+        installed = self.evaluate(self.fx.base)(inputs)
+        found = preserved_defaults(inputs, installed, self.evaluate(self.fx.incompatible_release()))
+        self.assertEqual((found.keep, found.cannot, found.refused), ({}, (), True))
+        candidate = self.evaluate(self.fx.releases["1.1.0"])
+        bundle = {"irc": {"auth": "certificate", "certificateBundle": "fleet.pem"}}
+        chosen = preserved_defaults(bundle, self.evaluate(self.fx.base)({"irc": {"auth": "password"}}), candidate)
+        self.assertEqual((chosen.keep, chosen.cannot, chosen.refused), ({}, ("irc.auth", "irc.certificateBundle"),
+                                                                          False), "an explicit change is not a default")
 
 
 AGENT_KIT = '''import subprocess, sys
