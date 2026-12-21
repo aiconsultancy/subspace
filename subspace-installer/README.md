@@ -4429,9 +4429,7 @@ job's whole process group and waits for it before it releases its locks; a
 process that left the group with `setsid`, or a job whose supervisor was
 killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
 can report its current step by appending a step name to the file
-`FLEET_JOB_EVENTS` names; the repository's pre-push project checks
-(`scripts/check-push.py`) report `check:<project>` as each one starts, so a
-push's step names the last project check started. Each officer writes its own directory under
+`FLEET_JOB_EVENTS` names. Each officer writes its own directory under
 `/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
 that every officer's engine, or Claude Agent SDK gateway, joins: directories
 0750, files 0640. The ledger records labels, repository keys, branches,

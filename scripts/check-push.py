@@ -3,8 +3,6 @@
 import json
 import os
 from pathlib import Path, PurePosixPath
-import re
-import stat
 import subprocess
 import sys
 
@@ -20,12 +18,6 @@ PROJECT_DEPENDENCIES = {
     "subspace-web": {"subspace-api"},
 }
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
-# Set by fleet-job (subspace-installer/lib/fleet_job.py) for a push it runs: a file to which a step name, here
-# `check:<project>`, is appended as a line when it starts, which fleet-job shows as the job's step.
-EVENTS = "FLEET_JOB_EVENTS"
-# fleet-job's job IDs, as JOB in subspace-installer/lib/fleet_job.py; it names the events file <job>.events, in its
-# private 0700 log directory, and gives the job's ID in FLEET_JOB_ID.
-JOB = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{8}")
 
 
 def git(*args, stderr=None):
@@ -181,79 +173,10 @@ def project_checks(paths):
         yield "subspace-web", ("mise", "run", "check")
 
 
-def warn(message):
-    try:
-        print(f"check-push: {message}", file=sys.stderr, flush=True)
-    except Exception:
-        pass  # A warning that cannot be shown must not stop the checks.
-
-
-def open_events(path, job):
-    """The events file of fleet-job's job `job`, opened for appending: named <job>.events in a directory that is
-    this user's alone (0700, not a symbolic link), itself a regular file of this user's with one link. It is never
-    created, never reached through a symbolic link as its last component, and never waited for: a FIFO or socket
-    there fails at once. The directories above the file's own are trusted."""
-    directory, name = os.path.split(path)
-    if not JOB.fullmatch(job) or name != f"{job}.events":
-        raise OSError("not the events file of the fleet-job job in FLEET_JOB_ID")
-    parent = os.open(directory or ".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        info = os.fstat(parent)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise OSError("its directory is not this user's alone (0700)")
-        fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
-    finally:
-        os.close(parent)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-            raise OSError("not a regular file of this user's with one link")
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
-
-
-class StepReporter:
-    """Report each project check to fleet-job, when it runs this push, as the job's step: `check:<project>`,
-    appended to the events file FLEET_JOB_EVENTS names (open_events()), opened once. The step only informs: a file
-    that cannot be opened or written warns once, nothing more is written, and the checks run all the same."""
-
-    def __init__(self):
-        self.fd = None
-        if path := os.environ.get(EVENTS):
-            try:
-                self.fd = open_events(path, os.environ.get("FLEET_JOB_ID", ""))
-            except Exception as error:
-                warn(f"cannot record the checks' steps in {EVENTS}: {error}")
-
-    def __call__(self, project):
-        if self.fd is None:
-            return
-        try:
-            os.write(self.fd, f"check:{project}\n".encode())
-        except Exception as error:
-            warn(f"cannot record the step check:{project} in {EVENTS}: {error}")
-            self.close()
-
-    def close(self):
-        fd, self.fd = self.fd, None  # Never closed twice, even when closing fails.
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass  # The step only informs; the checks' outcome stands.
-
-
 def main():
-    report = StepReporter()
-    try:
-        for project, command in project_checks(changed_paths()):
-            report(project)
-            print(f"{project}: {' '.join(command)}", flush=True)
-            subprocess.run(command, cwd=ROOT / project, check=True)
-    finally:
-        report.close()
+    for project, command in project_checks(changed_paths()):
+        print(f"{project}: {' '.join(command)}", flush=True)
+        subprocess.run(command, cwd=ROOT / project, check=True)
 
 
 if __name__ == "__main__":
