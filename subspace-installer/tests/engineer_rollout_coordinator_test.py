@@ -405,6 +405,26 @@ class LeaseTest(Rollout):
         fleet["fleet-a"].deploy.running = dict(TARGET)
         self.run_until(lambda: self.state() == S.DONE.value)
 
+    def test_rejected_wave_publication_repeats_compatibility_after_rollback(self):
+        fleet = self.fleets(coordinator="fleet-b", standby=None)
+        write = self.exchange.write_rollout
+
+        def reject_wave(scope, document, version):
+            if document["state"] == S.ROLLING.value:
+                self.exchange.write_rollout = write
+                fleet["fleet-a"].deploy.running = dict(PREVIOUS)
+                return False
+            return write(scope, document, version)
+
+        self.exchange.write_rollout = reject_wave
+        self.run_until(lambda: self.pins.opened)
+        self.pins.merge(1)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.assertEqual(self.document()["haltedIn"], S.COMPAT.value)
+        self.assertEqual(self.submits("fleet-b"), [])
+        fleet["fleet-a"].deploy.running = dict(TARGET)
+        self.run_until(lambda: self.state() == S.DONE.value)
+
     def test_remote_drift_halts_pending_wave_until_observed_repair(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b", "fleet-c")), shared=())
         self.offline.add("fleet-c")

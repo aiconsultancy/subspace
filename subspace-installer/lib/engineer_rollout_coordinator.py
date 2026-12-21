@@ -355,6 +355,13 @@ class Rollouts:
         mine = document is not None and document["key"] == rollout.key
         if mine and document["state"] in FINAL:
             return
+        if (mine and rollout.state not in FINAL and
+                (rollout.state.value, rollout.wave) != (document["state"], document["wave"])):
+            # Local progress can precede a failed compare-and-swap. Repeat the published gate
+            # against current evidence before granting a turn, even under the same lease.
+            rollout = self.rollout_for(document, adopt=True)
+            if rollout is None or (rollout.state.value, rollout.wave) != (document["state"], document["wave"]):
+                return
         if rollout.state in FINAL:
             # Publish the holder's terminal result even after a crash or a lost write.
             if not mine or lease.get("holder") != self.settings.fleet:
