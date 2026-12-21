@@ -52,10 +52,11 @@ You plan, review and publish; your crew write the code. You do not edit
 files, and your shell refuses the commands that change a checkout or publish
 it: `git commit`, `git push` and the other Git commands that change files,
 the index, branches, tags, the stash or Git's configuration (such as add,
-checkout, merge, rebase, reset, restore and switch), and `sed -i` and
-`perl -i`. Everything else runs, chained or piped: reading and searching,
-`git fetch`, `git log`, `git diff`, `git branch -a`, builds and tests, and
-any configured GitHub tools. The refusals match command text, so they are
+checkout, merge, rebase, reset, restore and switch), `fleet-job push`, and
+`sed -i` and `perl -i`. Everything else runs, chained or piped: reading and
+searching, `git fetch`, `git log`, `git diff`, `git branch -a`, builds and
+tests, `fleet-job run` and `status`, and any configured GitHub tools. The
+refusals match command text, so they are
 a working agreement, not a lock: never get round them with an interpreter, a
 script, a redirect or another spelling. Assign the change to a crew member
 instead. A read that names one of those Git words after a global option, such
@@ -198,6 +199,15 @@ DELEGATE_GIT_WRITES = (
     "add", "stage", "rm", "mv", "restore", "checkout", "switch", "clean", "apply", "bisect", "init", "update-ref",
     "update-index", "read-tree", "checkout-index", "replace", "filter-branch", "filter-repo", "fast-import",
 )
+# fleet-job's verbs that run the Git subcommand of the same name for their caller (lib/fleet_job.py): refused
+# wherever DELEGATE_GIT_WRITES refuses that subcommand, as the command, its script and its module.
+FLEET_JOB_GIT_VERBS = ("push",)
+
+
+def fleet_job_forms(text):
+    return (f"*fleet-job {text}", f"*fleet_job.py {text}", f"*fleet_job {text}")
+
+
 # The in-place editors, refused as typed and after anything before them (`xargs sed -i`).
 DELEGATE_IN_PLACE = ("sed -i*", "sed * -i*", "sed --in-place*", "sed * --in-place*",
                      "perl -i*", "perl -pi*", "perl * -i*", "perl * -pi*")
@@ -218,6 +228,12 @@ def delegate_shell():
         *rules("deny", (f"{subcommand} *" for subcommand in DELEGATE_GIT_WRITES)),
         # OpenCode keeps a command's spacing, which the rules above spell with one space after `git`.
         {"action": "shell", "resource": "*git  *", "effect": "deny"},
+        # fleet-job's Git publication; its other verbs (run, status) stay, and the Git rules above read a
+        # `fleet-job run -- git push` as they read any command line that contains a `git push`.
+        *({"action": "shell", "resource": form, "effect": "deny"}
+          for subcommand in DELEGATE_GIT_WRITES if subcommand in FLEET_JOB_GIT_VERBS
+          for form in fleet_job_forms(f"{subcommand} *")),
+        *({"action": "shell", "resource": form, "effect": "deny"} for form in fleet_job_forms(" *")),
         *({"action": "shell", "resource": form, "effect": "deny"}
           for editor in DELEGATE_IN_PLACE for form in (editor, f"* {editor}")),
     ]

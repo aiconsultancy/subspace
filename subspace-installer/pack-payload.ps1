@@ -1,7 +1,9 @@
 # The Windows host's payload packager. See host-payload/README.md for the list grammar.
 function Read-PayloadList([string]$Root, [string]$Name) {
     $file = Join-Path $Root "subspace-installer/host-payload/$Name"
-    $text = [Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($file))
+    $bytes = [IO.File]::ReadAllBytes($file)
+    try { $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) }
+    catch { throw "Invalid UTF-8 in payload list: $Name" }
     if ($text.StartsWith([string][char]0xfeff, [StringComparison]::Ordinal)) { throw "Byte-order mark in payload list: $Name" }
     foreach ($line in $text.Split("`n")) {
         $entry = $line -creplace '\r\z', ''

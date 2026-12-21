@@ -1,7 +1,7 @@
 """Repository-bound GitHub publication for update plans. No service loads it yet."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 import http.client
 import json
@@ -9,9 +9,10 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from urllib.error import HTTPError, URLError
+from typing import BinaryIO, Protocol
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from engineer_git import ISOLATED, ORIGINAL_OBJECTS, git, locate
 from engineer_source_cache import private
@@ -49,6 +50,10 @@ class HTTPFailure(ForgeError):
         self.code = code
 
 
+class RateLimited(HTTPFailure):
+    """GitHub refused a request because of primary or secondary throttling."""
+
+
 class NoAnswer(ForgeError):
     """No readable response was received from GitHub."""
 
@@ -56,6 +61,60 @@ class NoAnswer(ForgeError):
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+class GitHubOpener(Protocol):
+    def __call__(self, request: Request, *, timeout: int) -> AbstractContextManager[BinaryIO]: ...
+
+
+def direct_opener():
+    return build_opener(ProxyHandler({}), NoRedirect()).open
+
+
+def github_rate_limited(code, headers, response):
+    """Classify throttling from headers or a bounded 403 error body, without exposing the body."""
+    if code == 429:
+        return True
+    if code != 403:
+        return False
+    headers = headers or {}
+    if headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After") is not None:
+        return True
+    try:
+        raw = response.read(8193)
+        row = json.loads(raw) if len(raw) <= 8192 else None
+    except (OSError, ValueError, RecursionError, AttributeError, http.client.HTTPException):
+        return False
+    message = row.get("message") if isinstance(row, dict) else None
+    return isinstance(message, str) and "rate limit" in message.lower()
+
+
+def github_json(repository, method, path, *, opener: GitHubOpener, token=None, query=None, data=None):
+    """The bounded GitHub REST transport for a proved owner/repository, public or authenticated."""
+    if not is_pins_repository(repository):
+        raise ForgeError("expected a GitHub owner/repository name")
+    url = f"https://api.github.com/repos/{repository}{path}"
+    if query:
+        url += "?" + urlencode(query)
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+               "Content-Type": "application/json", "User-Agent": "subspace-engineer"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url, method=method, data=json.dumps(data).encode() if data is not None else None, headers=headers)
+    try:
+        with opener(request, timeout=30) as reply:
+            raw = reply.read(MAX_REPLY + 1)
+            if len(raw) > MAX_REPLY:
+                raise ValueError
+            return json.loads(raw)
+    except HTTPError as error:
+        try:
+            limited = github_rate_limited(error.code, error.headers, error)
+        finally:
+            error.close()
+        raise (RateLimited if limited else HTTPFailure)(error.code) from None
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        raise NoAnswer("GitHub did not return a readable response") from None
 
 
 def branch_ref(branch):
@@ -133,7 +192,7 @@ class Forge:
             raise ForgeError("the forge credential is missing or invalid")
         self.repository = repository
         self._token = token
-        self._open = opener or build_opener(NoRedirect()).open
+        self._open = opener or direct_opener()
 
     @classmethod
     def from_systemd(cls, repository, directory=None):
@@ -146,25 +205,7 @@ class Forge:
         return cls(repository, token.removesuffix("\n"))
 
     def _request(self, method, path, *, query=None, data=None):
-        url = f"https://api.github.com/repos/{self.repository}{path}"
-        if query:
-            url += "?" + urlencode(query)
-        request = Request(url, method=method, data=json.dumps(data).encode() if data is not None else None,
-                          headers={"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
-                                   "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json",
-                                   "User-Agent": "subspace-engineer"})
-        try:
-            with self._open(request, timeout=30) as reply:
-                raw = reply.read(MAX_REPLY + 1)
-                if len(raw) > MAX_REPLY:
-                    raise ValueError
-                return json.loads(raw)
-        except HTTPError as error:
-            code = error.code
-            error.close()
-            raise HTTPFailure(code) from None
-        except (URLError, OSError, ValueError, http.client.HTTPException):
-            raise NoAnswer("GitHub did not return a readable response") from None
+        return github_json(self.repository, method, path, token=self._token, opener=self._open, query=query, data=data)
 
     def default_branch(self):
         """GitHub's reported default branch, apart from the publication naming policy: _main is fine. Only compared,

@@ -47,6 +47,26 @@ LAUNCHER = (REPO / "subspace-installer/vm/setup-launcher.sh").read_text()
 PACKER = REPO / "subspace-installer/pack-payload.sh"
 PS_PACKER = PACKER.with_suffix(".ps1")
 LISTS = REPO / "subspace-installer/host-payload"
+LIST_ENTRIES = [" # literal", "café", "\U0010ffff"]
+VALID_LIST = b"# ignored\r\n\r\n # literal\r\ncaf\xc3\xa9\r\n\xf4\x8f\xbf\xbf"
+INVALID_LISTS = {
+    b"#\x00": "control",
+    b"#\x00\n": "control",
+    b"a\x00b\n": "control",
+    b"a\r\r\n": "control",
+    b"a\tb": "control",
+    b"#\x7f": "control",
+    b"#\xc2\x85": "control",
+    b"\xef\xbb\xbfthing": "bom",
+    b"#\xff": "encoding",
+    b"#\xc0\x80": "encoding",  # Overlong encoding.
+    b"#\xe2\x82": "encoding",  # Incomplete sequence.
+    b"#\xed\xa0\x80": "encoding",  # Surrogate.
+    b"#\xf4\x90\x80\x80": "encoding",  # Above U+10FFFF.
+    b"#\xf8\x88\x80\x80\x80": "encoding",  # Obsolete five-byte sequence.
+}
+SHELL_LIST_ERRORS = {"control": b"Invalid control character in the list.",
+                     "bom": b"Invalid byte-order mark in the list.", "encoding": b"Invalid UTF-8 in the list."}
 EXECUTABLES = LISTS / "executables"
 sys.path.insert(0, str(REPO / "subspace-installer/lib"))
 from payload import list_lines, parse as parse_manifest
