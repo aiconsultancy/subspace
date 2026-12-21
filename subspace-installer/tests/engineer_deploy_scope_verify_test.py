@@ -3,6 +3,7 @@
 read-only evidence: no journal, probe, deploy or other side effect."""
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -13,10 +14,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from engineer_deploy_check import expected_checks  # noqa: E402
 import engineer_deploy_scope_verify as scope_verify  # noqa: E402
-from engineer_deploy_scope_verify import Gathered, Plan, Proof, Reason, Request, Row, prove  # noqa: E402
+from engineer_deploy_scope_verify import Gathered, Held, Proof, Reason, Request, Row, prove  # noqa: E402
 from engineer_deploys import deploy_key  # noqa: E402
 from engineer_model import API_CHECK, GATEWAY_CHECK  # noqa: E402
-from engineer_plans import digest  # noqa: E402
+from engineer_plan_model import PlanState  # noqa: E402
+from engineer_plans import VALUE_LIMIT, Plan, digest  # noqa: E402
 import engineer_verify  # noqa: E402
 
 A, B = "a" * 40, "b" * 40
@@ -69,10 +71,13 @@ class Prove(unittest.TestCase):
                        "fleet": "fleet-a", "shared": shared, "components": {name: {} for name in sorted(configured)}}
         self.local = tuple(sorted(name for name in selected["components"] if name in configured
                                   and name not in shared)) if local is None else local
-        self.plan = Plan(id=7, state="ready", selected=selected, digest=digest(selected))
+        self.held = Held(plan=7, digest=digest(selected))
+        self.plan = Plan(id=7, scope="fleet", target={"subspace": "main"}, base={"subspace": A}, state=PlanState.READY,
+                         selected=deepcopy(selected), version=4)
         self.receipt = {"id": 3, "key": deploy_key("fleet-a", "fleet", digest(selected)), "plan": 7, "scope": "fleet",
                         "state": "done", "target": deepcopy(selected), "phase_inputs": inputs(self.local, **frozen),
-                        "phase": {"queued": 900, "quiescing": 910, "verifying": 990, "done": DONE},
+                        "phase": {"queued": 900, "quiescing": 910, "capturing": 920, "applying": 930,
+                                  "migrating": 940, "verifying": 950, "resuming": 990, "done": DONE},
                         "verification": {"at": 900, "healthy": True}}
 
     def verification(self, running=None, target="pins", **probes):
@@ -89,7 +94,8 @@ class Prove(unittest.TestCase):
 
     def prove(self, verification=UNSET, *, found=UNSET, gathered=UNSET, drift=DRIFT, max_age=300, now=NOW, **changes):
         verification = self.verification() if verification is UNSET else verification
-        arguments = {"receipt": self.receipt, "plan": self.plan, "config": self.config, "request": ADMITTED,
+        arguments = {"receipt": self.receipt, "held": self.held, "plan": self.plan, "config": self.config,
+                     "request": ADMITTED,
                      "expected": EXPECTED,
                      "found": Row(request=ADMITTED, at=AT, verification=verification) if found is UNSET else found,
                      "gathered": self.gathered() if gathered is UNSET else gathered,
@@ -99,7 +105,7 @@ class Prove(unittest.TestCase):
     def test_a_new_good_proof_names_its_identity_and_leaves_the_receipt_as_it_was(self):
         before = deepcopy(self.receipt)
         proof = self.prove()
-        self.assertEqual(proof, Proof(deploy=3, key=self.receipt["key"], plan=7, digest=self.plan.digest, check=1,
+        self.assertEqual(proof, Proof(deploy=3, key=self.receipt["key"], plan=7, digest=self.held.digest, check=1,
                                       run=9, requested=REQUESTED, at=AT, pins=(("subspace", A),)))
         self.assertEqual(self.receipt, before)
         self.assertIsInstance(self.prove(drift=None), Proof, "no drift to answer")
@@ -157,20 +163,32 @@ class Prove(unittest.TestCase):
         self.assertIs(self.prove(verification), Reason.SCOPE, "the key is not this fleet's under the admission")
 
     def test_malformed_stored_target_selection_or_row_time_is_a_reason(self):
-        cyclic = {"components": {}}
-        cyclic["components"]["self"] = cyclic
-        deep = {}
-        for _ in range(100000):
-            deep = {"d": deep}
-        for target in (None, [], "x", {"components": {"subspace"}}, {1: "x", "a": "y"}, cyclic, deep):
-            with self.subTest(target=type(target)):
-                receipt = {**self.receipt, "target": target}
-                self.assertIs(self.prove(receipt=receipt), Reason.RECEIPT)
-                self.assertIs(self.prove(plan=self.plan._replace(selected=target)), Reason.PLAN)
+        for target in (None, [], "x", {"components": {"subspace"}}, {1: "x", "a": "y"}):  # no JSON object
+            with self.subTest(target=target):
+                self.assertIs(self.prove(receipt={**self.receipt, "target": target}), Reason.RECEIPT)
+                self.assertIs(self.prove(plan=replace(self.plan, selected=target)), Reason.PLAN)
+        listed = {"components": {"subspace": {**pin("subspace"), "mirrors": ["a", "b"], "weights": {"1": 2}}}}
+        twins = [{"components": {"subspace": {**pin("subspace"), "mirrors": ("a", "b"), "weights": {"1": 2}}}},
+                 {"components": {"subspace": {**pin("subspace"), "mirrors": ["a", "b"], "weights": {1: 2}}}}]
+        self.use(listed)
+        self.assertIsInstance(self.prove(), Proof, "ordinary nested JSON")
+        for twin in twins:  # encoding would coerce it to the stored selection, digest and all
+            with self.subTest(twin=twin):
+                self.assertEqual(digest(twin), self.held.digest)
+                self.assertIs(self.prove(receipt={**self.receipt, "target": twin}), Reason.RECEIPT)
+                self.assertIs(self.prove(plan=replace(self.plan, selected=twin)), Reason.PLAN)
+        self.setUp()
+        target = self.receipt["target"]
+        for odd in ({**target, "ratio": float("nan")}, {**target, "limit": float("inf")},
+                    {**target, "notes": "n" * VALUE_LIMIT}):  # past the plan store's limit
+            with self.subTest(odd=str(odd)[:60]):
+                held, plan = Held(7, digest(odd)), replace(self.plan, selected=odd)
+                self.assertIs(self.prove(receipt={**self.receipt, "target": odd}, held=held, plan=plan),
+                              Reason.RECEIPT)
         for value in ([], "x", None):  # the same non-object stored on both sides still names no target
             with self.subTest(value=value):
-                plan = self.plan._replace(selected=value, digest=digest(value))
-                self.assertIs(self.prove(receipt={**self.receipt, "target": value}, plan=plan), Reason.RECEIPT)
+                self.assertIs(self.prove(receipt={**self.receipt, "target": value}, held=Held(7, digest(value)),
+                                         plan=replace(self.plan, selected=value)), Reason.RECEIPT)
         receipt = dict(self.receipt)
         del receipt["target"]
         self.assertIs(self.prove(receipt=receipt), Reason.RECEIPT)
@@ -180,10 +198,15 @@ class Prove(unittest.TestCase):
     def test_empty_settings_prove_and_a_cut_down_revision_map_never_does(self):
         self.use(selection("subspace", settings={}))
         self.assertIsInstance(self.prove(), Proof, "no setting written")
-        self.use(selection(*(f"component-{index:03d}" for index in range(120))))
-        verification = self.verification()
-        self.assertTrue(verification["truncated"], "the revision map crossed the byte limit")
+        surveyed = {"subspace": A, **{f"component-{index:03d}": A for index in range(120)}}  # one written, all seen
+        verification = self.verification(surveyed)
+        self.assertTrue(verification["truncated"], "the surveyed revision map crossed the byte limit")
         self.assertIs(self.prove(verification), Reason.UNKNOWN)
+
+    def test_a_ready_row_of_another_plan_with_the_same_selection_never_proves(self):
+        other = replace(self.plan, id=8)  # READY, same selection and digest, not the deploy's plan
+        self.assertIs(self.prove(plan=other), Reason.PLAN)
+        self.assertIs(self.prove(plan=other, held=Held(8, self.held.digest)), Reason.RECEIPT, "the receipt is 7's")
 
     def test_a_check_coalesced_onto_an_earlier_request_never_proves(self):
         for requested in (DONE - 10, DRIFT - 10):  # check_now returned a pending check asked earlier
@@ -289,9 +312,12 @@ class Prove(unittest.TestCase):
                  ({"receipt": {**self.receipt, "key": "K" * 64}}, Reason.RECEIPT),
                  ({"receipt": {**self.receipt, "id": "3"}}, Reason.RECEIPT),
                  ({"receipt": None}, Reason.RECEIPT),
-                 ({"receipt": {**self.receipt, "plan": True}, "plan": self.plan._replace(id=1)}, Reason.RECEIPT),
-                 ({"plan": self.plan._replace(state="superseded")}, Reason.PLAN),
-                 ({"plan": self.plan._replace(selected=selection("other"))}, Reason.PLAN),
+                 ({"receipt": {**self.receipt, "plan": True}, "held": Held(1, self.held.digest),
+                   "plan": replace(self.plan, id=1)}, Reason.RECEIPT),
+                 ({"receipt": {**self.receipt, "plan": 8}}, Reason.RECEIPT),
+                 ({"plan": replace(self.plan, state=PlanState.SUPERSEDED)}, Reason.PLAN),
+                 ({"plan": replace(self.plan, selected=selection("other"))}, Reason.PLAN),
+                 ({"plan": None}, Reason.PLAN), ({"plan": replace(self.plan, id=True)}, Reason.PLAN),
                  ({"found": Row(request=ADMITTED, at=None, verification=None)}, Reason.PENDING),
                  ({"found": Row(request=ADMITTED, at=AT + 1, verification=verification)}, Reason.STALE),
                  ({"found": Row(request=ADMITTED, at=None, verification=verification)}, Reason.STALE),
@@ -330,8 +356,8 @@ class Prove(unittest.TestCase):
     def test_the_callers_own_inputs_raise_when_malformed(self):
         cases = [{"max_age": None}, {"now": 1.5}, {"drift": -1}, {"expected": {"api"}},
                  {"expected": EXPECTED | {"Site Check"}}, {"expected": EXPECTED | {1}},
-                 {"plan": (7, "ready", {}, "d" * 64)}, {"plan": self.plan._replace(digest="d" * 12)},
-                 {"plan": self.plan._replace(id=True)}, {"config": None}, {"config": {"fleet": "fleet-a"}},
+                 {"held": (7, "d" * 64)}, {"held": Held(7, "d" * 12)}, {"held": Held(True, self.held.digest)},
+                 {"plan": (7, "ready", {}, "d" * 64)}, {"config": None}, {"config": {"fleet": "fleet-a"}},
                  {"config": {**self.config, "stateDir": "relative"}}, {"config": {**self.config, "fleet": None}},
                  {"config": {**self.config, "shared": ["irc"]}},
                  {"request": tuple(ADMITTED)}, {"request": ADMITTED._replace(run=True)},

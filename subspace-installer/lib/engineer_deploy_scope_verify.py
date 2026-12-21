@@ -4,12 +4,12 @@ recovery or canary resumes after drift. It is pure and unwired: nothing calls it
 journal, deploys nothing and defines no stored or exchanged format. It is not client compatibility after a shared
 phase, and the display snapshot (§4) is never an input.
 
-    prove(*, receipt, plan, config, request, found, expected, gathered, drift, max_age, now) -> Proof | Reason
+    prove(*, receipt, held, plan, config, request, found, expected, gathered, drift, max_age, now) -> Proof | Reason
 
 The caller's own inputs, never read back from what the verifier reported; a malformed one is the caller's error and
 raises ValueError:
-- plan: Plan(id, state, selected, digest), the id and full target digest the caller holds, with the plan row's state
-  and selection as read now (stored data, judged below).
+- held: Held(plan, digest), the plan id and full target digest the caller holds for this deploy, independently of
+  any row it reads.
 - config: the Engineer settings the deploy was admitted under (not the live ones), checked as the executor checks
   them (check_inventory, engineer_deploys.settings), for engineer_deploy_executor.write_set, the admission's rules.
 - request: Request(check, run, requested), the re-proof's identity: the pair check_now gave and the caller's own
@@ -20,6 +20,8 @@ raises ValueError:
   seconds (there is no default); now: one clock reading.
 
 Stored and gathered data, judged: anything malformed in it is a Reason, never an exception.
+- plan: the plan row as read now (engineer_plans.Plan, from PlanStore.get(held.plan)), or None when there is none.
+  Its own id, state and selection are judged, never copied from held.
 - receipt: the deploy's done record (engineer_deploys.get), never changed. Its phase["done"] is when it completed,
   and its phase_inputs hold the write set the executor froze at admission (engineer_deploy_executor.frozen). That
   must equal write_set(receipt, config) exactly, so a narrower frozen set cannot drop a local pin; the pins are the
@@ -36,11 +38,13 @@ Stored and gathered data, judged: anything malformed in it is a Reason, never an
 - The result itself is judged by engineer_deploy_check.checked, the settlement's own validation.
 
 It proves (Proof) only when all of these hold, else it names the first failure as a Reason, failing closed:
-- RECEIPT: the receipt is a done fleet-scope deploy of this plan, its target a JSON object with the digest, with a
-  valid phase["done"] time.
-- PLAN: the plan is still READY, and its selection is still a JSON object with the digest.
+- RECEIPT: the receipt is a done fleet-scope deploy of held's plan, its target a stored JSON object (stored()) with
+  held's digest, with a valid phase["done"] time.
+- PLAN: the row exists, is held's plan by its own id, is still READY, and its selection is a stored JSON object with
+  held's digest.
 - UNCOVERED: the target selects the deployment repository or any settings, which a §3 result has no evidence for (a
-  gap, not a pass). It is decided from the target's keys alone, before write_set or anything reads those values.
+  gap, not a pass). It is decided from the target's keys after the stored-object and digest checks above, and
+  before the admission's classification (write_set) reads those values.
 - SCOPE: the frozen write set and its entry decode, and the write set is exactly what the admission rules give the
   receipt under config (an unclassified component gives none). Shared classification is the admission's own
   (engineer_deploys.settings, write_set), inherited as is and not normalized again here.
@@ -62,8 +66,8 @@ It proves (Proof) only when all of these hold, else it names the first failure a
 Build the named tuples with keywords (Request(check=…, run=…, requested=…)): their fields are all integers, so a
 positional mix-up would still type-check.
 
-A Reason only says the deploy is not proved now. It is no evidence of a fault and no authority for a recovery,
-restore or retry.
+A Proof holds only at now, the moment it was evaluated; nothing here keeps or renews it. A Reason only says the
+deploy is not proved now. It is no evidence of a fault and no authority for a recovery, restore or retry.
 
 Not delivered here, for wiring, each needing an agreed source before this can be used live:
 - a trusted producer of gather times. engineer_verify.verify stamps every check with the time it ran, so today a gather
@@ -79,15 +83,16 @@ Not delivered here, for wiring, each needing an agreed source before this can be
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
+import math
 from typing import NamedTuple
 
 from engineer_config import check_inventory
-from engineer_deploy_check import BASELINE, CHECK_NAME, Outcome, checked, stamp
+from engineer_deploy_check import Outcome, checked, require_expected, stamp
 from engineer_deploy_executor import DIGEST, frozen, plain, write_set
 from engineer_deploy_model import DeployState
 import engineer_deploys as deploys
 from engineer_plan_model import PlanState
-from engineer_plans import digest
+from engineer_plans import VALUE_LIMIT, Plan, digest, encoded
 
 
 class Reason(str, Enum):
@@ -108,11 +113,9 @@ class Reason(str, Enum):
     EVIDENCE_STALE = "evidence-stale"
 
 
-class Plan(NamedTuple):
-    id: int
-    state: str
-    selected: dict
-    digest: str  # the full target digest the caller holds
+class Held(NamedTuple):
+    plan: int  # the plan id the caller holds for this deploy
+    digest: str  # its full target digest
 
 
 class Request(NamedTuple):
@@ -147,14 +150,31 @@ class Proof:
     pins: tuple  # ((component, commit), ...), sorted
 
 
-def object_digest(value):
-    """The canonical digest of value if it is a JSON object that serializes, else None."""
+def stored(value):
+    """The canonical digest of value if it is a JSON object the plan store would hold: only dicts with str keys,
+    lists, str, int, bool, None and finite floats (no tuple, other key or NaN that encoding would coerce), within
+    engineer_plans.VALUE_LIMIT once encoded; else None. The walk is iterative and bounded by that limit."""
     if type(value) is not dict:
         return None
+    pending, budget = [value], VALUE_LIMIT
+    while pending:
+        budget -= 1
+        if budget < 0:
+            return None  # Every value encodes to at least one byte: already past the limit.
+        item = pending.pop()
+        if type(item) is dict:
+            if not all(type(key) is str for key in item):
+                return None
+            pending.extend(item.values())
+        elif type(item) is list:
+            pending.extend(item)
+        elif not (item is None or type(item) in (str, int, bool) or type(item) is float and math.isfinite(item)):
+            return None
     try:
-        return digest(value)
-    except (TypeError, ValueError, RecursionError):  # Not JSON: a key or value of another type, a cycle, too deep.
+        encoded(value)
+    except (ValueError, RecursionError):  # Past the stored limit, or nested deeper than the encoder goes.
         return None
+    return digest(value)
 
 
 def identity(value):
@@ -162,15 +182,15 @@ def identity(value):
     return type(value) is Request and all(stamp(field) is not None for field in value)
 
 
-def prove(*, receipt, plan, config, request, found, expected, gathered, drift, max_age, now):
+def prove(*, receipt, held, plan, config, request, found, expected, gathered, drift, max_age, now):
     """Proof, or the Reason it fails (the module docstring). Only the caller's own inputs raise, ValueError."""
     if stamp(max_age) is None or stamp(now) is None or drift is not None and stamp(drift) is None:
         raise ValueError("max_age, now and drift are times in epoch seconds")
-    if (type(expected) is not frozenset or not BASELINE <= expected
-            or not all(type(name) is str and CHECK_NAME.fullmatch(name) for name in expected)):
-        raise ValueError("expected must be the trusted check names, BASELINE included (expected_checks)")
-    if type(plan) is not Plan or stamp(plan.id) is None or not plain(plan.digest, DIGEST):
-        raise ValueError("plan must be a Plan with an id and a full target digest")
+    require_expected(expected)
+    if type(held) is not Held or stamp(held.plan) is None or not plain(held.digest, DIGEST):
+        raise ValueError("held must be a Held plan id and full target digest")
+    if plan is not None and type(plan) is not Plan:
+        raise ValueError("plan must be the engineer_plans.Plan row as read, or None")
     check_inventory(config)  # Invalid, a ValueError: the same checks the executor's settings pass.
     deploys.settings(config)  # DeployRefused, a ValueError: no fleet name or a malformed shared map.
     if not identity(request):
@@ -179,11 +199,12 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
         raise ValueError("found must be a Row or None, and gathered a Gathered or None")
     if (not isinstance(receipt, Mapping) or receipt.get("state") != DeployState.DONE.value
             or receipt.get("scope") != "fleet" or stamp(receipt.get("id")) is None
-            or not plain(receipt.get("key"), DIGEST) or stamp(receipt.get("plan")) != plan.id
-            or object_digest(receipt.get("target")) != plan.digest or not isinstance(receipt.get("phase"), Mapping)
+            or not plain(receipt.get("key"), DIGEST) or stamp(receipt.get("plan")) != held.plan
+            or stored(receipt.get("target")) != held.digest or not isinstance(receipt.get("phase"), Mapping)
             or stamp(receipt["phase"].get("done")) is None):
         return Reason.RECEIPT
-    if plan.state != PlanState.READY.value or object_digest(plan.selected) != plan.digest:
+    if (plan is None or stamp(plan.id) != held.plan or plan.state != PlanState.READY
+            or stored(plan.selected) != held.digest):
         return Reason.PLAN
     if "deployment" in receipt["target"] or receipt["target"].get("settings", {}) != {}:
         return Reason.UNCOVERED  # Refused unread: write_set is never handed values this proof cannot cover.
@@ -223,5 +244,5 @@ def prove(*, receipt, plan, config, request, found, expected, gathered, drift, m
             if when is None or not request.requested < when <= limit or now - when > max_age:
                 # After requested is after done and drift too: REUSED refused a request not after both.
                 return Reason.EVIDENCE_STALE
-    return Proof(deploy=receipt["id"], key=receipt["key"], plan=plan.id, digest=plan.digest, check=request.check,
+    return Proof(deploy=receipt["id"], key=receipt["key"], plan=held.plan, digest=held.digest, check=request.check,
                  run=request.run, requested=request.requested, at=record["at"], pins=tuple(sorted(pins.items())))
