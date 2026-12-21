@@ -165,6 +165,18 @@ def remove_directory(root, relative):
     return True
 
 
+def share_tree(tree):
+    """Let every user read and write tree, a fresh copy for one other user's work (its directories 0777, its files
+    0666, or 0777 when executable): after check_regular_tree, so no mode change can pass through a link to anything
+    outside tree. Keep tree itself where only its holder can find it."""
+    check_regular_tree(tree)
+    for folder, _, files in os.walk(tree):
+        os.chmod(folder, 0o777)
+        for name in files:
+            path = os.path.join(folder, name)
+            os.chmod(path, 0o777 if os.lstat(path).st_mode & stat.S_IXUSR else 0o666)
+
+
 def check_regular_tree(tree):
     """Refuse anything under tree but directories and regular files, and any file with another hard link, which
     could have been linked in from outside the tree."""

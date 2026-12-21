@@ -19,16 +19,18 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
+import shutil
 import stat
 from types import MappingProxyType
 from typing import NamedTuple
 
-from engineer_checks import Check, CheckReceipt, read_checks
+from engineer_checks import LIMIT, MANIFEST, Check, CheckReceipt, parse_checks
 from engineer_compare import TEMPLATE
 from engineer_git import (FILE_MODES, MAX_BLOB, REGULAR, Result, commit_entry, commit_file, git, git_mode, git_output,
                           object_id, read_entry, require_commit)
 from engineer_paths import (Absent, Obstructed, UnsafePath, check_regular_tree, create_new, open_existing, remove,
-                            remove_directory)
+                            remove_directory, share_tree)
 from engineer_plans import digest
 from engineer_update_policy import set_default_at
 from fleet_validate import COMMIT_SHA
@@ -40,6 +42,7 @@ SCRIPT_SECONDS = 300
 # OWNER/NAME, where NAME gives update-pins.py's variable name (pins_url_variable): no dots.
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*)")
 NO_SETTINGS = MappingProxyType({})
+IGNORED = "the deployment's .gitignore leaves it out, so it would not be committed"
 
 
 class DeployRepoError(RuntimeError):
@@ -284,6 +287,13 @@ def trust_file(workdir, name, repository):
     return f"GIT_CONFIG_GLOBAL={config.resolve()}"
 
 
+def prune(tree, relative):
+    """Remove the directories above relative that are left empty, deepest first (engineer_paths.remove_directory)."""
+    for directory in PurePosixPath(relative).parents[:-1]:
+        if not remove_directory(tree, str(directory)):
+            break
+
+
 def template_source(objects, commit, path):
     """The template file at path in commit, as the refresh can use it: Missing, Text or Unusable."""
     entry, why = commit_entry(objects, commit, path)
@@ -371,11 +381,8 @@ class DeploymentStore:
         return lambda *args, env=None, **options: git(self.runner, store or self.store, *args, work_tree=work_tree,
                                                       env={**environment, **(env or {})}, **options)
 
-    def export(self, commit, workdir, name, *, readable=False):
-        """commit's files in a new directory workdir/name, with its index in the private directory. With readable,
-        everyone may read the files and enter the directories, so a check running as another (dynamic) user can read
-        them; a commit holding a link or anything but directories and regular files is refused before any mode is
-        changed, and nothing has run in the tree yet."""
+    def export(self, commit, workdir, name):
+        """commit's files in a new directory workdir/name, with its index in the private directory."""
         tree, index = workdir / name, self.private / f"{name}.index"
         try:
             tree.mkdir(mode=0o700)
@@ -384,15 +391,6 @@ class DeploymentStore:
         objects = self.objects(work_tree=tree, index=index)
         checked_git(objects, "read-tree", commit, what=f"read {commit[:12]}")
         checked_git(objects, "checkout-index", "--all", what=f"export {commit[:12]}")
-        if readable:
-            # A tracked link would carry a chmod by path to its target: refuse links and special files first.
-            with safely(name):
-                check_regular_tree(tree)
-            for folder, _, files in os.walk(tree):
-                os.chmod(folder, 0o755)
-                for entry in files:
-                    path = os.path.join(folder, entry)
-                    os.chmod(path, 0o755 if os.lstat(path).st_mode & stat.S_IXUSR else 0o644)
         info = os.lstat(tree)
         return ScratchCopy(workdir, tree, index, (info.st_dev, info.st_ino))
 
@@ -447,7 +445,7 @@ class DeploymentStore:
         objects = self.objects(self.sources["subspace"])
         listed = checked_git(objects, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous,
                              move.subspace.commit, "--", TEMPLATE, what="list the template changes")
-        kept = {}
+        kept, created = {}, []
         changed = [(path.removeprefix(TEMPLATE), *(template_source(objects, commit, path)
                                                    for commit in (previous, move.subspace.commit)))
                    for path in sorted(filter(None, listed.split("\0")))]
@@ -461,22 +459,30 @@ class DeploymentStore:
                 case Delete():
                     with safely(relative):
                         remove(tree, relative)
-                        for directory in PurePosixPath(relative).parents[:-1]:
-                            if not remove_directory(tree, str(directory)):
-                                break
-                case Write(data, mode) if isinstance(current, Absent) and self.ignored(copy, relative):
-                    kept[relative] = "the deployment's .gitignore leaves it out, so it would not be committed"
+                        prune(tree, relative)
                 case Write(data, mode):
-                    write_regular(tree, relative, data, FILE_MODES[mode],
-                                  create=isinstance(current, Absent))
+                    write_regular(tree, relative, data, FILE_MODES[mode], create=isinstance(current, Absent))
+                    if isinstance(current, Absent):
+                        created.append(relative)
+        # Only now, with every template file (.gitignore files included) in place, does the deployment's ignore
+        # rule decide what git add would leave out.
+        for relative in self.ignored(copy, created):
+            with safely(relative):
+                remove(tree, relative)
+                prune(tree, relative)
+            kept[relative] = IGNORED
         return kept
 
-    def ignored(self, copy, relative):
-        """Whether git add would leave a new path out of copy because the deployment ignores it."""
-        result = self.objects(work_tree=copy.tree, index=copy.index)("check-ignore", "--quiet", "--", relative)
-        if result.returncode not in (0, 1):
-            raise DeployRepoError(f"could not check whether {relative} is ignored: Git exit {result.returncode}")
-        return result.returncode == 0
+    def ignored(self, copy, paths):
+        """The new paths that git add would leave out of copy because the deployment ignores them, in order."""
+        objects, ignored = self.objects(work_tree=copy.tree, index=copy.index), []
+        for path in paths:  # one path a call: Git's output names paths only quoted, or with --stdin
+            result = objects("check-ignore", "--quiet", "--", path)
+            if result.returncode not in (0, 1):
+                raise DeployRepoError(f"could not check whether {path} is ignored: Git exit {result.returncode}")
+            if result.returncode == 0:
+                ignored.append(path)
+        return ignored
 
     def subspace_checkout(self, workdir, move):
         """A checkout of the new Subspace pin in workdir for the agent kit to read."""
@@ -540,6 +546,7 @@ class DeploymentStore:
         written = checked_git(objects, "write-tree", what="write the update tree").strip()
         if written == checked_git(self.objects(), "rev-parse", f"{parent}^{{tree}}", what="read the parent").strip():
             return None
+        self.manifest(written)  # exactly the manifest the commit will hold, before the branch can move
         when = checked_git(self.objects(), "log", "-1", "--format=%cI", parent, what="read the parent date").strip()
         name, email = self.identity
         stamp = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": when,
@@ -567,24 +574,42 @@ class DeploymentStore:
                              what="list the update")
         return tuple(filter(None, listed.split("\0")))
 
-    @staticmethod
-    def manifest(tree):
-        """The checks tree's manifest declares, or DeployRepoError for a manifest that is not valid."""
+    def manifest(self, commit):
+        """The checks commit's own manifest declares, read from commit itself (engineer_checks.parse_checks), or
+        DeployRepoError for one that is not valid."""
+        text, why = commit_file(self.objects(), commit, MANIFEST, LIMIT)
         try:
-            return read_checks(tree)
+            if why:
+                raise ValueError(why)
+            return parse_checks(text) if text is not None else ()
         except ValueError as error:
             raise DeployRepoError(f"the deployment's check manifest: {error}") from None
 
     def checks(self, commit, workdir):
-        """The repository's checks, each run in its own fresh, readable copy of exactly commit's files (export), so
-        the dynamic check user can read it and no check sees what another left; a check that needs the network is
-        not run. workdir must let that user reach the copies."""
-        checks = self.manifest(self.export(commit, workdir, f"checks-{commit[:12]}").tree)
-        return tuple(
-            CheckReceipt.not_run(check.name, "A deployment update check runs offline.") if check.network
-            else self.run_check(check, self.export(commit, workdir, f"checks-{commit[:12]}-{number}",
-                                                   readable=True).tree)
-            for number, check in enumerate(checks, 1))
+        """The repository's checks (manifest), each run in its own fresh copy of exactly commit's files, which the
+        dynamic check user may read and write (engineer_paths.share_tree) and removed once the check has run, so no
+        check sees what another left; a check that needs the network is not run. The copies sit under one directory
+        others may enter but not list, each under a random name only its check is given; workdir must let the check
+        user reach that directory. A file a check made that the Engineer cannot remove stays until the caller clears
+        the scratch area."""
+        receipts, shared = [], workdir / f"checks-{commit[:12]}"
+        for number, check in enumerate(self.manifest(commit), 1):
+            if check.network:
+                receipts.append(CheckReceipt.not_run(check.name, "A deployment update check runs offline."))
+                continue
+            if not shared.exists():
+                shared.mkdir(mode=0o711)
+                shared.chmod(0o711)
+            name = f"{number}-{secrets.token_hex(16)}"
+            copy = self.export(commit, shared, name)
+            try:
+                with safely(name):
+                    share_tree(copy.tree)
+                receipts.append(self.run_check(check, copy.tree))
+            finally:
+                shutil.rmtree(copy.tree, ignore_errors=True)
+                copy.index.unlink(missing_ok=True)
+        return tuple(receipts)
 
     def baseline(self, base):
         """The base's pins, read as a regular file, with the Subspace commit its templates came from checked to be a
@@ -622,7 +647,6 @@ class DeploymentStore:
             require_pins(copy.tree, expected, "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
         title, body = message(move, kept, added)
-        self.manifest(copy.tree)
         commit = self.commit_tree(copy, base, title, body)
         if commit is None:
             return Unchanged(branch, base, kept, tuple(receipts))
@@ -639,7 +663,6 @@ class DeploymentStore:
         pins = read_pins(read_required(copy.tree, PINS))
         change(copy.tree)
         require_pins(copy.tree, pins, "the repair")
-        self.manifest(copy.tree)
         commit = self.commit_tree(copy, prepared.commit, summary, "")
         if commit is None:
             return prepared

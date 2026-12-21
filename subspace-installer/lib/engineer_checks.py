@@ -15,6 +15,7 @@ from engineer_systemd import LaunchStatus, Outcome, command, run_transient
 
 
 LIMIT = 64 * 1024
+MANIFEST = ".subspace/engineer-checks.json"
 MAX_TIMEOUT = 3600
 DEFAULT_MEMORY_MIB = 1024
 MAX_MEMORY_MIB = 4096
@@ -107,6 +108,13 @@ def read_checks(worktree: Path) -> tuple[Check, ...]:
         return ()
     except OSError:
         raise ValueError("Cannot open the Engineer check manifest safely.") from None
+    return parse_checks(data)
+
+
+def parse_checks(data: bytes | str) -> tuple[Check, ...]:
+    """The checks a manifest's contents (MANIFEST, at most LIMIT bytes) declare; ValueError if it is malformed."""
+    if len(data) > LIMIT:
+        raise ValueError("Engineer check manifest exceeds 64 KiB.")
     try:
         manifest = json.loads(data, object_pairs_hook=_object)
     except (ValueError, RecursionError):

@@ -483,32 +483,58 @@ class DeploymentUpdateTest(Fixture):
         self.assertEqual(trusted.returncode, 0, trusted.stderr)
         self.assertIn("refs/tags/v1", trusted.stdout)
 
-    def test_each_check_runs_in_its_own_readable_copy(self):
+    def test_each_check_runs_in_its_own_writable_copy_removed_afterwards(self):
         self.fx.commit_files(self.remote, {CHECKS: json.dumps({"checks": [
-            {"name": "first", "run": ["sh", "-c", "echo left > leaked"], "timeoutSeconds": 10},
-            {"name": "second", "run": ["test", "!", "-e", "leaked"], "timeoutSeconds": 10}]})},
-            "chore: two checks, the first leaving a file")
+            {"name": "first", "run": ["sh", "-c", "mkdir build && echo left > build/out"], "timeoutSeconds": 10},
+            {"name": "second", "run": ["sh", "-c", "test ! -e build && mkdir build"], "timeoutSeconds": 10}]})},
+            "chore: two checks that write build output")
         deployment, base = self.store(self.remote)
         seen = []
 
         def record(check, worktree):
-            if check.name not in ("first", "second"):
-                return run_locally(check, worktree)
-            seen.append((worktree, os.stat(worktree).st_mode & 0o777,
-                         os.stat(worktree / "pins.json").st_mode & 0o777,
-                         os.stat(worktree / "scripts" / "update-pins.py").st_mode & 0o777))
+            if check.name in ("first", "second"):
+                script = worktree / "scripts" / "update-pins.py"
+                seen.append((worktree, os.stat(worktree.parent).st_mode & 0o777, os.stat(worktree).st_mode & 0o777,
+                             os.stat(worktree / "pins.json").st_mode & 0o777, os.stat(script).st_mode & 0o777))
             return run_locally(check, worktree)
 
         prepared = replace(deployment, run_check=record).prepare(base, self.move, self.workdir())
         self.assertEqual([(receipt.name, receipt.exit_code) for receipt in prepared.receipts[-2:]],
-                         [("first", 0), ("second", 0)], "the second check does not see the first one's file")
-        worktrees = [worktree for worktree, *_ in seen[-2:]]
-        self.assertNotEqual(*worktrees)
-        for _, directory, data, script in seen[-2:]:
-            self.assertEqual((directory, data), (0o755, 0o644), "the dynamic check user can read the copy")
-            self.assertIn(script, (0o644, 0o755))
+                         [("first", 0), ("second", 0)], "each check writes, and never sees another's output")
+        mode = git("ls-tree", prepared.commit, "scripts/update-pins.py", cwd=deployment.store).split()[0]
+        (first, *_), (second, *_) = seen
+        self.assertEqual(first.parent, second.parent)
+        self.assertNotEqual(first.name.split("-", 1)[1], second.name.split("-", 1)[1], "random names")
+        for worktree, parent, directory, data, script in seen:
+            self.assertEqual((parent, directory, data), (0o711, 0o777, 0o666),
+                             "others may enter but not list the parent; the check user may write its copy")
+            self.assertEqual(script, 0o777 if mode == "100755" else 0o666)
+            self.assertFalse(worktree.exists(), "removed once its check has run")
 
-    def test_a_readable_check_copy_never_changes_modes_through_a_link(self):
+    def test_a_check_as_another_user_writes_its_copy(self):
+        setpriv = Path("/usr/bin/setpriv")
+        if os.geteuid() != 0 or not setpriv.exists():
+            self.skipTest("needs root and setpriv to run a check as a distinct UID")
+        self.fx.commit_files(self.remote, {CHECKS: json.dumps({"checks": [
+            {"name": "build", "run": ["sh", "-c", "mkdir build && echo built > build/out"], "timeoutSeconds": 10}]})},
+            "chore: a check that writes build output")
+        deployment, base = self.store(self.remote)
+
+        def as_nobody(check, worktree):
+            if check.name != "build":
+                return run_locally(check, worktree)
+            done = subprocess.run(("/usr/bin/setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
+                                   "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", *check.run), cwd=worktree,
+                                  capture_output=True, text=True, timeout=check.timeout_seconds)
+            return CheckReceipt(check.name, "exited", done.returncode, 0.0, tail=done.stdout + done.stderr)
+
+        workdir = self.workdir()
+        for path in (self.root, workdir):
+            path.chmod(0o755)
+        receipt = replace(deployment, run_check=as_nobody).prepare(base, self.move, workdir).receipts[-1]
+        self.assertEqual((receipt.name, receipt.exit_code), ("build", 0), receipt.tail)
+
+    def test_a_check_copy_never_changes_modes_through_a_link(self):
         secret, private = self.root / "secret.txt", self.root / "private-dir"
         secret.write_text("not the deployment's\n")
         secret.chmod(0o600)
@@ -523,7 +549,7 @@ class DeploymentUpdateTest(Fixture):
             git("push", "--quiet", "origin", "HEAD:main", cwd=work)
             deployment, _ = self.store(self.remote)
             with self.subTest(link=link), self.assertRaisesRegex(DeployRepoError, f"{link} is not a regular file"):
-                deployment.export(commit, self.workdir(), "checks", readable=True)
+                deployment.checks(commit, self.workdir())
             git("rm", "--quiet", link, cwd=work)
             git("commit", "--quiet", "-m", f"chore: drop {link}", cwd=work)
         self.assertEqual((secret.stat().st_mode & 0o777, private.stat().st_mode & 0o777), (0o600, 0o700))
@@ -537,6 +563,31 @@ class DeploymentUpdateTest(Fixture):
         self.assertIn(f"Left for review: {HELPER} ({reason}).", prepared.body)
         files = git("ls-tree", "-r", "--name-only", prepared.commit, cwd=deployment.store).splitlines()
         self.assertNotIn(HELPER, files)
+
+    def test_the_release_s_own_ignore_rules_decide_what_is_left_out(self):
+        deployment, base = self.store(self.remote)
+        scaffolded = deployment.prepare(base, self.move, self.workdir())
+        git("push", "--quiet", str(self.remote), f"{scaffolded.commit}:refs/heads/main", cwd=deployment.store)
+        ignore, readme = "deployment-repo/template/.gitignore", "deployment-repo/template/.cache/README"
+        for version, files, kept, present in (
+                ("1.2.0", {ignore: "/.cache/\n"}, {}, ".gitignore"),
+                # .cache/README sorts before .gitignore: the old rule ignores it, the release's new one does not.
+                ("1.3.0", {ignore: "# nothing ignored\n", readme: "cache notes\n"}, {}, ".cache/README")):
+            with self.subTest(version=version):
+                release = self.fx.release(version, files)
+                deployment, base = self.store(self.remote)
+                prepared = deployment.prepare(base, move(release, self.fx.st2, tag(version), "v0.2.0"),
+                                              self.workdir())
+                self.assertEqual(prepared.kept, kept)
+                self.assertIn(present, git("ls-tree", "-r", "--name-only", prepared.commit,
+                                           cwd=deployment.store).splitlines())
+                git("push", "--quiet", str(self.remote), f"{prepared.commit}:refs/heads/main", cwd=deployment.store)
+
+    def test_an_update_that_changes_nothing_is_unchanged_even_with_a_broken_manifest(self):
+        self.fx.commit_files(self.remote, {CHECKS: "not json\n"}, "chore: a broken manifest")
+        deployment, base = self.store(self.remote)
+        same = move(self.fx.base, self.fx.st1, tag("1.0.0"), "v0.1.0")
+        self.assertIsInstance(deployment.prepare(base, same, self.workdir()), Unchanged)
 
     def test_a_repair_that_breaks_the_check_manifest_is_refused(self):
         deployment, base = self.store(self.remote)
