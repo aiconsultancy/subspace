@@ -44,10 +44,11 @@ CAUSE_BYTES = 256  # A model job's stored cause, so that any valid receipt fits 
 MODEL_WORKER = "subspace-fleet-engineer-model.service"
 # The source survey (engineer_survey.py), apart from repairs: at activation and with each daily check.
 SURVEY = "subspace-fleet-engineer-survey.service"
+UPDATE = "subspace-fleet-engineer-update.service"
 BAD_INPUT = (KeyError, TypeError, ValueError)
-UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY)
+UNITS = (ENGINEER_SERVICE, MODEL_WORKER, DAILY_CHECK, DAILY_TIMER, SURVEY, UPDATE)
 RUNUSER = "/usr/sbin/runuser"
-SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY}
+SELF = {ENGINEER_SERVICE, DAILY_CHECK, REAPPLY, SURVEY, UPDATE}
 INSTALLER_CHECK = "installer lock check"
 SETUP_LOCK = "/run/subspace-setup.lock"  # subspace-setup's (vm/fleet_setup.py SETUP_LOCK)
 # install.sh's own (acquire_install_lock), which runtime.py maintain() also holds for the maintenance timers' work, so

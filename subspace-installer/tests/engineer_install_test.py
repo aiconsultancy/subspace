@@ -409,7 +409,7 @@ class SettingsTests(unittest.TestCase):
         files = engineer_install.unit_files(home, Path("/srv/example/etc"), Path("/opt/subspace-fleet"))
         self.assertEqual(set(files), {"subspace-fleet-engineer.service", "subspace-fleet-engineer-daily.service",
                                       "subspace-fleet-engineer-daily.timer", "subspace-fleet-engineer-model.service",
-                                      "subspace-fleet-engineer-survey.service"})
+                                      "subspace-fleet-engineer-survey.service", "subspace-fleet-engineer-update.service"})
         service, daily, timer = (files[name] for name in ("subspace-fleet-engineer.service",
                                                            "subspace-fleet-engineer-daily.service",
                                                            "subspace-fleet-engineer-daily.timer"))
@@ -422,8 +422,9 @@ class SettingsTests(unittest.TestCase):
         survey = files["subspace-fleet-engineer-survey.service"]
         for unit in (service, daily, worker):
             # Nothing that waits for or stops with another fleet service, nor a sandbox that would stop sudo; the
-            # daily check only asks for the survey, which runs on its own.
-            self.assertNotRegex(unit.replace("Wants=subspace-fleet-engineer-survey.service\n", ""),
+            # daily check only asks for optional work; it neither waits for it nor requires it.
+            self.assertNotRegex(unit.replace("Wants=subspace-fleet-engineer-survey.service\n", "")
+                                .replace("Wants=subspace-fleet-engineer-update.service\n", ""),
                                 r"(?m)^(After|Requires|BindsTo|PartOf|Requisite|Wants)=")
             self.assertNotRegex(unit, r"NoNewPrivileges|CapabilityBoundingSet|RestrictSUIDSGID|ProtectSystem|"
                                       r"PrivateDevices|SystemCallFilter|LogNamespace")
@@ -435,6 +436,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("engineer.py model-worker --config /srv/example/etc/engineer.json", worker)
         self.assertIn("engineer.py check --config", daily)
         self.assertIn("Wants=subspace-fleet-engineer-survey.service", daily.splitlines())
+        self.assertIn("Wants=subspace-fleet-engineer-update.service", daily.splitlines())
         self.assertIn("ExecStart=/usr/bin/python3 -B /opt/subspace-fleet/lib/engineer_survey.py "
                       "/srv/example/etc/engineer.json", survey.splitlines())
         # The optional survey is never enabled, so activation leaves it to install.sh's start after the cutover.
@@ -444,6 +446,29 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn("Restart=always", survey)
         self.assertNotRegex(survey, r"NoNewPrivileges|ProtectSystem|LoadCredential")
         self.assertTrue({"OnCalendar=daily", "Persistent=true", "WantedBy=timers.target"} <= set(timer.splitlines()))
+
+    def test_update_unit_waits_for_survey_and_requires_both_credentials(self):
+        files = engineer_install.unit_files(Path("/var/lib/example"), Path("/etc/example"), Path("/opt/example"))
+        lines = files["subspace-fleet-engineer-update.service"].splitlines()
+        self.assertIn("After=subspace-fleet-engineer-survey.service", lines)
+        self.assertIn("ConditionPathExists=/opt/example/lib/engineer_updates.py", lines)
+        self.assertIn("ExecStart=/usr/bin/python3 -B /opt/example/lib/engineer_updates.py check --config "
+                      "/etc/example/engineer.json", lines)
+        for name in ("engineer-forge-token", "engineer-decisions-key"):
+            self.assertIn(f"LoadCredential={name}:/etc/example/engineer/{name}", lines)
+            self.assertIn(f"ExecStartPre=/usr/bin/test -s %d/{name}", lines)
+        self.assertFalse(any("LoadCredential=" in unit for name, unit in files.items() if not name.endswith("update.service")))
+        self.assertNotIn("[Install]", lines)
+
+    def test_decisions_settings_require_a_project_and_admin_pair(self):
+        project, admin = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+        cfg = enabled(LOCAL_IRC, decisionsProjectId=project, decisionsAdminId=admin)
+        self.assertEqual(cfg["engineer"]["decisionsProjectId"], project)
+        self.assertEqual(cfg["engineer"]["decisionsAdminId"], admin)
+        with self.assertRaisesRegex(Invalid, "set together"):
+            enabled(LOCAL_IRC, decisionsProjectId=project)
+        with self.assertRaisesRegex(Invalid, "decisionsAdminId"):
+            enabled(LOCAL_IRC, decisionsProjectId=project, decisionsAdminId="example-admin")
 
     def test_settings_name_each_components_source_and_the_service_accepts_them(self):
         url = "https://git.example.com/example/deployment.git"

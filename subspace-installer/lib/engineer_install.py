@@ -13,8 +13,9 @@ from uuid import uuid4
 from engineer_grant import LOCK_GROUP
 from engineer_model import (ENGINEER_RUNTIME, ENGINEER_USER, ENGINEER_PATH, INTEGRATION_AGENT, INTEGRATION_STEPS,
                             IRC_CONTAINER, MODEL_AGENT, MODEL_STEPS)
-from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS
+from engineer_model import DAILY_CHECK, DAILY_TIMER, ENGINEER_SERVICE, MODEL_WORKER, RUNUSER, SUDO, SURVEY, UNITS, UPDATE
 from engineer_trust import walk
+from engineer_update_entry import DECISIONS_CREDENTIAL, FORGE_CREDENTIAL, planner
 from fleet_validate import COMMIT_SHA, HTTPS_GIT_URL, Invalid, boolean, mapping, require
 import installer_io
 from installer_io import ACCOUNT_COLLISION, STATE, installed_exactly, read_protected_record, registration_matches, run, unreadable
@@ -277,6 +278,9 @@ def unit_files(home, etc, app):
 
     common = [f"User={ENGINEER_USER}", f"WorkingDirectory={home}", "UMask=0077",
               f"Environment=PATH={ENGINEER_PATH}"]
+    update_credentials = []
+    for name in (FORGE_CREDENTIAL, DECISIONS_CREDENTIAL):
+        update_credentials += [f"LoadCredential={name}:{etc}/engineer/{name}", f"ExecStartPre=/usr/bin/test -s %d/{name}"]
     # Only the survey loads the optional Git credential, with an empty fallback (SetCredential) for one removed after
     # render. One it may not use is left out with a warning: the survey then runs without it, and the render goes on.
     survey = []
@@ -305,7 +309,8 @@ def unit_files(home, etc, app):
         ENGINEER_SERVICE: service("", "run", f"Group={LOCK_GROUP}", f"RuntimeDirectory={ENGINEER_RUNTIME}",
                                   "RuntimeDirectoryMode=0711"),
         MODEL_WORKER: service(" model worker", "model-worker"),
-        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}", "",
+        DAILY_CHECK: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", f"Wants={SURVEY}",
+                                f"Wants={UPDATE}", "",
                                 "[Service]", "Type=oneshot", *common, exec_start("check"), ""]),
         DAILY_TIMER: "\n".join(["[Unit]", "Description=Subspace Chief Engineer daily check", "",
                                 "[Timer]", "OnCalendar=daily", "Persistent=true", "RandomizedDelaySec=30min", "",
@@ -316,6 +321,10 @@ def unit_files(home, etc, app):
                            "Wants=network-online.target", "After=network-online.target docker.service",
                            "", "[Service]", "Type=exec", *common, *survey,
                            f"ExecStart=/usr/bin/python3 -B {app}/lib/engineer_survey.py {config}", ""]),
+        UPDATE: "\n".join(["[Unit]", "Description=Subspace Chief Engineer update preparation", f"Wants={SURVEY}",
+                           f"After={SURVEY}", f"ConditionPathExists={planner(app)}", "",
+                           "[Service]", "Type=oneshot", *common, *update_credentials,
+                           f"ExecStart=/usr/bin/python3 -B {planner(app)} check --config {config}", ""]),
     }
 
 
@@ -402,6 +411,7 @@ def settings(cfg, *, home, irc, units, etc, app, bootstrap, stargate_checkout, s
         "checkIntervalSeconds": engineer["checkIntervalSeconds"], "sessionModel": session_model,
         "opencodeConfig": str(etc / f"{PROFILE}.json"), "proxyKey": cfg["proxy"]["key"],
         "requestAccounts": engineer["requestAccounts"],
+        **{key: engineer[key] for key in ("decisionsProjectId", "decisionsAdminId") if key in engineer},
     }
 
 

@@ -3336,6 +3336,14 @@ off, before it checks the rest of the fleet.
 `subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
 service has stopped.
 
+### Preparing updates
+
+The [Preparing updates guide](docs/chief-engineer.md#preparing-updates) describes
+the daily unit, local `update-check` request, and the redacted `update` object in
+`engineer.py status --json`. The unit skips runs without the planner and requires
+both systemd credentials when the planner is installed. It does not change the
+repair loop.
+
 ### Chief Engineer acceptance
 
 Prove the Engineer on a disposable fleet VM, never on one that does work.
@@ -3358,6 +3366,7 @@ exit
 | `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
 | `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
 | `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
+| `prepare-update` | Records redacted update status and skips the update exercise until the synthetic planner scenario is available. |
 
 Every destructive scenario refuses without both `--yes` and the marker and
 locks out other destructive acceptance runs through cleanup. Recovery
@@ -3808,7 +3817,7 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
-| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts`, `requestUsers` (local Linux accounts, empty by default) and `deploymentRepository`. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts`, `requestUsers` (local Linux accounts, empty by default), `deploymentRepository`, and the optional `decisionsProjectId` and `decisionsAdminId` UUID pair. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |

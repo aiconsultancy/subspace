@@ -125,6 +125,14 @@ class AcceptanceDryRun(unittest.TestCase):
         return next(path for path in self.paths.out.with_name(self.paths.out.name + "-private").iterdir()
                     if path.is_dir())
 
+    def test_prepare_update_skeleton_exports_only_counts_without_starting_units(self):
+        code, outcome, text = self.run_scenario("prepare-update")
+        self.assertEqual(code, 0)
+        self.assertIn("skipped", outcome.lower())
+        self.assertIn('"plannerInstalled"', text)
+        self.assertFalse(any("start" in argv and "subspace-fleet-engineer-update.service" in argv
+                             for argv in self.fake.commands))
+
     def baseline_then_reboot(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, acceptance.main(["boot-baseline"], self.paths, require_root=False,

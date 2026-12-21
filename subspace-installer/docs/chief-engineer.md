@@ -324,6 +324,25 @@ Stargate needs nothing more than the settings above for the private one.
 Never put credentials in the repository URL. An anonymous fetch cannot
 verify a private remote. Treat an inaccessible revision as unknown.
 
+## Preparing updates
+
+The update preparation unit is separate from repairs. The daily check asks for
+it without waiting for it, and the update unit is ordered after the source
+survey. If the planner is not installed, the update unit does not run. When
+installed, the unit requires non-empty forge and Decisions credentials from
+systemd; it does not fall back to a repair credential.
+
+`engineer.decisionsProjectId` and `engineer.decisionsAdminId` optionally name a
+Decisions project and its intended administrator by Subspace UUID. Set them
+together. These settings do not grant any access or provision credentials.
+
+Root and existing `engineer.requestUsers` can use `engineer_requests.py
+update-check`. With no planner it reports unavailable. Otherwise a queued
+reply means systemd accepted a start, not that any update or plan completed.
+`engineer.py status --json` reports planner availability and plan-state counts
+under `update`, without printing configuration or plan inputs. Local decision
+answers are not available through this command.
+
 ## When things are down
 
 The Engineer's own checks and repairs need only the VM itself.

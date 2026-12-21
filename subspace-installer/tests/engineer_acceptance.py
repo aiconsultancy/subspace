@@ -777,6 +777,14 @@ class Harness:
         self.evidence.write("inventory.json", {"captured": True})
         self.evidence.log("inventory saved")
 
+    def prepare_update(self):
+        """Record only the safe status shape until a fixture planner can run the scenario."""
+        from engineer_update_entry import status
+
+        summary = status(self.config.database, model.APP)
+        self.evidence.write("update-status.json", summary)
+        raise Skipped("update preparation acceptance needs a synthetic installation and the planner")
+
 
 @dataclass(frozen=True)
 class Scenario:
@@ -787,7 +795,8 @@ class Scenario:
 SCENARIOS = {"break-gateway": Scenario(Harness.break_gateway), "after-reboot": Scenario(Harness.after_reboot),
              "boot-baseline": Scenario(Harness.boot_baseline, changes_vm=False),
              "reinstall": Scenario(Harness.reinstall), "queued-report": Scenario(Harness.queued_report),
-             "inventory": Scenario(Harness.inventory, changes_vm=False)}
+             "inventory": Scenario(Harness.inventory, changes_vm=False),
+             "prepare-update": Scenario(Harness.prepare_update, changes_vm=False)}
 
 
 def command(*args, timeout=8, capture=False, input=None, text=True):

@@ -31,6 +31,7 @@ import time
 import uuid
 
 import engineer_grant
+import engineer_update_entry as updates
 import people
 from engineer_journal import BUSY_MS, Journal, JournalDataError, RequestReused, contention
 from engineer_model import (ENGINEER_RUNTIME, REQUEST_TEXT_LIMIT, JobState, Receipt, Request,
@@ -64,6 +65,7 @@ class Reply(str, Enum):
     REUSED = "reused"
     NOT_FOUND = "not-found"
     ANSWERED = "answered"
+    UPDATE_QUEUED = "update-queued"
 
 
 REFUSALS = {Reply.NOT_AUTHORISED: "Not authorised", Reply.INVALID: "Invalid request or oversized body",
@@ -129,6 +131,16 @@ def request_status(journal, query):
     return (Reply.NOT_FOUND, {}) if receipt is None else (Reply.RECEIPT, receipt_body(receipt))
 
 
+def decode_update(_who, frame):
+    if frame.keys() != {"op"}:
+        raise ValueError("An update check takes no arguments")
+    return None
+
+
+def queue_update(_journal, _query):
+    return (Reply.UPDATE_QUEUED if updates.request_update() else Reply.UNAVAILABLE), {}
+
+
 def answered(body):
     if body.keys() != {"answer"} or not isinstance(body["answer"], str):
         raise ValueError("Invalid Engineer reply")
@@ -173,6 +185,7 @@ Operation = namedtuple("Operation", "name writes decode handle replies")
 OPERATIONS = {op.name: op for op in (
     Operation("request", True, decode_request, submit_request, {Reply.ADMITTED: admitted, Reply.REUSED: bare}),
     Operation("status", False, decode_status, request_status, {Reply.RECEIPT: decode_receipt, Reply.NOT_FOUND: bare}),
+    Operation("update-check", False, decode_update, queue_update, {Reply.UPDATE_QUEUED: bare}),
 )}
 # A local answer to an update decision. Not in OPERATIONS until update preparation is enabled (SUB-174 PR 13), with
 # answer_verb. Its single short IMMEDIATE transaction is the plan store's own, so it takes no request write slot.
@@ -424,7 +437,22 @@ def parser():
     status = verbs.add_parser("request-status", help="show one of your requests")
     status.add_argument("number", type=request_number)
     status.set_defaults(handler=lookup)
+    update = verbs.add_parser("update-check", help="ask the Engineer to prepare an update")
+    update.set_defaults(handler=update_check)
     return top
+
+
+def update_check(_args):
+    try:
+        kind, _ = exchange({"op": "update-check"})
+        if kind is Reply.UPDATE_QUEUED:
+            print("Engineer update check queued.")
+            return
+        if kind in REFUSALS:
+            sys.exit(REFUSALS[kind])
+    except (OSError, ValueError, TypeError, RecursionError, KeyboardInterrupt):
+        pass
+    sys.exit("Engineer update check was not confirmed. Check its status before trying again.")
 
 
 def answer_verb(verbs):
