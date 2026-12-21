@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile
 from typing import Literal, NamedTuple
 
 from engineer_checks import LIMIT, parse_checks, run_check
-from engineer_repair_paths import included_makefiles, make_invocation, protected_paths
+from engineer_repair_paths import make_invocation, protected_paths
 from engineer_forge import ForgeError, HTTPFailure, NoAnswer, Pull, branch_ref, commit_sha, merge_record
 from engineer_git import ORIGINAL_OBJECTS, commit_file, git, run
 from engineer_integration import IntegrationResult, IntegrationWorker
@@ -430,14 +430,12 @@ class Integrator:
 
     def _repair_guard(self, fork, required):
         objects = self.mirror.objects
-        included = set()
         links = set()
         sources = []
         try:
             invocations = tuple(filter(None, (make_invocation(check) for _, check in required)))
         except ValueError as error:
             raise IntegrationError(str(error)) from None
-        roots = {path for _, selected in invocations for path in selected}
         directories = {directory for directory, _ in invocations}
         for commit in (fork.head, fork.upstream):
             listed = objects("ls-tree", "-r", "-z", commit, binary=True)
@@ -458,14 +456,9 @@ class Integrator:
                     raise IntegrationError("Could not safely read a pinned makefile definition")
                 return text
 
-            try:
-                sources.append((paths, read))
-                included.update(included_makefiles(paths, read, roots=roots, directories=directories,
-                                                   strict=bool(invocations)))
-            except ValueError as error:
-                raise IntegrationError(str(error)) from None
+            sources.append((paths, read))
         try:
-            guard = protected_paths((check for _, check in required), included=included, sources=sources)
+            guard = protected_paths((check for _, check in required), sources=sources)
             if any(map(guard, links)):
                 raise IntegrationError("A symbolic check path needs independent repair review")
             return guard

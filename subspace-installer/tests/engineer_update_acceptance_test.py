@@ -289,7 +289,7 @@ class StepTests(PlannerTestCase):
 
         def deploy_repo(plan, selected):
             self.calls.append(("deploy-repo", selected))
-            return done(selected={"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}})
+            return done({"selected": {"deployment": {"repository": "example-org/fleet-deployment", "commit": merged}}})
 
         result = self.check(self.steps(integrate=integrate, deploy_repo=deploy_repo))
         self.assertEqual(result["state"], "ready")

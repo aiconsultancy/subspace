@@ -146,6 +146,24 @@ class ManifestTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         protected_paths(checks, included=included, sources=sources)
 
+    def test_nested_make_and_split_verifier_names(self):
+        files = {"wrapper": "bash vali" + chr(92) + "\ndate", "validate": "exit 1"}
+        checks = (Check("verify", ("bash", "wrapper"), 30),)
+        sources = [(files, files.__getitem__)]
+        self.assertTrue(protected_paths(checks, sources=sources)("validate"))
+        for command in ("make verify", "make -C sub -f Rules", "git -C sub run"):
+            files["wrapper"] = command
+            with self.assertRaises(ValueError):
+                protected_paths(checks, sources=sources)
+
+    def test_make_include_chain_can_cross_pins(self):
+        first = {"Makefile": "include Rules"}
+        second = {"Rules": "include nested", "nested": "verify: ; bash validate", "validate": "false"}
+        guard = protected_paths((Check("verify", ("make", "verify"), 30),),
+                                sources=[(tree, tree.__getitem__) for tree in (first, second)])
+        self.assertTrue(guard("nested"))
+        self.assertTrue(guard("validate"))
+
     def test_make_recipe_cannot_replace_its_script_or_imported_assertions(self):
         files = {"Makefile": "verify:\n\t@python3 tools/check.py\n\t./ci/run\n",
                  "tools/check.py": "import assertions\n", "tools/assertions.py": "assert False\n",

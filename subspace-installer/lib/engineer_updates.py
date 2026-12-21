@@ -34,7 +34,7 @@ from engineer_compare import bounded_record, compare
 from engineer_decisions import (DecisionsUnavailable, Option, Question, decide_step, decision_body, ensure, poll,
                                 question_record)
 from engineer_plan_model import FINAL, PlanState, StepState
-from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest, merged
+from engineer_plans import VALUE_LIMIT, PlanStore, Step, digest
 from engineer_releases import recommended_pair, release_candidates
 from engineer_update_policy import Reason, preserve_defaults
 from fleet_validate import COMMIT_SHA
@@ -262,8 +262,15 @@ class Planner:
         for step in steps.values():
             if step.state is not StepState.DONE or step.name.startswith("pair-test"):
                 continue
-            if step.selected:
-                selected = merged(selected, step.selected)
+            # Previously settled steps stored the same selection in their result.
+            part = step.selected or (step.result or {}).get("selected") or {}
+            stage, _, component = step.name.partition(":")
+            if stage == "integrate" and component in fork_inputs(plan.base):
+                selected["components"][component] = part["components"][component]
+            elif stage == "deploy-repo" and plan.base.get("deployment"):
+                selected["deployment"] = part["deployment"]
+            elif stage == "effective" and part.get("settings"):
+                selected["settings"] = part["settings"]
         return selected
 
     def run(self, plan, name, inputs, steps):
@@ -315,7 +322,8 @@ class Planner:
                 return Outcome(StepState.BLOCKED, {"action": "configure deployment repository updates"})
             outcome = self.steps.deploy_repo(plan, self.deployment_inputs(plan, steps))
             if outcome.state is StepState.DONE:
-                deployment = (outcome.selected or {}).get("deployment", {})
+                part = outcome.selected or (outcome.result or {}).get("selected") or {}
+                deployment = part.get("deployment", {})
                 if not selected_revision(deployment, plan.base["deployment"]["repository"]):
                     return Outcome(StepState.BLOCKED, {"action": "verify the merged deployment revision"})
                 return replace(outcome, selected={"deployment": deployment})

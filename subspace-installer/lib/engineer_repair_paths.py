@@ -99,6 +99,7 @@ def protected_paths(checks, *, included=(), sources=()):
     python = set()
     javascript = set()
     directories = set()
+    roots = set()
     for check in checks:
         command, *args = check.run
         interpreter = Path(command).name
@@ -115,7 +116,7 @@ def protected_paths(checks, *, included=(), sources=()):
         elif interpreter in {"make", "gmake"}:
             directory, files = make_invocation(check)
             directories.add(Path(directory))
-            executables.update(files)
+            roots.update(files)
         elif interpreter not in INPUT_CHECKS and normpath(command) not in executables:
             raise ValueError("Unidentified check code needs independent repair review")
 
@@ -133,7 +134,10 @@ def protected_paths(checks, *, included=(), sources=()):
         # changed by upstream. Keep independent final lines across parent boundaries.
         return "\n\n".join(reader(path) for paths, reader in sources if path in paths)
 
-    recipes = set(included) & available if directories else set()
+    included = set(included) | included_makefiles(available, read, roots=roots, directories=directories,
+                                                  strict=bool(directories))
+    executables.update(included | roots)
+    recipes = included & available if directories else set()
     helpers = shell_helpers((scripts - python) | recipes, available, read, directories, recipes)
     executables.update(helpers)
     modules = javascript | {path for path in helpers if Path(path).suffix in JS_EXTENSIONS}
@@ -244,7 +248,7 @@ def shell_helpers(roots, paths, read, directories, recipes):
             raise ValueError("Too many check helpers to verify for repair")
         # In a shell a trailing backslash does not continue a comment.
         lines = [line if not line.lstrip().startswith("#") else "" for line in read(path).splitlines()]
-        for line in "\n".join(lines).replace("\\\n", " ").splitlines():
+        for line in "\n".join(lines).replace("\\\n", "").splitlines():
             if ".RECIPEPREFIX" in line:
                 raise ValueError("Custom recipe prefixes need independent repair review")
             if path in recipes and not line.startswith("\t"):
@@ -259,8 +263,10 @@ def shell_helpers(roots, paths, read, directories, recipes):
             if recipe:
                 line = line.lstrip().lstrip("@+-")
             if re.search(r"""(?:^|[;&|()\s])['"]?(?:cd|pushd|popd)\b""", line) or \
-                    re.search(r"\benv\s+.*(?:-C|--chdir)", line):
+                    re.search(r"\b(?:env|git)\s+.*(?:-C|--chdir)", line):
                 raise ValueError("A verifier changing directory needs independent repair review")
+            if re.search(r"(?<![A-Za-z0-9_.-])g?make(?![A-Za-z0-9_.-])", line):
+                raise ValueError("Nested make checks need independent repair review")
             # Interpreter arguments can be bare filenames, including extensionless scripts at the root.
             if recipe or path not in recipes:
                 for word in re.findall(r"[a-zA-Z0-9._+@/-]+", line):
