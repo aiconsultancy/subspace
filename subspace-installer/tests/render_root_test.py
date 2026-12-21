@@ -82,6 +82,31 @@ class RenderRootTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return root, json.loads((root / ".render.json").read_text())
 
+    def test_sites_render_without_host_secrets_or_caddy(self):
+        config, _ = self.fleets["no-api"]
+        config["officerCode"] = {"address": "10.20.0.6", "domain": "code.fleet.example.com",
+                                 "fleetId": sessions_test.FLEET_UUID, "apiOrigin": "https://api.example.com",
+                                 "tlsCertificate": "/absent/site.crt", "tlsPrivateKey": "/absent/site.key"}
+        view = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
+                "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key",
+                "allow": ["10.20.1.5/32", "10.20.0.6/32"],
+                "readGateway": {"sources": ["10.20.0.6/32"], "credential": "view-token"}}
+        panel = {"name": "cpa", "hosts": ["cpa.fleet.example.com"], "address": "10.20.0.7", "port": 8443,
+                 "upstream": "cliproxy", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"],
+                 "management": {"fleetId": sessions_test.FLEET_UUID, "apiOrigin": "https://api.example.com"}}
+        config["sites"] = [view, panel]
+        root, manifest = self.rendered("no-api")
+        self.assertIn("web.adapt", manifest["actions"])
+        self.assertIn("web.management_hash", manifest["actions"])
+        listeners = (root / "etc/subspace-fleet/web-listeners").read_text()
+        self.assertIn("10.20.0.6 443", listeners)
+        self.assertIn("10.20.0.7 8443", listeners)
+        self.assertEqual(self.rendered("no-api", "second", 0o077)[1], manifest)
+        del config["officerCode"]
+        other, changed = self.rendered("no-api", "without-officer")
+        self.assertNotEqual(manifest, changed)
+        self.assertEqual((other / "etc/subspace-fleet/web-listeners").read_text(), listeners)
+
     def test_the_golden_fleets_render_as_golden(self):
         for mode, golden in GOLDEN.items():
             with self.subTest(mode):

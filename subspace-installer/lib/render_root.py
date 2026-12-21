@@ -23,6 +23,8 @@ Host state is replaced, never read:
 - Memory: the engines' limits are sized for --memory-mib (default 64154, a 64 GB VM), never /proc/meminfo.
 - Randomness: the engine seed (--seed, by default the SHA-256 of the inputs) keys every secrets token, so the same
   inputs render the same tree.
+- Web sites: the preview renders the Caddyfile, listeners and units with placeholders for TLS files and
+  credentials. The manifest lists deferred checks and Caddy adaptation. The preview is never a deployable tree.
 - Repository readability, a network check in validate, is not checked.
 
 The tree's paths read as they would install: DIR's prefix is removed from file contents. A file that is not
@@ -286,6 +288,27 @@ def finish(root, owners, modes, identities, actions):
         manifest_file.write(json.dumps(manifest, indent=1, sort_keys=True).replace(str(root), "") + "\n")
 
 
+def preview_web(runtime, cfg, actions):
+    """Render the real routes, listener list and units. Do not read site secrets or invoke a host Caddy.
+    The live installer must still validate certificates and listeners and adapt the Caddyfile."""
+    web = runtime.web
+    if not web.enabled(cfg):
+        return
+    actions.extend(("web.migrate", "web.check_listeners", "web.check_files", "web.adapt"))
+    web.migrate = lambda *_: []
+    web.adapt = lambda *_: {"preview": "adaptation deferred"}
+
+    # A stable placeholder per name preserves changes to the references, without opening their targets.
+    def placeholder(name):
+        return "preview-" + hashlib.sha256(name.encode()).hexdigest()
+
+    web.site_files = lambda sites, *_: {name: placeholder(name).encode() for name in web.files_named(sites)}
+    if web.management(cfg):
+        actions.append("web.management_hash")
+        web.management_hash = lambda _caddy, _cache, key: placeholder(key)
+    web.officer_tls = lambda options: (placeholder(options["tlsCertificate"]), placeholder(options["tlsPrivateKey"]))
+
+
 def render_root(options):
     os.umask(0o077)  # install.sh's.
     import runtime
@@ -382,6 +405,7 @@ def render_root(options):
     with os.fdopen(descriptor, "w") as seed_file:
         seed_file.write((options.seed or seed_text) + "\n")
     cfg = runtime.validate(config, secrets, check_files=False)
+    preview_web(runtime, cfg, actions)
     runtime.render(cfg, extra, features, bundles=runtime.effective_irc_bundles(cfg, {}, generate_missing=False))
     shutil.rmtree(root / ".tmp")
     finish(root, owners, modes, identities, actions)

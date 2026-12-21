@@ -4055,8 +4055,7 @@ def render_web(cfg, ports, seed, tokens, after, *, owners, sites=None):
             routes = officer_code.roster(options, cfg["members"])
             blocks = officer_code.caddyfile(options, routes, ports, lambda officer: engine_password(seed, officer),
                                             web.tls(*(layout.settings / name for name in web.OFFICER_TLS)))
-            officer = web.Officer(blocks, Path(options["tlsCertificate"]).read_text(),
-                                  Path(options["tlsPrivateKey"]).read_text())
+            officer = web.Officer(blocks, *web.officer_tls(options))
             write(officer_sites, json_text({options["fleetId"]: {"officer_code": routes}}), 0o644)
             write(officer_network, json_text({"operator_https": {route["url"]: options["address"]
                                                                  for route in routes.values()}}), 0o644)
