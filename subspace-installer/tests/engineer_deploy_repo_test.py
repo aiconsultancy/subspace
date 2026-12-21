@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare deployment repository updates against the update fixture's local repositories and LocalForge."""
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -481,6 +482,52 @@ class DeploymentUpdateTest(Fixture):
                                   "--tags", str(mirror)), capture_output=True, text=True, cwd=workdir)
         self.assertEqual(trusted.returncode, 0, trusted.stderr)
         self.assertIn("refs/tags/v1", trusted.stdout)
+
+    def test_each_check_runs_in_its_own_readable_copy(self):
+        self.fx.commit_files(self.remote, {CHECKS: json.dumps({"checks": [
+            {"name": "first", "run": ["sh", "-c", "echo left > leaked"], "timeoutSeconds": 10},
+            {"name": "second", "run": ["test", "!", "-e", "leaked"], "timeoutSeconds": 10}]})},
+            "chore: two checks, the first leaving a file")
+        deployment, base = self.store(self.remote)
+        seen = []
+
+        def record(check, worktree):
+            if check.name not in ("first", "second"):
+                return run_locally(check, worktree)
+            seen.append((worktree, os.stat(worktree).st_mode & 0o777,
+                         os.stat(worktree / "pins.json").st_mode & 0o777,
+                         os.stat(worktree / "scripts" / "update-pins.py").st_mode & 0o777))
+            return run_locally(check, worktree)
+
+        prepared = replace(deployment, run_check=record).prepare(base, self.move, self.workdir())
+        self.assertEqual([(receipt.name, receipt.exit_code) for receipt in prepared.receipts[-2:]],
+                         [("first", 0), ("second", 0)], "the second check does not see the first one's file")
+        worktrees = [worktree for worktree, *_ in seen[-2:]]
+        self.assertNotEqual(*worktrees)
+        for _, directory, data, script in seen[-2:]:
+            self.assertEqual((directory, data), (0o755, 0o644), "the dynamic check user can read the copy")
+            self.assertIn(script, (0o644, 0o755))
+
+    def test_a_new_template_file_the_deployment_ignores_is_kept_for_review(self):
+        self.fx.commit_files(self.remote, {".gitignore": "scripts/new-helper.sh\n"}, "chore: ignore the helper")
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+        reason = "the deployment's .gitignore leaves it out, so it would not be committed"
+        self.assertEqual(prepared.kept, {HELPER: reason})
+        self.assertIn(f"Left for review: {HELPER} ({reason}).", prepared.body)
+        files = git("ls-tree", "-r", "--name-only", prepared.commit, cwd=deployment.store).splitlines()
+        self.assertNotIn(HELPER, files)
+
+    def test_a_repair_that_breaks_the_check_manifest_is_refused(self):
+        deployment, base = self.store(self.remote)
+        prepared = deployment.prepare(base, self.move, self.workdir())
+
+        def break_manifest(tree):
+            (tree / CHECKS).write_text("not json\n")
+
+        with self.assertRaisesRegex(DeployRepoError, "check manifest"):
+            deployment.add_fix(prepared, self.workdir(), break_manifest, "a repair with a broken manifest")
+        self.assertEqual(git("rev-parse", f"refs/heads/{prepared.branch}", cwd=deployment.store), prepared.commit)
 
     def test_a_nested_repository_is_never_staged(self):
         nested = ("import os, subprocess\nif not os.path.isdir('deployment/nested'):\n"

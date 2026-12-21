@@ -371,8 +371,10 @@ class DeploymentStore:
         return lambda *args, env=None, **options: git(self.runner, store or self.store, *args, work_tree=work_tree,
                                                       env={**environment, **(env or {})}, **options)
 
-    def export(self, commit, workdir, name):
-        """commit's files in a new directory workdir/name, with its index in the private directory."""
+    def export(self, commit, workdir, name, *, readable=False):
+        """commit's files in a new directory workdir/name, with its index in the private directory. With readable,
+        everyone may read the files and enter the directories, so a check running as another (dynamic) user can read
+        them; nothing has run in the tree yet, so its modes are set as Git wrote it."""
         tree, index = workdir / name, self.private / f"{name}.index"
         try:
             tree.mkdir(mode=0o700)
@@ -381,6 +383,12 @@ class DeploymentStore:
         objects = self.objects(work_tree=tree, index=index)
         checked_git(objects, "read-tree", commit, what=f"read {commit[:12]}")
         checked_git(objects, "checkout-index", "--all", what=f"export {commit[:12]}")
+        if readable:
+            for folder, _, files in os.walk(tree):
+                os.chmod(folder, 0o755)
+                for entry in files:
+                    path = os.path.join(folder, entry)
+                    os.chmod(path, 0o755 if os.lstat(path).st_mode & stat.S_IXUSR else 0o644)
         info = os.lstat(tree)
         return ScratchCopy(workdir, tree, index, (info.st_dev, info.st_ino))
 
@@ -427,9 +435,11 @@ class DeploymentStore:
             require_pins(copy.tree, moved, f"update-pins.py --{name}", receipts[-1])
         return receipts
 
-    def refresh_templates(self, previous, move, tree):
+    def refresh_templates(self, previous, move, copy):
         """Bring each template file that changed between the Subspace pins up to date where the deployment still
-        holds it as scaffolded (template_action); the files kept for review, with why."""
+        holds it as scaffolded (template_action); the files kept for review, with why. A new file the deployment's
+        .gitignore would leave out of the commit is kept for review rather than written and silently dropped."""
+        tree = copy.tree
         objects = self.objects(self.sources["subspace"])
         listed = checked_git(objects, "diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", previous,
                              move.subspace.commit, "--", TEMPLATE, what="list the template changes")
@@ -450,10 +460,19 @@ class DeploymentStore:
                         for directory in PurePosixPath(relative).parents[:-1]:
                             if not remove_directory(tree, str(directory)):
                                 break
+                case Write(data, mode) if isinstance(current, Absent) and self.ignored(copy, relative):
+                    kept[relative] = "the deployment's .gitignore leaves it out, so it would not be committed"
                 case Write(data, mode):
                     write_regular(tree, relative, data, FILE_MODES[mode],
                                   create=isinstance(current, Absent))
         return kept
+
+    def ignored(self, copy, relative):
+        """Whether git add would leave a new path out of copy because the deployment ignores it."""
+        result = self.objects(work_tree=copy.tree, index=copy.index)("check-ignore", "--quiet", "--", relative)
+        if result.returncode not in (0, 1):
+            raise DeployRepoError(f"could not check whether {relative} is ignored: Git exit {result.returncode}")
+        return result.returncode == 0
 
     def subspace_checkout(self, workdir, move):
         """A checkout of the new Subspace pin in workdir for the agent kit to read."""
@@ -544,16 +563,24 @@ class DeploymentStore:
                              what="list the update")
         return tuple(filter(None, listed.split("\0")))
 
-    def checks(self, commit, workdir):
-        """The repository's checks, run in a fresh copy of exactly commit's files; a check that needs the network is
-        not run."""
-        tree = self.export(commit, workdir, f"checks-{commit[:12]}").tree
+    @staticmethod
+    def manifest(tree):
+        """The checks tree's manifest declares, or DeployRepoError for a manifest that is not valid."""
         try:
-            checks = read_checks(tree)
+            return read_checks(tree)
         except ValueError as error:
             raise DeployRepoError(f"the deployment's check manifest: {error}") from None
-        return tuple(CheckReceipt.not_run(check.name, "A deployment update check runs offline.") if check.network
-                     else self.run_check(check, tree) for check in checks)
+
+    def checks(self, commit, workdir):
+        """The repository's checks, each run in its own fresh, readable copy of exactly commit's files (export), so
+        the dynamic check user can read it and no check sees what another left; a check that needs the network is
+        not run. workdir must let that user reach the copies."""
+        checks = self.manifest(self.export(commit, workdir, f"checks-{commit[:12]}").tree)
+        return tuple(
+            CheckReceipt.not_run(check.name, "A deployment update check runs offline.") if check.network
+            else self.run_check(check, self.export(commit, workdir, f"checks-{commit[:12]}-{number}",
+                                                   readable=True).tree)
+            for number, check in enumerate(checks, 1))
 
     def baseline(self, base):
         """The base's pins, read as a regular file, with the Subspace commit its templates came from checked to be a
@@ -585,12 +612,13 @@ class DeploymentStore:
                    for name, pin in move._asdict().items() if pin.release}
         trust = trust_file(workdir, "subspace", self.subspace_checkout(workdir, move))
         receipts = self.move_pins(copy, expected, mirrors)
-        kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy.tree)
+        kept = self.refresh_templates(pins["subspace"].pin.commit, move, copy)
         if isinstance(deployed(copy.tree, "scripts/agent-kit.py"), Present):
             receipts.append(self.sync_kit(copy, trust))
             require_pins(copy.tree, expected, "agent-kit.py", receipts[-1])
         added = self.make_explicit(copy.tree, settings)
         title, body = message(move, kept, added)
+        self.manifest(copy.tree)
         commit = self.commit_tree(copy, base, title, body)
         if commit is None:
             return Unchanged(branch, base, kept, tuple(receipts))
@@ -607,6 +635,7 @@ class DeploymentStore:
         pins = read_pins(read_required(copy.tree, PINS))
         change(copy.tree)
         require_pins(copy.tree, pins, "the repair")
+        self.manifest(copy.tree)
         commit = self.commit_tree(copy, prepared.commit, summary, "")
         if commit is None:
             return prepared
