@@ -101,8 +101,13 @@ class GitExchange:
         except FetchError as error:
             raise Unavailable(f"rollout exchange: {error}") from None
 
+    def run(self, dest, *args, **kwargs):
+        """Git on the exchange store through the cache, never following replace refs."""
+        return self.cache.git(dest, "--no-replace-objects", *args, **kwargs)
+
     def git(self, dest, *args, step, **kwargs):
-        done = self.cache.git(dest, "--no-replace-objects", *args, **kwargs)
+        """run(), raising Unavailable, naming step, when Git fails; its output otherwise."""
+        done = self.run(dest, *args, **kwargs)
         if not done.ok:
             raise Unavailable(f"rollout exchange: could not {step} (Git exit {done.returncode})")
         return done.stdout.strip()
@@ -115,8 +120,7 @@ class GitExchange:
             return None
         if len(commits) != 1 or not COMMIT_SHA.fullmatch(commits[0]):
             raise Unavailable("rollout exchange: the remote listed an unreadable branch")
-        known = self.cache.git(dest, "--no-replace-objects", "cat-file", "-e", f"{commits[0]}^{{commit}}")
-        if known.ok:
+        if self.run(dest, "cat-file", "-e", f"{commits[0]}^{{commit}}").ok:
             return commits[0]
         try:
             # A fetch proves nothing until it sets its ref afresh; the branch may have moved since it was listed.
@@ -130,8 +134,8 @@ class GitExchange:
             commit = self.tip(dest)
             if commit is None:
                 return ABSENT
-            text, why = commit_file(self.cache.local_objects(dest), commit, path, max_bytes=VALUE_LIMIT)
-            return Read(readable(text) if text is not None and why is None else None, commit)
+            text, _ = commit_file(self.cache.local_objects(dest), commit, path, max_bytes=VALUE_LIMIT)
+            return Read(None if text is None else readable(text), commit)
 
     def write(self, path, document, version):
         """Commit document at path on exactly version (None: no branch yet) and push it as a fast-forward. False if
@@ -140,12 +144,12 @@ class GitExchange:
         if version is not None and (not isinstance(version, str) or not COMMIT_SHA.fullmatch(version)):
             return False
         with self.store() as dest:
-            if version is not None and not self.cache.git(dest, "cat-file", "-e", f"{version}^{{commit}}").ok:
+            if version is not None and not self.run(dest, "cat-file", "-e", f"{version}^{{commit}}").ok:
                 return False
             commit = self.commit(dest, path, content, version)
-            pushed = self.cache.git(dest, "--no-replace-objects", "push", "--porcelain", "--no-follow-tags",
-                                    "--recurse-submodules=no", "--", self.url, f"{commit}:{BRANCH}",
-                                    config=(("push.followTags", "false"), ("http.followRedirects", "false")))
+            pushed = self.run(dest, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--",
+                              self.url, f"{commit}:{BRANCH}",
+                              config=(("push.followTags", "false"), ("http.followRedirects", "false")))
             outcome = next((line for line in pushed.stdout.splitlines() if f":{BRANCH}\t" in line), "")
             if pushed.ok and outcome[:1] in (" ", "*"):
                 self.git(dest, "update-ref", "--no-deref", TRACKING, commit, step="record the written exchange")
