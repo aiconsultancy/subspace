@@ -17,7 +17,7 @@ from engineer_plans import PlanStore  # noqa: E402
 from engineer_journal import Journal  # noqa: E402
 from engineer_jobs import snapshot  # noqa: E402
 from engineer_update_entry import Submission, installed_planner, planner, ready, request_update  # noqa: E402
-from payload import MANIFEST, PACKAGE, manifest_text, read_payload  # noqa: E402
+from payload import MANIFEST, PACKAGE, manifest_text, parse, read_payload  # noqa: E402
 from payload_manifest import MANIFEST_HEADER  # noqa: E402
 
 
@@ -37,6 +37,18 @@ class EntryTest(unittest.TestCase):
                 self.assertFalse(runner.installed_gate())
                 with self.assertRaisesRegex(ValueError, "disabled"):
                     runner.check_installation(runner.ENGINEER_CONFIG)
+
+    def test_installed_runner_can_load_with_only_the_packaged_modules(self):
+        base = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as directory:
+            app = Path(directory)
+            for source, destination, _, optional in parse((base / "lib/payload.list").read_text()):
+                if not optional and destination.startswith("lib/") and destination.endswith(".py"):
+                    target = app / destination
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes((base / source).read_bytes())
+            subprocess.run([sys.executable, "-EBs", planner(app), "--help"], cwd=app,
+                           stdout=subprocess.DEVNULL, check=True)
 
     def test_disabled_build_never_wakes_even_with_a_manifest_verified_planner(self):
         with TemporaryDirectory() as temp:
