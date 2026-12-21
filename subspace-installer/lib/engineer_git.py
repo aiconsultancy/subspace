@@ -189,7 +189,7 @@ def run(args, env=None, timeout=120, binary=False, umask=-1, *, grouped=False):
     return Result(done.returncode, stdout, done.stderr.decode("utf-8", "replace"))
 
 
-def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=False, umask=-1, grouped=False):
+def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=False, umask=-1, grouped=False, timeout=None):
     """The one way the Engineer runs Git: on exactly git_dir (and work_tree), hardened, with GIT_ENV and env, plus
     the caller's (key, value) config pairs, such as a fetch cache's transport allow-list. binary asks the runner for
     stdout as bytes, umask sets the child's mask (-1 keeps this process's); grouped, for cache commands, runs Git
@@ -199,7 +199,8 @@ def git(runner, git_dir, *args, work_tree=None, config=(), env=None, binary=Fals
     tree = [f"--work-tree={work_tree}", "-c", f"safe.directory={work_tree}"] if work_tree else []
     command = ["git", "--no-optional-locks", f"--git-dir={git_dir}", "-c", f"safe.directory={git_dir}", *tree,
                *GIT_SAFE, *extra, *args]
-    return runner(command, {**GIT_ENV, **(env or {})}, binary=binary, umask=umask, grouped=grouped)
+    options = {"timeout": timeout} if timeout is not None else {}
+    return runner(command, {**GIT_ENV, **(env or {})}, binary=binary, umask=umask, grouped=grouped, **options)
 
 
 def read_ref(gitdir, trusted):
