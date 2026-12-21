@@ -5,10 +5,12 @@ simulated by engineer_deploys.transition."""
 
 import copy
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import engineer_deploys as deploys  # noqa: E402
@@ -36,7 +38,7 @@ class RealFleet:
     """A fleet with its own journal, a ready plan and stream A's real deploy record behind DeployRecord. check-now
     and snapshot, not on main yet, are fixtures; execute() plays A's executor on the queued deploy."""
 
-    def __init__(self, case, name, waves, shared, outcomes=()):
+    def __init__(self, case, name, waves, shared, outcomes=(), standby="fleet-b"):
         self.case, self.name, self.outcomes = case, name, list(outcomes)
         self.db = sqlite3.connect(Path(case.folder.name) / f"{name}.sqlite3")
         case.addCleanup(self.db.close)
@@ -49,7 +51,7 @@ class RealFleet:
                                                  if item["kind"] == "vm"}}
         self.record = DeployRecord(self.config, check_now=self.check_now, check_result=self.check_result,
                                    snapshot=self.snapshot, clock=case.clock)
-        settings = Settings(name, SCOPE, waves, shared, "fleet-a", "fleet-b", "#fixture-engineer", 600, 300)
+        settings = Settings(name, SCOPE, waves, shared, "fleet-a", standby, "#fixture-engineer", 600, 300)
         self.rollouts = Rollouts(self.db, settings, self.record, case.exchange, case.pins, case.clock)
         self.store = self.rollouts.store
 
@@ -96,6 +98,12 @@ class RealFleet:
     def reports(self):
         return self.db.execute("SELECT count(*) FROM reports").fetchone()[0]
 
+    def steps(self):
+        """The rollout's reported steps, such as "canary started", leaving out the deploy record's own reports."""
+        lines = [line for (line,) in self.db.execute("SELECT message FROM reports ORDER BY run")]
+        return [re.match(rf"Engineer #\d+: {re.escape(SCOPE)} ([^;]*);", line)[1] for line in lines
+                if re.match(rf"Engineer #\d+: {re.escape(SCOPE)} ", line)]
+
     def target(self, name):
         return self.store.target(self.store.rollouts("ORDER BY id DESC LIMIT 1")[0].id, name)
 
@@ -111,8 +119,8 @@ class Harness(unittest.TestCase):
     def clock(self):
         return self.time
 
-    def fleets(self, waves=WAVES, shared=API, outcomes=None):
-        self.fleet = {name: RealFleet(self, name, waves, shared, (outcomes or {}).get(name, ()))
+    def fleets(self, waves=WAVES, shared=API, outcomes=None, standby="fleet-b"):
+        self.fleet = {name: RealFleet(self, name, waves, shared, (outcomes or {}).get(name, ()), standby)
                       for wave in waves for name in wave}
         return self.fleet
 
@@ -189,16 +197,22 @@ class AcceptanceTest(Harness):
 
 
 class WaitTest(Harness):
-    def busy(self, fleet):
-        """Another deploy on fleet's VM, of another ready plan, that has started applying."""
+    def busy(self, fleet, until=D.APPLYING):
+        """Another deploy on fleet's VM, of another ready plan, that has got as far as until."""
         other = {"components": {"subspace": {"repository": "example-oss/subspace", "commit": "e" * 40}}}
         plans = PlanStore(fleet.db, self.clock)
         plan = plans.create("operator-fix", other, {})
         plans.transition(plan, PlanState.READY, selected=other)
         row, _, _ = deploys.submit(fleet.db, plan.id, digest(other), config=fleet.config, clock=self.clock)
-        for state in TO_APPLYING:
+        for state in TO_APPLYING[:TO_APPLYING.index(until) + 1]:
             deploys.transition(fleet.db, row, state, clock=self.clock)
         return row
+
+    def waiting(self, b):
+        """fleet-b's target waits: pending, with no deploy of its own and no turn published for it."""
+        self.assertEqual((self.state(), b.target("fleet-b").state), (S.ROLLING.value, TargetState.PENDING))
+        self.assertEqual(b.rows(), [])
+        self.assertNotIn("targets", self.exchange.read_status("fleet-b").document)
 
     def test_a_refused_submit_waits_while_another_deploy_applies_then_submits_once(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
@@ -207,17 +221,28 @@ class WaitTest(Harness):
         self.run_until(lambda: self.state() == S.ROLLING.value)
         for _ in range(3):
             self.round()
-        status = self.exchange.read_status("fleet-b").document
-        self.assertEqual(status["targets"]["fleet-b"]["state"], TargetState.PENDING.value)
-        self.assertIs(status["targets"]["fleet-b"]["busy"], True)
-        self.assertEqual(len(self.all_rows("fleet-b")), 1, "only the operator's deploy")
-        self.assertEqual(self.state(), S.ROLLING.value)
+        self.waiting(b)
+        with self.assertRaises(deploys.DeployRefused):
+            deploys.submit(b.db, b.plan.id, DIGEST, config=b.config, clock=self.clock)
         for state in (D.MIGRATING, D.VERIFYING, D.RESUMING, D.DONE):
             deploys.transition(b.db, operator, state, clock=self.clock)
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual([scope for _, scope, _, _ in self.all_rows("fleet-b")], ["fleet", "fleet"])
         self.assertEqual(len(b.rows()), 1)
-        self.assertNotIn("busy", self.exchange.read_status("fleet-b").document["targets"]["fleet-b"])
+
+    def test_a_waiting_submit_whose_supersede_is_requested_submits_once_the_request_is_honoured(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        b = fleet["fleet-b"]
+        operator = self.busy(b, until=D.CAPTURING)
+        self.run_until(lambda: self.state() == S.ROLLING.value)
+        for _ in range(3):
+            self.round()
+        self.waiting(b)
+        self.assertEqual(deploys.get(b.db, id=operator, clock=self.clock)["control"].get("request"),
+                         D.SUPERSEDED.value, "DeployWaiting: the supersede request was committed")
+        deploys.transition(b.db, operator, D.SUPERSEDED, clock=self.clock)
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual([state for _, _, _, state in self.all_rows("fleet-b")], ["superseded", "done"])
 
     def test_a_backed_off_release_is_waited_for_not_failed(self):
         fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
@@ -240,12 +265,126 @@ class WaitTest(Harness):
         self.run_until(lambda: self.state() == S.ROLLING.value)
         for _ in range(4):
             self.round()
-        self.assertEqual((self.state(), b.target("fleet-b").state), (S.ROLLING.value, TargetState.PENDING))
+        self.waiting(b)
         self.assertEqual(self.all_rows("fleet-b"), [])
-        self.assertIs(self.exchange.read_status("fleet-b").document["targets"]["fleet-b"]["busy"], True)
         deploys.release(b.db, clock=self.clock)
+        self.run_until(lambda: self.all_rows("fleet-b"))
+        self.assertEqual(self.all_rows("fleet-b")[0][3], D.DEFERRED.value, "a release keeps its back-off")
+        self.time += deploys.BACKOFF[-1]
         self.run_until(lambda: self.state() == S.DONE.value)
         self.assertEqual(self.all_rows("fleet-b")[0][2:], (1, "done"))
+
+
+class AdmissionTest(Harness):
+    def test_a_revoked_turn_submits_nothing_and_is_asked_before_the_submit(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a = fleet["fleet-a"]
+        asked = []
+        self.assertIsNone(a.record.submit(a.db, a.plan.id, DIGEST, authorised=lambda: asked.append(1) or False))
+        self.assertEqual((asked, self.all_rows("fleet-a")), ([1], []))
+        _, key, reused = a.record.submit(a.db, a.plan.id, DIGEST, authorised=lambda: True)
+        self.assertEqual((key, reused), (deploys.deploy_key("fleet-a", "fleet", DIGEST), False))
+
+    def test_the_turn_check_moves_into_the_deploy_records_admission_when_it_takes_one(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a, real, seen = fleet["fleet-a"], deploys.submit, []
+
+        def admitting(*args, authorised=None, **kwargs):
+            seen.append(authorised)
+            return None if not authorised() else real(*args, **kwargs)
+
+        asked = []
+
+        def check():
+            asked.append(1)
+            return False
+
+        with patch.object(deploys, "submit", admitting):
+            self.assertIsNone(a.record.submit(a.db, a.plan.id, DIGEST, authorised=check))
+        self.assertEqual((seen, asked, self.all_rows("fleet-a")), ([check], [1], []), "asked once, inside admission")
+
+    def test_a_turn_revoked_between_the_decision_and_admission_admits_nothing(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=())
+        a = fleet["fleet-a"]
+        self.run_until(lambda: self.state() == S.CANARY.value)
+        submit, decided = a.record.submit, []
+
+        def deferring(*args, **kwargs):
+            decided.append(1)
+            self.exchange.set_controls(SCOPE, {"defer": True})
+            return submit(*args, **kwargs)
+
+        with patch.object(a.record, "submit", deferring):
+            a.rollouts.take_part()
+        self.assertEqual((decided, self.all_rows("fleet-a"), a.target("fleet-a").state),
+                         ([1], [], TargetState.PENDING))
+
+
+class Losing:
+    """A fleet's view of the exchange whose next write of one kind, when when(document) holds, loses its
+    compare-and-swap: another writer moves the document first, with the same content."""
+
+    def __init__(self, exchange, kind, when):
+        self.exchange, self.kind, self.when, self.lost = exchange, kind, when, 0
+
+    def __getattr__(self, name):
+        return getattr(self.exchange, name)
+
+    def write_rollout(self, scope, document, version):
+        return self.write("rollout", scope, document, version)
+
+    def write_status(self, fleet, status, version):
+        return self.write("status", fleet, status, version)
+
+    def write(self, kind, name, document, version):
+        write, read = getattr(self.exchange, f"write_{kind}"), getattr(self.exchange, f"read_{kind}")
+        if kind == self.kind and not self.lost and self.when(document):
+            self.lost += 1
+            assert write(name, read(name).document, version)
+        return write(name, document, version)
+
+
+class ReportTest(Harness):
+    def losing(self, fleet, kind, when):
+        fleet.rollouts.exchange = Losing(self.exchange, kind, when)
+        return fleet.rollouts.exchange
+
+    def test_a_transition_whose_publication_lost_is_reported_once_when_it_is_published(self):
+        fleet = self.fleets(shared=())
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        lost = [self.losing(a, "rollout", lambda document: document["state"] == S.CANARY_VERIFY.value),
+                self.losing(b, "status", lambda status: "targets" in status)]
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual([view.lost for view in lost], [1, 1])
+        self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling", "rolling", "done"])
+        self.assertEqual((b.steps(), fleet["fleet-c"].steps()), ([], []), "members report no steps")
+        self.quiet()
+
+    def test_a_lost_final_publication_meeting_drift_without_a_standby_reports_nothing_until_it_is_published(self):
+        fleet = self.fleets(waves=(("fleet-a",), ("fleet-b",)), shared=(), standby=None)
+        a, b = fleet["fleet-a"], fleet["fleet-b"]
+        view = self.losing(a, "rollout", lambda document: document["state"] == S.DONE.value)
+        real = view.write
+
+        def drifting(kind, name, document, version):
+            lost = view.lost
+            written = real(kind, name, document, version)
+            if view.lost > lost:
+                b.running = dict(PREVIOUS)  # drift before the next tick
+            return written
+
+        view.write = drifting
+        self.run_until(lambda: view.lost)
+        self.assertEqual(a.store.rollouts("ORDER BY id DESC LIMIT 1")[0].state, S.DONE, "done locally")
+        self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling"], "done is not reported unpublished")
+        for _ in range(6):
+            self.round()
+        self.assertEqual((self.state(), a.steps()), (S.ROLLING.value, ["canary started", "canary-verify", "rolling"]),
+                         "no stale or repeated report")
+        b.running = {name: entry["commit"] for name, entry in SELECTED["components"].items()}
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(a.steps(), ["canary started", "canary-verify", "rolling", "done"])
+        self.quiet()
 
 
 class WiringTest(unittest.TestCase):
