@@ -250,6 +250,32 @@ class LeaseTest(Rollout):
         self.assertEqual(self.pins.opened, 0)
         self.assertEqual(self.submits("fleet-b"), [])
 
+    def test_unmerged_pins_can_recover_but_merge_alone_is_not_deployment(self):
+        self.fleets()
+        self.run_until(lambda: self.pins.opened)
+        self.pins.close(1)
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.pins.deployed = lambda *_: None
+        self.pins.merge(1)
+        self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+        self.pins.deployed = lambda *_: True
+        self.run_until(lambda: self.state() == S.DONE.value)
+        self.assertEqual(self.pins.opened, 1)
+
+    def test_takeover_retains_failed_attempt_until_positive_repair_evidence(self):
+        fleet = self.fleets(outcomes={"fleet-a": ["failed"]})
+        self.run_until(lambda: self.state() == S.HALTED.value)
+        self.offline.add("fleet-a")
+        self.time += LEASE
+        self.round()
+        self.round()
+        self.assertEqual(self.state(), S.HALTED.value)
+        b = fleet["fleet-b"]
+        target = b.store.target(b.local().id, "fleet-a")
+        self.assertEqual((target.state, target.verification["attempt"]), (TargetState.FAILED, 1))
+        self.assertEqual(self.pins.opened, 0)
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()

@@ -37,6 +37,8 @@ class FakeDeploy:
         healthy = outcome == "done"
         if healthy and row["scope"] == "fleet":
             self.running = dict(self.target)
+        if healthy and row["scope"].startswith("shared:"):
+            self.running[row["scope"].split(":")[1]] = "d" * 40
         row.update(state="held" if outcome == "held-decision" else outcome,
                    decision={"key": "fixture", "identifier": "D-1"} if outcome == "held-decision" else None,
                    verification={"at": self.clock(), "healthy": healthy, "revisions": dict(self.running),
@@ -166,6 +168,9 @@ class FakePins:
 
     def merged(self, pull):
         return self.state.get(pull["number"])
+
+    def deployed(self, pull, component):
+        return self.merged(pull)
 
     def merge(self, number):
         self.state[number] = True
