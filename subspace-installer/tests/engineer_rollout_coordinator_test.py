@@ -233,6 +233,23 @@ class AcceptanceTest(Rollout):
 
 
 class LeaseTest(Rollout):
+    def test_standby_losing_the_lease_cannot_open_a_pipeline_pr(self):
+        fleet = self.fleets()
+        self.run_until(lambda: self.state() == S.SHARED.value)
+        self.time += LEASE
+        self.exchange.write_rollout = lambda *_: False
+        fleet["fleet-b"].rollouts.coordinate()
+        self.assertEqual(self.pins.opened, 0)
+
+    def test_a_reused_healthy_run_does_not_pass_for_a_different_installation(self):
+        a = self.fleets()["fleet-a"]
+        a.deploy.submit(a.db, a.plan.id, DIGEST)
+        a.deploy.running = dict(PREVIOUS)
+        for _ in range(10):
+            self.round()
+        self.assertEqual(self.pins.opened, 0)
+        self.assertEqual(self.submits("fleet-b"), [])
+
     def test_only_the_holder_writes_and_a_stale_write_is_refused(self):
         self.fleets()
         self.round()
@@ -380,6 +397,9 @@ class FinalTest(Rollout):
         self.run_until(lambda: self.state() == S.CANARY_VERIFY.value)
         a = fleet["fleet-a"]
         self.assertTrue(a.store.transition(a.local(), S.ABANDONED))
+        self.round()
+        self.assertEqual(self.state(), S.ABANDONED.value)
+        self.time += LEASE
         self.quiet(5)
         del self.exchange.files[f"rollouts/{SCOPE}.json"]
         for _ in range(5):

@@ -237,6 +237,9 @@ class Rollouts:
                 self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=key)
             target = self.store.target(rollout.id, name)
             run = self.deploy.get(self.db, key=target.deploy_key) if target.deploy_key else None
+            if name == self.settings.fleet and gate(run) is TargetState.HEALTHY and not running_target(
+                    plan.selected, snapshot):
+                run = None  # An older successful run for this key cannot certify the current installation.
             verdict = accepted(target, run)
             if verdict is not None:
                 self.store.set_target(rollout.id, name, verdict, target.state,
@@ -255,7 +258,7 @@ class Rollouts:
         run_id, check = (previous.get("checkRun"), previous.get("checkNow")) if same else (None, None)
         checking = document["state"] == RolloutState.COMPAT.value
         halted = document["state"] == RolloutState.HALTED.value and document.get("haltedIn") == RolloutState.COMPAT.value
-        if halted and check and check.get("healthy") is not True and not self.recent(check.get("at")):
+        if (checking or halted) and check and not self.recent(check.get("at")):
             run_id, check = None, None
         if run_id is None and (checking or halted) and own != TargetState.HEALTHY.value and not self.deferred() and \
                 self.now() > (document["sharedAt"] or 0):
@@ -293,17 +296,22 @@ class Rollouts:
         if rollout is None:
             return
         mine = document is not None and document["key"] == rollout.key
+        lease = (document or {}).get("lease") or {}
+        if mine and document["state"] in FINAL:
+            return
         if rollout.state in FINAL:
-            # A crash or refused exchange write can leave DONE only in our journal. Repair that one
-            # publication without reopening a rollout, overriding another holder or recreating a deleted key.
-            if (rollout.state is not RolloutState.DONE or not mine or document["state"] in FINAL
-                    or (document.get("lease") or {}).get("holder") != self.settings.fleet):
+            # Publish the holder's terminal result even after a crash or a lost write.
+            if not mine or lease.get("holder") != self.settings.fleet:
                 return
+        elif mine and (lease.get("holder") != self.settings.fleet or lease.get("expires", 0) <= self.now()):
+            # Acquire the lease before opening any externally visible pins request.
+            claimed = {"holder": self.settings.fleet, "expires": self.now() + self.settings.lease_seconds}
+            self.exchange.write_rollout(self.settings.scope, {**document, "lease": claimed}, read.version)
+            return
         else:
             self.advance(rollout)
         rollout = self.store.get(rollout.id)
         updated = document_of(rollout, self.store.targets(rollout.id))
-        lease = (document or {}).get("lease") or {}
         unchanged = mine and {**document, "lease": None} == {**updated, "lease": None}
         renewing = lease.get("holder") != self.settings.fleet or \
             lease.get("expires", 0) - self.now() <= self.settings.lease_seconds // 2
@@ -378,8 +386,7 @@ class Rollouts:
                                                                                                Verdict.PASSED)
         if state in (RolloutState.CANARY_VERIFY, RolloutState.ROLLING):
             wave = rollout.waves[0 if state is RolloutState.CANARY_VERIFY else rollout.wave]
-            return worst(passed(self.settle(rollout, fleet, fleet)) if self.fresh(fleet, rollout) else Verdict.WAITING
-                         for fleet in wave)
+            return worst(self.fleet_verdict(rollout, fleet) for fleet in wave)
         if state is RolloutState.SHARED:
             return worst(self.shared_verdict(rollout, item) for item in rollout.shared)
         if state is RolloutState.COMPAT:
@@ -387,6 +394,15 @@ class Rollouts:
                          self.store.targets(rollout.id)
                          if not target.name.startswith(SHARED_PREFIX) and target.state is not TargetState.HEALTHY)
         return Verdict.WAITING
+
+    def fleet_verdict(self, rollout, fleet):
+        state = self.settle(rollout, fleet, fleet)
+        if state is TargetState.HEALTHY:
+            status = self.fresh(fleet, rollout)
+            if not status or not self.recent((status.get("health") or {}).get("at")) or not running_target(
+                    self.plans.get(rollout.plan).selected, status):
+                return Verdict.WAITING
+        return passed(state)
 
     def settle(self, rollout, name, fleet):
         """Record what fleet's fresh status shows of target name: its deploy key and its run's accepted result, or,
@@ -396,7 +412,10 @@ class Rollouts:
         status = self.fresh(fleet, rollout)
         if target.state in (TargetState.HEALTHY, TargetState.SKIPPED) or status is None:
             return target.state
-        entry = (status.get("targets") or {}).get(name) or {}
+        targets = status.get("targets")
+        entry = targets.get(name, {}) if isinstance(targets, dict) else {}
+        if not isinstance(entry, dict):
+            return target.state
         if target.state is TargetState.PENDING and entry.get("key"):
             self.store.set_target(rollout.id, name, TargetState.STARTED, TargetState.PENDING, deploy_key=entry["key"])
             target = self.store.target(rollout.id, name)
@@ -436,6 +455,6 @@ class Rollouts:
         were confirmed, is healthy, and fails if that check is not."""
         status = self.fresh(fleet, rollout)
         check = status.get("checkNow") if status else None
-        if not checked_since(check, rollout.shared_at):
+        if not checked_since(check, rollout.shared_at) or not self.recent(check["at"]):
             return Verdict.WAITING
         return Verdict.PASSED if check.get("healthy") is True else Verdict.FAILED
